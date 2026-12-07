@@ -273,6 +273,9 @@ class DrfRouters:
         """(path, view declaration, register call, methods, file of the
         call) of each route the router ``node.urls`` generates."""
         receiver = node.child_by_field_name("object")
+        if receiver is not None and receiver.type == "attribute":
+            # A router another module defines (``routes.router.urls``).
+            receiver = receiver.child_by_field_name("attribute")
         if receiver is None or receiver.type != "identifier":
             return []
         site = self._site(file, receiver)

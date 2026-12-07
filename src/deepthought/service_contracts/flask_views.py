@@ -28,7 +28,7 @@ fix leaves the route's base unknown.
 import re
 
 from ..syntax import identifier
-from .folding import Folder, text
+from .folding import Folder, name_at, text
 from .http import PLACEHOLDER, join_paths
 from .model import HttpRoute, Unread
 
@@ -134,8 +134,13 @@ class _Reader:
         site = None if name is None else self.site(file, name)
         if site is None:
             return None
+        # The name the definition is declared under, which an import may
+        # bind to another (``from views import index as home``).
+        declared = site[0] in self.sources and name_at(
+            self.sources[site[0]][0], site[1], site[2]
+        )
         found = self.by_site.get(
-            (site[0], site[1], text(name, self.sources[file][0])), ()
+            (site[0], site[1], declared or text(name, self.sources[file][0])), ()
         )
         return found[0] if len(found) == 1 else None
 

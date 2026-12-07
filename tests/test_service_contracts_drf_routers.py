@@ -1,7 +1,8 @@
 """Django REST framework router routes through the scip-python index: the
 routes SimpleRouter generates for each registered ViewSet's actions, read
 from its class and the DRF classes among its bases, under the URLconf
-pattern that includes ``router.urls``."""
+pattern that includes ``router.urls`` (also of a router another module
+defines), beside a function view imported under another name."""
 
 import asyncio
 import importlib.util
@@ -36,6 +37,15 @@ class Items(viewsets.ModelViewSet):
 
 class Odd(Unknown):
     pass
+
+def health(request):
+    pass
+""",
+    "shop/routes.py": """from rest_framework.routers import SimpleRouter
+from . import views
+
+extra = SimpleRouter()
+extra.register("extras", views.Tags)
 """,
     "shop/urls.py": """from django.urls import include, path
 from rest_framework.routers import DefaultRouter
@@ -47,6 +57,9 @@ router.register("items", views.Items)
 router.register("odd", views.Odd)
 
 urlpatterns = [path("api/", include(router.urls))]
+from . import routes as api_routes
+from .views import health as health_view
+urlpatterns += [path("v2/", include(api_routes.extra.urls)), path("up", health_view)]
 """,
 }
 
@@ -55,6 +68,9 @@ DJANGO = "scip-python python Django 5.1.0 `django.urls.conf`/"
 APP = "scip-python python app 0 "
 VIEWS = APP + "`shop.views`/"
 ROUTER = APP + "`shop.urls`/router."
+EXTRA = APP + "`shop.routes`/extra."
+REGISTER = DRF + "`rest_framework.routers`/BaseRouter#register()."
+URLS = DRF + "`rest_framework.routers`/BaseRouter#urls()."
 
 # (0-based line, name, nth occurrence on the line, symbol, is definition)
 OCCURRENCES = {
@@ -80,6 +96,14 @@ OCCURRENCES = {
         (9, "ModelViewSet", 0, DRF + "`rest_framework.viewsets`/ModelViewSet#", False),
         (13, "action", 0, DRF + "`rest_framework.decorators`/action().", False),
         (17, "Odd", 0, VIEWS + "Odd#", True),
+        (20, "health", 0, VIEWS + "health().", True),
+    ],
+    "shop/routes.py": [
+        (3, "extra", 0, EXTRA, True),
+        (3, "SimpleRouter", 0, DRF + "`rest_framework.routers`/SimpleRouter#", False),
+        (4, "extra", 0, EXTRA, False),
+        (4, "register", 0, REGISTER, False),
+        (4, "Tags", 0, VIEWS + "Tags#", False),
     ],
     "shop/urls.py": [
         (4, "router", 0, ROUTER, True),
@@ -115,6 +139,14 @@ OCCURRENCES = {
         (9, "include", 0, DJANGO + "include().", False),
         (9, "router", 0, ROUTER, False),
         (9, "urls", 0, DRF + "`rest_framework.routers`/BaseRouter#urls().", False),
+        # A router of another module, and a view imported under another name.
+        (11, "health", 0, VIEWS + "health().", False),
+        (12, "path", 0, DJANGO + "path.", False),
+        (12, "include", 0, DJANGO + "include().", False),
+        (12, "extra", 0, EXTRA, False),
+        (12, "urls", 0, URLS, False),
+        (12, "path", 1, DJANGO + "path.", False),
+        (12, "health_view", 0, VIEWS + "health().", False),
     ],
     "shop/__init__.py": [],
 }
@@ -166,7 +198,7 @@ def analyze(indexed):
             sorted(
                 (r.path, r.methods, names.get(r.handler_id))
                 for r in routes
-                if r.framework == "django-rest-framework"
+                if r.framework in ("django", "django-rest-framework")
             ),
             sorted((u.file, u.line, u.reason) for u in unread if u.kind == "route"),
             rules,
@@ -185,10 +217,20 @@ class DrfRouterTest(unittest.TestCase):
                 ("/api/items/{var}", ("PUT", "PATCH", "DELETE"), "Items"),
                 ("/api/items/{var}/upload-image", ("POST",), "upload"),
                 ("/api/tags", ("GET",), "Tags"),
+                # A function view imported under another name.
+                ("/up", ("*",), "health"),
+                # A router another module defines.
+                ("/v2/extras", ("GET",), "Tags"),
             ],
         )
         self.assertIn(("shop/urls.py", 8, "viewset_base_not_resolved"), unread)
-        self.assertEqual(rules, {"service-contracts.drf-router-route"})
+        self.assertEqual(
+            rules,
+            {
+                "service-contracts.drf-router-route",
+                "service-contracts.django-urlconf-route",
+            },
+        )
 
     def test_without_an_index_none_are_read(self):
         routes, _, _ = analyze(indexed=False)

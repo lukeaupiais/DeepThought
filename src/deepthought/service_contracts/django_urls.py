@@ -38,7 +38,7 @@ except ImportError:  # pragma: no cover
 
 from ..syntax import identifier
 from .drf_routers import DrfRouters
-from .folding import Folder, text
+from .folding import Folder, name_at, text
 from .http import ANY_METHOD, PLACEHOLDER, join_paths
 from .model import HttpRoute, Unread
 
@@ -128,6 +128,7 @@ def django_routes(python_sources, references, definitions, repository_id):
     for d in definitions:
         by_site.setdefault((d.file, d.line, d.symbol), []).append(d)
     files = {coverage.file for coverage, _, _ in python_sources}
+    source_of = {coverage.file: content for coverage, content, _ in python_sources}
     entries, unread = {}, []
     drf = DrfRouters(python_sources, references, by_site, _regex_path)
 
@@ -161,13 +162,15 @@ def django_routes(python_sources, references, definitions, repository_id):
             node = node.child_by_field_name("attribute")
         if node is None or node.type != "identifier":
             return None
-        name = text(node, content_of[file])
-        for defined_in, line, _ in (
+        for defined_in, line, column in (
             references.definition_sites(
                 file, node.start_point.row + 1, node.start_point.column
             )
             or ()
         ):
+            # The name the definition is declared under: an import may bind
+            # it to another (``from views import health as health_view``).
+            name = name_at(source_of.get(defined_in), line, column)
             found = by_site.get((defined_in, line, name), ())
             if len(found) == 1:
                 return found[0]

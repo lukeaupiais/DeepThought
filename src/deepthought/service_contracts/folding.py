@@ -298,6 +298,18 @@ _LISTS = contextvars.ContextVar("lists", default=False)
 ALTERNATIVES = "\x1f"
 
 
+def name_at(content, line, column):
+    """The identifier that starts at 1-based ``line`` and UTF-8 byte
+    ``column`` of ``content`` (a definition site the index gives), or None."""
+    if content is None or line < 1:
+        return None
+    lines = content.split(b"\n")
+    if line > len(lines):
+        return None
+    found = re.match(rb"[^\W\d]\w*", lines[line - 1][column:])
+    return found.group(0).decode("utf-8", "replace") if found else None
+
+
 class Arguments(dict):
     """{parameter index: value} of one call, and whether it spreads a list
     into its arguments (``f(...args)``), which may then set any parameter
