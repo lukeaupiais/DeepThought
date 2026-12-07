@@ -370,24 +370,24 @@ class GoConstructorFieldTests(unittest.TestCase):
             [
                 # A list split from a variable's default, through the field
                 # NewConsumer's unkeyed literal sets: a site for each topic.
-                ("bus.audit", "CONSUMES", 15, ("bus/main.go:22",)),
-                ("bus.billing", "CONSUMES", 15, ("bus/main.go:22",)),
+                ("bus.audit", "CONSUMES", 22, ("bus/main.go:22",)),
+                ("bus.billing", "CONSUMES", 22, ("bus/main.go:22",)),
                 # A wrapper's parameter: the literal its caller passes.
-                ("bus.events", "PUBLISHES", 19, ("bus/main.go:20",)),
+                ("bus.events", "PUBLISHES", 20, ("bus/main.go:20",)),
                 # A loop's items, through a closure called with each.
-                ("bus.fan.a", "CONSUMES", 9, ("bus/main.go:24",)),
-                ("bus.fan.b", "CONSUMES", 9, ("bus/main.go:24",)),
+                ("bus.fan.a", "CONSUMES", 24, ("bus/main.go:24",)),
+                ("bus.fan.b", "CONSUMES", 24, ("bus/main.go:24",)),
                 # A field of a struct parameter that more than one literal
                 # sets: each caller's.
-                ("bus.options.a", "CONSUMES", 11, ("bus/main.go:25",)),
-                ("bus.options.b", "CONSUMES", 11, ("bus/main.go:26",)),
+                ("bus.options.a", "CONSUMES", 25, ("bus/main.go:25",)),
+                ("bus.options.b", "CONSUMES", 26, ("bus/main.go:26",)),
                 # A sarama partition consumer's wrapper: its caller's literal.
-                ("bus.partitions", "CONSUMES", 9, ("bus/main.go:27",)),
+                ("bus.partitions", "CONSUMES", 27, ("bus/main.go:27",)),
                 # The field New sets from its parameter: the variable the
                 # caller passes, as the service's container sets it.
-                ("bus.rpc", "CONSUMES", 15, ("bus/main.go:19",)),
+                ("bus.rpc", "CONSUMES", 19, ("bus/main.go:19",)),
                 # A closure's site: the parameter of the function around it.
-                ("bus.watch", "CONSUMES", 25, ("bus/main.go:23",)),
+                ("bus.watch", "CONSUMES", 23, ("bus/main.go:23",)),
             ],
         )
 
@@ -584,13 +584,13 @@ class GoValueChainTests(unittest.TestCase):
             [
                 # A list field the constructor sets to a literal, returned
                 # by an accessor.
-                ("audit.v1", "CONSUMES", 14, ("rpc/topics.go:42",)),
-                ("audit.v2", "CONSUMES", 14, ("rpc/topics.go:42",)),
+                ("audit.v1", "CONSUMES", 42, ("rpc/topics.go:42",)),
+                ("audit.v2", "CONSUMES", 42, ("rpc/topics.go:42",)),
                 # An accessor's list literal, through two wrappers' list
                 # parameters; its fields fold through their constructor.
-                ("orders.archived", "CONSUMES", 14, ("rpc/main.go:19",)),
-                ("orders.created", "CONSUMES", 14, ("rpc/main.go:19",)),
-                ("orders.deleted", "CONSUMES", 14, ("rpc/main.go:19",)),
+                ("orders.archived", "CONSUMES", 19, ("rpc/main.go:19",)),
+                ("orders.created", "CONSUMES", 19, ("rpc/main.go:19",)),
+                ("orders.deleted", "CONSUMES", 19, ("rpc/main.go:19",)),
                 ("orders.started", "PUBLISHES", 21, ()),
                 # The bound exchange: a field one constructor sets from a
                 # field another sets from what its caller passes.

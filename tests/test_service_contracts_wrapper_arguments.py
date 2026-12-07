@@ -116,21 +116,21 @@ class WrapperArgumentTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
-                # drop passes its own parameter: no call fixes the id.
-                ("DELETE /api/orders/{?}", 6, ()),
                 # this.get(...) inside an arrow function of the class; the
                 # call in a plain function has another this.
-                ("DELETE /api/orders/{?}", 10, ("web/src/client.ts:5",)),
+                ("DELETE /api/orders/{?}", 5, ("web/src/client.ts:5",)),
+                # drop passes its own parameter: no call fixes the id.
+                ("DELETE /api/orders/{?}", 6, ()),
+                # A private method called as this.get(...)
+                ("GET /api/products", 4, ("web/src/client.ts:4",)),
                 # The call leaves the method out: the parameter's default.
                 ("GET /api/products", 4, ("web/src/store.js:4",)),
-                # A private method called as this.get(...)
-                ("GET /api/products", 10, ("web/src/client.ts:4",)),
                 # options = {} and options.method ?? 'GET'
-                ("GET /api/products", 11, ("web/src/store.js:7",)),
+                ("GET /api/products", 7, ("web/src/store.js:7",)),
                 # import * as http: http.api(...)
-                ("POST /api/orders", 4, ("web/src/store.js:5",)),
+                ("POST /api/orders", 5, ("web/src/store.js:5",)),
                 # An object literal argument: { method: 'POST', body }
-                ("POST /api/orders", 11, ("web/src/store.js:8",)),
+                ("POST /api/orders", 8, ("web/src/store.js:8",)),
             ],
         )
 
@@ -165,7 +165,7 @@ class WrapperArgumentTests(unittest.TestCase):
                 (
                     "PUBLISHES",
                     "/jobs",
-                    4,
+                    10,
                     "service-contracts.destination-argument",
                     ("worker/queue.js:10",),
                 ),
