@@ -1003,7 +1003,14 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         for row in found
         if row["node"]["contract"] and row["node"]["contract_kind"] != "Component"
     ]
-    if len(contracts) > 1 and len(contracts) == len(found):
+    # One contract served in several places (a route registered on two
+    # routers) is one subject: the same name and kind is the same contract
+    # to its clients.
+    if (
+        len(contracts) > 1
+        and len(contracts) == len(found)
+        and len({row["node"]["contract_kind"] for row in contracts}) > 1
+    ):
         raise ValueError(
             f"several contracts are named {subject}: "
             + ", ".join(sorted(row["node"]["qualified_name"] for row in contracts))

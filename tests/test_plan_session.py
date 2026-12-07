@@ -412,6 +412,34 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         libs = [line.split(":")[0] for line in start["libraries"]]
         self.assertEqual(sorted(libs), ["@grpc/grpc-js", "grpcio"])
 
+    async def test_a_suggested_target_resolves_with_its_label_and_twin_routes(self):
+        files = {
+            **test_plan_check.SERVICES,
+            "orders/local.py": "from fastapi import FastAPI\n\n"
+            "local = FastAPI()\n\n"
+            '@local.get("/api/items/{item_id}")\n'
+            "def local_item(item_id):\n"
+            "    return item_id\n",
+        }
+        repo, snapshot, names = await self.write(files, contracts=True)
+        plan = (
+            await self.service.open_plan(
+                repo, snapshot_id=snapshot, title="Change the items route"
+            )
+        )["session_id"]
+        # The route is served twice: one contract to its client.
+        answer = await self.service.add_plan_edit(
+            plan,
+            {
+                "op": "change_signature",
+                "target": "GET /api/items/{item_id} (HTTP route)",
+            },
+        )
+        self.assertNotEqual(answer.get("status"), "unknown_target", answer)
+        self.assertEqual(
+            sorted(names_in(answer["must_change"])), ["item", "local_item"]
+        )
+
 
 class ServerTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(
