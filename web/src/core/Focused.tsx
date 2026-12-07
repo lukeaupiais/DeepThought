@@ -717,7 +717,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
       )}
       {!marks && boxes.some((b) => b.outside) && (
         <div className="dt-plankey" role="note">
-          <span><i className="is-outside" />in another part, tap to go there</span>
+          <span><i className="is-outside" />outside, tap to go there</span>
         </div>
       )}
       {hasRow && editing === null && (

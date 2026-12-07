@@ -821,8 +821,8 @@ function InsideLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
       ? { ...b, name: (b.contracts === 1 && onlyName(b)) || `${b.contracts} ${contractKindWords(b.kind)}${b.contracts === 1 ? '' : 's'}`, outside: true }
       : b.group === 'outside' && b.open?.component && !b.open.path
         ? { ...b, name: shortName(b.name), outside: true }
-        : b.group === 'outside' && b.kind === 'folder' && !b.name.endsWith('/')
-          ? { ...b, name: `${b.name}/` }
+        : b.group === 'outside'
+          ? { ...b, name: b.kind === 'folder' && !b.name.endsWith('/') ? `${b.name}/` : b.name, outside: true }
           : b,
   );
   // A picture of how the code runs: boxes holding only tests are counted, not drawn.
@@ -833,13 +833,14 @@ function InsideLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
     .filter((l) => !testIds.has(l.from) && !testIds.has(l.to))
     .map((l) => (l.kind === 'CONTRACT' && l.contracts.length ? { ...l, label: contracted.has(l.from) || contracted.has(l.to) ? '' : contractLineWords(l) } : l));
   const drawnBoxes = shown.filter((b) => !testIds.has(b.id));
+  // What this picture is inside of: titles the page and frames its own boxes.
+  const heading = title ?? (whole ? shortName(view.scope.name) : `${view.scope.path?.split('/').pop() ?? view.scope.name}${view.scope.kind === 'file' ? '' : '/'}`);
   return (
     <>
-      <h2 className="dt-panel-title">
-        Inside {title ?? whole ? title ?? shortName(view.scope.name) : `${view.scope.path?.split('/').pop() ?? view.scope.name}${view.scope.kind === 'file' ? '' : '/'}`}
-      </h2>
+      <h2 className="dt-panel-title">Inside {heading}</h2>
       <Focused
         boxes={drawnBoxes}
+        frame={heading}
         lines={worded}
         here={focus}
         width={width}
