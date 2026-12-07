@@ -1,6 +1,7 @@
 """Requests to routes declared under a base the source does not fix: the
 request's leading literal segments may stand for that base."""
 
+import dataclasses
 import itertools
 import unittest
 
@@ -276,6 +277,45 @@ class BothBasesUnknownTests(unittest.TestCase):
         self.assertEqual(found["client-task"], ("linked", "tasks", None))
         self.assertEqual(found["client-labels"], ("linked", "labels", None))
         self.assertEqual(found["outside-task"], ("unresolved", None, "site_unserved"))
+
+    def test_a_request_of_the_routes_own_project_links_on_its_path(self):
+        # A test of the server calls the server under test.
+        routes = [
+            dataclasses.replace(_route(i, path), file="server/web/routes.go")
+            for i, path in (("hooks", "/hooks/{id}"), ("avatar", "/avatar/{n}"))
+        ]
+        requests = [
+            HttpRequest(
+                "own",
+                "server/web/hook_test.go",
+                1,
+                0,
+                None,
+                "GET",
+                PLACEHOLDER + "/hooks/" + PLACEHOLDER,
+                "net/http",
+                test_source=True,
+            ),
+            HttpRequest(
+                "other",
+                "client/api.go",
+                1,
+                0,
+                None,
+                "GET",
+                PLACEHOLDER + "/avatar/" + PLACEHOLDER,
+                "net/http",
+            ),
+        ]
+        found = {
+            r.request_id: (r.status, r.route_id, r.reason)
+            for r in resolve_requests(
+                routes, requests, project=lambda file: file.split("/")[0]
+            )
+        }
+        self.assertEqual(found["own"], ("linked", "hooks", None))
+        # Another project's request still needs two literal segments.
+        self.assertEqual(found["other"], ("unresolved", None, "bases_unknown"))
 
     def test_a_relative_path_ending_a_route_under_a_known_base(self):
         routes = [
