@@ -2867,6 +2867,21 @@ own parameter does (`field_param` facts; needs the SCIP index of the
 callers). Every Go broker's destination argument folds through wrapper
 callers this way, NATS subjects included.
 
+A string field of a struct parameter (`options.BaseURL` in
+`HandlerWithOptions(si, options Options)`, as generated OpenAPI servers
+build their routes) folds to what the module's non-test calls of the
+function pass for it: a composite literal's element (one the literal leaves
+out is the empty string), or a parameter of the caller, followed the same
+way through the caller's calls; a caller nothing calls adds nothing. It
+stays unknown when no call gives a value, a function on the way is used as
+a value (so not every call is static), or a call passes anything else. On
+14 untuned Go repositories the generated servers' routes in owncast (241)
+and wild-workouts (11) now read `/status` instead of an unknown base before
+it (their base router still comes from the caller, so the unknown base
+stays as the other alternative); gitea gets the empty string for 28 call
+arguments whose fields every caller leaves out, and the others are
+unchanged.
+
 A list of strings folds to its items: a list literal (`[]string{a, b}`,
 `["a", b]`) and text split on a fixed separator (`strings.Split(s, ",")`,
 `s.split(",")` in Python and JavaScript/TypeScript, Python's `s.split()` on
