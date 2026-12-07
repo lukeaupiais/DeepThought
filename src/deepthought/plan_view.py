@@ -461,7 +461,7 @@ def plan_notes(placed):
     code is, so a tap opens it."""
     notes = {}
     for box, place in placed:
-        if not box:
+        if not box or place["role"] == "decision":
             continue
         name = place.get("name") or ""
         notes.setdefault(box, []).append(
@@ -513,6 +513,121 @@ def _mixed(notes, limit):
             if by_role[role] and len(out) < limit:
                 out.append(by_role[role].pop(0))
     return out
+
+
+def _layer_role(node):
+    """How a plan layer's node reads on a picture: new, deleted, changed
+    (a step writes the change) or to change (decided, not written yet).
+    A place the plan only says a step covers is not drawn."""
+    role = node.get("role")
+    if role == "added":
+        return "added"
+    if role == "deleted":
+        return "removed"
+    if role != "changed":
+        return None
+    if node.get("change") or not node.get("verdict"):
+        return "changed"
+    return "change" if node["verdict"] == "change" else None
+
+
+def layer_places(diff):
+    """A plan layer's diff (``layers.layer_diff``) as the places and lines
+    the pictures draw, in the shape ``overlay_places`` gives: each changed,
+    deleted or new node on its own file (a new node with no file is a part
+    of its own), and each link the layer adds or deletes as a planned line
+    between the files of its ends. Each Decision document is a place too
+    (role ``decision``), once per piece of code it is about. Returns
+    (places, lines)."""
+    nodes = {n["key"]: n for n in diff.get("nodes") or ()}
+
+    def end(node, key):
+        node = node or {}
+        return {
+            "id": key,
+            "file": node.get("file"),
+            "name": node.get("name"),
+            "line": node.get("line"),
+            "is_file": False,
+        }
+
+    places = []
+    for key, n in nodes.items():
+        role = _layer_role(n)
+        if role is None:
+            continue
+        place = {
+            "role": role,
+            "step": None,
+            "file": n.get("file"),
+            "line": n.get("line") if role != "added" else None,
+            "name": n.get("name") or key,
+            "reason": n.get("reason") or None,
+            "endpoint": end(n, key),
+        }
+        if not n.get("file"):
+            if role != "added":
+                continue
+            place["new_part"] = n.get("name") or key
+            place["endpoint"] = {"file": None, "new_part": place["new_part"]}
+        places.append(place)
+    lines = []
+    for link in diff.get("links") or ():
+        a, b = nodes.get(link.get("from_key")), nodes.get(link.get("to_key"))
+        if not (a and a.get("file")) or not (b and b.get("file")):
+            continue
+        lines.append(
+            {
+                "step": None,
+                "type": link.get("type"),
+                "removes": link.get("role") == "deleted",
+                "new_from": (a or {}).get("role") == "added",
+                "new_to": (b or {}).get("role") == "added",
+                "from": end(a, link["from_key"]),
+                "to": end(b, link["to_key"]),
+            }
+        )
+    for d in diff.get("decisions") or ():
+        for key in d.get("about") or ():
+            n = nodes.get(key) or {}
+            if not n.get("file"):
+                continue
+            places.append(
+                {
+                    "role": "decision",
+                    "decision": d.get("id"),
+                    "title": d.get("title"),
+                    "status": d.get("status"),
+                    "text": d.get("markdown"),
+                    "file": n["file"],
+                    "line": n.get("line"),
+                    "name": n.get("name") or key,
+                    "endpoint": end(n, key),
+                }
+            )
+    return places, lines
+
+
+def plan_decisions(placed):
+    """The plan's decisions on a picture: each Decision once, with its
+    title, its status and the drawn boxes holding the code it is about."""
+    out = {}
+    for box, place in placed:
+        if place["role"] != "decision" or not box:
+            continue
+        d = out.setdefault(
+            place["decision"],
+            {
+                "id": place["decision"],
+                "title": place.get("title"),
+                "status": place.get("status"),
+                "text": place.get("text"),
+                "about": [],
+            },
+        )
+        if box not in d["about"]:
+            d["about"].append(box)
+    return sorted(out.values(), key=lambda d: (d["status"] != "open", d["title"] or ""))
 
 
 def new_part_id(name):

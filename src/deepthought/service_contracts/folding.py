@@ -164,9 +164,10 @@ def remember_environment(text, noted):
     memory = _REMEMBERED.get()
     if memory is None or not text:
         return
-    for variable, value, source, example in noted:
-        if value in text:
-            memory.setdefault(text, set()).add((variable, source, example))
+    for each in alternatives(text):
+        for variable, value, source, example in noted:
+            if value in each:
+                memory.setdefault(each, set()).add((variable, source, example))
 
 
 def environment_from(text, noted):

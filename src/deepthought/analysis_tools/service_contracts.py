@@ -8047,8 +8047,9 @@ class ServiceContractTool(AnalysisTool):
             """The nodes sending a value a helper is given: the functions or
             methods around the calls (``argument_from``, "file:line") whose
             arguments make it, rather than the helper every sender calls
-            (``doFetch(url)``), which would tie each request to all of them;
-            ``[default]`` when none is found."""
+            (``doFetch(url)``), which would tie each request to all of them,
+            each with the line of its call; ``[(default, None)]`` when none
+            is found."""
             found = []
             for site in argument_from:
                 file, _, line = str(site).rpartition(":")
@@ -8065,9 +8066,9 @@ class ServiceContractTool(AnalysisTool):
                     continue
                 inner = max(callable_ or enclosing, key=lambda d: (d.line, d.column))
                 node = symbol_node(inner.id)
-                if node not in found:
-                    found.append(node)
-            return found or [default]
+                if node not in (n for n, _ in found):
+                    found.append((node, line))
+            return found or [(default, None)]
 
         def symbol_node(definition_id):
             d = definitions[definition_id]
@@ -8436,7 +8437,7 @@ class ServiceContractTool(AnalysisTool):
                 sender = file_node(request.file)
             else:
                 sender = symbol_node(request.caller_id)
-            for source in argument_sources(request.argument_from, sender):
+            for source, called in argument_sources(request.argument_from, sender):
                 relationships.append(
                     RelationshipData(
                         "REQUESTS",
@@ -8453,9 +8454,17 @@ class ServiceContractTool(AnalysisTool):
                             "request": written,
                             # The helper making the call, when the request is
                             # tied to the caller giving it the URL.
-                            **({"sent_through": sender[1]} if source != sender else {}),
-                            "line": request.line,
-                            "column": request.column,
+                            # Sent by the caller giving a helper the value: the
+                            # line of that call, the helper and its own line.
+                            **(
+                                {
+                                    "sent_through": sender[1],
+                                    "sent_line": request.line,
+                                    "line": called,
+                                }
+                                if called is not None
+                                else {"line": request.line, "column": request.column}
+                            ),
                             **(
                                 {"url_alternatives": request.alternatives}
                                 if request.alternatives > 1
@@ -9534,7 +9543,7 @@ class ServiceContractTool(AnalysisTool):
                 sender = file_node(endpoint.file)
             else:
                 sender = symbol_node(endpoint.declaration_id)
-            for source in argument_sources(endpoint.argument_from, sender):
+            for source, called in argument_sources(endpoint.argument_from, sender):
                 relationships.append(
                     RelationshipData(
                         "PUBLISHES" if endpoint.role == "publish" else "CONSUMES",
@@ -9545,9 +9554,17 @@ class ServiceContractTool(AnalysisTool):
                         {
                             "endpoint_id": endpoint.id,
                             "client": endpoint.client,
-                            **({"sent_through": sender[1]} if source != sender else {}),
-                            "line": endpoint.line,
-                            "column": endpoint.column,
+                            # Sent by the caller giving a helper the value: the
+                            # line of that call, the helper and its own line.
+                            **(
+                                {
+                                    "sent_through": sender[1],
+                                    "sent_line": endpoint.line,
+                                    "line": called,
+                                }
+                                if called is not None
+                                else {"line": endpoint.line, "column": endpoint.column}
+                            ),
                             **(
                                 {"service": endpoint.service}
                                 if endpoint.service

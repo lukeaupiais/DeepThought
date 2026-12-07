@@ -74,6 +74,13 @@ class RequestSenderTests(unittest.TestCase):
             for r in self.output.relationships
             if r.type == "REQUESTS"
         )
+        # The line is the sender's call; the helper's fetch is sent_line.
+        lines = sorted(
+            (r.properties["line"], r.properties.get("sent_line"))
+            for r in self.output.relationships
+            if r.type == "REQUESTS"
+        )
+        self.assertEqual(lines, [(4, 14), (7, 14)])
         self.assertEqual(
             [(sender, through) for _, sender, through in found],
             [

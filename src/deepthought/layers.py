@@ -516,6 +516,10 @@ async def layer_diff(service, layer_id) -> dict:
                 "line": props.get("start_line") or props.get("line"),
                 "fingerprint": props.get("fingerprint"),
                 "reason": props.get("reason"),
+                # A plan layer's own words: the change a step writes, and
+                # the verdict a reached place was given (plan_layer).
+                "change": props.get("plan_change"),
+                "verdict": props.get("plan_verdict"),
                 "links": [{"type": t, "to": to} for (t, to) in sorted(mine)],
             }
         )
