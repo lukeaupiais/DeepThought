@@ -6064,7 +6064,7 @@ which only client requests are read:
   `reqSignIn := verifyAuth(opts)` anchors to `verifyAuth`, and a call of
   such a variable (`authorize := ac.Middleware(x); authorize(eval)`) to the
   factory that made it. On 12 untuned Go repositories this changes no
-  route's paths, gives 13 routes a handler they lacked (gitea, WeKnora,
+  route's paths, gives 17 routes a handler they lacked (gitea, WeKnora,
   gin-vue-admin) and 77 routes guard middleware held in variables (gitea
   48, vikunja 15, stash 12, WeKnora 2), all checked against the source.
   A router mounted from a call of a module function
