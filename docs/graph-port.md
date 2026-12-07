@@ -6074,6 +6074,18 @@ which only client requests are read:
   route's paths, gives 17 routes a handler they lacked (gitea, WeKnora,
   gin-vue-admin) and 77 routes guard middleware held in variables (gitea
   48, vikunja 15, stash 12, WeKnora 2), all checked against the source.
+  A group method that sets fields of its router (`r.prefix += pattern`,
+  `r.use = append(r.use, middleware...)`) and then calls its func parameter
+  gives the routes registered on the same router inside that callback
+  (lexically, in the func literal passed to the group call) what it sets,
+  for the fields the route's method reads (itself or through methods it
+  calls on its receiver): the one string field is the prefix, joined from
+  the groups around the route; handler fields add the middleware each
+  group is given. On 14 untuned Go repositories this changes only gitea:
+  1,029 of its 1,229 routes get their group prefixes
+  (`/-/admin/system_status` instead of `/system_status`) and routes with
+  middleware go from 315 to 1,011 (its sign-in and permission guards);
+  the others are unchanged.
   A router mounted from a call of a module function
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
