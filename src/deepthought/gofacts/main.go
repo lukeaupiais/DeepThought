@@ -123,6 +123,14 @@ type builtField struct {
 	Field string `json:"field"`
 	Param int    `json:"param"`
 	From  string `json:"from,omitempty"`
+	// A field set to a library method's result made on a parameter (Param)
+	// or on a field of the receiver (From), such as a router group:
+	// the method, the type it is called on, and its first argument, a
+	// parameter (PathParam) or a constant (PathText).
+	Method    string     `json:"method,omitempty"`
+	On        *namedType `json:"on,omitempty"`
+	PathParam *int       `json:"path_param,omitempty"`
+	PathText  *string    `json:"path_text,omitempty"`
 }
 
 // part is one piece of a value a route is built from: "s" a constant
@@ -268,6 +276,15 @@ func builtFields(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef f
 						seen[ref] = true
 						out.Built = append(out.Built, builtField{Field: ref, Param: i})
 					}
+				case *ast.CallExpr:
+					// r.group.Group(path): a library method of the field's
+					// type, made on a parameter or a field of the receiver,
+					// returning a value of that type.
+					if b, ok := builtFromCall(v, t, index, receiver, info, objectRef); ok {
+						b.Field = ref
+						seen[ref] = true
+						out.Built = append(out.Built, b)
+					}
 				case *ast.SelectorExpr:
 					x, ok := ast.Unparen(v.X).(*ast.Ident)
 					s := info.Selections[v]
@@ -285,6 +302,65 @@ func builtFields(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef f
 	if len(out.Built) > 0 {
 		emit(out)
 	}
+}
+
+// builtFromCall reads a field value made by a library method of the
+// field's named type “t“ (call.X.Method(first, ...)) on a parameter or a
+// field of the receiver, returning a value of that type; its first
+// argument is a parameter or a string constant.
+func builtFromCall(call *ast.CallExpr, t types.Type, index map[types.Object]int, receiver types.Object, info *types.Info, objectRef func(types.Object) string) (builtField, bool) {
+	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return builtField{}, false
+	}
+	method, ok := info.Uses[selector.Sel].(*types.Func)
+	if !ok || method.Pkg() == nil {
+		return builtField{}, false
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || method.Pkg() != named.Obj().Pkg() {
+		return builtField{}, false
+	}
+	result := info.TypeOf(call)
+	if p, ok := result.(*types.Pointer); ok {
+		result = p.Elem()
+	}
+	if result == nil || !types.Identical(result, named) {
+		return builtField{}, false
+	}
+	out := builtField{Param: -1, Method: method.Name(), On: &namedType{Package: named.Obj().Pkg().Path(), Name: named.Obj().Name()}}
+	switch x := ast.Unparen(selector.X).(type) {
+	case *ast.Ident:
+		i, ok := index[info.Uses[x]]
+		if !ok {
+			return builtField{}, false
+		}
+		out.Param = i
+	case *ast.SelectorExpr:
+		base, ok := ast.Unparen(x.X).(*ast.Ident)
+		s := info.Selections[x]
+		if !ok || receiver == nil || info.Uses[base] != receiver || s == nil || s.Kind() != types.FieldVal {
+			return builtField{}, false
+		}
+		out.From = objectRef(s.Obj())
+		if out.From == "" {
+			return builtField{}, false
+		}
+	default:
+		return builtField{}, false
+	}
+	if len(call.Args) > 0 {
+		first := ast.Unparen(call.Args[0])
+		if tv, ok := info.Types[first]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+			text := constant.StringVal(tv.Value)
+			out.PathText = &text
+		} else if id, ok := first.(*ast.Ident); ok {
+			if i, ok := index[info.Uses[id]]; ok {
+				out.PathParam = &i
+			}
+		}
+	}
+	return out, true
 }
 
 // routeRecords emits a "record" fact for each struct literal, in a module

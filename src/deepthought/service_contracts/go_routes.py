@@ -476,8 +476,12 @@ class GoRouters:
         self.built = getattr(facts, "built", {})
         self.made = {}
         for call in (*facts.calls, *self.module_calls):
-            if call.callee in self.built and call.assigned is not None:
-                self.made.setdefault(call.assigned, []).append(call)
+            if call.callee in self.built:
+                if call.assigned is not None:
+                    self.made.setdefault(call.assigned, []).append(call)
+                if call.reference is not None:
+                    # A call whose result a route call is made on directly.
+                    self.made.setdefault(call.reference, []).append(call)
         self._all_calls = (*self.calls.values(), *self.module_calls)
         # Routers the module writes itself: route-shaped methods of types
         # serving HTTP; route records by the fields they set; the methods
@@ -1439,9 +1443,76 @@ class GoRouters:
             return None
         if source[0] == "field":
             return self._held(call.operand, source[1], depth + 1)
-        if source[1] >= len(call.refs):
+        if source[0] != "param" or source[1] >= len(call.refs):
             return None
         return call.refs[source[1]]
+
+    def _held_prefixes(self, value, field, depth=0):
+        """The prefixes of the router field ``field`` of the value ``value``
+        holds, where each call making the value sets it: from a parameter
+        (a router given to a constructor), the field of the value the call
+        is made on (``g.With(...)`` keeps ``g``'s router), or a library
+        group the call makes on either (``&Router{group:
+        r.group.Group(path)}``) with the path the call gives. A parameter
+        holds what each call of its function passes. None when one of the
+        values is not made so."""
+        if value is None or field is None or depth > 8:
+            return None
+        made = self.made.get(value, ())
+        if not made:
+            given = self.passed.get(value, ())
+            if not given:
+                return None
+            found = set()
+            for argument in given:
+                prefixes = self._held_prefixes(argument, field, depth + 1)
+                if prefixes is None:
+                    return None
+                found |= prefixes
+            return found
+        found = set()
+        for call in made:
+            source = self.built.get(call.callee, {}).get(field)
+            prefixes = (
+                None
+                if source is None
+                else self._source_prefixes(call, source, depth + 1)
+            )
+            if prefixes is None:
+                return None
+            found |= prefixes
+        return found
+
+    def _source_prefixes(self, call, source, depth):
+        """The prefixes of the router a call of a function making a value
+        sets one of its fields to, from ``source`` (``GoFacts.built``)."""
+        if source[0] == "field":
+            return self._held_prefixes(call.operand, source[1], depth)
+        if source[0] == "param":
+            if source[1] >= len(call.refs) or call.refs[source[1]] is None:
+                return None
+            return self.prefixes(call.refs[source[1]])
+        if source[0] != "call":
+            return None
+        _, base, method, on, path = source
+        framework = router_framework(on[0]) if on[0] else None
+        if framework is None or on[1] not in framework.types:
+            return None
+        parents = self._source_prefixes(call, base, depth)
+        if parents is None:
+            return None
+        if method in framework.same:
+            return parents
+        if method not in framework.groups:
+            return None
+        if path is None:
+            own = PLACEHOLDER
+        elif path[0] == "text":
+            own = path[1]
+        else:
+            texts = call.texts[path[1]] if path[1] < len(call.texts) else None
+            own = texts[0] if texts and len(texts) == 1 else PLACEHOLDER
+        return {_joined(p, own) for p in parents}
 
     def _forwarded_route(self, call, callee, registrar):
         """The GoRoute a call of a route-registering function registers, the
@@ -1501,6 +1572,16 @@ class GoRouters:
             return None
         endpoint = len(handlers) - 1 if registrar.framework.handler == -1 else 0
         router = registrar.router
+        # The router field the function registers on, of the value the call
+        # is made on: its prefixes where that value is made.
+        field = (
+            router[1].operand
+            if router[0] == "call"
+            else router[1]
+            if router[0] == "ref"
+            else None
+        )
+        made_prefixes = self._held_prefixes(call.operand, field)
         held = (
             self._held(call.operand, router[1].operand) if router[0] == "call" else None
         )
@@ -1530,6 +1611,8 @@ class GoRouters:
                 for f, file, line in self.middleware(reference)
                 if file != call.file or line is None or line < call.line
             }
+        if made_prefixes:
+            parents = made_prefixes
         grouped = self._group_settings(call)
         if grouped is not None:
             if parents == {PLACEHOLDER} and grouped[0] is not None:

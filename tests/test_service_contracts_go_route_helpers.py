@@ -50,6 +50,10 @@ func (a *group) DELETE(rel string, h ...gin.HandlerFunc) gin.IRoutes {
 	return a.handle(http.MethodDelete, rel, h...)
 }
 
+func (a *group) Sub(rel string) *group {
+	return &group{grp: a.grp.Group(rel), policy: a.policy}
+}
+
 func route(grp *gin.RouterGroup, method, rel string, handlers ...gin.HandlerFunc) {
 	grp.Handle(method, rel, handlers...)
 }
@@ -71,6 +75,9 @@ func Routes(r *gin.Engine) {
 	route(v1, http.MethodPost, "/carts", Show)
 	every(v1, Show, "/files", "/files/")
 	notify("/not-a-route", func() {})
+	items := orders.Sub("/items")
+	items.GET("/:id", auth(), Show)
+	items.Sub("/deep").DELETE("/x", Remove)
 }
 
 func auth() gin.HandlerFunc { return nil }
@@ -114,14 +121,18 @@ class RouteHelperTests(unittest.TestCase):
             [
                 # The wrapper's GET fixes the method; the group it holds was
                 # made from v1.Group("/orders").
-                (49, ("GET",), "/v1/orders/{id}", False, "Show"),
+                (53, ("GET",), "/v1/orders/{id}", False, "Show"),
                 # With copies the group of the value it is called on.
-                (51, ("DELETE",), "/v1/orders/{id}", False, "Remove"),
-                (52, ("POST",), "/v1/carts", False, "Show"),
+                (55, ("DELETE",), "/v1/orders/{id}", False, "Remove"),
+                (56, ("POST",), "/v1/carts", False, "Show"),
                 # One route per path the helper loops over ("/files/" is
                 # kept as "/files").
-                (53, ("*",), "/v1/files", False, "Show"),
-                (53, ("*",), "/v1/files", False, "Show"),
+                (57, ("*",), "/v1/files", False, "Show"),
+                (57, ("*",), "/v1/files", False, "Show"),
+                # Sub makes a group of the group the value holds, under the
+                # path each call gives, also on a call's result.
+                (60, ("GET",), "/v1/orders/items/{id}", False, "Show"),
+                (61, ("DELETE",), "/v1/orders/items/deep/x", False, "Remove"),
             ],
         )
         # The router calls inside the helpers are read where they are
@@ -139,7 +150,15 @@ class RouteHelperTests(unittest.TestCase):
         )
         self.assertEqual(
             found,
-            [(49, ("auth",)), (51, ("auth",)), (52, ()), (53, ()), (53, ())],
+            [
+                (53, ("auth",)),
+                (55, ("auth",)),
+                (56, ()),
+                (57, ()),
+                (57, ()),
+                (60, ("auth",)),
+                (61, ()),
+            ],
         )
 
 

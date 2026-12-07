@@ -1430,11 +1430,7 @@ def _read(text, directory, members, facts):
             callee = ref(item.get("callee"))
             if callee is not None:
                 facts.built[callee] = {
-                    ref(b["field"]): (
-                        ("field", ref(b["from"]))
-                        if b.get("from")
-                        else ("param", b.get("param", 0))
-                    )
+                    ref(b["field"]): _built_source(b, ref)
                     for b in item.get("built") or ()
                 }
         elif kind in ("call", "module_call"):
@@ -1968,3 +1964,26 @@ def _read(text, directory, members, facts):
         message = errors.get(posixpath.dirname(file))
         if message is not None:
             facts.partial[file] = message
+
+
+def _built_source(built, ref):
+    """What a field of the value a module function returns is set from:
+    ("param", i), ("field", reference) of the receiver, or ("call", base,
+    method, (package, type), path) for a library method of the field's type
+    made on such a base, its first argument ("param", i), ("text", s) or
+    None."""
+    base = (
+        ("field", ref(built["from"]))
+        if built.get("from")
+        else ("param", built.get("param", 0))
+    )
+    if not built.get("method"):
+        return base
+    on = built.get("on") or {}
+    if built.get("path_text") is not None:
+        path = ("text", built["path_text"])
+    elif built.get("path_param") is not None:
+        path = ("param", built["path_param"])
+    else:
+        path = None
+    return ("call", base, built["method"], (on.get("package"), on.get("name")), path)
