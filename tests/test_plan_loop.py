@@ -868,6 +868,25 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         text = plan_loop.places_text(exported)
         self.assertIn("Areas noted not affected (1)", text)
 
+    async def test_a_step_lists_the_declarations_it_holds(self):
+        plan, names = await self.open()
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "modify", "aspect": "behaviour", "target": "app.py"}],
+        )
+        held = answer["held"]
+        self.assertTrue(held[0].startswith("e1 holds 2 declaration(s): app.py:"), held)
+        self.assertIn("use:", held[0])
+        self.assertIn("top:", held[0])
+        # Nothing reaches top, yet it is the step's own code: a place of
+        # the plan, inside the step.
+        exported = await plan_loop.export_plan(self.service, plan)
+        top = next(p for p in exported["places"] if p["name"].endswith("top"))
+        self.assertEqual(top["verdict"], "covered", top)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("top [inside step e1]", report["plan_places"])
+
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -881,6 +900,45 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("use [re-test: returns the result as is]", line, lines)
         tests = report["open_tests_and_generated"]
         self.assertIn("test_helper [re-test: uses the result]", tests)
+
+
+class PackageEvidenceTests(unittest.TestCase):
+    """What outside packages a place uses, as each listing shows it."""
+
+    def row(self, file, name, packages, kind="retest", inside=None):
+        from deepthought import answer_format as fmt
+
+        return {
+            "place": fmt.Place(file=file, line=3, name=name, mechanism="calls f"),
+            "kind": kind,
+            "steps": {"e1"},
+            "auto": "covered" if inside else None,
+            "node": file + name,
+            "packages": packages,
+            **({"inside": inside} if inside else {}),
+        }
+
+    def test_places_and_areas_name_the_packages_they_use(self):
+        grpc = {"google.golang.org/grpc": ["status", "status.Errorf", "codes.Internal"]}
+        rows = [
+            self.row("svc/a.go", "A", grpc),
+            self.row("svc/b.go", "B", grpc),
+            self.row("svc/c.go", "C", {}),
+        ]
+        self.assertIn("uses google.golang.org/grpc", plan_loop._evidence(rows[0]))
+        area = plan_loop._areas(rows)[0]
+        self.assertIn("outside packages they use: google.golang.org/grpc (2)", area)
+        held = plan_loop._held(
+            {"x": self.row("svc/a.go", "A", grpc, kind="step", inside=["e1"])},
+            ["e1"],
+        )
+        self.assertEqual(
+            held,
+            [
+                "e1 holds 1 declaration(s): svc/a.go: A:3 (uses "
+                "google.golang.org/grpc (status.Errorf, codes.Internal))"
+            ],
+        )
 
 
 if __name__ == "__main__":
