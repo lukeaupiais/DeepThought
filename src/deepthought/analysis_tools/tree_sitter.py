@@ -138,6 +138,14 @@ USE_RULES = {
         "element's value) is a scip.use-field-read of the source, as a member "
         "access, possibly in parentheses, awaited or asserted: the target "
         "holds the source's value (dto.Name = row.Name, T{Name: row.Name}).",
+        scip_uses.DISPATCHES_TO: "From a member to a function: a "
+        "scip.use-function-value of the target is the whole value of a keyed "
+        "entry (a JSX attribute onSubmit={save}, an object literal property "
+        "{onSubmit: save} or {save}, a Go keyed composite literal element "
+        "T{OnSubmit: save}, a Python keyword argument on_click=save), and "
+        "the index resolves the key to the source: a method or field the "
+        "index defines on a type. A call of the member can run the function, "
+        "as a call of an interface method runs an implementation.",
     }.items()
 }
 ENV_TAG_RULE = register_rule(
@@ -2019,9 +2027,18 @@ class TreeSitterTool(AnalysisTool):
                     target[0],
                     {"qualified_name": target[1], "repo_url": repo_url},
                     {
-                        "file_path": use.file,
-                        "line": use.line,
-                        "column": use.column,
+                        # A member dispatching to a function is not used at
+                        # a line of its own: the keyed entry giving it the
+                        # function is where it is passed.
+                        **(
+                            {"passed_at": f"{use.file}:{use.line}"}
+                            if use.kind == scip_uses.DISPATCHES_TO
+                            else {
+                                "file_path": use.file,
+                                "line": use.line,
+                                "column": use.column,
+                            }
+                        ),
                         "sites": use.sites,
                         **({"lines": list(use.lines)} if use.sites > 1 else {}),
                         **({"returned": True} if use.returned else {}),
