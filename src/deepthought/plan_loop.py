@@ -29,7 +29,7 @@ one language, framework or codebase.
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 import json
 import os
@@ -759,6 +759,8 @@ def _in_area(place, area):
 
 
 _SHOWN = 60
+# Areas named in the next-step hint.
+_NEXT_AREAS = 300
 _AREAS_SHOWN = 40
 
 
@@ -1207,11 +1209,16 @@ def _next(open_rows, contradicted, uncovered=()):
             "narrow the step that forces them if they really stay as they "
             "are; a must-change place is never marked not affected."
         )
-    areas = sorted({_area(r["place"]) for r in rows})
+    counts = Counter(_area(r["place"]) for r in rows)
+    areas = sorted(counts)
+    # Every area by name, with its open places: the agent works through
+    # them, so a cut list only sends it looking for the rest.
+    named = ", ".join(f"{a} ({counts[a]})" for a in areas[:_NEXT_AREAS])
     return (
-        f"{len(areas)} area(s) use changed code and have no step: "
-        + ", ".join(areas[:8])
-        + (" ..." if len(areas) > 8 else "")
+        f"{len(areas)} area(s) use changed code and have no step (open "
+        "places in each): "
+        + named
+        + (f" and {len(areas) - _NEXT_AREAS} more" if len(areas) > _NEXT_AREAS else "")
         + ". For each, add a step where code there changes, or note why it "
         f'does not (editPlan decide=["{areas[0]}"], verdict="not_affected", '
         "reason=...). A note keeps its places in the plan's impact."
