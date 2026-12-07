@@ -356,7 +356,8 @@ _STEP = (
     "r.scope AS scope, r.value_lines AS value_lines, "
     "r.argument_from AS argument_from, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
-    ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
+    ".start_line, .end_line, file_node: d:File, "
+    "contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
     "ORDER BY target, node.qualified_name, type, line"
 )
@@ -377,11 +378,30 @@ def _folded_sites(batch, depth):
         if row["type"] not in _FOLDED_HOPS or dependent in depth:
             continue
         calls = row.get("argument_from")
+        if calls and any(_within(call, row) for call in calls):
+            # The edge starts at a function holding one of the calls (the
+            # graph ties such a request to each caller giving the address):
+            # its own callers all reach it.
+            calls = None
         if not calls:
             found[dependent] = None
         elif found.get(dependent, ()) is not None:
             found[dependent] = set(found.get(dependent, ())) | set(calls)
     return found
+
+
+def _within(call, row):
+    """Whether a "file:line" call lies in the declaration a row reaches."""
+    file, _, line = str(call).rpartition(":")
+    node = row["node"]
+    first, last = node.get("start_line"), node.get("end_line")
+    return (
+        line.isdigit()
+        and file == node.get("file")
+        and isinstance(first, int)
+        and isinstance(last, int)
+        and first <= int(line) <= last
+    )
 
 
 # The helpers between the listed calls and the site: what the function
