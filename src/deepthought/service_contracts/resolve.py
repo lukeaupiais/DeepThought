@@ -22,6 +22,7 @@ from .listeners import LOOPBACK, under
 HTTP_SERVICE_PATH = "service-contracts.http-service-path"
 HTTP_PATH = "service-contracts.http-path"
 HTTP_GATEWAY = "service-contracts.http-gateway"
+HTTP_STATIC_ORIGIN = "service-contracts.http-static-origin"
 HTTP_LOCAL_PORT = "service-contracts.http-local-port"
 HTTP_UNKNOWN_BASE = "service-contracts.http-path-unknown-base"
 HTTP_REQUEST_BASE = "service-contracts.http-path-request-base"
@@ -49,6 +50,7 @@ def resolve_requests(
     ports=None,
     served=None,
     handlers=None,
+    origins=None,
 ):
     """One resolution per request, in request order.
 
@@ -108,6 +110,12 @@ def resolve_requests(
     known project of the repository take part (none for a request naming a
     service the repository does not serve), and the request links only when
     one route fits.
+
+    A request with no host (a path such as ``/api/items``) sent from a page
+    a server serves as a static file (``origins``: file -> the project of
+    that server, ``static_folders``) goes to the origin the page came from:
+    only that server's routes are candidates, and only the gateway routes
+    its own project declares forward it (rule ``http-static-origin``).
     """
     templates = [
         (
@@ -149,8 +157,23 @@ def resolve_requests(
             )
             continue
         segments, gateway, forwarded = target.segments, None, False
+        origin = (
+            origins(request.file)
+            if origins is not None
+            and project is not None
+            and target.host is None
+            and request.target_service is None
+            and request.url.startswith("/")
+            else None
+        )
         if service not in services and target.host is None:
-            matches = forward(gateways, target.segments, request.method)
+            matches = forward(
+                gateways
+                if origin is None
+                else [g for g in gateways if project(g.file) == origin],
+                target.segments,
+                request.method,
+            )
             if len({(m.replacement, m.target) for m in matches}) > 1:
                 resolutions.append(
                     RequestResolution(
@@ -197,6 +220,12 @@ def resolve_requests(
                 if served_here:
                     candidates = served_here
             rule, none_reason = HTTP_PATH, "no_route"
+            if origin is not None and not forwarded:
+                # The page's own server: the origin it was loaded from.
+                candidates = [
+                    c for c in candidates if project(route_files[c[0]]) == origin
+                ]
+                rule, none_reason = HTTP_STATIC_ORIGIN, "no_route_on_origin"
             programs = (ports or {}).get(target.port)
             if target.host in LOOPBACK and programs and not forwarded:
                 candidates = [
@@ -212,7 +241,7 @@ def resolve_requests(
             service = None
         if forwarded:
             rule = HTTP_GATEWAY
-        if rule == HTTP_PATH:
+        if rule in (HTTP_PATH, HTTP_STATIC_ORIGIN):
             # Nothing names the server, so the path alone picks the route: a
             # route with no literal segment of its own (``/{token}``, ``/``)
             # fits any path and tells no server apart.
@@ -290,6 +319,7 @@ def resolve_requests(
             ports=ports,
             served=served,
             handlers=handlers,
+            origins=origins,
         ),
     )
 
