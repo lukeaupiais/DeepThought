@@ -312,16 +312,19 @@ class GoWrapperLiteralTests(unittest.TestCase):
             [
                 ("order_created", "PUBLISHES", 16),
                 ("order_created", "PUBLISHES", 20),
-                ("order_paid", "CONSUMES", 25),
+                # At the call giving the helper the topic; the helper's
+                # own site is sent_line.
+                ("order_paid", "CONSUMES", 29),
                 ("order_paid", "CONSUMES", 33),
-                ("refunds", "CONSUMES", 25),
+                ("refunds", "CONSUMES", 30),
             ],
         )
-        paid = edges[("order_paid", "CONSUMES", 25)]
+        paid = edges[("order_paid", "CONSUMES", 29)]
+        self.assertEqual(paid["sent_line"], 25)
         self.assertEqual(paid["config_keys"], ["kafkatopics.orderpaid.topicname"])
         self.assertEqual(paid["argument_from"], ["orders/service.go:29"])
         # A constant the type checker gives is no configuration value.
-        refunds = edges[("refunds", "CONSUMES", 25)]
+        refunds = edges[("refunds", "CONSUMES", 30)]
         self.assertNotIn("config_keys", refunds)
         self.assertEqual(refunds["argument_from"], ["orders/service.go:30"])
 
