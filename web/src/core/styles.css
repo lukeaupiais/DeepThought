@@ -388,5 +388,6 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-plankey i.is-changed { border-color: #1565c0; }
 .dt-plankey i.is-removed { border-color: #c62828; }
 .dt-plankey i.is-decision { width: 11px; height: 11px; border: 0; background: #d97706; transform: rotate(45deg); border-radius: 1px; }
+.dt-plankey i.is-outside { border-color: var(--dt-muted); border-style: dashed; border-width: 1.5px; }
 /* On a plan picture a box outside this area keeps a plain outline: dashes mean "new". */
 .dt-focused.is-plan .dt-f-box.is-outside rect, .dt-focused.is-plan .dt-f-box.is-outside path, .dt-focused.is-plan .dt-f-box.is-outside ellipse { stroke-dasharray: none; }

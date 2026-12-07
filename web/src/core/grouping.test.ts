@@ -23,7 +23,7 @@ describe('grouping words', () => {
     expect(offered(view).map((c) => c.by)).toEqual(['owner', 'folder', 'links']);
   });
   it('labels a choice by name and size, links as suggested', () => {
-    expect(choiceLabel(view.grouping!.choices[0])).toBe('Owners · 3 groups');
+    expect(choiceLabel(view.grouping!.choices[0])).toBe('Owners');
     expect(choiceLabel(view.grouping!.choices[3])).toBe('Runtime links (suggested)');
     expect(insideWords({ lines: 0 })).toBe('');
   });

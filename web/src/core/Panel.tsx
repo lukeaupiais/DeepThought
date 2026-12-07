@@ -7,6 +7,8 @@ import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroup
 import { MARKS } from './marks';
 import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
+import { oneKindPerSide } from './oneKind';
+import { contractMark } from './marks';
 import type { OverlayEntry } from './view';
 import { contractKindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView } from './view';
 
@@ -616,7 +618,7 @@ function GroupChooser({ view, onPick }: { view: ArchitectureView; onPick(by: str
     <div className="dt-grouping dt-small">
       {choices.length > 1 && (
         <label title={line ?? undefined}>
-          Group by{' '}
+          Areas by{' '}
           <select
             value={view.grouping?.by ?? ''}
             onChange={(e) => onPick(e.target.value || undefined)}
@@ -744,7 +746,7 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
   );
 }
 
-function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMiddle, opening, width, plan }: LevelProps & { bridge: HostBridge; onMiddle?: OnMiddle }) {
+function InsideLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge, onMiddle, opening, width, plan, title }: LevelProps & { bridge: HostBridge; onMiddle?: OnMiddle; title?: string }) {
   const at =
     spot.level === 'folder' ? { component: spot.component ?? '', path: spot.folder ?? '' } : { component: spot.component ?? '' };
   const { value: view, error } = useLoad<InsideView>(
@@ -783,9 +785,18 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
             return { to: { ...spot, level: 'code', lens: { path, line }, file: path, toward: null, reason: undefined }, name: focusBox.line ? focusBox.name : path.split('/').pop()! };
           })()
         : null;
+  // A part whose code mostly sits in one folder (a source root) is drawn as
+  // that folder's inside; the inner picture says where Open goes.
+  const sourceRoot = useMemo(() => {
+    if (!view || spot.level !== 'service' || view.scope.kind !== 'folder') return null;
+    const inside = view.boxes.filter((b) => b.group === 'inside');
+    const total = inside.reduce((n, b) => n + (b.kind === 'folder' ? b.files : 1), 0);
+    return inside.find((b) => b.kind === 'folder' && b.open?.path && b.files * 2 > total) ?? null;
+  }, [view, spot.level]);
   const intoKey = into ? spotKey(into.to) : '';
   const detailsKey = `${intoKey}|${focusBox?.id ?? ''}|${view ? 1 : 0}`;
   useEffect(() => {
+    if (sourceRoot) return;
     onMiddle?.(into?.to ?? null, into?.name ?? '', {
       detail: into?.detail,
       details: view && focusBox ? centreDetails(focusBox, view.boxes, view.lines) : undefined,
@@ -794,24 +805,38 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
   const whole = view.scope.kind === 'folder' && (!view.scope.path || view.scope.name === view.scope.component_name);
+  if (sourceRoot) {
+    {
+      const root = sourceRoot;
+      return <InsideLevel {...{ openPlace, client, elk, repo, snapshot, go, bridge, onMiddle, opening, width, plan }} spot={{ ...spot, level: 'folder', folder: root.open!.path! }} title={shortName(view.scope.name)} />;
+    }
+  }
+  // A file's picture: its declarations inside, folders outside, never a mix.
+  const sides = view.scope.kind === 'file' ? oneKindPerSide(view.boxes, view.lines, view.scope.path) : { boxes: view.boxes, lines: view.lines };
   // What it serves or calls through contracts sits outside it: dashed, named by what it is.
-  const shown = view.boxes.map((b) =>
+  // One contract reads as its own name (the topic, the table); several as how many.
+  const onlyName = (b: Box) => sides.lines.find((l) => (l.from === b.id || l.to === b.id) && l.contracts.length === 1)?.contracts[0].name;
+  const shown = sides.boxes.map((b) =>
     b.group === 'contract' && b.contracts !== undefined
-      ? { ...b, name: `${b.contracts} ${contractKindWords(b.kind)}${b.contracts === 1 ? '' : 's'}`, outside: true }
+      ? { ...b, name: (b.contracts === 1 && onlyName(b)) || `${b.contracts} ${contractKindWords(b.kind)}${b.contracts === 1 ? '' : 's'}`, outside: true }
       : b.group === 'outside' && b.open?.component && !b.open.path
         ? { ...b, name: shortName(b.name), outside: true }
-        : b,
+        : b.group === 'outside' && b.kind === 'folder' && !b.name.endsWith('/')
+          ? { ...b, name: `${b.name}/` }
+          : b,
   );
   // A picture of how the code runs: boxes holding only tests are counted, not drawn.
-  const testIds = new Set(view.boxes.filter((b) => b.test).map((b) => b.id));
-  const worded = view.lines
+  const testIds = new Set(sides.boxes.filter((b) => b.test).map((b) => b.id));
+  // A line into a box that stands for contracts needs no words: the box names them.
+  const contracted = new Set(sides.boxes.filter((b) => b.group === 'contract').map((b) => b.id));
+  const worded = sides.lines
     .filter((l) => !testIds.has(l.from) && !testIds.has(l.to))
-    .map((l) => (l.kind === 'CONTRACT' && l.contracts.length ? { ...l, label: contractLineWords(l) } : l));
+    .map((l) => (l.kind === 'CONTRACT' && l.contracts.length ? { ...l, label: contracted.has(l.from) || contracted.has(l.to) ? '' : contractLineWords(l) } : l));
   const drawnBoxes = shown.filter((b) => !testIds.has(b.id));
   return (
     <>
       <h2 className="dt-panel-title">
-        {whole ? shortName(view.scope.name) : `${view.scope.path?.split('/').pop() ?? view.scope.name}${view.scope.kind === 'file' ? '' : '/'}`}
+        Inside {title ?? whole ? title ?? shortName(view.scope.name) : `${view.scope.path?.split('/').pop() ?? view.scope.name}${view.scope.kind === 'file' ? '' : '/'}`}
       </h2>
       <Focused
         boxes={drawnBoxes}
@@ -917,8 +942,13 @@ export function dataPicture(lens: LensView, contract?: string) {
     const roles = [...t.roles].sort();
     // Each part says what it does with the data under its name.
     boxes.push({ id, name: t.name, kind: 'component', group: 'drawn', root: null, manifest: null, files: 1, shared_name: false, layer: 'services', role: roles.join(', ') } as Box & { layer: 'services' });
-    const writes = roles.filter((r) => WRITE_WORDS.has(r));
-    const reads = roles.filter((r) => !WRITE_WORDS.has(r));
+    // Data goes into the contract from who writes it and out to who reads it;
+    // a route or method is the other way round: a request goes from who asks
+    // to the route, and on to the code that handles it.
+    const door = contractMark(k.kind)?.icon === '⇄';
+    const into = (r: string) => (door ? !WRITE_WORDS.has(r) : WRITE_WORDS.has(r));
+    const writes = roles.filter(into);
+    const reads = roles.filter((r) => !into(r));
     if (writes.length)
       lines.push({ id: `w:${id}`, from: id, to: k.id, kind: 'DATA', reads_as: writes.join(', '), label: writes.join(', '), links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] });
     if (reads.length)

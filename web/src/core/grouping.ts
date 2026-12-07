@@ -45,8 +45,7 @@ export function insideWords(c: Pick<GroupingChoice, 'lines' | 'lines_inside'>): 
 export function choiceLabel(c: GroupingChoice): string {
   const name = GROUP_NAMES[c.by] ?? c.by;
   if (c.by === 'links') return `${name} (suggested)`;
-  const groups = c.groups ? ` · ${c.groups} group${c.groups === 1 ? '' : 's'}` : '';
-  return `${name}${groups}`;
+  return name;
 }
 
 /** The groupings worth offering: those that group the parts, and the one drawn. */

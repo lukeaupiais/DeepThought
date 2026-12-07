@@ -152,23 +152,22 @@ class ConnectionWords(unittest.TestCase):
         ]
         view = assemble_architecture("repo", "snap", {**SYSTEM, "lines": lines}, ROLES)
         to_db = [ln for ln in view["lines"] if ln["to"] == "r::db"]
-        self.assertEqual(to_db[0]["label"], "HTTP :8080")
+        self.assertEqual(to_db[0]["label"], "HTTP")
         plain = assemble_architecture("repo", "snap", SYSTEM, ROLES)
         to_db = [ln for ln in plain["lines"] if ln["to"] == "r::db"]
         self.assertEqual(to_db[0]["label"], "")
 
-    def test_connection_without_scheme_or_port_reads_as_its_setting(self):
+    def test_connection_never_reads_as_a_setting_name_or_bare_port(self):
         bare = {**line("CONNECTS_TO", "gateway-svc", "db"), "settings": ["DB_ADDR"]}
         lines = [ln for ln in SYSTEM["lines"] if ln["kind"] != "CONNECTS_TO"] + [bare]
         view = assemble_architecture("repo", "snap", {**SYSTEM, "lines": lines}, ROLES)
         to_db = [ln for ln in view["lines"] if ln["to"] == "r::db"]
-        self.assertEqual(to_db[0]["label"], "DB_ADDR")
-        # An address that names its port wins over the setting's name.
+        self.assertEqual(to_db[0]["label"], "")
         both = {**bare, "wire": ["port 5432"]}
         lines = [ln for ln in SYSTEM["lines"] if ln["kind"] != "CONNECTS_TO"] + [both]
         view = assemble_architecture("repo", "snap", {**SYSTEM, "lines": lines}, ROLES)
         to_db = [ln for ln in view["lines"] if ln["to"] == "r::db"]
-        self.assertEqual(to_db[0]["label"], "port 5432")
+        self.assertEqual(to_db[0]["label"], "")
 
 
 class Areas(unittest.TestCase):

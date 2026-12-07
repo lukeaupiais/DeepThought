@@ -442,7 +442,8 @@ export function contractKindWords(kind: string): string {
     .replace(/^http\b/, 'HTTP')
     .replace(/^grpc\b/, 'gRPC')
     .replace(/^graphql\b/, 'GraphQL')
-    .replace(/^json rpc\b/, 'JSON-RPC');
+    .replace(/^json rpc\b/, 'JSON-RPC')
+    .replace(/^message destination$/, 'message topic');
 }
 
 /** What a box is called on the canvas and in the details. */

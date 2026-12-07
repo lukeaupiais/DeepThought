@@ -353,11 +353,14 @@ def _runtime_lines(service_map, fold, boxes):
             entry = pairs.setdefault(
                 (a, b), {"parts": {}, "links": 0, "members": [], "kinds": set()}
             )
-            # The words a configured connection carries come from its own
-            # address (scheme and port); with none, the line reads as the
-            # setting that holds the address (see _words).
+            # A configured connection reads as what travels on it: the
+            # protocol its address names (``HTTP``). A bare port or the name
+            # of the setting holding the address says nothing a reader can
+            # use, so the line then carries no words.
             entry["parts"].setdefault((verb, None), set()).update(
-                line.get("wire") or ()
+                w.split(" :", 1)[0]
+                for w in line.get("wire") or ()
+                if not w.startswith("port ")
             )
             entry.setdefault("settings", set()).update(line.get("settings") or ())
             entry["links"] += line["links"]
@@ -415,16 +418,8 @@ def _label(parts):
 
 
 def _words(entry):
-    """A drawn line's words: its label, or, for a configured connection whose
-    address names no scheme or port, the setting that holds the address
-    (``FRONTEND_ADDR``), so the reader knows where to look."""
-    words = _label(entry["parts"])
-    if words or any(kind is not None for _, kind in entry["parts"]):
-        return words
-    settings = sorted(entry.get("settings") or ())
-    if not settings:
-        return ""
-    return settings[0] + (f" +{len(settings) - 1}" if len(settings) > 1 else "")
+    """A drawn line's words: what travels on it (see _label)."""
+    return _label(entry["parts"])
 
 
 def _layers(drawn, roles, pairs, boxes):

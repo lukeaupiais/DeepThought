@@ -256,3 +256,18 @@ describe('line labels', () => {
     expect(lineLabel('uses types of')).toBe('');
   });
 });
+
+describe('a file picture', () => {
+  it('shows declarations inside and folders outside', async () => {
+    const { oneKindPerSide } = await import('./oneKind');
+    const b = (id: string, group: string, kind: string, path?: string) => ({ id, name: id, kind, group, root: null, manifest: null, files: 0, shared_name: false, open: path ? { component: 'c', path, symbol: null } : undefined }) as never;
+    const l = (from: string, to: string) => ({ id: `${from}>${to}`, from, to, kind: 'CALLS', reads_as: 'calls', links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] }) as never;
+    const out = oneKindPerSide(
+      [b('top', 'inside', 'module'), b('Svc', 'inside', 'Interface'), b('a/x/one.go', 'outside', 'file', 'a/x/one.go'), b('a/x/two.go', 'outside', 'file', 'a/x/two.go'), b('a/y', 'outside', 'folder', 'a/y'), b('a/y/z.go', 'outside', 'file', 'a/y/z.go')],
+      [l('a/x/one.go', 'Svc'), l('a/x/two.go', 'Svc'), l('a/y/z.go', 'Svc'), l('a/y', 'top')],
+      'a/x/svc.go',
+    );
+    expect(out.boxes.map((x) => `${x.kind}:${x.name}`).sort()).toEqual(['Interface:Svc', 'folder:a/y', 'folder:other files in x/']);
+    expect(out.lines.map((x) => `${x.from}>${x.to}:${x.links}`).sort()).toEqual(['a/y>Svc:1', 'folder:a/x>Svc:2']);
+  });
+});

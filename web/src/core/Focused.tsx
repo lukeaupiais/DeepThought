@@ -715,17 +715,22 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
           decisions={!!decisionAt.length}
         />
       )}
+      {!marks && boxes.some((b) => b.outside) && (
+        <div className="dt-plankey" role="note">
+          <span><i className="is-outside" />in another part, tap to go there</span>
+        </div>
+      )}
       {hasRow && editing === null && (
         <div className="dt-f-row">
           {left.length > 0 && (
             <button type="button" className="dt-linkbtn" aria-expanded={listing} onClick={() => setListing((x) => !x)}>
-              {left.length} more {left.length === 1 ? 'part' : 'parts'} not drawn
+              Show {left.length} more
             </button>
           )}
           {note && !marks && <span>{note}</span>}
           {saveKey && !marks && (
             <button type="button" className="dt-linkbtn dt-f-edit" onClick={() => setEditing('')}>
-              Edit
+              Rearrange
             </button>
           )}
         </div>
