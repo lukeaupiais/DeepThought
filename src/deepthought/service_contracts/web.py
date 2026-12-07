@@ -2032,6 +2032,9 @@ def compose_express_prefixes(found, resolve, define=None):
     # A router passed to a function (``registerRoutes(router)``) is the
     # function's parameter there: the routes it adds on the parameter are
     # mounted where the router is.
+    # Only what is a router, or a parameter given one, is followed: a
+    # parameter given one passes it on in turn.
+    passed = []
     for file, facts in found.items():
         for at, module, index, given in facts[6]:
             named = exported(file, module) if module is not None else None
@@ -2047,11 +2050,28 @@ def compose_express_prefixes(found, resolve, define=None):
                 keys = found[other][7].get(key)
                 if keys is None or index >= len(keys) or keys[index] is None:
                     continue
-                parents.setdefault((other, keys[index]), []).append(
-                    ((file, given), [""])
-                )
+                passed.append(((file, given), (other, keys[index])))
+    routing = {(file, name) for file, facts in found.items() for name in facts[0]}
+    routing |= {(file, name) for file, names in holders.items() for name in names}
+    routing |= set(parents)
+    added = set()
+    while True:
+        new = [
+            edge
+            for edge in passed
+            if edge not in added and edge[0] in routing | {e[1] for e in added}
+        ]
+        if not new:
+            break
+        added.update(new)
+    for given, parameter in sorted(added):
+        parents.setdefault(parameter, []).append((given, [""]))
+
+    done = {}
 
     def full(key, active):
+        if key in done:
+            return done[key]
         if key not in parents or key in active:
             return {""}
         found_prefixes = set()
@@ -2060,6 +2080,7 @@ def compose_express_prefixes(found, resolve, define=None):
             for o in outer:
                 for prefix in prefixes:
                     found_prefixes.add((o + prefix).rstrip("/"))
+        done[key] = found_prefixes
         return found_prefixes
 
     return {key: sorted(full(key, frozenset())) for key in parents}
