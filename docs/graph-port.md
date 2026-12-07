@@ -547,9 +547,34 @@ A field's declaration line is the field's own use: the type it declares
 (`stream pb.Worker_ListenServer`, `credentials: ChannelCredentials`,
 `GRPCInterceptors []grpc.UnaryServerInterceptor`, a Python class-level
 `credentials: Credentials`) is a USES_TYPE or USES_PACKAGE edge from the
-Field, not from the type that holds it. A field a constructor or `__init__`
-declares (`self.x = ...`, a TypeScript parameter property) stays its
-method's use.
+Field, not from the type that holds it. A field `__init__` or a constructor
+body declares (`self.x = ...`, `this.x = ...`) stays its method's use.
+
+A TypeScript constructor parameter property (`constructor(private readonly
+store: Store)`) is a field too: scip-typescript names it as the
+constructor's parameter (``T#`<constructor>`().(store)``), and it is read as
+a Field when an accessibility modifier or `readonly` is written before its
+name, the language's own rule for a property; a plain parameter stays a
+parameter. Its declared type is the Field's USES_TYPE or USES_PACKAGE use,
+the constructor WRITES_FIELD it, and the members reading `this.store`
+READS_FIELD it. So a class is linked to what it holds and where that is set,
+as Python's `self.store = store` and Go's struct fields already are: a
+change to `Store` reaches the field, its readers and the constructor that
+takes it, and a plan that stops using a held dependency or starts using a
+new one finds where the class receives it. On the NestJS realworld example
+this adds 14 fields (each a `private readonly` service or repository) and 53
+reads, none wrong.
+
+A Python method that stores a parameter unchanged in its instance
+(`def __init__(self, store: Store): self.store = store`) gives the field
+that parameter's annotation: the annotation's references are the Field's
+uses as well as the method's own signature use, read from Python's own
+parser (an assignment `self.x = p` in a class's method, `self` its first
+parameter, `p` an annotated parameter; static and class methods are
+skipped). A value computed from the parameter (`self.x = make(p)`) is not
+its type. On cosmicpython's code (not tuned on) this adds 5 field types
+(a message bus's unit of work and handler maps, a product's batches), none
+wrong.
 
 Fields are not parsed declarations: each term the index defines on a type
 (`T#name.`) inside a parsed class, struct, interface or enum is a
@@ -8159,6 +8184,17 @@ reads are those of `environment_reads`:
   os.Getenv("TOPIC"); t != "" { return t }; return "orders" }`); or a
   package variable such a call initializes that nothing in the module
   assigns or takes the address of.
+
+Dotenv files beside the code (`dotenv_files`) fill the variables a
+deployment leaves unset. A request whose URL holds a value one of these
+sets lists it as `environment_from` ("file VARIABLE": the dotenv file, or
+the deployment "file:unit", setting each value it holds). When only an
+example file (`.env.example`, `.env.sample`, `.env.template` and the
+like, read where a directory has no other dotenv file) sets one of them,
+the URL holds the value the repository documents for the variable, not
+one shown in use: the edge takes
+`service-contracts.example-environment-value` (pattern_matched) and keeps
+its own rule as `site_rule`.
 
 In Node, the `Kafka` class must be imported from `kafkajs`, by `import` or
 by a `require` (destructured too). An amqplib channel is a name, in a file

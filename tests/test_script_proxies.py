@@ -1,0 +1,228 @@
+"""Gateway routes a JavaScript or TypeScript server builds in code with
+http-proxy-middleware, and requests reaching a service through them."""
+
+import importlib.util
+import unittest
+
+from deepthought.service_contracts.gateways import GatewayRoute
+from deepthought.service_contracts.model import HttpRequest, HttpRoute
+from deepthought.service_contracts.resolve import resolve_requests
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_typescript"
+)
+
+V3 = "scip-typescript npm http-proxy-middleware 3.0.5 dist/`factory.d.ts`/createProxyMiddleware()."
+V2 = "scip-typescript npm http-proxy-middleware 2.0.6 dist/`index.d.ts`/createProxyMiddleware()."
+APP_USE = (
+    "scip-typescript npm @types/express-serve-static-core 4.19.7 "
+    "`index.d.ts`/Application#use."
+)
+ROUTER_USE = (
+    "scip-typescript npm @types/express-serve-static-core 4.19.7 "
+    "`index.d.ts`/Router#use."
+)
+
+GATEWAY = """import express from "express";
+import { createProxyMiddleware } from "http-proxy-middleware";
+import billing from "./billing";
+const app = express();
+const usersTarget = process.env.USERS_URL || "http://users:5001";
+app.use("/api/users", createProxyMiddleware({ target: usersTarget, pathRewrite: { "^/api/users": "" } }));
+app.use("/api/notes", createProxyMiddleware({ target: "http://notes:5000/notes", pathRewrite: (path) => path.replace(/^\\/api\\/notes/, "") }));
+app.use("/api/files", createProxyMiddleware({ target: process.env.FILES_URL, pathRewrite: (path) => "/files" + path }));
+app.use("/api/billing", billing);
+app.use("/api/odd", createProxyMiddleware({ target: "http://odd:1", pathRewrite: (path) => path.split("/").pop() }));
+const router = express.Router();
+router.use("/x", createProxyMiddleware({ target: "http://x:1" }));
+const loose = createProxyMiddleware({ target: "http://loose:1" });
+"""
+BILLING = """import { createProxyMiddleware } from "http-proxy-middleware";
+const billing = [check, createProxyMiddleware({ target: "http://billing:7000", pathRewrite: (path, req) => req.originalUrl })];
+export default billing;
+"""
+LEGACY = """import { createProxyMiddleware } from "http-proxy-middleware";
+app.use(createProxyMiddleware(["/api/v1", "/health"], { target: "http://legacy:9000", pathRewrite: { "^/api/v1": "/v1" } }));
+"""
+
+
+class _Index:
+    """``symbols(file, line, column)`` from the names written on a line:
+    each occurrence of ``name`` on ``line`` is given ``symbol``."""
+
+    def __init__(self, sources, names):
+        self.at = {}
+        for file, (_, content) in sources.items():
+            lines = content.decode().split("\n")
+            for number, line in enumerate(lines, 1):
+                for name, symbol in names.get(file, ()):
+                    start = 0
+                    while (column := line.find(name + "(", start)) >= 0:
+                        # The symbol is the last name's: ``use`` of ``a.use``.
+                        last = column + name.rfind(".") + 1
+                        self.at[(file, number, last)] = (symbol,)
+                        start = column + 1
+
+    def symbols(self, file, line, column):
+        return self.at.get((file, line, column), ())
+
+
+def _sources(files):
+    from deepthought.syntax import make_parser
+
+    found = {}
+    for file, text in files.items():
+        content = text.encode()
+        found[file] = (make_parser("typescript", ".ts").parse(content), content)
+    return found
+
+
+@unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
+class ProxyRouteTests(unittest.TestCase):
+    def read(self, files, names):
+        from deepthought.service_contracts.script_proxies import ProxyRoutes
+
+        sources = _sources(files)
+
+        def resolve(file, specifier):
+            name = specifier.lstrip("./") + ".ts"
+            return name if name in sources else None
+
+        routes, unread = ProxyRoutes(
+            sources, _Index(sources, names), None, resolve
+        ).read()
+        return (
+            sorted(
+                (
+                    r.file,
+                    r.line,
+                    "/" + "/".join(r.prefix),
+                    r.target,
+                    "/" + "/".join(r.replacement),
+                )
+                for r in routes
+            ),
+            sorted((u.file, u.line, u.reason) for u in unread),
+        )
+
+    def test_mounted_proxies_forward_under_their_mount(self):
+        routes, unread = self.read(
+            {"gateway.ts": GATEWAY, "billing.ts": BILLING},
+            {
+                "gateway.ts": [
+                    ("createProxyMiddleware", V3),
+                    ("use", APP_USE),
+                    ("router.use", ROUTER_USE),
+                ],
+                "billing.ts": [("createProxyMiddleware", V3)],
+            },
+        )
+        self.assertEqual(
+            routes,
+            [
+                # The whole original URL, mount included.
+                ("billing.ts", 2, "/api/billing", "billing", "/api/billing"),
+                # From version 3 the rewrite gets the path after the mount,
+                # so a rule naming the mount only applies below it again.
+                # A target an environment variable may set names no host.
+                ("gateway.ts", 6, "/api/users", None, "/"),
+                ("gateway.ts", 6, "/api/users/api/users", None, "/"),
+                # The target's own path comes first.
+                ("gateway.ts", 7, "/api/notes", "notes", "/notes"),
+                ("gateway.ts", 7, "/api/notes/api/notes", "notes", "/notes"),
+                # A literal put before the path after the mount; the host is
+                # an environment variable's.
+                ("gateway.ts", 8, "/api/files", None, "/files"),
+            ],
+        )
+        self.assertEqual(
+            unread,
+            [
+                ("gateway.ts", 10, "proxy_not_read"),
+                ("gateway.ts", 12, "proxy_mount_unknown"),
+                ("gateway.ts", 13, "proxy_not_mounted"),
+            ],
+        )
+
+    def test_before_version_3_the_whole_path_is_filtered_and_rewritten(self):
+        routes, unread = self.read(
+            {"legacy.ts": LEGACY},
+            {"legacy.ts": [("createProxyMiddleware", V2), ("use", APP_USE)]},
+        )
+        self.assertEqual(
+            routes,
+            [
+                ("legacy.ts", 2, "/api/v1", "legacy", "/v1"),
+                ("legacy.ts", 2, "/health", "legacy", "/health"),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+    def test_without_the_library_nothing_is_read(self):
+        routes, unread = self.read(
+            {"gateway.ts": GATEWAY, "billing.ts": BILLING},
+            {"gateway.ts": [("use", APP_USE)]},
+        )
+        self.assertEqual((routes, unread), ([], []))
+
+
+def _route(identifier, path, service):
+    return HttpRoute(
+        id=identifier,
+        file=f"{service}/app.ts",
+        line=1,
+        column=0,
+        handler_id="h." + identifier,
+        methods=("GET",),
+        path=path,
+        framework="express",
+        service=service,
+    )
+
+
+def _request(identifier, url):
+    return HttpRequest(
+        id=identifier,
+        file="web/api.ts",
+        line=1,
+        column=0,
+        caller_id=None,
+        method="GET",
+        url=url,
+        client="fetch",
+    )
+
+
+class GatewayPortTests(unittest.TestCase):
+    def test_a_loopback_request_no_route_serves_goes_through_a_gateway(self):
+        routes = [_route("login", "/login", "users"), _route("own", "/api/own", "web")]
+        gateways = [
+            GatewayRoute(
+                "gw.ts", 3, "http-proxy-middleware", ("api", "users"), (), "users"
+            )
+        ]
+        found = resolve_requests(
+            routes,
+            [
+                _request("via", "http://localhost:8080/api/users/login"),
+                # A route serving the whole path is the request's own.
+                _request("own", "http://localhost:8080/api/own"),
+                _request("none", "http://localhost:8080/api/other"),
+                # An outside host is not forwarded.
+                _request("out", "https://api.example.com/api/users/login"),
+            ],
+            gateways,
+        )
+        self.assertEqual(
+            [(r.request_id, r.status, r.route_id, r.gateway) for r in found],
+            [
+                ("via", "linked", "login", "gw.ts:3"),
+                ("own", "linked", "own", None),
+                ("none", "unresolved", None, None),
+                ("out", "unresolved", None, None),
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

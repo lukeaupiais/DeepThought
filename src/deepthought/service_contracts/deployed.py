@@ -48,6 +48,10 @@ class Deployed:
     args: tuple | None = None
     # Its container runs a test runner (``runs_tests``).
     tests: bool = False
+    # (variable, file, example) of the variables a dotenv file sets
+    # (``dotenv_files``), example when that file only documents them
+    # (``.env.example``).
+    from_files: tuple = ()
 
     def env(self, name):
         """The literal value, "" when unset, None when not literal."""

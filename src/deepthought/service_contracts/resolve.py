@@ -7,7 +7,8 @@ with a reason, and produces no link.
 """
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import re
 
 from .gateways import forward
 from .http import (
@@ -317,7 +318,51 @@ def resolve_requests(
                     request.id, "unresolved", reason=none_reason, **common
                 )
             )
-    return _served_sites(resolutions, requests, guessed)
+    return _through_gateways(
+        _served_sites(resolutions, requests, guessed),
+        routes,
+        requests,
+        gateways,
+        dict(
+            hosts=hosts,
+            project=project,
+            ports=ports,
+            served=served,
+            handlers=handlers,
+        ),
+    )
+
+
+_ORIGIN = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://[^/?#]*")
+
+
+def _through_gateways(resolutions, routes, requests, gateways, options):
+    """A request to a loopback host (a browser or script calling the
+    gateway on its published port) that no route serves at its path is
+    resolved again as the path alone, which a gateway route of the
+    repository forwards: the request reaches the gateway, not a server
+    that serves the path itself."""
+    if not gateways:
+        return resolutions
+    found = list(resolutions)
+    for index, (request, resolution) in enumerate(zip(requests, resolutions)):
+        if resolution.status != "unresolved" or resolution.reason not in (
+            "no_route",
+            "no_route_on_port",
+        ):
+            continue
+        target = request_target(request.url)
+        if target.reason or target.host not in LOOPBACK:
+            continue
+        if not forward(gateways, target.segments, request.method):
+            continue
+        path = _ORIGIN.sub("", request.url, count=1) or "/"
+        again = resolve_requests(
+            routes, [replace(request, url=path)], gateways, **options
+        )[0]
+        if again.status != "unresolved":
+            found[index] = again
+    return found
 
 
 def _served_sites(resolutions, requests, guessed):
