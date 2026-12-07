@@ -35,13 +35,21 @@ from .http import HTTP_METHODS, PLACEHOLDER
 _MODULES = {}
 
 
+def _pairs(entries):
+    """(content, value) pairs of a {content: value} mapping or of a list of
+    pairs. Files with the same bytes (a module copied into each service)
+    are equal keys of a mapping, so a registry of several files takes a
+    list: each content object keeps its own entry."""
+    return entries.items() if isinstance(entries, dict) else entries
+
+
 @contextmanager
 def module_constants(resolvers):
     """Within the block, folders of the files whose contents are keys of
-    ``resolvers`` ({content bytes: resolver}) fold a name or attribute to
+    ``resolvers`` ({content bytes: resolver}, or a list of those pairs) fold a name or attribute to
     ``resolver.value(node, folder, depth)`` when that is not None
     (``python_constants.ModuleConstants``)."""
-    added = {id(content): resolver for content, resolver in resolvers.items()}
+    added = {id(content): resolver for content, resolver in _pairs(resolvers)}
     _MODULES.update(added)
     try:
         yield
@@ -62,7 +70,7 @@ def environment_values(readers):
     environment variable to ``reader.value(node, folder, depth)``, which is
     None for an expression that is not such a read
     (``environment_reads.EnvironmentValues``)."""
-    added = {id(content): reader for content, reader in readers.items()}
+    added = {id(content): reader for content, reader in _pairs(readers)}
     _ENVIRONMENT.update(added)
     try:
         yield
@@ -103,7 +111,7 @@ def config_values(readers):
     expression that is not such a read (``config_documents.ConfigReads``).
     Looked up when an expression is folded, so folders made before the
     block (cached per file) take it too."""
-    added = {id(content): reader for content, reader in readers.items()}
+    added = {id(content): reader for content, reader in _pairs(readers)}
     _CONFIG.update(added)
     try:
         yield
@@ -199,18 +207,19 @@ _COMPILER = {}
 @contextmanager
 def compiler_values(contents, environment=None):
     """Within the block, folders of the files whose contents are keys of
-    ``contents`` ({content bytes: {(start, end): value}}) take the compiler's
+    ``contents`` ({content bytes: {(start, end): value}}, or a list of those
+    pairs) take the compiler's
     value for a name, member access or call it gives one: the checker
     resolves imports, re-exports, tsconfig paths, enums, const objects and
     functions without parameters returning one value. ``environment``
     ({content bytes: {(start, end): (variable, fallback)}}) gives those
     whose value an environment variable gives, which a folder with an
     environment reader (``environment_values``) resolves."""
-    keep = list(contents) + list(environment or {})
-    _COMPILER.update({id(content): values for content, values in contents.items()})
-    _COMPILER_ENVIRONMENT.update(
-        {id(content): reads for content, reads in (environment or {}).items()}
-    )
+    contents = list(_pairs(contents))
+    environment = list(_pairs(environment or {}))
+    keep = [content for content, _ in contents + environment]
+    _COMPILER.update({id(content): values for content, values in contents})
+    _COMPILER_ENVIRONMENT.update({id(content): reads for content, reads in environment})
     try:
         yield
     finally:

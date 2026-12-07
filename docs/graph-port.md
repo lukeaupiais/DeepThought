@@ -8937,9 +8937,19 @@ project's agent consumes `postgres-stations` and its table writes publish
 services read their topic names from YAML through their own loader, so
 their six sites are `destination_not_literal`.
 
-A channel passed in from another file is not read. A kafkajs topic given as
-a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
-name typed `Kafka` (a parameter `kafka: Kafka`, say).
+A kafkajs topic given as a regular expression is `consume:topic_pattern`.
+A `Kafka` may also be a name typed `Kafka` (a parameter `kafka: Kafka`,
+say).
+
+A client the file binds no name to (a `Producer` passed to a constructor
+and kept in a field, a `Consumer` a helper in another package returns, a
+`Channel` parameter) is read when the scip-typescript index resolves the
+called method to the library's client type: kafkajs `Producer` (its
+`Sender` and `Transaction` types declare `send` and `sendBatch`) or
+`Consumer`, amqplib `Channel` or `ConfirmChannel` (the library's own
+typings or `@types/amqplib`). The site takes the `-symbol` variant of the
+client's rule (`service-contracts.kafkajs-send-symbol`, say). A method of
+any other type with the same name is not a client call.
 
 #### Values passed to a wrapper function
 
