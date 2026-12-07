@@ -15,9 +15,21 @@ function takes, in turn, what calls of that function pass, up to
 ``_CALL_DEPTH`` levels (``script_constants.fold_through_calls``).
 """
 
-from .folding import Folder, Methods, lists_folding, python_parameters, text
+from .folding import (
+    _JS_CLASSES,
+    Folder,
+    Methods,
+    _heritage,
+    lists_folding,
+    python_parameters,
+    text,
+)
 from .http import PLACEHOLDER
-from .script_constants import fold_through_calls, script_function_name
+from .script_constants import (
+    _SubclassFields,
+    fold_through_calls,
+    script_function_name,
+)
 
 _CALL_DEPTH = 3
 
@@ -127,6 +139,97 @@ def _receiver_offset(function, content):
     return None
 
 
+def _nearest(sites, file):
+    """The definition sites nearest ``file``: two packages that share a
+    name and version give their declarations one symbol, and the class
+    ``file`` extends is the one in its own tree."""
+    sites = list(sites)
+    if len(sites) < 2:
+        return sites
+    parts = file.split("/")[:-1]
+
+    def shared(site):
+        count = 0
+        for a, b in zip(site[0].split("/")[:-1], parts):
+            if a != b:
+                break
+            count += 1
+        return count
+
+    best = max(map(shared, sites))
+    return [s for s in sites if shared(s) == best]
+
+
+class _PythonSubclassAttributes:
+    """The values a Python subclass gives the attributes its class body
+    assigns once (``NAME = value``), nearest class first up to (not
+    including) the class whose attributes are read. An attribute some code
+    of those classes also assigns through an object (``self.NAME = x``) has
+    none."""
+
+    def __init__(self, calls, node, file, above, files):
+        self.calls = calls
+        self.node = node
+        self.file = file
+        self.above = above
+        self.files = files
+        self._values = {}
+
+    def get(self, name, default=None):
+        if name not in self._values:
+            self._values[name] = self._value(name)
+        value = self._values[name]
+        return default if value is None else value
+
+    def _value(self, name):
+        node, file = self.node, self.file
+        while node is not None and file is not None:
+            content = self.calls.sources[file][1]
+            if _assigns_attribute(node, name, content):
+                return None
+            body = node.child_by_field_name("body")
+            assigned = [
+                child
+                for statement in body.named_children
+                if statement.type == "expression_statement"
+                for child in statement.named_children
+                if child.type == "assignment"
+                and child.child_by_field_name("left").type == "identifier"
+                and text(child.child_by_field_name("left"), content) == name
+                and child.child_by_field_name("right") is not None
+            ]
+            if len(assigned) > 1:
+                return None
+            if assigned:
+                folder = self.calls._folder(file)
+                return folder.argument(assigned[0].child_by_field_name("right"))
+            base = self.above.get(node.id)
+            node = base[1] if base is not None else None
+            file = self.files.get(node.id) if node is not None else None
+        return None
+
+    def __eq__(self, other):
+        return self is other
+
+    def __hash__(self):
+        return id(self)
+
+
+def _assigns_attribute(cls, name, content):
+    """Code of the class ``cls`` assigns ``<object>.NAME``."""
+    for node in _walk(cls):
+        if node.type not in ("assignment", "augmented_assignment"):
+            continue
+        left = node.child_by_field_name("left")
+        for target in (left, *left.named_children):
+            if (
+                target.type == "attribute"
+                and text(target.child_by_field_name("attribute"), content) == name
+            ):
+                return True
+    return False
+
+
 def _constructor_class(function, content):
     """The name node of the class whose ``__init__`` ``function`` is
     (undecorated, in the class body), else None."""
@@ -179,6 +282,7 @@ class IndexedCalls:
         self._by_paren = None
         self._by_name = None
         self._renamed = None
+        self._extending = None
         self._folders = {}
         self._found = {}
 
@@ -246,6 +350,8 @@ class IndexedCalls:
         return self._found[key]
 
     def _calls(self, file, function, depth):
+        if function.type == "class_definition" or function.type in _JS_CLASSES:
+            return self._subclass_values(file, function)
         dynamic = self.language == "go" and self.dynamic is not None
         if (self.indexed is None and not dynamic) or file not in self.sources:
             return []
@@ -296,6 +402,76 @@ class IndexedCalls:
                 continue
             found.extend(self._expanded(caller, call, arguments, depth))
         return found
+
+    def _subclasses(self, file, cls):
+        """[(file, class node, base class node)] of the classes the index
+        resolves as extending ``cls`` (of ``file``), at any depth."""
+        if self.indexed is None:
+            return []
+        if self._extending is None:
+            self._extending = []
+            for each, (tree, _) in self.sources.items():
+                for node in _walk(tree.root_node):
+                    if node.type == "class_definition":
+                        bases = node.child_by_field_name("superclasses")
+                        bases = bases.named_children if bases is not None else ()
+                    elif node.type in _JS_CLASSES:
+                        bases = [b for b in (_heritage(node),) if b is not None]
+                    else:
+                        continue
+                    for base in bases:
+                        if base.type in ("attribute", "member_expression"):
+                            base = base.child_by_field_name(
+                                "attribute" if base.type == "attribute" else "property"
+                            )
+                        if base is not None and base.type in (
+                            "identifier",
+                            "property_identifier",
+                        ):
+                            self._extending.append((each, node, base))
+        found, frontier, seen = [], [(file, cls)], {(file, cls.id)}
+        while frontier:
+            file, cls = frontier.pop()
+            name = cls.child_by_field_name("name")
+            site = (file, name.start_point.row + 1, name.start_point.column)
+            for each, node, base in self._extending:
+                if (each, node.id) in seen:
+                    continue
+                if text(base, self.sources[each][1]) != text(
+                    name, self.sources[file][1]
+                ):
+                    continue
+                resolved = self.indexed.definition_sites(
+                    each, base.start_point.row + 1, base.start_point.column
+                )
+                if resolved and site in _nearest(resolved, each):
+                    seen.add((each, node.id))
+                    found.append((each, node, cls))
+                    frontier.append((each, node))
+        return found
+
+    def _subclass_values(self, file, cls):
+        """[({attribute: value}, "file:line")] for each concrete class
+        extending ``cls``: the values the attributes take that its body, or
+        the body of a class between it and ``cls``, assigns once (Python,
+        ``Folder._class_attribute``) or declares by a field initializer
+        (JavaScript/TypeScript, ``Folder.unset_member``). A subclass in a
+        test file gives values only to sites in test files."""
+        found = self._subclasses(file, cls)
+        above = {node.id: (each, base) for each, node, base in found}
+        files = {node.id: each for each, node, _ in found}
+        values = []
+        for each, node, _ in found:
+            if each in self.tests and file not in self.tests:
+                continue
+            if node.type == "class_definition":
+                given = _PythonSubclassAttributes(self, node, each, above, files)
+            elif node.type == "abstract_class_declaration":
+                continue
+            else:
+                given = _SubclassFields(self._folder, node, each, above, files)
+            values.append((given, f"{each}:{node.start_point.row + 1}"))
+        return values
 
     def _callers(self, name, site):
         """(file, call node, whether it reaches ``site``) of each call named

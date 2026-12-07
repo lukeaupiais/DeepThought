@@ -2124,9 +2124,61 @@ class Folder:
 
     def _this_field(self, node, depth):
         found = self.instance_field(node)
-        if found is None or found[1] is None:
+        if found is not None and found[1] is not None:
+            return self._fold(found[0].id, found[1], depth)
+        unset = self.unset_member(node)
+        if unset is None:
             return PLACEHOLDER
-        return self._fold(found[0].id, found[1], depth)
+        cls, name = unset
+        if cls.id not in self.substitutions:
+            # Each subclass gives it a value (``ScriptCalls.calls`` of the
+            # class, through ``fold_through_calls``).
+            self.parameters_seen[cls.id] = cls
+            return PLACEHOLDER
+        value = self.substitutions[cls.id].get(name)
+        return PLACEHOLDER if value is None else value
+
+    def _accessor(self, cls, name):
+        """The class body has a getter, setter or method signature ``name``."""
+        body = cls.child_by_field_name("body")
+        return any(
+            member.type
+            in ("method_definition", "method_signature", "abstract_method_signature")
+            and text(member.child_by_field_name("name"), self.content) == name
+            for member in (body.named_children if body is not None else ())
+        )
+
+    def unset_member(self, node):
+        """(class, NAME) for ``this.NAME`` that the class around ``node``
+        reads but never gives a value: a field of it or of a same-file base
+        declared abstract or without an initializer, or no declaration at
+        all, and nothing in the file assigns ``this.NAME``. The value is the
+        one each subclass declares; None otherwise (also for a constructor
+        parameter property or a method)."""
+        name = text(node.child_by_field_name("property"), self.content)
+        cls = self.enclosing_class(node)
+        if cls is None or self._this_assigned(name):
+            return None
+        current = cls
+        while current is not None:
+            fields, parameter = self._fields(current, name)
+            if (
+                parameter is not None
+                or len(fields) > 1
+                or self._methods(current, name)
+                or self._accessor(current, name)
+            ):
+                return None
+            if fields:
+                if fields[0].child_by_field_name("value") is not None:
+                    return None
+                return cls, name
+            above = self._base_class(current)
+            if above is None and _heritage(current) is not None:
+                # A base of another module may give it a value.
+                return None
+            current = above
+        return cls, name
 
     def _class_attribute(self, node, depth):
         """``self.NAME``/``cls.NAME`` inside a class whose body assigns NAME
@@ -2143,6 +2195,7 @@ class Folder:
             current = current.parent
         if current is None:
             return PLACEHOLDER
+        cls = current
         body = current.child_by_field_name("body")
         values = [
             child
@@ -2153,15 +2206,21 @@ class Folder:
             and child.child_by_field_name("left").type == "identifier"
             and text(child.child_by_field_name("left"), self.content) == attribute
         ]
+        # ``NAME: str`` declares the attribute without a value.
+        values = [v for v in values if v.child_by_field_name("right") is not None]
         instance = None
+        unset = False
         if not values and text(owner, self.content) == "self":
             # An instance attribute that __init__ sets once among its own
             # statements and nothing else in the class assigns: the value
             # it is set to there (__init__'s parameters are not fixed).
             instance = self._initialised(body, attribute)
-            if instance is None:
-                return PLACEHOLDER
+            unset = instance is None
+        elif not values:
+            unset = True
         elif len(values) != 1:
+            return PLACEHOLDER
+        if unset and self._defines(body, attribute):
             return PLACEHOLDER
         stack = [body]
         while stack:
@@ -2179,9 +2238,31 @@ class Folder:
                 ):
                     return PLACEHOLDER
             stack.extend(current.named_children)
+        if unset:
+            # Nothing in the class gives it a value: each subclass that
+            # assigns it in its body does (``IndexedCalls.calls`` of the
+            # class, through ``fold_through_calls``).
+            if cls.id not in self.substitutions:
+                self.parameters_seen[cls.id] = cls
+                return PLACEHOLDER
+            value = self.substitutions[cls.id].get(attribute)
+            return PLACEHOLDER if value is None else value
         if instance is not None:
             return self._fold(instance.id, instance.child_by_field_name("right"), depth)
         return self._fold(values[0].id, values[0].child_by_field_name("right"), depth)
+
+    def _defines(self, body, name):
+        """The class body defines a method or property ``name``."""
+        for statement in body.named_children:
+            if statement.type == "decorated_definition":
+                statement = statement.child_by_field_name("definition")
+            if (
+                statement is not None
+                and statement.type == "function_definition"
+                and text(statement.child_by_field_name("name"), self.content) == name
+            ):
+                return True
+        return False
 
     def _initialised(self, body, attribute):
         """The one ``self.<attribute> = value`` among the top-level
@@ -2676,6 +2757,19 @@ def _python_targets(node):
     for child in node.named_children:
         found.extend(_python_targets(child))
     return found
+
+
+def _heritage(cls):
+    """The expression a class extends, or None."""
+    heritage = next((c for c in cls.named_children if c.type == "class_heritage"), None)
+    if heritage is None:
+        return None
+    clause = next(
+        (c for c in heritage.named_children if c.type == "extends_clause"), heritage
+    )
+    return clause.child_by_field_name("value") or next(
+        iter(clause.named_children), None
+    )
 
 
 def _single_parameter(function):

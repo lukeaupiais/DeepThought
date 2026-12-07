@@ -10,7 +10,7 @@ module-level function (``ScriptCalls``), for values passed as arguments.
 import json
 import re
 
-from .folding import Folder, lists_folding, text
+from .folding import _JS_CLASSES, Folder, _heritage, lists_folding, text
 from .http import PLACEHOLDER
 
 _CONFLICT = object()
@@ -250,6 +250,81 @@ def _this_is_class(node, body):
     return False
 
 
+def _assigns_this(cls, name, content):
+    """Code of the class ``cls`` assigns ``this.NAME``."""
+    stack = [cls]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        target = None
+        if node.type in ("assignment_expression", "augmented_assignment_expression"):
+            target = node.child_by_field_name("left")
+        elif node.type == "update_expression":
+            target = node.child_by_field_name("argument")
+        if (
+            target is not None
+            and target.type == "member_expression"
+            and target.child_by_field_name("object").type == "this"
+            and text(target.child_by_field_name("property"), content) == name
+        ):
+            return True
+    return False
+
+
+class _SubclassFields:
+    """The values a concrete subclass gives instance members: the
+    initializer of the nearest field declaration from the subclass up to
+    (not including) the class whose members are read, folded in the
+    declaring module. A member a constructor parameter property declares,
+    or that the declaring module assigns through ``this``, has none."""
+
+    def __init__(self, folder_of, node, file, above, files):
+        self.folder_of = folder_of
+        self.node = node
+        self.file = file
+        self.above = above
+        self.files = files
+        self._values = {}
+
+    def get(self, name, default=None):
+        if name not in self._values:
+            self._values[name] = self._value(name)
+        value = self._values[name]
+        return default if value is None else value
+
+    def _value(self, name):
+        node, file = self.node, self.file
+        start = self.folder_of(file).content
+        while node is not None:
+            folder = self.folder_of(file)
+            content = folder.content
+            fields, parameter = folder._fields(node, name)
+            if parameter is not None or len(fields) > 1:
+                return None
+            if fields:
+                value = fields[0].child_by_field_name("value")
+                if value is None or any(
+                    _assigns_this(c, name, t)
+                    for c, t in ((self.node, start), (node, content))
+                ):
+                    return None
+                return folder.argument(value)
+            node, file = (
+                (self.above[node.id][1], self.files.get(self.above[node.id][1].id))
+                if node.id in self.above
+                else (None, None)
+            )
+            if node is not None and file is None:
+                return None  # the class whose members are read
+        return None
+
+    def __eq__(self, other):
+        return self is other
+
+    def __hash__(self):
+        return id(self)
+
+
 class ScriptCalls:
     """The values that calls of a module-level function pass to its
     parameters: calls in the function's own module, and in modules that
@@ -259,6 +334,10 @@ class ScriptCalls:
     def __init__(self, constants):
         self.constants = constants
         self._importers = None
+        self._extending = None
+        # ``indexed_calls.IndexedCalls`` of the scripts, when there is an
+        # index: it finds a class's subclasses.
+        self.indexed = None
         self._found = {}
 
     def _imports(self):
@@ -313,7 +392,14 @@ class ScriptCalls:
         )
         if key not in self._found:
             self._found[key] = []  # a call cycle finds nothing more
-            if method is not None and _local_function(method):
+            if method is not None and method.type in _JS_CLASSES:
+                # The subclasses the index resolves (through re-exports and
+                # path aliases), else those its importers declare.
+                found = (
+                    self.indexed.calls(file, method) if self.indexed is not None else []
+                )
+                self._found[key] = found or self._subclass_values(file, name, method)
+            elif method is not None and _local_function(method):
                 self._found[key] = self._local_calls(file, name, method, depth)
             elif method is not None:
                 self._found[key] = self._method_calls(file, name, method, depth)
@@ -412,6 +498,84 @@ class ScriptCalls:
             if given is not None and given[0] != values:
                 passed.append((given[0], outer_site))
         return passed or [call]
+
+    def _folder(self, file):
+        tree, content, language = self.constants.sources[file]
+        return Folder(language, tree.root_node, content, self.constants.externals(file))
+
+    def _classes(self):
+        """{file: [(class node, extended expression text)]} of the classes
+        that extend something."""
+        if self._extending is None:
+            self._extending = {}
+            for file, (tree, content, _) in self.constants.sources.items():
+                stack = [tree.root_node]
+                while stack:
+                    node = stack.pop()
+                    stack.extend(node.named_children)
+                    if node.type in _JS_CLASSES:
+                        base = _heritage(node)
+                        if base is not None and base.type in (
+                            "identifier",
+                            "member_expression",
+                        ):
+                            self._extending.setdefault(file, []).append(
+                                (node, text(base, content))
+                            )
+        return self._extending
+
+    def _subclasses(self, file, name, cls):
+        """[(file, class node, base class node)] of the classes that extend
+        the class ``name`` of ``file`` (``cls``), at any depth: in its own
+        module, and in modules that import it by name or as a namespace."""
+        imports = self._imports()
+        found, seen = [], {(file, cls.id)}
+        frontier = [(file, name, cls)]
+        while frontier:
+            file, name, cls = frontier.pop()
+            referrers = (
+                [(file, name)]
+                + imports.get((file, name), [])
+                + [(c, f"{local}.{name}") for c, local in imports.get((file, "*"), [])]
+            )
+            for referrer, local in referrers:
+                tree, content, language = self.constants.sources[referrer]
+                folder = None
+                for node, base in self._classes().get(referrer, ()):
+                    if base != local or (referrer, node.id) in seen:
+                        continue
+                    if referrer != file and "." not in local:
+                        folder = folder or Folder(
+                            language,
+                            tree.root_node,
+                            content,
+                            self.constants.externals(referrer),
+                        )
+                        if folder._bound(_heritage(node)):
+                            continue  # shadowed by a local name
+                    seen.add((referrer, node.id))
+                    found.append((referrer, node, cls))
+                    named = node.child_by_field_name("name")
+                    if named is not None:
+                        frontier.append((referrer, text(named, content), node))
+        return found
+
+    def _subclass_values(self, file, name, cls):
+        """[({member: value}, "file:line")] for each concrete class that
+        extends ``cls`` (the class ``name`` of ``file``): the values its
+        field initializers, or those of the classes between it and ``cls``,
+        give the instance members (``Folder.unset_member``). The site is the
+        subclass's declaration."""
+        found = self._subclasses(file, name, cls)
+        above = {node.id: (f, base) for f, node, base in found}
+        files = {node.id: f for f, node, _ in found}
+        values = []
+        for subclass_file, node, _ in found:
+            if node.type == "abstract_class_declaration":
+                continue
+            given = _SubclassFields(self._folder, node, subclass_file, above, files)
+            values.append((given, f"{subclass_file}:{node.start_point.row + 1}"))
+        return values
 
     def _local_calls(self, file, name, function, depth=0):
         """Calls of a function value a function body binds to a name
@@ -537,7 +701,11 @@ def script_function_name(function):
 
 def _callable_name(function, content):
     """(name, method node or None) that ``ScriptCalls.calls`` finds calls of
-    ``function`` by, or None."""
+    ``function`` by, or None. A class (whose members its subclasses give,
+    ``Folder.unset_member``) is (its name, the class)."""
+    if function.type in _JS_CLASSES:
+        named = function.child_by_field_name("name")
+        return (text(named, content), function) if named is not None else None
     name = function_name(function)
     if name is not None:
         return text(name, content), None

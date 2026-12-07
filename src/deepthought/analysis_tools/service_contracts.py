@@ -2231,8 +2231,12 @@ ARGUMENT_RULE = _message_rule(
     "a call of that function (in its own module, or in a module importing it "
     "by name or as a namespace through a relative path or tsconfig paths "
     "alias) gives this value with its arguments, folded in the calling "
-    "module, in place of the parameters. The site itself is read by the rule "
-    "in site_rule; argument_from lists the calls." + _SAME_NAME,
+    "module, in place of the parameters. A member the site's class reads but "
+    "leaves to its subclasses (abstract, declared without a value, or never "
+    "assigned in the class) takes the value each concrete subclass the index "
+    "resolves gives it by a field initializer or class-body assignment. The "
+    "site itself is read by the rule in site_rule; argument_from lists the "
+    "calls or subclasses." + _SAME_NAME,
 )
 _OAPI_CODEGEN = (
     "oapi-codegen, run by a //go:generate directive of the repository with "
@@ -6778,12 +6782,23 @@ class ServiceContractTool(AnalysisTool):
             tests=[c.file for c, _, _ in test_sources],
             language="typescript",
         )
+        if calls is not None:
+            calls.indexed = script_indexed_calls
 
         def script_calls_of(file):
             """calls_of for fold_through_calls in a script ``file``: the
             compiler's calls, else, for a method, the indexed ones."""
 
             def found(name, method=None):
+                if method is not None and method.type in (
+                    "class_declaration",
+                    "abstract_class_declaration",
+                    "class",
+                ):
+                    # A class whose members its subclasses give.
+                    if calls is None or file not in scripts.sources:
+                        return script_indexed_calls.calls(file, method)
+                    return calls.calls(file, name, method)
                 values = (
                     calls.calls(file, name, method)
                     if calls is not None and file in scripts.sources
