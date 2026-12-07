@@ -83,6 +83,13 @@ _DIRECT = (
     "WHERE NOT elementId(o) IN $ids } "
     "RETURN d, " + _EDGE + ", c.name AS via "
     "UNION WITH t "
+    # A changed behaviour is what the other side of a contract the target
+    # serves observes: a route's or RPC's clients, a destination's
+    # consumers. They are re-tested, not forced.
+    "MATCH (t)-[:HANDLES|PUBLISHES]->(c:Contract)<-[r:REQUESTS|CONSUMES]-(d) "
+    "WHERE $observes "
+    "RETURN d, " + _EDGE + ", c.name AS via "
+    "UNION WITH t "
     # A field whose type changes changes the type of every field its value
     # is copied into: the copy holds the same datum.
     # With parts named, only the copies of those parts.
@@ -576,6 +583,7 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     ids=sorted(seeds),
                     **await injected_replacement(tx, edit, repo_url, snapshot_id),
                     removes=edit["op"] == "remove",
+                    observes=edit["op"] == "change_behaviour",
                     moves=edit["op"] in ("remove", "move", "replace"),
                     retypes=edit["op"] == "change_signature",
                     overrides=edit["op"] in ("change_signature", "rename"),

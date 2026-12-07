@@ -42,6 +42,11 @@ func (r *Router) Handle(method string, pattern string, handlers []Handler) {
 func (r *Router) Get(pattern string, h ...Handler) { r.Handle("GET", pattern, h) }
 
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {}
+
+// A guard another package holds in a variable a factory made.
+var Signed = Guard(true)
+
+func Guard(on bool) Handler { return nil }
 """
 
 ROUTING = """package routing
@@ -142,7 +147,7 @@ func Main() {
 	s.reg.Register(mux)
 	mux.Get("/health", Health)
 	mux.Handle("SET", "not a route", nil)
-	signed := Signed
+	signed := web.Signed
 	authorize := Allow(2)
 	mux.Get("/me", signed, authorize("read"), Login)
 	mux.Get("/made", Wrap(Made()))
@@ -157,12 +162,7 @@ func Show(w http.ResponseWriter, r *http.Request)   {}
 func Create(w http.ResponseWriter, r *http.Request) {}
 func Health(w http.ResponseWriter, r *http.Request) {}
 
-// Guards held in variables: one a package variable made by a factory,
-// one made by calling a function a factory returned.
-var Signed = Guard(true)
-
-func Guard(on bool) web.Handler { return Health }
-
+// A guard made by calling a function a factory returned.
 func Allow(level int) func(string) web.Handler {
 	return func(string) web.Handler { return Health }
 }
@@ -256,7 +256,7 @@ class OwnRouterTests(unittest.TestCase):
                 (30, ()),
                 # Guards held in variables written once: the factory
                 # that made each.
-                (34, ("Guard", "Allow")),
+                (34, ("Allow", "Guard")),
                 (35, ()),
                 (36, ()),
                 (37, ()),

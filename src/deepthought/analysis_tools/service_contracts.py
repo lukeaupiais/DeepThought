@@ -55,6 +55,8 @@ from ..service_contracts.falcon_routes import falcon_routes
 from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
 from ..service_contracts.script_proxies import ProxyRoutes
+from ..service_contracts.static_folders import origins as static_origins
+from ..service_contracts.static_folders import static_folders
 from ..service_contracts.ts_rest import TsRest
 from ..service_contracts.deployed import (
     Deployments,
@@ -2187,6 +2189,20 @@ REQUEST_RULES = {
             "declares, its method and path fit this route of the route's "
             "target service (or of any service, when the target is not a "
             "known service name) more specifically than any other.",
+        )
+    ),
+    contract_rules.HTTP_STATIC_ORIGIN: register_rule(
+        EvidenceRule(
+            contract_rules.HTTP_STATIC_ORIGIN,
+            "pattern_matched",
+            "The request has no host and is sent from a file in a folder a "
+            "server of the repository serves as static files (express.static, "
+            "serve-static, koa-static, Starlette/FastAPI StaticFiles, Flask's "
+            "static folder, Go's http.FileServer(http.Dir)), so a browser "
+            "sends it to the origin that served the page: its method and path "
+            "fit this route of that server's project more specifically than "
+            "any other route of it (or a gateway route that project declares "
+            "forwards it).",
         )
     ),
 }
@@ -7869,6 +7885,18 @@ class ServiceContractTool(AnalysisTool):
             ),
             served=served,
             handlers=handlers,
+            # Pages a server serves as static files call that server.
+            origins=static_origins(
+                static_folders(
+                    root,
+                    sources,
+                    _projects(root, sources),
+                    (lambda file: scripts.externals(file))
+                    if scripts is not None
+                    else None,
+                ),
+                _projects(root, sources),
+            ),
         )
         # A NATS subscription with wildcards receives each subject published
         # in the graph that it matches.
