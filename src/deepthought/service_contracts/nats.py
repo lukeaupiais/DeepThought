@@ -10,7 +10,10 @@ the ``jetstream`` package's ``Publish(ctx, subject, data)``), with a
 ``Msg{Subject: ...}`` literal for ``PublishMsg``; nats-py's ``publish``,
 ``request``, ``subscribe`` and ``pull_subscribe`` of its client and
 JetStream context; and nats.js's ``publish``, ``request`` and
-``subscribe``. Which call is the client's is decided by the language's type
+``subscribe``. A JetStream consumer configuration (``ConsumerConfig``
+with ``FilterSubject`` or ``FilterSubjects``) consumes the subjects it
+filters on; one without a filter takes the whole stream and is not read.
+Which call is the client's is decided by the language's type
 facts: go/types for Go, the SCIP index for Python, JavaScript and
 TypeScript.
 
@@ -49,6 +52,17 @@ _GO_JETSTREAM = {
     "Publish": ("publish", 1),
     "PublishAsync": ("publish", 0),
 }
+# Consumer configurations, the subjects a JetStream consumer receives:
+# ``FilterSubject`` or ``FilterSubjects`` of the jetstream package's
+# ``ConsumerConfig``/``OrderedConsumerConfig`` and nats.go's legacy
+# ``ConsumerConfig`` (the libraries' documented fields).
+GO_CONSUMER_CONFIGS = frozenset(
+    {
+        (GO_JETSTREAM, "ConsumerConfig"),
+        (GO_JETSTREAM, "OrderedConsumerConfig"),
+        (GO_CORE, "ConsumerConfig"),
+    }
+)
 # The npm packages of nats.js, as package.json names them.
 SCRIPT_PACKAGES = frozenset(
     {"nats", "@nats-io/transport-node", "@nats-io/nats-core", "@nats-io/jetstream"}
