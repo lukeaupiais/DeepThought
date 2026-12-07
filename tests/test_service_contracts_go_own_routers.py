@@ -26,6 +26,8 @@ type Handler any
 
 type Router struct {
 	routes map[string]map[string][]Handler
+	prefix string
+	use    []Handler
 }
 
 func New() *Router {
@@ -36,10 +38,19 @@ func (r *Router) Handle(method string, pattern string, handlers []Handler) {
 	if r.routes[method] == nil {
 		r.routes[method] = map[string][]Handler{}
 	}
-	r.routes[method][pattern] = handlers
+	r.routes[method][r.prefix+pattern] = append(r.use, handlers...)
 }
 
 func (r *Router) Get(pattern string, h ...Handler) { r.Handle("GET", pattern, h) }
+
+// A group setting the router's prefix while its callback registers routes.
+func (r *Router) Group(pattern string, fn func(), h ...Handler) {
+	previous, used := r.prefix, r.use
+	r.prefix += pattern
+	r.use = append(r.use, h...)
+	fn()
+	r.prefix, r.use = previous, used
+}
 
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {}
 
@@ -153,6 +164,12 @@ func Main() {
 	mux.Get("/made", Wrap(Made()))
 	mux.Get("/guarded", Wrap(Guarded(Show, "denied")))
 	mux.Get("/kb", Require(FromParam("id"), 2), Show)
+	mux.Group("/v2", func() {
+		mux.Get("/items", Create)
+		mux.Group("/deep", func() {
+			mux.Get("/x", Show)
+		}, Auth)
+	}, signed)
 	_ = http.ListenAndServe(":80", mux)
 }
 
@@ -234,6 +251,10 @@ class OwnRouterTests(unittest.TestCase):
                 (api, 35, ("GET",), "/made", True, "Made"),
                 (api, 36, ("GET",), "/guarded", True, "Show"),
                 (api, 37, ("GET",), "/kb", True, "Show"),
+                # Groups setting the router's prefix while their callbacks
+                # register routes on it.
+                (api, 39, ("GET",), "/v2/items", True, "Create"),
+                (api, 41, ("GET",), "/v2/deep/x", True, "Show"),
             ],
         )
         self.assertEqual([u for u in unread if u.kind == "route"], [])
@@ -260,6 +281,9 @@ class OwnRouterTests(unittest.TestCase):
                 (35, ()),
                 (36, ()),
                 (37, ()),
+                # Middleware the groups around the route set on the router.
+                (39, ("Guard",)),
+                (41, ("Auth", "Guard")),
             ],
         )
 

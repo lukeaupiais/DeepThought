@@ -432,6 +432,8 @@ class GoRouters:
         # interface method's (file, line); the calls giving a func
         # literal's parameter, by the parameter.
         self.serves_http = getattr(facts, "serves_http", set())
+        self.scoped = getattr(facts, "scoped", {})
+        self.field_reads = getattr(facts, "field_reads", {})
         self.records = {}
         for record in getattr(facts, "records", ()):
             for reference in record.fields:
@@ -1096,7 +1098,7 @@ class GoRouters:
         resolved = []
         for part in parts:
             if part[0] == "f" and (receiver is None or call.operand != receiver):
-                texts = self._field_texts(call.operand, part[1])
+                texts = self._field_texts(call.operand, part[1], site=call)
                 part = ("s", next(iter(texts)) if len(texts) == 1 else PLACEHOLDER)
             resolved.append(part)
         return self._derived_rest(
@@ -1145,13 +1147,132 @@ class GoRouters:
             registrar.framework, path, methods, tuple(handlers), router
         )
 
-    def _field_texts(self, value, field, depth=0):
+    def _scoped(self, site, value, field):
+        """(group call, parts) of the innermost call around ``site`` (whose
+        func literal argument ``site`` is written in) made on ``value`` to a
+        method setting ``field`` of its receiver before it calls that func
+        parameter (a group setting the prefix while its callback runs), or
+        None."""
+        around, seen = site.inside if site is not None else None, set()
+        while around is not None and around not in seen:
+            seen.add(around)
+            group = self.calls.get(around)
+            if group is None:
+                return None
+            if group.operand == value:
+                for callee in self._callees(group):
+                    scoped = self.scoped.get(callee)
+                    if scoped is not None and field in scoped[1]:
+                        return group, scoped[1][field]
+            around = group.inside
+        return None
+
+    def _reads(self, function, seen=None):
+        """The fields of its receiver ``function`` reads, itself or through
+        the methods it calls on its receiver."""
+        seen = set() if seen is None else seen
+        if function is None or function in seen or len(seen) > 16:
+            return set()
+        seen.add(function)
+        fields, methods = self.field_reads.get(function, ((), ()))
+        found = set(fields)
+        for method in methods:
+            found |= self._reads(method, seen)
+        return found
+
+    def _group_settings(self, call):
+        """(prefixes or None, middleware) a route call written inside the
+        callbacks of group calls on the same router gets from them: the
+        fields of the router the groups set while their callbacks run (see
+        ``_scoped``) that the called method reads. A string field is the
+        prefix when it is the only one; a handler field's functions run
+        before the route's handler. None when no group sets one."""
+        if call.inside is None or call.operand is None:
+            return None
+        read = self._reads(call.callee)
+        fields = {
+            field
+            for around in self._around(call)
+            for callee in self._callees(around)
+            if around.operand == call.operand and callee in self.scoped
+            for field in self.scoped[callee][1]
+            if field in read
+        }
+        if not fields:
+            return None
+        texts, functions = [], set()
+        for field in sorted(fields, key=repr):
+            group, parts = self._scoped(call, call.operand, field)
+            kinds = getattr(self.params.get(group.callee), "kinds", ()) or ()
+            if any(
+                p[0] == "s" or p[0] == "p" and p[1] < len(kinds) and kinds[p[1]] == "s"
+                for p in parts
+            ):
+                texts.append(field)
+            else:
+                functions |= self._scoped_functions(call, call.operand, field)
+        prefixes = None
+        if len(texts) == 1:
+            prefixes = self._field_texts(call.operand, texts[0], site=call)
+        return prefixes, functions
+
+    def _around(self, call):
+        """The calls whose func literal arguments ``call`` is written in,
+        innermost first."""
+        found, seen = [], set()
+        around = call.inside
+        while around is not None and around not in seen:
+            seen.add(around)
+            group = self.calls.get(around)
+            if group is None:
+                break
+            found.append(group)
+            around = group.inside
+        return found
+
+    def _scoped_functions(self, site, value, field, depth=0):
+        """The functions a handler field the groups around ``site`` set
+        holds: what each group is given for it, and what the field held
+        around the group."""
+        scoped = self._scoped(site, value, field) if depth < 8 else None
+        if scoped is None:
+            return set()
+        group, parts = scoped
+        params = self.params.get(group.callee)
+        found = set()
+        for part in parts:
+            if part[0] == "fn" and part[1] is not None:
+                found.add(part[1])
+            elif part[0] == "p" and params is not None:
+                for argument in self._arguments(group, part[1], params):
+                    function = self._handler(group, argument)
+                    if function is not None:
+                        found.add(function)
+            elif part[0] == "f" and part[1] is not None:
+                found |= self._scoped_functions(
+                    group, group.operand, part[1], depth + 1
+                )
+        return found
+
+    def _field_texts(self, value, field, depth=0, site=None):
         """The texts field ``field`` of the value ``value`` holds: what the
         record a function makes sets it to, where the value is the func
         literal's parameter of a call of that function (a group's callback)
         or assigned the call; PLACEHOLDER when not known."""
         if value is None or depth > 8:
             return {PLACEHOLDER}
+        scoped = self._scoped(site, value, field)
+        if scoped is not None:
+            # Set by the group call the route is registered inside, from
+            # the group's arguments and what the field held around it.
+            group, parts = scoped
+            texts = self._parts_texts(
+                tuple(_own_part(p) for p in parts),
+                group,
+                self.params.get(group.callee),
+                depth + 1,
+            )
+            return texts if isinstance(texts, set) else {PLACEHOLDER}
         calls = list(self.callbacks.get(value, ()))
         calls += [c for c in self._all_calls if c.assigned == value]
         found = set()
@@ -1182,7 +1303,7 @@ class GoRouters:
             if part[0] == "s":
                 options = {part[1]}
             elif part[0] == "f":
-                options = self._field_texts(call.operand, part[1], depth)
+                options = self._field_texts(call.operand, part[1], depth, site=call)
             elif part[0] == "p" and params is not None:
                 at = self._arguments(call, part[1], params)
                 if len(at) != 1:
@@ -1308,6 +1429,11 @@ class GoRouters:
                 for f, file, line in self.middleware(reference)
                 if file != call.file or line is None or line < call.line
             }
+        grouped = self._group_settings(call)
+        if grouped is not None:
+            if parents == {PLACEHOLDER} and grouped[0] is not None:
+                parents = grouped[0]
+            inherited |= {(f, None, None) for f in grouped[1]}
         middleware = {
             f for i, f in enumerate(handlers) if i != endpoint and f is not None
         } | {f for f, _, _ in inherited}
