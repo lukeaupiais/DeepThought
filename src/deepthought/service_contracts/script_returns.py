@@ -1,0 +1,140 @@
+"""JavaScript and TypeScript calls of the repository's own functions,
+folded to the value the function returns.
+
+A call (``apiUrl("/users")``, ``urls.apiUrl("/users")``) is followed to the
+definition of the function it names as the SCIP index resolves the
+reference. When that is a module-level function of an analyzed script (a
+``function`` declaration, or a ``const`` bound to an arrow function or a
+function expression, exported or not) whose body returns one expression
+(an expression body, or a block ending in ``return`` before which only
+``const`` declarations and calls run), the call folds to that expression,
+folded in the function's own file with the call's arguments, folded where
+the call is made, in place of its parameters. The ``const`` names of the
+block fold as the file's folding folds names bound once. Anything else (a
+method, a function with several returns, a spread argument, a file no
+index covers) is left to the calling file's own folding.
+
+This is the script counterpart of ``python_constants.ModuleConstants``'s
+one-return functions.
+"""
+
+from .environment_reads import EnvironmentValues
+from .folding import Folder
+
+_MAX_DEPTH = 8
+_FUNCTIONS = ("arrow_function", "function_expression", "function")
+
+
+class ScriptReturns:
+    def __init__(self, indexed, sources):
+        """``indexed`` is the run's ``ScipReferences``; ``sources``
+        {file: (language, tree, content)} are the analyzed scripts."""
+        self.indexed = indexed
+        self.sources = sources
+        self.file_of = {id(content): file for file, (_, _, content) in sources.items()}
+
+    def file_of_contents(self):
+        """The contents of the analyzed scripts."""
+        return [content for _, _, content in self.sources.values()]
+
+    def value(self, node, folder, depth):
+        """The value a call in ``folder``'s file returns, else None."""
+        if node.type != "call_expression" or depth >= _MAX_DEPTH:
+            return None
+        callee = node.child_by_field_name("function")
+        if callee is not None and callee.type == "member_expression":
+            callee = callee.child_by_field_name("property")
+        if callee is None or callee.type not in ("identifier", "property_identifier"):
+            return None
+        file = self.file_of.get(id(folder.content))
+        if file is None:
+            return None
+        arguments = node.child_by_field_name("arguments")
+        if arguments is None or arguments.type != "arguments":
+            return None
+        passed = [c for c in arguments.named_children if c.type != "comment"]
+        if any(c.type == "spread_element" for c in passed):
+            return None
+        sites = self.indexed.definition_sites(
+            file, callee.start_point.row + 1, callee.start_point.column
+        )
+        if not sites or len(sites) != 1:
+            return None
+        defined, line, column = sites[0]
+        if defined not in self.sources:
+            return None
+        language, tree, content = self.sources[defined]
+        root = tree.root_node
+        name = root.descendant_for_point_range((line - 1, column), (line - 1, column))
+        function = _module_function(name, root)
+        if function is None:
+            return None
+        returned = _returned(function)
+        if returned is None:
+            return None
+        module = Folder(language, root, content)
+        if folder.environment is not None:
+            module.environment = EnvironmentValues(
+                language, root, content, folder.environment.resolve, defined
+            )
+        module = module.with_arguments(
+            function, {i: folder.evaluate(a, depth + 1) for i, a in enumerate(passed)}
+        )
+        module.modules = self
+        value = module.evaluate(returned, depth + 1)
+        return value if isinstance(value, str) else None
+
+
+def _module_function(name, root):
+    """The module-level function ``name`` (the identifier a definition
+    names) declares, or None."""
+    if name is None or name.type != "identifier" or name.parent is None:
+        return None
+    holder = name.parent
+    if holder.type == "function_declaration":
+        function, statement = holder, holder
+    elif holder.type == "variable_declarator":
+        if holder.child_by_field_name("name") != name:
+            return None
+        function = holder.child_by_field_name("value")
+        statement = holder.parent
+        if (
+            function is None
+            or function.type not in _FUNCTIONS
+            or statement is None
+            or statement.type != "lexical_declaration"
+            or statement.children[0].type != "const"
+        ):
+            return None
+    else:
+        return None
+    if statement.parent is not None and statement.parent.type == "export_statement":
+        statement = statement.parent
+    return function if statement.parent == root else None
+
+
+def _returned(function):
+    """The expression a function returns: its expression body, or the
+    ``return`` ending a block in which only ``const`` declarations and
+    calls run before it; None otherwise."""
+    body = function.child_by_field_name("body")
+    if body is None:
+        return None
+    if body.type != "statement_block":
+        return body
+    statements = [c for c in body.named_children if c.type != "comment"]
+    if not statements or statements[-1].type != "return_statement":
+        return None
+    for statement in statements[:-1]:
+        if statement.type == "lexical_declaration":
+            if statement.children[0].type != "const":
+                return None
+        elif not (
+            statement.type == "expression_statement"
+            and statement.named_children
+            and statement.named_children[0].type
+            in ("call_expression", "await_expression")
+        ):
+            return None
+    values = [c for c in statements[-1].named_children if c.type != "comment"]
+    return values[0] if len(values) == 1 else None

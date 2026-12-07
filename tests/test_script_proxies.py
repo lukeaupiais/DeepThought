@@ -1,10 +1,12 @@
 """Gateway routes a JavaScript or TypeScript server builds in code with
 http-proxy-middleware, and requests reaching a service through them."""
 
+from dataclasses import replace
 import importlib.util
 import unittest
 
 from deepthought.service_contracts.gateways import GatewayRoute
+from deepthought.service_contracts.http import PLACEHOLDER
 from deepthought.service_contracts.model import HttpRequest, HttpRoute
 from deepthought.service_contracts.resolve import resolve_requests
 
@@ -182,6 +184,60 @@ fastify.register(proxy, { upstream: "http://tenant:1", prefix: "/:tenant/avatar"
 fastify.register(proxy, options)
 """
 
+EXPRESS = """const express = require("express");
+const proxy = require("express-http-proxy");
+const app = express();
+const AUTH = process.env.AUTH_URL;
+const options = (name) => ({ timeout: 5000 });
+app.use("/users", proxy("http://users:8001/ignored"));
+app.use("/api/auth", proxy(AUTH, { proxyReqPathResolver: (req) => `/api/auth${req.url}` }));
+app.use("/api/user/login", proxy(AUTH, { ...shared, proxyReqPathResolver: () => "/api/auth/login" }));
+app.use("/api/orders", proxy("orders:8002", options("orders")));
+app.use("/api/whole", proxy("whole:1", { proxyReqPathResolver(req) { const p = req.originalUrl; log(p); return p; } }));
+app.use("/api/odd", proxy("odd:1", { ...shared }));
+app.use("/api/kept", proxy("kept:1", { filter: (req) => req.method === "GET" }));
+app.use("/api/fn", proxy(() => "http://fn:1"));
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
+class ExpressProxyTests(unittest.TestCase):
+    def test_mounted_proxies_forward_the_path_after_the_mount(self):
+        from deepthought.service_contracts.script_proxies import ProxyRoutes
+
+        sources = _sources({"gateway.js": EXPRESS})
+        routes, unread = ProxyRoutes(
+            sources, _Index(sources, {"gateway.js": [("use", APP_USE)]})
+        ).read()
+        self.assertEqual(
+            sorted(
+                (
+                    r.line,
+                    "/" + "/".join(r.prefix),
+                    r.target,
+                    "/" + "/".join(r.replacement),
+                    r.max_rest,
+                )
+                for r in routes
+            ),
+            [
+                # The host's own path is not sent.
+                (6, "/users", "users", "/", None),
+                (7, "/api/auth", None, "/api/auth", None),
+                # One literal path: only the mount itself goes there.
+                (8, "/api/user/login", None, "/api/auth/login", 0),
+                # Options a module function returns; a host without scheme.
+                (9, "/api/orders", "orders", "/", None),
+                (10, "/api/whole", "whole", "/api/whole", None),
+                # A host picked in code names no service; the path is known.
+                (13, "/api/fn", None, "/", None),
+            ],
+        )
+        self.assertEqual(
+            sorted((u.line, u.reason) for u in unread),
+            [(11, "proxy_not_read"), (12, "proxy_not_read")],
+        )
+
 
 @unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
 class FastifyProxyTests(unittest.TestCase):
@@ -282,6 +338,77 @@ class GatewayPortTests(unittest.TestCase):
                 ("own", "linked", "own", None),
                 ("none", "unresolved", None, None),
                 ("out", "unresolved", None, None),
+            ],
+        )
+
+    def test_a_gateway_forwarding_to_a_local_port_reaches_the_program_there(self):
+        # Both programs serve /profile; the gateway sends /user to the one
+        # listening on 3001 and /captain to the one on 3002.
+        routes = [
+            _route("user", "/profile", "users"),
+            _route("captain", "/profile", "captains"),
+        ]
+        gateways = [
+            GatewayRoute(
+                "gw.js", 5, "express-http-proxy", ("user",), (), "localhost", port=3001
+            ),
+            GatewayRoute(
+                "gw.js",
+                7,
+                "express-http-proxy",
+                ("captain",),
+                (),
+                "localhost",
+                port=3002,
+            ),
+        ]
+        found = resolve_requests(
+            routes,
+            [
+                _request("u", PLACEHOLDER + "/user/profile"),
+                _request("c", PLACEHOLDER + "/captain/profile"),
+            ],
+            gateways,
+            ports={3001: ["users"], 3002: ["captains"]},
+        )
+        self.assertEqual(
+            [(r.request_id, r.status, r.route_id, r.gateway) for r in found],
+            [("u", "linked", "user", "gw.js:5"), ("c", "linked", "captain", "gw.js:7")],
+        )
+
+    def test_a_request_to_the_gateway_service_goes_through_its_gateway(self):
+        # The request names the gateway's own service, whose only route is
+        # /health: its gateway route forwards /api/users on.
+        routes = [
+            _route("health", "/health", "gateway"),
+            _route("login", "/login", "users"),
+        ]
+        gateways = [
+            GatewayRoute(
+                "gateway/app.ts", 9, "express-http-proxy", ("api", "users"), (), "users"
+            )
+        ]
+        request = HttpRequest(
+            id="r",
+            file="web/api.ts",
+            line=1,
+            column=0,
+            caller_id=None,
+            method="GET",
+            url="http://gateway:3000/api/users/login",
+            client="fetch",
+        )
+        found = resolve_requests(
+            routes,
+            [request, replace(request, id="none", url="http://gateway:3000/other")],
+            gateways,
+            project=lambda file: file.split("/")[0],
+        )
+        self.assertEqual(
+            [(r.request_id, r.status, r.route_id, r.gateway) for r in found],
+            [
+                ("r", "linked", "login", "gateway/app.ts:9"),
+                ("none", "unresolved", None, None),
             ],
         )
 

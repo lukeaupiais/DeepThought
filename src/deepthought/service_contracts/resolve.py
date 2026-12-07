@@ -162,6 +162,8 @@ def resolve_requests(
             )
             continue
         segments, gateway, forwarded = target.segments, None, False
+        # The port a gateway forwards to on its own machine.
+        gateway_port = None
         if service not in services and target.host is None:
             matches = forward(gateways, target.segments, request.method)
             if len({(m.replacement, m.target) for m in matches}) > 1:
@@ -179,6 +181,8 @@ def resolve_requests(
                 segments = route.replacement + target.segments[len(route.prefix) :]
                 gateway, forwarded = f"{route.file}:{route.line}", True
                 service = route.target
+                if route.target in LOOPBACK:
+                    gateway_port = route.port
         if service in services:
             candidates = [t[:3] + t[4:] for t in templates if t[3] == service]
             rule, none_reason = HTTP_SERVICE_PATH, "no_route_in_service"
@@ -210,8 +214,10 @@ def resolve_requests(
                 if served_here:
                     candidates = served_here
             rule, none_reason = HTTP_PATH, "no_route"
-            programs = (ports or {}).get(target.port)
-            if target.host in LOOPBACK and programs and not forwarded:
+            programs = (ports or {}).get(gateway_port if forwarded else target.port)
+            if programs and (
+                (target.host in LOOPBACK and not forwarded) or gateway_port is not None
+            ):
                 candidates = [
                     c
                     for c in candidates
@@ -341,20 +347,40 @@ def _through_gateways(resolutions, routes, requests, gateways, options):
     gateway on its published port) that no route serves at its path is
     resolved again as the path alone, which a gateway route of the
     repository forwards: the request reaches the gateway, not a server
-    that serves the path itself."""
+    that serves the path itself. So is a request to a named service none of
+    whose routes serves the path, where a gateway route forwarding it is in
+    the same project as that service's routes (the gateway's own
+    service)."""
     if not gateways:
         return resolutions
+    project = options.get("project")
+    # {service: the projects its routes are in}
+    projects_of = {}
+    if project is not None:
+        for route in routes:
+            if route.service is not None:
+                projects_of.setdefault(route.service, set()).add(project(route.file))
     found = list(resolutions)
     for index, (request, resolution) in enumerate(zip(requests, resolutions)):
         if resolution.status != "unresolved" or resolution.reason not in (
             "no_route",
             "no_route_on_port",
+            "no_route_in_service",
         ):
             continue
         target = request_target(request.url)
-        if target.reason or target.host not in LOOPBACK:
+        if target.reason:
             continue
-        if not forward(gateways, target.segments, request.method):
+        matches = forward(gateways, target.segments, request.method)
+        if not matches:
+            continue
+        if resolution.reason == "no_route_in_service":
+            # A request to the service the gateway runs in: the gateway
+            # serves it, forwarding it on.
+            served_by = projects_of.get(resolution.target_service, set()) - {None}
+            if not any(project(m.file) in served_by for m in matches):
+                continue
+        elif target.host not in LOOPBACK:
             continue
         path = _ORIGIN.sub("", request.url, count=1) or "/"
         again = resolve_requests(

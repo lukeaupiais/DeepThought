@@ -95,6 +95,18 @@ class ListenSiteTests(unittest.TestCase):
             listeners.script_listens("b.ts", tree, content, lambda node: None), []
         )
 
+    def test_a_port_held_in_a_module_constant(self):
+        tree, content = self.parse(
+            "javascript",
+            ".js",
+            'const http = require("http");\nconst port = 3002;\n'
+            "http.createServer(app).listen(port);\n",
+        )
+        self.assertEqual(
+            listeners.script_listens("c.js", tree, content, lambda node: None),
+            [("c.js", 3002)],
+        )
+
     def test_python_listen_calls_with_literal_ports(self):
         tree, content = self.parse("python", ".py", PYTHON)
         self.assertEqual(

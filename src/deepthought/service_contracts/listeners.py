@@ -131,6 +131,27 @@ def _script_modules(root, content):
     return {m.removeprefix("node:") for m in found}
 
 
+def _module_number(root, content, name):
+    """The number literal a module-level ``const`` declares ``name`` with,
+    or None."""
+    for statement in root.named_children:
+        if statement.type != "lexical_declaration" or (
+            _text(statement.children[0], content) != "const"
+        ):
+            continue
+        for declarator in statement.named_children:
+            found = declarator.child_by_field_name("name")
+            value = declarator.child_by_field_name("value")
+            if (
+                found is not None
+                and _text(found, content) == name
+                and value is not None
+                and value.type == "number"
+            ):
+                return value
+    return None
+
+
 def script_listens(file, tree, content, evaluate):
     """(file, port) of each ``x.listen(port)`` / ``x.listen({port})`` call in
     a script that imports a server module (``SCRIPT_SERVERS``), the port a
@@ -166,6 +187,9 @@ def script_listens(file, tree, content, evaluate):
             )
         if first is None:
             continue
+        if first.type == "identifier":
+            # ``const port = 3001`` at the top of the module.
+            first = _module_number(root, content, _text(first, content)) or first
         if first.type == "number":
             value = _text(first, content)
         else:

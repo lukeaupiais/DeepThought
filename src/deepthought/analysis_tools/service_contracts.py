@@ -74,6 +74,7 @@ from ..service_contracts.folding import (
     remember_environment,
 )
 from ..service_contracts.python_constants import ModuleConstants
+from ..service_contracts.script_returns import ScriptReturns
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 from ..service_contracts.dotenv_files import dotenv_units, with_dotenv
@@ -6472,6 +6473,19 @@ class ServiceContractTool(AnalysisTool):
             for c, content, tree in [*sources, *test_sources]
             if c.language == "python"
         }
+        # Calls of the repository's own one-return script functions (a URL
+        # helper) fold to what the function returns.
+        script_returns = ScriptReturns(
+            indexed,
+            {
+                c.file: (c.language, tree, content)
+                for c, content, tree in [*sources, *test_sources]
+                if c.language in ("javascript", "typescript")
+            },
+        )
+        script_constants = dict.fromkeys(
+            script_returns.file_of_contents(), script_returns
+        )
         # Values Python code reads from a configuration document it loads
         # (yaml.safe_load, json.load, tomllib.load of a fixed file).
         python_config = PythonConfigReads(
@@ -6503,6 +6517,8 @@ class ServiceContractTool(AnalysisTool):
                 # a function (indexed_calls) is read in the calling file.
                 scope.enter_context(module_constants(python_constants))
                 scope.enter_context(config_values(python_config_readers))
+            else:
+                scope.enter_context(module_constants(script_constants))
             compiled = scripts is not None and file in scripts.compiler.environment
             if language == "python" or (
                 b"environ" in content
