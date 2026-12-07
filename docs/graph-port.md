@@ -8925,6 +8925,22 @@ instead, each value a call of that function passes:
   up to three levels (`api.get('articles')` → `get(path)` →
   `send({ method: 'GET', path })` → `fetch`); `argument_from` names the
   outermost calls.
+- **Members a subclass gives.** A base class may read a member it leaves
+  to its subclasses: `this.topic` declared `abstract`, declared without an
+  initializer, or not declared at all (JavaScript), or Python `self.topic`
+  that the class body only annotates (`topic: str`) or never assigns, with
+  nothing in the class assigning `<object>.topic`. Such a member is treated
+  like a parameter of the class: each concrete subclass the SCIP index
+  resolves as extending it, at any depth (through re-exports and path
+  aliases; without an index, JavaScript/TypeScript subclasses in modules
+  importing the class by name or as a namespace), gives the value of the
+  nearest field initializer (`topic = TOPICS.ORDERS`) or class-body
+  assignment (`topic = "orders"`) from the subclass up, folded in the
+  subclass's module. A subclass that assigns the member through `this` or
+  `self`, or declares it as a constructor parameter property, gives none.
+  `argument_from` names the subclass declaration, where the edge starts.
+  Go has no inheritance; its dispatch through interfaces is the call
+  graph's.
 - **Edges.** One site is added per distinct value, with `argument_from`
   listing the calls (`file:line`) that give it. A message site takes rule
   `service-contracts.destination-argument` (its own rule is kept as

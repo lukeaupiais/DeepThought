@@ -148,6 +148,99 @@ class PythonCallArgumentTests(unittest.TestCase):
         )
 
 
+BASE = """import requests
+
+
+class Api:
+    base: str
+
+    def health(self):
+        return requests.get(self.base + "/health")
+"""
+
+SERVICES = """from app.base import Api
+from app import base as b
+
+ORDERS = "http://orders:8000"
+
+
+class Orders(Api):
+    base = ORDERS
+
+
+class Grouped(b.Api):
+    pass
+
+
+class Users(Grouped):
+    base = "http://users:8000"
+
+
+# Set on the instance: no value.
+class Dynamic(Api):
+    def __init__(self, url):
+        self.base = url
+"""
+
+
+class _ClassIndex:
+    """A stand-in for a scip-python index: a written base class name
+    resolves to the class of that name in app/base.py or app/services.py."""
+
+    def __init__(self, sources):
+        self.sources = sources
+        self.defined = {}
+        for file, (tree, content) in sources.items():
+            stack = [tree.root_node]
+            while stack:
+                node = stack.pop()
+                if node.type == "class_definition":
+                    name = node.child_by_field_name("name")
+                    self.defined[content[name.start_byte : name.end_byte].decode()] = (
+                        file,
+                        name.start_point.row + 1,
+                        name.start_point.column,
+                    )
+                stack.extend(node.named_children)
+
+    def definition_sites(self, file, line, column):
+        tree, content = self.sources[file]
+        text = content.decode().splitlines()[line - 1]
+        name = text[column:].split(")")[0].split("(")[0]
+        site = self.defined.get(name)
+        return (site,) if site else ()
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class PythonSubclassAttributeTests(unittest.TestCase):
+    def test_each_subclass_gives_the_attribute(self):
+        sources = {}
+        for file, source in (("app/base.py", BASE), ("app/services.py", SERVICES)):
+            content = source.encode()
+            sources[file] = (make_parser("python", ".py").parse(content), content)
+        calls = IndexedCalls(_ClassIndex(sources), sources)
+        tree, content = sources["app/base.py"]
+        _, found, _ = extract_web(
+            tree,
+            content,
+            "r",
+            "app/base.py",
+            [],
+            "python",
+            calls_of=functools.partial(calls.calls, "app/base.py"),
+        )
+        self.assertEqual(
+            sorted((r.line, r.url, r.argument_from) for r in found),
+            [
+                # Dynamic's value is set at run time.
+                (8, U + "/health", ()),
+                (8, "http://orders:8000/health", ("app/services.py:7",)),
+                # Through Grouped, which leaves it unset.
+                (8, "http://users:8000/health", ("app/services.py:15",)),
+            ],
+        )
+
+
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class PythonFoldingTests(unittest.TestCase):
     def value(self, source, expression):
