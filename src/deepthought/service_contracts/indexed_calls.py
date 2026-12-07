@@ -104,8 +104,8 @@ def _script_parameters(function, content):
 def _receiver_offset(function, content):
     """How many leading parameters a call through an object fills itself:
     1 for an instance or class method (``self``, ``cls``), 0 for a module
-    function or a ``@staticmethod``; None for a function nested in another
-    function (its calls are not followed)."""
+    function, a ``@staticmethod`` or a function nested in another function
+    (called by its name there, as the index resolves it)."""
     holder = function.parent
     decorators = []
     if holder is not None and holder.type == "decorated_definition":
@@ -122,6 +122,8 @@ def _receiver_offset(function, content):
     if holder.type == "block" and holder.parent is not None:
         if holder.parent.type == "class_definition":
             return 0 if "staticmethod" in decorators else 1
+        if holder.parent.type == "function_definition":
+            return 0
     return None
 
 

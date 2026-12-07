@@ -48,6 +48,13 @@ class Client:
 
     def rename(self, name):
         return self._post("/me", {"name": name})
+
+
+def batch():
+    def remove(path):
+        return requests.delete("http://orders:8000" + path)
+
+    remove("/batch")
 """
 
 # Calls in another module, through the module and by name.
@@ -128,6 +135,8 @@ class PythonCallArgumentTests(unittest.TestCase):
                 (7, "GET", "http://users:8000/users/" + U, ("app/client.py:15",)),
                 # self._post(...) fills path, after self.
                 (29, "POST", "http://users:8000/me", ("app/client.py:32",)),
+                # A function nested in another, called there by its name.
+                (37, "DELETE", "http://orders:8000/batch", ("app/client.py:39",)),
             ],
         )
 
@@ -144,7 +153,7 @@ class PythonCallArgumentTests(unittest.TestCase):
         _, found, _ = extract_web(tree, content, "r", "app/client.py", [], "python")
         self.assertEqual(
             sorted((r.line, r.url) for r in found),
-            [(7, U), (29, "http://users:8000" + U)],
+            [(7, U), (29, "http://users:8000" + U), (37, "http://orders:8000" + U)],
         )
 
 
