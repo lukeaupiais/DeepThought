@@ -5665,7 +5665,15 @@ package.json's entry points (`main`, `module`, `types`, `typings`,
 whole directory) is not linked: the compiler reads each file once by its
 real path, and the excluded link (`dist/`, read before `src/`) took every
 source with it, so the package's own run indexed no file (immich's server:
-`no files got indexed`; now indexed). So a JSON-RPC client
+`no files got indexed`; now indexed). A linked package's `typesVersions`
+targets inside the link lose their declaration extension in the scratch
+copy (`./lib/*.d.ts` becomes `./lib/*`): through the link the compiler
+found `lib/x.ts` for `lib/x.d.ts`, marked the resolution of `pkg/x` as
+written with a TypeScript extension, and failed an internal assertion, so
+scip-typescript abandoned the importing project part way through a file
+(mattermost's `@mattermost/client` importing `@mattermost/types/*`:
+`client4.ts` indexed only its imports, and 1,148 webapp calls of `Client4`
+methods had no definition; now linked). So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods. A member the class

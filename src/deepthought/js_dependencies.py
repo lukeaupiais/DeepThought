@@ -1081,14 +1081,66 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
         out.symlink_to(os.path.relpath(source, out.parent), target_is_directory=True)
-        links.append(
-            {
-                "package": relative,
-                "out_dir": out.relative_to(copy_root).as_posix(),
-                "source": source.relative_to(copy_root).as_posix(),
-            }
-        )
+        link = {
+            "package": relative,
+            "out_dir": out.relative_to(copy_root).as_posix(),
+            "source": source.relative_to(copy_root).as_posix(),
+        }
+        rewritten = _undeclared_types_versions(package, out)
+        if rewritten:
+            link["types_versions"] = rewritten
+        links.append(link)
     return links
+
+
+def _undeclared_types_versions(package, out):
+    """Drop the declaration extension from the package's ``typesVersions``
+    targets inside ``out`` (now a link to the sources), in the copy's
+    package.json; returns the targets changed.
+
+    ``"typesVersions": {"*": {"*": ["./lib/*.d.ts"]}}`` names declarations
+    the build would emit. Through the link the compiler finds
+    ``lib/x.ts`` in their place and marks the resolution as one written
+    with a TypeScript extension, which the specifier (``pkg/x``) does not
+    have: the checker then fails an internal assertion and scip-typescript
+    abandons the importing project part way through a file. Without the
+    extension (``./lib/*``) the compiler adds it itself and reads the
+    source as any import of it."""
+    path = package / "package.json"
+    if path.is_symlink() or not path.is_file():
+        return []
+    try:
+        manifest = json.loads(path.read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    versions = manifest.get("typesVersions") if isinstance(manifest, dict) else None
+    if not isinstance(versions, dict):
+        return []
+    rewritten = []
+    for mapping in versions.values():
+        if not isinstance(mapping, dict):
+            continue
+        for key, targets in mapping.items():
+            if not isinstance(targets, list):
+                continue
+            changed = []
+            for target in targets:
+                suffix = (
+                    next((s for s in _DECLARATION_SUFFIXES if target.endswith(s)), None)
+                    if isinstance(target, str)
+                    else None
+                )
+                # Compared as written: the link resolves to the sources.
+                if suffix is not None and Path(
+                    os.path.normpath(package / target)
+                ).is_relative_to(out):
+                    rewritten.append(target)
+                    target = target[: -len(suffix)]
+                changed.append(target)
+            mapping[key] = changed
+    if rewritten:
+        path.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
+    return rewritten
 
 
 # The declaration file the compiler reads for a JavaScript entry point.
