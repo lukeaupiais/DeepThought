@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .imports import PYTHON_FROM_IMPORT_SUBMODULE, ImportLink, ImportResolution
-from .scip_calls import _IndexView, _key, _Lines, _to_utf8
+from .scip_calls import SharedDefinitions, _IndexView, _key, _Lines, _to_utf8
 
 SCIP_PYTHON_IMPORT_MODULE = "scip.python-import-module"
 SCIP_PYTHON_IMPORT_PACKAGE = "scip.python-import-package"
@@ -248,7 +248,7 @@ def bind_imports(result, indexes, root, paths=None):
             if found is not None:
                 own[found[2]].add(definition.file)
         own_modules[view] = own
-        shared = shared_by_indexer.setdefault(indexer, defaultdict(list))
+        shared = shared_by_indexer.setdefault(indexer, SharedDefinitions())
         for key, found in view.definitions.items():
             shared[key].extend(found)
         view.definitions = shared

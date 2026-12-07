@@ -207,7 +207,7 @@ def bind_calls(
         # their global symbols by package, so a symbol one defines is the
         # one another references; local symbols stay keyed by document.
         shared = definitions_by_indexer.setdefault(
-            tool.split("@", 1)[0], defaultdict(list)
+            tool.split("@", 1)[0], SharedDefinitions()
         )
         for key, found in view.definitions.items():
             shared[key].extend(found)
@@ -468,7 +468,7 @@ class ScipReferences:
             )
             view = _IndexView(index, tool, receipt)
             shared = shared_by_indexer.setdefault(
-                tool.split("@", 1)[0], defaultdict(list)
+                tool.split("@", 1)[0], SharedDefinitions()
             )
             for key, found in view.definitions.items():
                 shared[key].extend(found)
@@ -867,6 +867,95 @@ def _python_class_name(native):
     if len(names) < 2 or names[-1] or not all(n.isidentifier() for n in names[:-1]):
         return None
     return ".".join((module, *names[:-1]))
+
+
+# A scip-typescript global symbol's package (``scip-typescript npm name``),
+# version and descriptor: the path to its document, the document
+# (backquoted when it has a dot) and the symbol within it.
+_DOCUMENT_SYMBOL = re.compile(
+    r"^(scip-typescript \S+ \S+) (\S+) ((?:[^`/ ]+/)*)`([^`]+)`/(.+)$"
+)
+# Source documents and the declaration documents the compiler emits for
+# them (``tsc --declaration``), by extension.
+_SOURCE_EXTENSIONS = (".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs")
+_DECLARATION_EXTENSIONS = (".d.ts", ".d.mts", ".d.cts")
+
+
+def _stem(document, extensions):
+    """The document's name without the first of ``extensions`` it has."""
+    return next((document[: -len(e)] for e in extensions if document.endswith(e)), None)
+
+
+class SharedDefinitions(defaultdict):
+    """The definitions of one indexer's indexes by symbol key.
+
+    A symbol in a declaration file (``lib/client.d.ts``) of a package the
+    repository defines in source is the symbol of the same name in the
+    package's source document whose path below the output and source
+    directories is the same (``src/client.ts``), when exactly one shares
+    the longest path suffix: a workspace package whose ``types`` point at
+    its build output (built by the install, or published and installed)
+    is resolved to that output, not to the code the repository holds. The
+    package is matched by name, as ``defined_packages`` are, whatever
+    version the installed copy has."""
+
+    def __init__(self):
+        super().__init__(list)
+        self._sources, self._indexed = None, -1
+
+    def get(self, key, default=None):
+        if len(key) == 1:
+            source = self.source_key(key[0])
+            if source is not None:
+                return super().get(source, default)
+        return super().get(key, default)
+
+    def source_key(self, native):
+        """The key of the source definition ``native`` (a symbol in a
+        declaration file of a package the repository defines) stands for,
+        or None."""
+        parsed = _DOCUMENT_SYMBOL.match(native)
+        if parsed is None:
+            return None
+        package, _, directory, document, rest = parsed.groups()
+        stem = _stem(document, _DECLARATION_EXTENSIONS)
+        if stem is None:
+            return None
+        if self._sources is None or self._indexed != len(self):
+            # Built again when more indexes have added definitions.
+            self._sources, self._indexed = defaultdict(list), len(self)
+            for symbol, *local in list(self.keys()):
+                found = None if local else _DOCUMENT_SYMBOL.match(symbol)
+                if found is None or not super().get((symbol,)):
+                    continue
+                other, _, source_directory, source, source_rest = found.groups()
+                source_stem = (
+                    None
+                    if _stem(source, _DECLARATION_EXTENSIONS)
+                    else _stem(source, _SOURCE_EXTENSIONS)
+                )
+                if source_stem is not None:
+                    path = tuple(p for p in source_directory.split("/") if p)
+                    self._sources[(other, source_stem, source_rest)].append(
+                        (path, symbol)
+                    )
+        candidates = self._sources.get((package, stem, rest), ())
+        if not candidates:
+            return None
+        path = tuple(p for p in directory.split("/") if p)
+
+        def shared(other):
+            count = 0
+            while (
+                count < min(len(path), len(other))
+                and path[-1 - count] == other[-1 - count]
+            ):
+                count += 1
+            return count
+
+        best = max(shared(p) for p, _ in candidates)
+        chosen = {symbol for p, symbol in candidates if shared(p) == best}
+        return (chosen.pop(),) if len(chosen) == 1 else None
 
 
 def _key(file, native):
