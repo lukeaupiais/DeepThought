@@ -970,6 +970,32 @@ class PackageEvidenceTests(unittest.TestCase):
         # Planned code still lists everything it uses.
         self.assertIn("google.golang.org/grpc", plan_loop._evidence(reached["s"]))
 
+    def test_a_large_step_names_every_declaration_by_package(self):
+        grpc = {"google.golang.org/grpc": ["status.Errorf"]}
+        log = {"github.com/rs/zerolog": ["zerolog.Logger"]}
+        reached = {}
+        count = plan_loop._HELD_SHOWN + 30
+        for i in range(count):
+            used = grpc if i % 3 == 0 else log if i % 3 == 1 else {}
+            if i == 1:
+                used = {**grpc, **log}
+            reached[str(i)] = self.row(
+                "svc/big.go", f"F{i}", used, kind="step", inside=["e1"]
+            )
+        [text] = plan_loop._held(reached, ["e1"])
+        self.assertTrue(text.startswith(f"e1 holds {count} declaration(s): "), text)
+        self.assertIn(
+            "use google.golang.org/grpc (status.Errorf): svc/big.go: F0:3, F1:3, F3:3",
+            text,
+        )
+        self.assertIn(
+            "use github.com/rs/zerolog (zerolog.Logger): svc/big.go: F1:3, F4:3", text
+        )
+        self.assertIn("use no outside package: svc/big.go: F2:3", text)
+        # The last declaration is still named, nothing is cut.
+        self.assertIn(f"F{count - 1}:3", text)
+        self.assertNotIn("more", text)
+
 
 if __name__ == "__main__":
     unittest.main()
