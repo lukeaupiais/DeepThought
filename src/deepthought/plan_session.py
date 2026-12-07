@@ -40,6 +40,7 @@ from .plan_check import (
     injected_replacement,
     BREAKING,
     _is_place,
+    copied_target,
     _order,
     _short,
     _sites,
@@ -404,7 +405,7 @@ async def _generated_dependents(tx, rows, walked, repo_url, snapshot_id):
 
 async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     """Resolve one edit and read what it forces and what hides from it."""
-    target = edit["target"]
+    target = copied_target(edit["target"])
     # An add at a place inside an existing declaration adds code to it: the
     # declaration's behaviour changes, so it is walked as a behaviour change.
     inside = edit["op"] == "add" and _is_place(target)
@@ -1244,7 +1245,7 @@ async def add_edit(service, session_id, edit):
             "status": "unknown_part",
             "error": str(error),
         }
-    except ValueError:
+    except ValueError as error:
         guess = fmt.did_you_mean(
             parsed["target"], await _candidates(service, session, parsed["target"])
         )
@@ -1253,6 +1254,7 @@ async def add_edit(service, session_id, edit):
             "edit": parsed["id"],
             "status": "unknown_target",
             **guess,
+            "reason": str(error)[:500],
             "next": (
                 f'addPlanEdit(op="{parsed["op"]}", target="'
                 + guess["did_you_mean"][0].split(" (")[0]

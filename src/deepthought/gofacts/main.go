@@ -5113,6 +5113,9 @@ var queueFunctions = map[string]int{
 	"github.com/zeromicro/go-queue/kq.NewPusher":    2,
 	"github.com/zeromicro/go-queue/kq.MustNewQueue": 1,
 	"github.com/zeromicro/go-queue/kq.NewQueue":     1,
+	// nats.go's micro: WithEndpointSubject(subject) names the subject an
+	// endpoint receives on.
+	"github.com/nats-io/nats.go/micro.WithEndpointSubject": 1,
 }
 
 // Queue functions given a function literal whose results are the jobs they

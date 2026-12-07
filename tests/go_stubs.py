@@ -801,6 +801,43 @@ type ConsumerConfig struct {
 \tFilterSubjects []string
 }
 """,
+    "micro/micro.go": """package micro
+
+import nats "github.com/nats-io/nats.go"
+
+type Request interface{ Respond([]byte) error }
+type Handler interface{ Handle(Request) }
+type HandlerFunc func(Request)
+
+func (fn HandlerFunc) Handle(r Request) { fn(r) }
+
+type EndpointOpt func(*endpointOpts) error
+type endpointOpts struct{ subject string }
+
+func WithEndpointSubject(subject string) EndpointOpt { return nil }
+
+type EndpointConfig struct {
+\tSubject string
+\tHandler Handler
+}
+type Config struct {
+\tName     string
+\tVersion  string
+\tEndpoint *EndpointConfig
+}
+
+type Group interface {
+\tAddGroup(name string) Group
+\tAddEndpoint(name string, handler Handler, opts ...EndpointOpt) error
+}
+type Service interface {
+\tAddGroup(name string) Group
+\tAddEndpoint(name string, handler Handler, opts ...EndpointOpt) error
+\tStop() error
+}
+
+func AddService(nc *nats.Conn, config Config) (Service, error) { return nil, nil }
+""",
     "jetstream/jetstream.go": """package jetstream
 
 import "context"

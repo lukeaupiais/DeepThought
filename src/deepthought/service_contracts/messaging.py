@@ -1553,6 +1553,128 @@ def extract_go(sites, facts):
         if node is not None:
             sited.append((node, call))
 
+    micro_calls = {
+        (node.start_byte, node.end_byte): (node, call)
+        for node, call in sited
+        if call.declared == nats.GO_MICRO
+    }
+
+    def _micro_service(call):
+        """Whether the call's receiver is statically a micro ``Service``."""
+        return call.receiver == (nats.GO_MICRO, nats.MICRO_SERVICE)
+
+    def micro_prefixes(receiver, depth=0):
+        """The group prefixes of the micro ``Service`` or ``Group`` the
+        expression ``receiver`` is, outermost first: [] for a service, None
+        when a group is not followed (a field, a parameter, two
+        assignments). A call on a ``Service`` starts the chain."""
+        if receiver is None or depth > 8:
+            return None
+        if receiver.type == "parenthesized_expression" and receiver.named_children:
+            return micro_prefixes(receiver.named_children[0], depth + 1)
+        if receiver.type == "call_expression":
+            found = micro_calls.get((receiver.start_byte, receiver.end_byte))
+            if found is None:
+                return []
+            _, call = found
+            if call.method != nats.MICRO_GROUP:
+                # micro.AddService(...): a service, no prefix.
+                return []
+            function = receiver.child_by_field_name("function")
+            arguments = receiver.child_by_field_name("arguments")
+            if function is None or arguments is None or not arguments.named_children:
+                return None
+            outer = (
+                []
+                if _micro_service(call)
+                else micro_prefixes(function.child_by_field_name("operand"), depth + 1)
+            )
+            if outer is None:
+                return None
+            return [*outer, arguments.named_children[0]]
+        if receiver.type != "identifier":
+            return None
+        # A local name: the one value it is bound to in its function.
+        scope = receiver.parent
+        while scope is not None and scope.type not in (
+            "function_declaration",
+            "method_declaration",
+            "func_literal",
+        ):
+            scope = scope.parent
+        if scope is None:
+            return None
+        name = sites.content[receiver.start_byte : receiver.end_byte]
+        bound = []
+        for each in _walk(scope):
+            if each.type not in ("short_var_declaration", "assignment_statement"):
+                continue
+            left = each.child_by_field_name("left")
+            right = each.child_by_field_name("right")
+            if left is None or right is None:
+                continue
+            names = [c for c in left.named_children]
+            values = [c for c in right.named_children]
+            for index, target in enumerate(names):
+                if (
+                    target.type == "identifier"
+                    and sites.content[target.start_byte : target.end_byte] == name
+                ):
+                    if len(values) == len(names):
+                        bound.append(values[index])
+                    else:
+                        # svc, err := micro.AddService(...): the call's
+                        # first result.
+                        bound.append(
+                            values[0] if len(values) == 1 and index == 0 else None
+                        )
+        if len(bound) != 1 or bound[0] is None:
+            return None
+        return micro_prefixes(bound[0], depth + 1)
+
+    def add_micro_endpoint(node, call):
+        """An endpoint of a micro service: its subject, under its groups."""
+        arguments = node.child_by_field_name("arguments")
+        written = (
+            [c for c in arguments.named_children if c.type != "comment"]
+            if arguments is not None
+            else []
+        )
+        target, target_call, index = node, call, 0
+        for option in written[2:]:
+            found = micro_calls.get((option.start_byte, option.end_byte))
+            if found is not None and found[1].method == nats.MICRO_SUBJECT:
+                target, target_call = found
+        function = node.child_by_field_name("function")
+        # A service's own endpoints have no prefix, whatever expression
+        # gives the service (a parameter, a field).
+        prefixes = (
+            []
+            if _micro_service(call)
+            else micro_prefixes(
+                function.child_by_field_name("operand")
+                if function is not None
+                else None
+            )
+        )
+        if prefixes is None:
+            sites.unread.append(
+                MessageUnread(
+                    sites.file,
+                    node.start_point.row + 1,
+                    "consume",
+                    "group_not_followed",
+                )
+            )
+            return
+        if not prefixes:
+            add_argument(target, target_call, index, "consume", nats.BROKER, "nats.go")
+            return
+        folder = Folder("go", sites.root, sites.content)
+        parts = [folder.evaluate(each) for each in prefixes]
+        parts.append(value(argument(target_call, index)))
+        sites.add(node, "consume", nats.BROKER, ".".join(parts), "nats.go")
+
     def bound(node, call):
         """The bindings a QueueBind call makes: (queue, key, exchange,
         declaration, calls). A key or exchange the type checker does not
@@ -1705,6 +1827,10 @@ def extract_go(sites, facts):
             add_argument(
                 node, call, index, role, mqtt_topics.BROKER, "paho.mqtt.golang"
             )
+            continue
+        if call.declared == nats.GO_MICRO:
+            if method == nats.MICRO_ENDPOINT:
+                add_micro_endpoint(node, call)
             continue
         subject = nats.go_argument(call.declared, method)
         if subject is not None:
@@ -1868,6 +1994,10 @@ def extract_go(sites, facts):
                     continue
                 for subject in dict.fromkeys(found):
                     sites.add(node, "consume", nats.BROKER, subject, "nats.go")
+            continue
+        if node is not None and literal.type == nats.MICRO_ENDPOINT_CONFIG:
+            if "Subject" in dict(literal.elements):
+                add_element(node, literal, "Subject", "consume", nats.BROKER, "nats.go")
             continue
         if (
             node is not None

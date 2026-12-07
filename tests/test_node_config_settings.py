@@ -315,6 +315,9 @@ class SettingDestinationTests(unittest.TestCase):
                     ("queues.data",),
                     ("worker/config/default.json",),
                 ),
+                # The repository's own config module returns its key: the
+                # queue is named by the key, not by the package's documents.
+                ("PUBLISHES", "/queues.data", (), ()),
                 ("PUBLISHES", "/status-v2", (), ()),
                 (
                     "PUBLISHES",
@@ -329,7 +332,6 @@ class SettingDestinationTests(unittest.TestCase):
             unread,
             [
                 ("api/src/loaded-user.ts", 6),
-                ("local/src/send.ts", 6),
                 ("worker/src/queue.js", 11),
             ],
         )
