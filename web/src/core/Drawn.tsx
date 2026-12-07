@@ -176,10 +176,6 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
         );
       })}
     </svg>
-    <p className="dt-muted dt-small dt-drawn-hint">
-      {own.length ? 'Showing what the highlighted box talks to. ' : 'The highlighted box talks to nothing else drawn here. '}
-      Tap another box to see its links; tap the highlighted one to look inside it.
-    </p>
     </>
   );
 }

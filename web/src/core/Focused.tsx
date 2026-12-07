@@ -155,7 +155,10 @@ function busiest(boxes: Shown[], lines: Line[]): string | null {
 
 /** A store or a ready-made image outside the code: drawn as a drum. */
 function isStore(b: Shown): boolean {
-  return (b.layer === 'data' && !b.files) || markOf(b)?.icon === '⛁' || markOf(b)?.icon === '≡';
+  const icon = markOf(b)?.icon;
+  // A route or method is a door into code, not a place data rests.
+  if (icon === '⇄') return false;
+  return (b.layer === 'data' && !b.files) || icon === '⛁' || icon === '≡';
 }
 
 function Drum({ w, h }: { w: number; h: number }) {
@@ -479,7 +482,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const side = decisions?.length ? (W >= 700 ? 250 : 150) : 0;
   // With a plan on the picture the boxes say only their names: colour tells
   // what the plan does to each, so kind words would only add noise.
-  const metaOf = (b: Shown) => (b.kind === 'planned' ? 'new' : marks ? '' : b.id === centre && b.id === here ? hereWords ?? 'you are here' : drawnMeta(b));
+  const metaOf = (b: Shown) => (b.kind === 'planned' ? 'new' : marks ? '' : b.id === centre && b.id === here ? hereWords ?? drawnMeta(b) : drawnMeta(b));
   const placed = useMemo(
     () =>
       centre

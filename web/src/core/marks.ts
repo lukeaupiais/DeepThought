@@ -23,19 +23,7 @@ export const FUNCTION: Mark = { icon: 'ƒ', means: 'function' };
 export const ROUTE: Mark = { icon: '⇄', means: 'route or method' };
 
 /** Every mark, in the order the key lists them. */
-export const MARKS: Mark[] = [SERVICE, STORE, QUEUE, ROUTE, FILE, FUNCTION];
-
-/** The language each kind of build manifest builds. */
-const LANGUAGE: Record<string, string> = {
-  go_module: 'Go',
-  node_package: 'JS',
-  python_project: 'Py',
-  python_package: 'Py',
-  cargo_crate: 'Rust',
-  maven_project: 'Java',
-  gradle_project: 'Java',
-  dotnet_project: '.NET',
-};
+export const MARKS: Mark[] = [STORE, QUEUE, ROUTE];
 
 /** A contract kind that carries messages, rows or requests. */
 export function contractMark(kind: string | null | undefined): Mark | null {
@@ -51,13 +39,11 @@ export function markOf(b: Box & { layer?: Layer; members?: string[]; outside?: b
   const kind = (b.kind ?? '').toLowerCase();
   if (b.group === 'contract') return contractMark(b.kind);
   if (b.group === 'drawn' || b.group === 'package' || b.group === 'deployment' || (b.group === 'outside' && b.open?.component && !b.open.path)) {
-    if (b.layer === 'data' && !b.files) return STORE;
-    const tag = LANGUAGE[b.kind];
-    if (tag) return { ...SERVICE, tag };
-    return b.files ? SERVICE : null;
+    // A running part is the plain box; only where data rests gets a mark.
+    return b.layer === 'data' && !b.files ? STORE : null;
   }
-  if (kind === 'file') return FILE;
-  if (/function|method|constructor|lambda/.test(kind)) return FUNCTION;
+  // Files and functions read as what they are from their names and level.
+  if (kind === 'file' || /function|method|constructor|lambda/.test(kind)) return null;
   const contract = contractMark(b.kind);
   return contract;
 }

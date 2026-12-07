@@ -46,12 +46,12 @@ describe('names in full', () => {
 });
 
 describe('marks', () => {
-  it('reads what a box is from its manifest, contract kind or layer, not its name', () => {
-    expect(markOf(box('api'))).toMatchObject({ icon: '●', tag: 'Go' });
+  it('marks only where data rests or travels, from contract kind or layer, never the name', () => {
+    expect(markOf(box('api'))).toBeNull();
     expect(markOf(box('db', { layer: 'data', files: 0 }))?.icon).toBe('⛁');
     expect(markOf(box('orders', { group: 'contract', kind: 'MessageTopic' }))?.icon).toBe('≡');
-    expect(markOf(box('x.go', { group: 'inside', kind: 'file' }))?.icon).toBe('▯');
-    expect(markOf(box('Handle', { group: 'inside', kind: 'Method' }))?.icon).toBe('ƒ');
+    expect(markOf(box('x.go', { group: 'inside', kind: 'file' }))).toBeNull();
+    expect(markOf(box('Handle', { group: 'inside', kind: 'Method' }))).toBeNull();
     expect(contractMark('HttpRoute')?.icon).toBe('⇄');
     expect(markOf(box('area', { members: ['a'] } as never))).toBeNull();
   });
@@ -242,5 +242,17 @@ describe('decision text', () => {
       { kind: 'item', text: 'one' },
       { kind: 'item', text: 'two' },
     ]);
+  });
+});
+
+describe('line labels', () => {
+  it('name what travels, not the verb or a count', async () => {
+    const { lineLabel } = await import('./focus');
+    expect(lineLabel('calls · 3 gRPC methods')).toBe('3 gRPC methods');
+    expect(lineLabel('PlaceOrder · gRPC')).toBe('PlaceOrder · gRPC');
+    expect(lineLabel('FLAGD_UI_HOST +1')).toBe('FLAGD_UI_HOST');
+    expect(lineLabel('calls')).toBe('');
+    expect(lineLabel('+6 more')).toBe('');
+    expect(lineLabel('uses types of')).toBe('');
   });
 });

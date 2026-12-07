@@ -76,8 +76,25 @@ function rowOf(ids: string[], byId: Map<string, FocusBox>, y: number, out: Focus
   });
 }
 
+/** The viewer's own link verbs: an arrow already says one thing uses another. */
+const VERBS = new Set(['calls', 'requests', 'imports', 'uses', 'uses types of', 'reads', 'writes', 'reads and writes', 'publishes', 'publishes to', 'handles', 'handles and requests', 'shares', 'sends', 'serves', 'extends', 'implements', 'connects to', 'depends on']);
+
+/**
+ * A line names only what travels on it (a method, a route, a topic, a port),
+ * the first of them when several do; a bare verb or a "+N more" count says
+ * nothing the arrow does not.
+ */
+export function lineLabel(text: string): string {
+  const first = text.split('; ').map((part) => {
+    const bits = part.split(' · ');
+    const rest = VERBS.has(bits[0].trim()) ? bits.slice(1) : bits;
+    return rest.join(' · ').replace(/\s*\+\d+( more)?$/, '').trim();
+  }).find((x) => x && !/^\+\d+( more)?$/.test(x));
+  return first ?? '';
+}
+
 function words(line: Line & { label?: string }): string {
-  return line.label ?? line.reads_as ?? '';
+  return lineLabel(line.label ?? line.reads_as ?? '');
 }
 
 export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string })[], focus: string, options: FocusOptions = {}): FocusPlaced {
@@ -85,6 +102,8 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   const heightOf = options.heightOf;
   const byId = new Map(boxes.map((b) => [b.id, b]));
   const out: FocusPlaced = { width: W, height: 0, boxes: new Map(), lines: [], left: [] };
+  // Words that only repeat the name of a box at either end say nothing new.
+  const sameAsEnd = (w: string, line: Line) => (w && (w === byId.get(line.from)?.name || w === byId.get(line.to)?.name) ? '' : w);
   if (!byId.has(focus)) {
     out.left = boxes.map((b) => b.id);
     return out;
@@ -182,7 +201,7 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
       sx === ex
         ? [{ x: sx, y: a.y + H }, { x: ex, y: b.y }]
         : [{ x: sx, y: a.y + H }, { x: sx, y: mid }, { x: ex, y: mid }, { x: ex, y: b.y }];
-    out.lines.push({ id: line.id, from: line.from, to: line.to, points, words: words(line), at: { x: ex + 6, y: Math.round((mid + b.y) / 2) + 4 }, room: 0 });
+    out.lines.push({ id: line.id, from: line.from, to: line.to, points, words: sameAsEnd(words(line), line), at: { x: ex + 6, y: Math.round((mid + b.y) / 2) + 4 }, room: 0 });
   };
   for (const id of above) {
     const l = lines.find((x) => x.from === id && x.to === focus)!;

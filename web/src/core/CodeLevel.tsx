@@ -6,7 +6,7 @@ import { RequestPath } from './RequestPath';
 import type { FocusBox } from './focus';
 import { shortName } from './names';
 import { overlayAt, overlayWords } from './Overlay';
-import { contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
+import { contractKindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
 
 const SHOWN = 3;
 
@@ -120,10 +120,14 @@ export function decisionAt(places: PlanPlace[], at: { file: string | null; line:
  * component dashed and marked), then the data it shares with code it never
  * imports, and what stops working if it does.
  */
+const ROWS_FIRST = 4;
+
 export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onField, onName, opening, width, places, overlay }: CodeLevelProps) {
   const [lens, setLens] = useState<LensView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<LensImpact | null | 'loading'>('loading');
+  // The first few entry points answer "what breaks"; the rest wait for a tap.
+  const [allRows, setAllRows] = useState(false);
   const [trail, setTrail] = useState<RequestPathView | null>(null);
   const [following, setFollowing] = useState(false);
   useEffect(() => {
@@ -190,7 +194,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
     files: 1,
     shared_name: false,
     outside: p.elsewhere,
-    role: p.elsewhere ? `${shortName(p.component?.name ?? '')}` : place(p.file),
+    role: p.elsewhere ? `${shortName(p.component?.name ?? '')}` : '',
     file: p.file,
     line: p.line,
   });
@@ -270,9 +274,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
   return (
     <>
       <h2 className="dt-panel-title">{here.name}</h2>
-      <p className="dt-muted dt-small">
-        {kindWords(here.kind ?? '').toLowerCase()} · {place(here.file, here.line)}
-      </p>
+      <p className="dt-muted dt-small">{place(here.file, here.line)}</p>
       <Focused
         boxes={[...boxes, ...ghosts] as never}
         lines={lines as never}
@@ -319,7 +321,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
                   ? `If this stops working, ${impact.dependents} places depend on it; no entry point reached`
                   : 'Nothing depends on it'}
         </h3>
-        {entry?.rows.map((r, i) => (
+        {entry?.rows.slice(0, allRows ? undefined : ROWS_FIRST).map((r, i) => (
           <button key={i} type="button" className="dt-rowbtn" disabled={!r.file || !r.line} onClick={() => r.file && r.line && goTo(r.file, r.line, r.title)}>
             <span className="dt-rowbtn-i" aria-hidden="true">{r.icon}</span>
             <span className="dt-rowbtn-t">
@@ -329,6 +331,11 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
             <span className="dt-rowbtn-c" aria-hidden="true">›</span>
           </button>
         ))}
+        {entry && !allRows && entry.rows.length > ROWS_FIRST && (
+          <button type="button" className="dt-linkbtn" onClick={() => setAllRows(true)}>
+            {entry.rows.length - ROWS_FIRST} more
+          </button>
+        )}
         {entry && entry.tests > 0 && <p className="dt-muted dt-small">{entry.tests} test{entry.tests === 1 ? '' : 's'} reach it too</p>}
       </section>
       {shared.length > 0 && (

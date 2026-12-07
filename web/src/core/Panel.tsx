@@ -2,14 +2,13 @@ import type { ELK } from 'elkjs/lib/elk-api';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
-import { Drawn } from './Drawn';
 import { headline, splitNotes, Focused, Skeleton } from './Focused';
 import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
 import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
 import type { OverlayEntry } from './view';
-import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView } from './view';
+import { contractKindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView } from './view';
 
 /**
  * The side panel: one focused picture of where the cursor is, at one of five
@@ -30,18 +29,12 @@ import { contractKindWords, kindWords, type ArchitectureView, type Box, type Dra
  */
 
 export type Level = 'system' | 'area' | 'service' | 'folder' | 'code' | 'data' | 'field';
-const KIND_WORDS: Record<string, string> = {
-  node_package: 'JavaScript package',
-  go_module: 'Go module',
-  python_project: 'Python project',
-  python_package: 'Python package',
-};
-
 /** A contract line in a few words: up to two contracts by name, else how many. */
 export function contractLineWords(line: Pick<Line, 'contracts'>): string {
   const kinds = [...new Set(line.contracts.map((c) => c.kind))];
   const kind = kinds.length === 1 ? contractKindWords(kinds[0]).replace(/ method$/, '') : '';
-  if (line.contracts.length > 2) return `${line.contracts.length} ${kinds.length === 1 ? `${contractKindWords(kinds[0])}s` : 'contracts'}`;
+  // Several kinds at once have no one plain name: the arrow alone says it.
+  if (line.contracts.length > 2) return kinds.length === 1 ? `${line.contracts.length} ${contractKindWords(kinds[0])}s` : '';
   const names = line.contracts.map((c) => (/^(Grpc|JsonRpc)Method$/.test(c.kind) && c.name.includes('/') ? c.name.slice(c.name.lastIndexOf('/') + 1) : c.name));
   return kind && !/^HTTP route$/.test(kind) ? `${names.join(', ')} · ${kind}` : names.join(', ');
 }
@@ -217,71 +210,6 @@ function Key() {
   );
 }
 
-/** A suggested area named after several of its parts reads, on a small tile, as its first part. */
-function tileName(name: string): string {
-  const first = name.split(', ')[0];
-  return first === name ? name : `${first} +`;
-}
-
-/** The areas of the whole system, the one in view filled: where this picture sits. */
-function Overview({ client, repo, snapshot, spot, go, groupBy }: { client: GraphClient; repo: string; snapshot: string; spot: Spot; go(next: Spot, name?: string): void; groupBy?: string }) {
-  const { value: view } = useLoad(() => client.architecture(repo, snapshot, undefined, undefined, groupBy), [client, repo, snapshot, groupBy]);
-  if (!view) return null;
-  const areas = view.level === 'system';
-  const current = areas ? spot.area : spot.drawn;
-  return (
-    <section className="dt-side-sec">
-      <h3>Where this is in the system</h3>
-      <div className="dt-overview">
-        {view.boxes.map((b) => (
-          <button
-            key={b.id}
-            type="button"
-            className={b.id === current ? 'is-here' : undefined}
-            title={b.name}
-            onClick={() =>
-              areas
-                ? go({ ...spot, level: 'area', area: b.id, drawn: null, toward: null, reason: undefined }, `${b.name} area`)
-                : b.open?.component && go({ ...spot, level: 'service', component: b.open.component, drawn: b.id, area: b.area, toward: null, reason: undefined }, b.name)
-            }
-          >
-            {tileName(b.name)}
-          </button>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function DetailsList({ details }: { details: Details }) {
-  const part = (title: string, rows: { words: string; other: string }[], arrow: string) =>
-    rows.length > 0 && (
-      <section className="dt-side-sec">
-        <h3>
-          {details.name} {title}
-        </h3>
-        <ul className="dt-side-list">
-          {rows.slice(0, 8).map((r, i) => (
-            <li key={i}>
-              {r.words ? `${r.words} ` : ''}
-              <span className="dt-muted">
-                {arrow} {r.other}
-              </span>
-            </li>
-          ))}
-          {rows.length > 8 && <li className="dt-muted">+{rows.length - 8} more</li>}
-        </ul>
-      </section>
-    );
-  return (
-    <>
-      {part('serves', details.serves, '←')}
-      {part('calls', details.calls, '→')}
-      {part('reads and writes', details.data, '→')}
-    </>
-  );
-}
-
 /**
  * Where Open goes from the box in the middle of a System or Area picture:
  * into it, or when it has no code of its own (an image, a store declared
@@ -331,13 +259,8 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   const [middle, setMiddle] = useState<Middle | null>(null);
   // The name of what is being opened, drawn in the middle while it loads.
   const [opening, setOpening] = useState<string | null>(null);
-  const [keyOpen, setKeyOpen] = useState(() => {
-    try {
-      return !localStorage.getItem('dt-key-seen');
-    } catch {
-      return false;
-    }
-  });
+  // The key of marks shows only when asked for: the picture should read without it.
+  const [keyOpen, setKeyOpen] = useState(false);
   const keyAuto = useRef(keyOpen);
   const trailRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -607,20 +530,16 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       )}
       {plan && planError && <p className="dt-error dt-small">{planError}</p>}
       {wide ? (
-        <div className="dt-wide">
+        <>
           <div className="dt-wide-main" ref={mainRef}>
             {level}
           </div>
-          <aside className="dt-wide-side">
-            {!plan && <Overview {...{ client, repo, snapshot, spot, go, groupBy }} />}
-            {!plan && ours && middle!.details && <DetailsList details={middle!.details} />}
-            {openTo && (
-              <button type="button" className="dt-cta" onClick={openTo}>
-                ↓ Open {openName}
-              </button>
-            )}
-          </aside>
-        </div>
+          {openTo && (
+            <button type="button" className="dt-openbar" onClick={openTo}>
+              Open {openName} ↓
+            </button>
+          )}
+        </>
       ) : (
         <>
           {level}
@@ -692,12 +611,11 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null;
 function GroupChooser({ view, onPick }: { view: ArchitectureView; onPick(by: string | undefined): void }) {
   const choices = offered(view);
   const line = groupingLine(view);
-  if (choices.length < 2 && !line) return null;
+  if (choices.length < 2) return null;
   return (
     <div className="dt-grouping dt-small">
-      {line && <span className="dt-muted">{line} </span>}
       {choices.length > 1 && (
-        <label>
+        <label title={line ?? undefined}>
           Group by{' '}
           <select
             value={view.grouping?.by ?? ''}
@@ -752,10 +670,6 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
       <h2 className="dt-panel-title">{repoName(repo)}</h2>
       {!plan && (
         <>
-          <p className="dt-muted dt-small">
-            {one ? '' : `${view.summary.areas} area${view.summary.areas === 1 ? '' : 's'} · `}
-            {view.summary.drawn_boxes} running part{view.summary.drawn_boxes === 1 ? '' : 's'}
-          </p>
           <GroupChooser view={view} onPick={onGroupBy} />
         </>
       )}
@@ -773,7 +687,6 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
         decisions={view.decisions}
         onNote={openPlace}
         saveKey={`${repo}|system`}
-        note={notDrawn(view.summary.built_in, view.summary.test_parts ?? 0)}
         onCentre={(b) => {
           const [to, name] = openNear(b, view.boxes, view.lines, openOf);
           onMiddle(to, name, { details: centreDetails(b, view.boxes, view.lines) });
@@ -795,7 +708,6 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
-  const inner = view.boxes.filter((b) => !b.outside).length;
   const openOf = (b: Box): Spot | null =>
     (b as DrawnBox).outside
       ? { ...spot, level: 'area', area: (b as DrawnBox).area, drawn: b.id, toward: null, reason: undefined }
@@ -805,11 +717,7 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
   return (
     <>
       <h2 className="dt-panel-title">{view.area ? `${view.area.name} area` : 'Area'}</h2>
-      {!view.marks && <p className="dt-muted dt-small">
-        {inner} running part{inner === 1 ? '' : 's'} here
-        {inner > 1 && inner <= 4 ? `: ${view.boxes.filter((b) => !b.outside).map((b) => b.name).join(', ')}` : ''} · {view.boxes.length - inner} outside it
-      </p>}
-      <Focused
+            <Focused
         boxes={view.boxes.map((b) => ({ ...b, name: plainName(b.name, repoName(repo)) }))}
         lines={view.lines}
         here={spot.drawn}
@@ -886,15 +794,12 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
   const whole = view.scope.kind === 'folder' && (!view.scope.path || view.scope.name === view.scope.component_name);
-  const inside = view.boxes.filter((b) => b.group === 'inside');
-  const folders = inside.filter((b) => b.kind === 'folder').length;
-  const files = inside.reduce((n, b) => n + (b.kind === 'folder' ? b.files : 1), 0);
   // What it serves or calls through contracts sits outside it: dashed, named by what it is.
   const shown = view.boxes.map((b) =>
     b.group === 'contract' && b.contracts !== undefined
-      ? { ...b, name: `${b.contracts} ${contractKindWords(b.kind)}${b.contracts === 1 ? '' : 's'}`, outside: true, role: `nothing else uses ${b.contracts === 1 ? 'it' : 'them'}` }
+      ? { ...b, name: `${b.contracts} ${contractKindWords(b.kind)}${b.contracts === 1 ? '' : 's'}`, outside: true }
       : b.group === 'outside' && b.open?.component && !b.open.path
-        ? { ...b, name: shortName(b.name), outside: true, role: KIND_WORDS[b.kind] ?? kindWords(b.kind) }
+        ? { ...b, name: shortName(b.name), outside: true }
         : b,
   );
   // A picture of how the code runs: boxes holding only tests are counted, not drawn.
@@ -908,17 +813,11 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
       <h2 className="dt-panel-title">
         {whole ? shortName(view.scope.name) : `${view.scope.path?.split('/').pop() ?? view.scope.name}${view.scope.kind === 'file' ? '' : '/'}`}
       </h2>
-      <p className="dt-muted dt-small">
-        {whole ? KIND_WORDS[view.scope.component_kind] ?? view.scope.component_kind.replace(/_/g, ' ') : `${view.scope.kind === 'file' ? 'file' : 'folder'} in ${shortName(view.scope.component_name)}`}
-        {' · '}
-        {folders} folder{folders === 1 ? '' : 's'} · {files} file{files === 1 ? '' : 's'}
-      </p>
       <Focused
         boxes={drawnBoxes}
         lines={worded}
         here={focus}
         width={width}
-        note={testIds.size ? `${testIds.size} test ${testIds.size === 1 ? 'box' : 'boxes'} hidden` : undefined}
         label={`Inside ${view.scope.name}`}
         marks={view.marks as never}
         planned={view.planned_lines}
@@ -946,7 +845,7 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
 }
 
 /** Who writes and who reads the table, column or topic on the cursor's line. */
-function DataLevel({ client, elk, repo, snapshot, spot, opening, width }: Omit<LevelProps, 'go'>) {
+function DataLevel({ client, repo, snapshot, spot, opening, width }: Omit<LevelProps, 'go'>) {
   const lensAt = spot.lens!;
   const { value: lens, error } = useLoad<LensView>(
     () => client.lens(repo, snapshot, lensAt.path, lensAt.line),
@@ -958,17 +857,8 @@ function DataLevel({ client, elk, repo, snapshot, spot, opening, width }: Omit<L
   return (
     <>
       <h2 className="dt-panel-title">{picture.name}</h2>
-      <p className="dt-muted dt-small">
-        {picture.kind} · used in {picture.boxes.length - 1} component{picture.boxes.length === 2 ? '' : 's'} · yours is marked
-      </p>
-      <Drawn
-        elk={elk}
-        boxes={picture.boxes}
-        lines={picture.lines}
-        focus={picture.contract}
-        toward={picture.here}
-        label={`Who uses ${picture.name}`}
-      />
+      <p className="dt-muted dt-small">Who else uses it</p>
+      <Focused boxes={picture.boxes} lines={picture.lines} here={picture.contract} toward={picture.here} width={width} label={`Who uses ${picture.name}`} />
     </>
   );
 }
@@ -1024,8 +914,9 @@ export function dataPicture(lens: LensView, contract?: string) {
     touch.set(id, t);
   }
   for (const [id, t] of touch) {
-    boxes.push({ id, name: t.name, kind: 'component', group: 'drawn', root: null, manifest: null, files: 1, shared_name: false, layer: 'services' });
     const roles = [...t.roles].sort();
+    // Each part says what it does with the data under its name.
+    boxes.push({ id, name: t.name, kind: 'component', group: 'drawn', root: null, manifest: null, files: 1, shared_name: false, layer: 'services', role: roles.join(', ') } as Box & { layer: 'services' });
     const writes = roles.filter((r) => WRITE_WORDS.has(r));
     const reads = roles.filter((r) => !WRITE_WORDS.has(r));
     if (writes.length)

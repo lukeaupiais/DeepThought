@@ -36,6 +36,6 @@ describe('declared area of one part', () => {
     const area = { id: 'a', name: '@ml-team', kind: 'area', group: 'area', members: ['r::ml'], part_names: ['ml'] } as never;
     expect(drawnMeta(area)).toBe('ml');
     const named = { id: 'b', name: 'ml', kind: 'area', group: 'area', members: ['r::ml'], part_names: ['ml'] } as never;
-    expect(drawnMeta(named)).toBe('1 part');
+    expect(drawnMeta(named)).toBe('');
   });
 });
