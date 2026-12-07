@@ -1461,3 +1461,29 @@ func MustNewQueue(c KqConf, handler ConsumeHandler) MessageQueue { return nil }
 func NewQueue(c KqConf, handler ConsumeHandler) (MessageQueue, error) { return nil, nil }
 """,
 }
+
+
+# A framework's configuration package that loads files for its callers: an
+# interface whose Parse hands the value it is given to viper.
+STUBS["github.com/acme/confkit"] = {
+    "confkit.go": """package confkit
+
+import "github.com/spf13/viper"
+
+type Config interface {
+\tParse(obj any) error
+}
+
+type file struct{ v *viper.Viper }
+
+func Open(path string) (Config, error) {
+\tv := viper.New()
+\tif err := v.ReadInConfig(); err != nil {
+\t\treturn nil, err
+\t}
+\treturn &file{v}, nil
+}
+
+func (f *file) Parse(obj any) error { return f.v.Unmarshal(obj) }
+""",
+}
