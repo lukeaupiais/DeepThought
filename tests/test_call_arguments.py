@@ -50,6 +50,18 @@ class Client:
         return self._post("/me", {"name": name})
 
 
+class Orders:
+    def __init__(self, base, timeout=5):
+        self.base = base
+
+    def health(self):
+        return requests.get(self.base + "/health")
+
+
+def make():
+    return Orders("http://orders:8000")
+
+
 def batch():
     def remove(path):
         return requests.delete("http://orders:8000" + path)
@@ -81,7 +93,7 @@ class _Index:
         stack = [tree.root_node]
         while stack:
             node = stack.pop()
-            if node.type == "function_definition":
+            if node.type in ("function_definition", "class_definition"):
                 name = node.child_by_field_name("name")
                 self.defined[content[name.start_byte : name.end_byte].decode()] = (
                     "app/client.py",
@@ -135,8 +147,11 @@ class PythonCallArgumentTests(unittest.TestCase):
                 (7, "GET", "http://users:8000/users/" + U, ("app/client.py:15",)),
                 # self._post(...) fills path, after self.
                 (29, "POST", "http://users:8000/me", ("app/client.py:32",)),
+                # self.base, set from __init__'s parameter: what each call
+                # of the class passes.
+                (40, "GET", "http://orders:8000/health", ("app/client.py:44",)),
                 # A function nested in another, called there by its name.
-                (37, "DELETE", "http://orders:8000/batch", ("app/client.py:39",)),
+                (49, "DELETE", "http://orders:8000/batch", ("app/client.py:51",)),
             ],
         )
 
@@ -153,7 +168,12 @@ class PythonCallArgumentTests(unittest.TestCase):
         _, found, _ = extract_web(tree, content, "r", "app/client.py", [], "python")
         self.assertEqual(
             sorted((r.line, r.url) for r in found),
-            [(7, U), (29, "http://users:8000" + U), (37, "http://orders:8000" + U)],
+            [
+                (7, U),
+                (29, "http://users:8000" + U),
+                (40, U + "/health"),
+                (49, "http://orders:8000" + U),
+            ],
         )
 
 

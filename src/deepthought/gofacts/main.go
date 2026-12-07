@@ -462,6 +462,8 @@ func routeRecords(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef 
 	if out.Callee == "" {
 		return
 	}
+	scopedFields(fd, sig, info, index, objectRef, partsOf, out.Callee, emit)
+	fieldReads(fd, info, objectRef, functionRef, out.Callee, emit)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		literal, ok := n.(*ast.CompositeLit)
 		if !ok {
@@ -1968,6 +1970,14 @@ type fact struct {
 	Via string `json:"via,omitempty"`
 	// The reference of the call itself ("c:..."), for a call or "new" fact.
 	Self string `json:"self,omitempty"`
+	// call: the reference of the call whose func literal argument the call
+	// is written in (the group call around a route call).
+	Inside string `json:"inside,omitempty"`
+	// scoped: the index of the func parameter the method calls.
+	CallbackParam int `json:"callback_param,omitempty"`
+	// field_reads: the fields of its receiver a method reads, and the
+	// methods it calls on its receiver.
+	ReadFields []string `json:"read_fields,omitempty"`
 	// call: the types of the callee's results, the protobuf messages its
 	// arguments and results carry, and where its name is written; signature: the named types of a function's parameters and
 	// results.
@@ -2412,6 +2422,7 @@ func main() {
 		fieldValues(c.files, c.info, c.pkg, packageValues(c.files, c.info, c.pkg))
 		returningMethods(c.files, c.info)
 		stringFunctions(c.files, c.info)
+		indexCalls(c.files, c.info, fset)
 	}
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
@@ -4466,6 +4477,34 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		}
 		return true
 	})
+	// The call whose func literal argument each call is written in: the
+	// innermost func literal around it, when that literal is an argument.
+	enclosing := map[*ast.CallExpr]*ast.CallExpr{}
+	var stack []ast.Node
+	ast.Inspect(file, func(node ast.Node) bool {
+		if node == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		if call, ok := node.(*ast.CallExpr); ok {
+			for i := len(stack) - 1; i > 0; i-- {
+				literal, ok := stack[i].(*ast.FuncLit)
+				if !ok {
+					continue
+				}
+				if around, ok := stack[i-1].(*ast.CallExpr); ok {
+					for _, arg := range around.Args {
+						if arg == literal {
+							enclosing[call] = around
+						}
+					}
+				}
+				break
+			}
+		}
+		stack = append(stack, node)
+		return true
+	})
 	assigned := map[*ast.CallExpr]string{}
 	alias := func(left string, right ast.Expr) {
 		if left == "" {
@@ -4920,6 +4959,9 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		out.Operand = reference(selector.X)
 		out.Assigned = assigned[call]
 		out.Self = reference(call)
+		if around := enclosing[call]; around != nil {
+			out.Inside = reference(around)
+		}
 		out.Ellipsis = call.Ellipsis.IsValid()
 		described := 3
 		if method, ok := selection.Obj().(*types.Func); ok {
@@ -6552,6 +6594,13 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 			if v, ok := selection.Obj().(*types.Var); ok {
 				if text, ok := fixedFields[v]; ok {
 					return known(text)
+				}
+			}
+			// A field of a struct parameter: what the module's calls of
+			// the function give it (paramField).
+			if id, ok := ast.Unparen(e.X).(*ast.Ident); ok && len(selection.Index()) == 1 {
+				if p, ok := info.Uses[id].(*types.Var); ok {
+					return paramField(p, selection.Obj().Name(), depth+1)
 				}
 			}
 		}
@@ -9635,5 +9684,338 @@ func packageEnv(module string, emit func(fact)) {
 				emit(fact{Kind: "package_env", Package: path, Declared: name, Method: key, Value: r.name, Path: r.at})
 			}
 		}
+	}
+}
+
+// callSite is a call of a module function, with the type information of
+// its file.
+type callSite struct {
+	call *ast.CallExpr
+	info *types.Info
+}
+
+// calledAt maps each module function to its static calls in the module,
+// and paramOf each of its parameters to the function and position
+// (indexCalls).
+var calledAt = map[*types.Func][]callSite{}
+
+type paramPlace struct {
+	fn    *types.Func
+	index int
+}
+
+var paramOf = map[*types.Var]paramPlace{}
+
+// valued holds the module functions used as values (not every call of
+// them is a static call).
+var valued = map[*types.Func]bool{}
+
+// indexCalls records the module's static calls of its functions and the
+// parameters of its functions, for paramField.
+func indexCalls(files []*ast.File, info *types.Info, fset *token.FileSet) {
+	for _, file := range files {
+		test := strings.HasSuffix(fset.Position(file.Pos()).Filename, "_test.go")
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncDecl:
+				fn, ok := info.Defs[x.Name].(*types.Func)
+				if !ok {
+					return true
+				}
+				sig := fn.Type().(*types.Signature)
+				for i := 0; i < sig.Params().Len(); i++ {
+					paramOf[sig.Params().At(i)] = paramPlace{fn, i}
+				}
+			case *ast.CallExpr:
+				var fn *types.Func
+				switch fun := ast.Unparen(x.Fun).(type) {
+				case *ast.Ident:
+					fn, _ = info.Uses[fun].(*types.Func)
+				case *ast.SelectorExpr:
+					if selection := info.Selections[fun]; selection != nil {
+						if selection.Kind() == types.MethodVal && !types.IsInterface(selection.Recv()) {
+							fn, _ = selection.Obj().(*types.Func)
+						}
+					} else {
+						fn, _ = info.Uses[fun.Sel].(*types.Func)
+					}
+				}
+				if fn != nil && !test {
+					// Tests' calls are not what the code is given when
+					// it runs.
+					fn = fn.Origin()
+					calledAt[fn] = append(calledAt[fn], callSite{x, info})
+				}
+			}
+			return true
+		})
+		called := map[*ast.Ident]bool{}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				switch fun := ast.Unparen(call.Fun).(type) {
+				case *ast.Ident:
+					called[fun] = true
+				case *ast.SelectorExpr:
+					called[fun.Sel] = true
+				}
+			}
+			return true
+		})
+		for id, obj := range info.Uses {
+			if fn, ok := obj.(*types.Func); ok && !called[id] && id.Pos() >= file.Pos() && id.Pos() <= file.End() {
+				valued[fn.Origin()] = true
+			}
+		}
+	}
+}
+
+// paramField is the texts field name of struct parameter p holds: what
+// each of the module's calls of p's function passes there, a composite
+// literal of the struct (an element left out is the empty string), or a
+// parameter of the caller, followed the same way through the caller's
+// calls. A caller the module never calls adds nothing. Unknown when no
+// call gives a value, a function on the way is used as a value (not every
+// call is static), or any call passes something else.
+func paramField(p *types.Var, name string, depth int) value {
+	texts, ok := paramTexts(p, name, depth)
+	if !ok || len(texts) == 0 {
+		return unknown
+	}
+	return known(texts...)
+}
+
+// paramTexts gives the texts of parameter p (of its field name, when name
+// is not empty) over the module's calls of its function, ok false when one
+// is not known; no texts when nothing calls the function.
+func paramTexts(p *types.Var, name string, depth int) ([]string, bool) {
+	place, ok := paramOf[p]
+	if !ok || depth > 8 || valued[place.fn] {
+		return nil, false
+	}
+	sig := place.fn.Type().(*types.Signature)
+	if sig.Variadic() && place.index == sig.Params().Len()-1 {
+		return nil, false
+	}
+	position := -1
+	if name != "" {
+		t := p.Type()
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return nil, false
+		}
+		for i := 0; i < st.NumFields(); i++ {
+			if st.Field(i).Name() == name {
+				position = i
+			}
+		}
+		if position < 0 || !isString(st.Field(position).Type()) {
+			return nil, false
+		}
+	} else if !isString(p.Type()) {
+		return nil, false
+	}
+	sites := calledAt[place.fn]
+	if len(sites) > 32 {
+		return nil, false
+	}
+	var found []string
+	for _, site := range sites {
+		if place.index >= len(site.call.Args) || site.call.Ellipsis.IsValid() {
+			return nil, false
+		}
+		// The texts of an expression at this call: a parameter of the
+		// caller is what the caller's calls give it.
+		dead := false
+		at := func(e ast.Expr) ([]string, bool) {
+			v := valueOf(e, site.info, func(id *ast.Ident) (value, bool) {
+				v, ok := site.info.Uses[id].(*types.Var)
+				if !ok {
+					return unknown, false
+				}
+				texts, ok := paramTexts(v, "", depth+1)
+				if !ok {
+					return unknown, false
+				}
+				if len(texts) == 0 {
+					dead = true
+					return known(""), true
+				}
+				return known(texts...), true
+			}, depth+1)
+			return v.texts, v.known
+		}
+		arg := ast.Unparen(site.call.Args[place.index])
+		var got []string
+		ok := true
+		if name == "" {
+			got, ok = at(arg)
+		} else {
+			if u, isAddress := arg.(*ast.UnaryExpr); isAddress && u.Op == token.AND {
+				arg = ast.Unparen(u.X)
+			}
+			switch x := arg.(type) {
+			case *ast.CompositeLit:
+				got = []string{""}
+				for i, element := range x.Elts {
+					if kv, isKeyed := element.(*ast.KeyValueExpr); isKeyed {
+						if key, isName := kv.Key.(*ast.Ident); isName && key.Name == name {
+							got, ok = at(kv.Value)
+						}
+					} else if i == position {
+						got, ok = at(element)
+					}
+				}
+			case *ast.Ident:
+				v, isVar := site.info.Uses[x].(*types.Var)
+				if !isVar {
+					return nil, false
+				}
+				got, ok = paramTexts(v, name, depth+1)
+			default:
+				return nil, false
+			}
+		}
+		if !ok {
+			return nil, false
+		}
+		if !dead {
+			found = append(found, got...)
+		}
+	}
+	return found, true
+}
+
+// scopedFields emits a "scoped" fact for a method that sets fields of its
+// receiver from its parameters and then calls a func parameter (a group
+// that sets the prefix and middleware for the routes its callback
+// registers, then puts them back): the parts each field is set to, before
+// the first call of the func parameter.
+func scopedFields(fd *ast.FuncDecl, sig *types.Signature, info *types.Info, index map[types.Object]int, objectRef func(types.Object) string, partsOf func(ast.Expr, int) []part, callee string, emit func(fact)) {
+	if fd.Recv == nil || len(fd.Recv.List) != 1 || len(fd.Recv.List[0].Names) != 1 {
+		return
+	}
+	receiver := info.Defs[fd.Recv.List[0].Names[0]]
+	if receiver == nil {
+		return
+	}
+	callback, at := -1, token.NoPos
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || callback >= 0 {
+			return callback < 0
+		}
+		id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if i, ok := index[info.Uses[id]]; ok {
+			if _, ok := sig.Params().At(i).Type().Underlying().(*types.Signature); ok {
+				callback, at = i, call.Pos()
+			}
+		}
+		return true
+	})
+	if callback < 0 {
+		return
+	}
+	out := fact{Kind: "scoped", Callee: callee, CallbackParam: callback}
+	for _, stmt := range fd.Body.List {
+		if stmt.Pos() >= at {
+			break
+		}
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			continue
+		}
+		selector, ok := ast.Unparen(assign.Lhs[0]).(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		if id, ok := ast.Unparen(selector.X).(*ast.Ident); !ok || info.Uses[id] != receiver {
+			continue
+		}
+		selection := info.Selections[selector]
+		if selection == nil || selection.Kind() != types.FieldVal || paramKind(selection.Obj().Type()) == "" {
+			continue
+		}
+		ref := objectRef(selection.Obj())
+		if ref == "" {
+			continue
+		}
+		var parts []part
+		switch assign.Tok {
+		case token.ADD_ASSIGN:
+			parts = append([]part{{Kind: "f", Value: ref}}, partsOf(assign.Rhs[0], 0)...)
+		case token.ASSIGN:
+			parts = partsOf(assign.Rhs[0], 0)
+		default:
+			continue
+		}
+		out.Record = append(out.Record, recordField{ref, parts})
+	}
+	if len(out.Record) > 0 {
+		emit(out)
+	}
+}
+
+// fieldReads emits a "field_reads" fact for a method: the fields of its
+// receiver it reads (route-shaped: strings or handlers) and the methods it
+// calls on its receiver, so the fields a route registration reads through
+// its helpers are known.
+func fieldReads(fd *ast.FuncDecl, info *types.Info, objectRef func(types.Object) string, functionRef func(*types.Func) string, callee string, emit func(fact)) {
+	if fd.Recv == nil || len(fd.Recv.List) != 1 || len(fd.Recv.List[0].Names) != 1 {
+		return
+	}
+	receiver := info.Defs[fd.Recv.List[0].Names[0]]
+	if receiver == nil {
+		return
+	}
+	written := map[ast.Expr]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok && a.Tok == token.ASSIGN {
+			for _, left := range a.Lhs {
+				written[ast.Unparen(left)] = true
+			}
+		}
+		return true
+	})
+	out := fact{Kind: "field_reads", Callee: callee}
+	seen := map[string]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		selector, ok := n.(*ast.SelectorExpr)
+		if !ok || written[selector] {
+			return true
+		}
+		if id, ok := ast.Unparen(selector.X).(*ast.Ident); !ok || info.Uses[id] != receiver {
+			return true
+		}
+		selection := info.Selections[selector]
+		if selection == nil {
+			return true
+		}
+		var ref string
+		switch selection.Kind() {
+		case types.FieldVal:
+			if paramKind(selection.Obj().Type()) == "" {
+				return true
+			}
+			if ref = objectRef(selection.Obj()); ref != "" && !seen[ref] {
+				out.ReadFields = append(out.ReadFields, ref)
+			}
+		case types.MethodVal:
+			if m, ok := selection.Obj().(*types.Func); ok {
+				if ref = functionRef(m); ref != "" && !seen[ref] {
+					out.Methods = append(out.Methods, ref)
+				}
+			}
+		}
+		seen[ref] = true
+		return true
+	})
+	if len(out.ReadFields) > 0 || len(out.Methods) > 0 {
+		emit(out)
 	}
 }

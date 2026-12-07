@@ -10,8 +10,11 @@ Go's net/http ``ListenAndServe``, ``net.Listen`` and an ``http.Server``'s
 TypeScript server's ``listen(port)`` (Node's http, https, http2 and net
 servers, and Express, Koa and Fastify apps, which take the same call); and
 Python's ``socket.bind((host, port))``, ``uvicorn.run(port=)``, Flask's
-``app.run(port=)`` and aiohttp's ``web.run_app(port=)``. The program is the
-project (nearest build manifest) holding the call.
+``app.run(port=)`` and aiohttp's ``web.run_app(port=)``. A port read from
+the environment with a fallback (``process.env.PORT || 3000``,
+``int(os.getenv("PORT", 8000))``) is what the deployments running the
+program set, else the fallback. The program is the project (nearest build
+manifest) holding the call.
 
 On top of that, framework configuration that a framework reads to listen:
 Kratos service configuration, ``configs/*.yaml`` whose ``server.http.addr``
@@ -205,11 +208,39 @@ def script_listens(file, tree, content, evaluate):
 _PYTHON_RUNS = {"uvicorn": "run", "flask": "run", "aiohttp": "run_app"}
 
 
-def python_listens(file, tree, content):
-    """(file, port) of a Python program's listen calls with a literal port:
+def _python_port(node, content, evaluate):
+    """The port a Python expression gives: an integer, or (``evaluate``) a
+    value that folds to digits, through ``int(...)``."""
+    if node.type == "integer":
+        return address_port(int(_text(node, content)))
+    if evaluate is None:
+        return None
+    if node.type == "call":
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        given = (
+            [c for c in arguments.named_children if c.type != "comment"]
+            if arguments is not None
+            else []
+        )
+        if (
+            function is not None
+            and _text(function, content) == "int"
+            and len(given) == 1
+            and given[0].type != "keyword_argument"
+        ):
+            node = given[0]
+    value = evaluate(node)
+    return address_port(int(value)) if value and value.isdigit() else None
+
+
+def python_listens(file, tree, content, evaluate=None):
+    """(file, port) of a Python program's listen calls with a fixed port:
     ``socket``'s ``s.bind((host, port))``, ``uvicorn.run(..., port=)``,
     Flask's ``app.run(port=)`` and aiohttp's ``web.run_app(..., port=)``, in
-    a file importing that module."""
+    a file importing that module. The port is an integer, or a value
+    ``evaluate(node)`` folds to digits (an environment read with a
+    fallback, through ``int(...)``)."""
     root = tree.root_node
     modules = set()
     for node in _walk(root):
@@ -238,20 +269,17 @@ def python_listens(file, tree, content):
                 and first.type == "tuple"
                 and len(first.named_children) == 2
             ):
-                port = first.named_children[1]
-                if port.type == "integer":
-                    found.append((file, address_port(int(_text(port, content)))))
+                port = _python_port(first.named_children[1], content, evaluate)
+                if port is not None:
+                    found.append((file, port))
         elif called in runs:
             for item in arguments.named_children:
                 if item.type != "keyword_argument":
                     continue
                 name = item.child_by_field_name("name")
                 value = item.child_by_field_name("value")
-                if (
-                    name is not None
-                    and _text(name, content) == "port"
-                    and value is not None
-                    and value.type == "integer"
-                ):
-                    found.append((file, address_port(int(_text(value, content)))))
+                if name is not None and _text(name, content) == "port" and value:
+                    port = _python_port(value, content, evaluate)
+                    if port is not None:
+                        found.append((file, port))
     return [item for item in found if item[1] is not None]

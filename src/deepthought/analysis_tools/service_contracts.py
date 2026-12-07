@@ -3885,29 +3885,47 @@ def _projects(root, sources=()):
     return project
 
 
-def _listen_sites(sources, scripts, go_listens):
+def _listen_sites(sources, scripts, go_listens, scope=None):
     """(file, port) of the listen calls with a fixed port: Go's (gofacts),
     and scripts' and Python programs' (listeners). Test sources are not
-    programs."""
+    programs. Within ``scope(file, language, tree, content)`` a port read
+    from the environment (``process.env.PORT || 3000``,
+    ``os.getenv("PORT", 8000)``) is what the deployments running the file
+    set, else its fallback."""
     sites = [(file, listeners.address_port(address)) for file, _, address in go_listens]
     for coverage, content, tree in sources:
-        if coverage.language in ("javascript", "typescript") and b"listen" in content:
-            folder = Folder(
-                coverage.language,
-                tree.root_node,
-                content,
-                None if scripts is None else scripts.externals(coverage.file),
-            )
-
-            def evaluate(node, folder=folder):
-                value = folder.evaluate(node)
-                return None if not value or PLACEHOLDER in value else value
-
-            sites += listeners.script_listens(coverage.file, tree, content, evaluate)
-        elif coverage.language == "python" and (
+        script = (
+            coverage.language in ("javascript", "typescript") and b"listen" in content
+        )
+        python = coverage.language == "python" and (
             b"port" in content or b"bind" in content
+        )
+        if not script and not python:
+            continue
+        folder = Folder(
+            coverage.language,
+            tree.root_node,
+            content,
+            None if scripts is None or python else scripts.externals(coverage.file),
+        )
+
+        def evaluate(node, folder=folder):
+            value = folder.evaluate(node)
+            return None if not value or PLACEHOLDER in value else value
+
+        with (
+            scope(coverage.file, coverage.language, tree, content)
+            if scope is not None
+            else contextlib.nullcontext()
         ):
-            sites += listeners.python_listens(coverage.file, tree, content)
+            if script:
+                sites += listeners.script_listens(
+                    coverage.file, tree, content, evaluate
+                )
+            else:
+                sites += listeners.python_listens(
+                    coverage.file, tree, content, evaluate
+                )
     return sites
 
 
@@ -7880,7 +7898,7 @@ class ServiceContractTool(AnalysisTool):
             _projects(root, sources),
             ports=listeners.merge_ports(
                 listeners.program_ports(
-                    _listen_sites(sources, scripts, go_listens),
+                    _listen_sites(sources, scripts, go_listens, environment_scope),
                     _projects(root, sources),
                 ),
                 # Framework configuration a framework listens from.

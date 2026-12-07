@@ -396,6 +396,18 @@ def _unit_env(unit, name, case_sensitive):
     return values.pop() if values else ""
 
 
+def _fallback(node, folder, depth, content):
+    """The text a read's fallback gives: a number literal's digits (a
+    variable read holds text, and ``process.env.PORT || 3000`` or
+    ``os.getenv("PORT", 8000)`` gives the number where it is unset), else
+    the folded value."""
+    if node is not None and node.type in ("number", "integer"):
+        written = text(node, content)
+        if written.isdigit():
+            return written
+    return folder.evaluate(node, depth)
+
+
 def environment_value(name, fallback, units, case_sensitive=True):
     """The text a variable read holds where ``units`` run the code
     (``deployed.Deployed``): what they all set it to, else ``fallback`` (the
@@ -522,7 +534,7 @@ class EnvironmentValues:
             return PLACEHOLDER
         fallback = None
         if default is not None and default.type != "none":
-            fallback = folder.evaluate(default, depth)
+            fallback = _fallback(default, folder, depth, self.content)
         return self.resolve(folder.evaluate(name, depth), fallback)
 
     def _script_read(self, node, folder, depth):
@@ -552,7 +564,9 @@ class EnvironmentValues:
             name = self._script_read(node.child_by_field_name("left"), folder, depth)
             if name is None:
                 return None
-            fallback = folder.evaluate(node.child_by_field_name("right"), depth)
+            fallback = _fallback(
+                node.child_by_field_name("right"), folder, depth, self.content
+            )
             return self.resolve(name, fallback)
         name = self._script_read(node, folder, depth)
         return None if name is None else self.resolve(name, None)

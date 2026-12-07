@@ -2867,6 +2867,21 @@ own parameter does (`field_param` facts; needs the SCIP index of the
 callers). Every Go broker's destination argument folds through wrapper
 callers this way, NATS subjects included.
 
+A string field of a struct parameter (`options.BaseURL` in
+`HandlerWithOptions(si, options Options)`, as generated OpenAPI servers
+build their routes) folds to what the module's non-test calls of the
+function pass for it: a composite literal's element (one the literal leaves
+out is the empty string), or a parameter of the caller, followed the same
+way through the caller's calls; a caller nothing calls adds nothing. It
+stays unknown when no call gives a value, a function on the way is used as
+a value (so not every call is static), or a call passes anything else. On
+14 untuned Go repositories the generated servers' routes in owncast (241)
+and wild-workouts (11) now read `/status` instead of an unknown base before
+it (their base router still comes from the caller, so the unknown base
+stays as the other alternative); gitea gets the empty string for 28 call
+arguments whose fields every caller leaves out, and the others are
+unchanged.
+
 A list of strings folds to its items: a list literal (`[]string{a, b}`,
 `["a", b]`) and text split on a fixed separator (`strings.Split(s, ",")`,
 `s.split(",")` in Python and JavaScript/TypeScript, Python's `s.split()` on
@@ -6074,6 +6089,18 @@ which only client requests are read:
   route's paths, gives 17 routes a handler they lacked (gitea, WeKnora,
   gin-vue-admin) and 77 routes guard middleware held in variables (gitea
   48, vikunja 15, stash 12, WeKnora 2), all checked against the source.
+  A group method that sets fields of its router (`r.prefix += pattern`,
+  `r.use = append(r.use, middleware...)`) and then calls its func parameter
+  gives the routes registered on the same router inside that callback
+  (lexically, in the func literal passed to the group call) what it sets,
+  for the fields the route's method reads (itself or through methods it
+  calls on its receiver): the one string field is the prefix, joined from
+  the groups around the route; handler fields add the middleware each
+  group is given. On 14 untuned Go repositories this changes only gitea:
+  1,029 of its 1,229 routes get their group prefixes
+  (`/-/admin/system_status` instead of `/system_status`) and routes with
+  middleware go from 315 to 1,011 (its sign-in and permission guards);
+  the others are unchanged.
   A router mounted from a call of a module function
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
