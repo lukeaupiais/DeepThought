@@ -443,7 +443,16 @@ the producer and receipt, and a reason: `scip_no_occurrence` (no reference at
 the name), `scip_external` (a symbol defined outside the index),
 `scip_target_not_declaration` (a definition no parsed declaration names, such
 as a variable) or `multiple_declarations` (more than one target, with the
-candidates). In a Go file, a call with no reference is named for why:
+candidates). A scip-typescript symbol in a declaration file (`.d.ts`, `.d.mts`,
+`.d.cts`) of a package the repository defines in source, at any version,
+stands for the symbol of the same name in that package's source document
+whose path below the output and source directories is the same
+(`lib/client4.d.ts` for `src/client4.ts`), when exactly one shares the
+longest path suffix (`scip_calls.SharedDefinitions`): a workspace package
+whose `types` point at output its install builds, a shared package the
+repository also installs from the registry resolve to the code the
+repository holds. A symbol the indexes define, or one in a declaration
+file the workspace holds, keeps the compiler's binding. In a Go file, a call with no reference is named for why:
 `go_builtin` (a predeclared function or conversion such as `len`, `append`
 or `string(b)`, `Error()` of the predeclared `error` interface, or a member
 of the standard library's `unsafe`, which the compiler implements with no
