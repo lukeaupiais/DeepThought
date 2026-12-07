@@ -248,7 +248,9 @@ def bind_imports(result, indexes, root, paths=None):
             if found is not None:
                 own[found[2]].add(definition.file)
         own_modules[view] = own
-        shared = shared_by_indexer.setdefault(indexer, SharedDefinitions())
+        shared = shared_by_indexer.get(indexer)
+        if shared is None:
+            shared = shared_by_indexer[indexer] = SharedDefinitions(root)
         for key, found in view.definitions.items():
             shared[key].extend(found)
         view.definitions = shared

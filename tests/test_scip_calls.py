@@ -639,20 +639,36 @@ class ScipCallTests(unittest.TestCase):
         )
 
     def test_declaration_symbols_take_the_closest_source_path(self):
-        definitions = scip_calls.SharedDefinitions()
+        from types import SimpleNamespace
+
+        def definitions(root=None):
+            found = scip_calls.SharedDefinitions(root)
+            for path in (
+                "src/a/`util.ts`/f().",
+                "src/b/`util.ts`/f().",
+                "`util.ts`/f().",
+            ):
+                file = "pkg/" + path.split("`/", 1)[0].replace("`", "")
+                found[(package + path,)].append(SimpleNamespace(file=file))
+            return found
+
         package = "scip-typescript npm @x/client 1.0.0 "
-        for path in ("src/a/`util.ts`/f().", "src/b/`util.ts`/f().", "`util.ts`/f()."):
-            definitions[(package + path,)].append(path)
+        built = (package + "lib/b/`util.d.ts`/f().",)
         self.assertEqual(
-            definitions.get((package + "lib/b/`util.d.ts`/f().",)),
-            ["src/b/`util.ts`/f()."],
+            [d.file for d in definitions().get(built)], ["pkg/src/b/util.ts"]
         )
         # Two equally close sources: none chosen.
-        self.assertIsNone(definitions.get((package + "lib/c/`util.d.ts`/f().",)))
+        self.assertIsNone(definitions().get((package + "lib/c/`util.d.ts`/f().",)))
         # Another package's declaration file is not the repository's.
         self.assertIsNone(
-            definitions.get(("scip-typescript npm other 1.0.0 lib/b/`util.d.ts`/f().",))
+            definitions().get(
+                ("scip-typescript npm other 1.0.0 lib/b/`util.d.ts`/f().",)
+            )
         )
+        # A declaration file the workspace holds is the repository's own.
+        (self.root / "pkg" / "lib" / "b").mkdir(parents=True)
+        (self.root / "pkg" / "lib" / "b" / "util.d.ts").write_text("")
+        self.assertIsNone(definitions(self.root).get(built))
 
     def test_impact_follows_calls_bound_from_an_index(self):
         import ground_truth

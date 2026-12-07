@@ -207,7 +207,7 @@ def bind_calls(
         # their global symbols by package, so a symbol one defines is the
         # one another references; local symbols stay keyed by document.
         shared = definitions_by_indexer.setdefault(
-            tool.split("@", 1)[0], SharedDefinitions()
+            tool.split("@", 1)[0], SharedDefinitions(root)
         )
         for key, found in view.definitions.items():
             shared[key].extend(found)
@@ -468,7 +468,7 @@ class ScipReferences:
             )
             view = _IndexView(index, tool, receipt)
             shared = shared_by_indexer.setdefault(
-                tool.split("@", 1)[0], SharedDefinitions()
+                tool.split("@", 1)[0], SharedDefinitions(root)
             )
             for key, found in view.definitions.items():
                 shared[key].extend(found)
@@ -890,17 +890,23 @@ class SharedDefinitions(defaultdict):
     """The definitions of one indexer's indexes by symbol key.
 
     A symbol no index defines, in a declaration file (``lib/client.d.ts``)
-    of a package the repository defines in source, is the symbol of the same name in the
-    package's source document whose path below the output and source
-    directories is the same (``src/client.ts``), when exactly one shares
-    the longest path suffix: a workspace package whose ``types`` point at
-    its build output (built by the install, or published and installed)
-    is resolved to that output, not to the code the repository holds. The
-    package is matched by name, as ``defined_packages`` are, whatever
-    version the installed copy has."""
+    the workspace does not hold, of a package the repository defines in
+    source, is the symbol of the same name in the package's source
+    document whose path below the output and source directories is the
+    same (``src/client.ts``), when exactly one shares the longest path
+    suffix: a workspace package whose ``types`` point at build output made
+    outside the workspace, or the repository's package installed from the
+    registry, resolves to the code the repository holds. The package is
+    matched by name, as ``defined_packages`` are, whatever version the
+    installed copy has. A declaration file the workspace holds (hand
+    written beside its implementation) keeps the compiler's binding."""
 
-    def __init__(self):
+    def __init__(self, root=None):
         super().__init__(list)
+        # The workspace: a declaration file in it is the repository's own
+        # (hand-written beside its implementation) and binds as the
+        # compiler binds it.
+        self.root = None if root is None else Path(root)
         self._sources, self._indexed = None, -1
 
     def get(self, key, default=None):
@@ -941,7 +947,7 @@ class SharedDefinitions(defaultdict):
                 if source_stem is not None:
                     path = tuple(p for p in source_directory.split("/") if p)
                     self._sources[(other, source_stem, source_rest)].append(
-                        (path, symbol)
+                        (path, symbol, source_directory + source)
                     )
         candidates = self._sources.get((package, stem, rest), ())
         if not candidates:
@@ -957,9 +963,17 @@ class SharedDefinitions(defaultdict):
                 count += 1
             return count
 
-        best = max(shared(p) for p, _ in candidates)
-        chosen = {symbol for p, symbol in candidates if shared(p) == best}
-        return (chosen.pop(),) if len(chosen) == 1 else None
+        best = max(shared(p) for p, _, _ in candidates)
+        chosen = {(symbol, rel) for p, symbol, rel in candidates if shared(p) == best}
+        if len(chosen) != 1:
+            return None
+        symbol, rel = chosen.pop()
+        for d in super().get((symbol,)) or ():
+            if d.file.endswith(rel):
+                declared = d.file[: -len(rel)] + directory + document
+                if self.root is not None and (self.root / declared).is_file():
+                    return None
+        return (symbol,)
 
 
 def _key(file, native):
