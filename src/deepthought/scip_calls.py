@@ -889,8 +889,8 @@ def _stem(document, extensions):
 class SharedDefinitions(defaultdict):
     """The definitions of one indexer's indexes by symbol key.
 
-    A symbol in a declaration file (``lib/client.d.ts``) of a package the
-    repository defines in source is the symbol of the same name in the
+    A symbol no index defines, in a declaration file (``lib/client.d.ts``)
+    of a package the repository defines in source, is the symbol of the same name in the
     package's source document whose path below the output and source
     directories is the same (``src/client.ts``), when exactly one shares
     the longest path suffix: a workspace package whose ``types`` point at
@@ -904,11 +904,15 @@ class SharedDefinitions(defaultdict):
         self._sources, self._indexed = None, -1
 
     def get(self, key, default=None):
-        if len(key) == 1:
+        found = super().get(key)
+        if not found and len(key) == 1:
+            # A declaration file the repository holds keeps its own
+            # definitions (a hand-written .d.ts beside its implementation
+            # binds as the compiler binds it).
             source = self.source_key(key[0])
             if source is not None:
                 return super().get(source, default)
-        return super().get(key, default)
+        return default if found is None else found
 
     def source_key(self, native):
         """The key of the source definition ``native`` (a symbol in a
