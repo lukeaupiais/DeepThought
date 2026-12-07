@@ -40,6 +40,16 @@ export const router = s.router(contract, {
 import admin from './admin';
 export const handler = createNextHandler(admin, { list: async () => ({ status: 200, body: [] }) }, {});
 """,
+    # Endpoints mounted on a router that the app mounts under /api.
+    "src/app.ts": """import express from 'express';
+import { createExpressEndpoints } from '@ts-rest/express';
+import { contract } from './contract';
+import { router } from './server';
+const app = express();
+const api = express.Router();
+createExpressEndpoints(contract.posts, router, api);
+app.use('/api', api);
+""",
     "src/other.ts": """import { contract } from './contract';
 import { makeKit } from 'kit';
 const k = makeKit();
@@ -93,6 +103,20 @@ OCCURRENCES = {
         ),
         (2, "admin", "local 0", False),
     ],
+    "src/app.ts": [
+        (
+            6,
+            "createExpressEndpoints",
+            "scip-typescript npm @ts-rest/express 3.52.1 src/lib/`ts-rest-express.ts`/createExpressEndpoints().",
+            False,
+        ),
+        (
+            6,
+            "contract.",
+            "scip-typescript npm r 1.0.0 src/`contract.ts`/contract.",
+            False,
+        ),
+    ],
     "src/other.ts": [
         (
             0,
@@ -128,7 +152,7 @@ def ts_rest_index(directory):
         lines = FILES[path].split("\n")
         for line, name, symbol, defines in occurrences:
             column = lines[line].index(name)
-            width = len(name.rstrip(",("))
+            width = len(name.rstrip(",(."))
             document.occurrences.add(
                 symbol=symbol,
                 range=[line, column, column + width],
@@ -166,8 +190,9 @@ class TsRestTests(unittest.TestCase):
             self.routes(indexed=True),
             [
                 ("src/next.ts", 3, "GET", "/admin/users"),
-                ("src/server.ts", 5, "GET", "/v1/posts/{var}"),
-                ("src/server.ts", 5, "POST", "/v1/posts"),
+                # The posts contract is mounted under the router at /api.
+                ("src/server.ts", 5, "GET", "/api/v1/posts/{var}"),
+                ("src/server.ts", 5, "POST", "/api/v1/posts"),
                 ("src/server.ts", 6, "GET", "/health"),
             ],
         )
