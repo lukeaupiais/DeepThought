@@ -771,7 +771,9 @@ def extract_python(sites, imports):
                     )
                 )
             for topic in positional:
-                sites.add(node, "consume", "kafka", value(topic), "kafka-python")
+                sites.add_folded(
+                    node, "consume", "kafka", _evaluate(topic), "kafka-python", folder
+                )
 
 
 # Python clients whose producer or consumer is a name bound once to a
@@ -973,7 +975,12 @@ def extract_python_clients(sites, imports):
             found = _PYTHON_KAFKA.get(_origin(node, imports, content))
             if found == ("aiokafka", "consume"):
                 for topic in positional:
-                    sites.add(node, "consume", "kafka", value(topic), "aiokafka")
+                    # A topic given by the callers of a wrapper (or of the
+                    # class whose attribute holds it) takes each value they
+                    # pass (``sites.calls_of``).
+                    sites.add_folded(
+                        node, "consume", "kafka", _evaluate(topic), "aiokafka", folder
+                    )
             continue
         method = text(function.child_by_field_name("attribute"), content)
         owner = function.child_by_field_name("object")
