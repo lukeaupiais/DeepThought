@@ -66,7 +66,8 @@ PLAN_IN_ROUNDS = (
     "makes), remove, modify, link or unlink.\n"
     "3. Read what it reaches (newly_reached): every must-change place with "
     "the link that ties it to the change, and re-test places folded into "
-    "areas, each with the outside packages it uses. A place inside the "
+    "areas, each with the library calls it shares with the planned code "
+    "(an area making them is noted on its own). A place inside the "
     "code a step targets is part of that step; held lists what each step "
     "holds and the library names each declaration uses. "
     "Refine the plan by its steps: add the preparations, consumers and "
@@ -767,7 +768,8 @@ def create_server(instructions=None):
             answer says what changed, ``newly_reached`` (what the plan now
             reaches with no step or decision: each must-change place with
             the link that ties it to the change, then re-test places one
-            line per area, with the outside packages each uses),
+            line per area, with the library calls each shares with the
+            planned code; such an area is noted on its own),
             ``held`` (the declarations each new step holds, a file's or a
             class's, with the outside packages and library names each uses:
             the step's own code; say in the plan which of them change),

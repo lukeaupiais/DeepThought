@@ -55,7 +55,9 @@ from .plan_check import (
 MAX_SESSIONS = 32
 # Edits read at once when a plan opens with them.
 _READS = 8
-MAX_EDITS = 200
+# A plan grows step by step as its impact is worked through; a large
+# migration can hold thousands of steps (one per declaration it changes).
+MAX_EDITS = 5000
 
 _AMBIGUOUS = (
     "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "

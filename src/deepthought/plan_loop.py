@@ -29,7 +29,7 @@ one language, framework or codebase.
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 import json
 import os
@@ -276,11 +276,43 @@ async def _packages(plan, reached):
     for r in reached.values():
         if r.get("node"):
             r["packages"] = cache.get(r["node"]) or {}
+    # The outside packages the planned code itself uses (each step's
+    # targets and the declarations it holds): a place elsewhere that uses
+    # the same package makes the same kind of library calls the change is
+    # rewriting, whatever language or library. Every other package a place
+    # uses (a test framework, type declarations, a logger the plan leaves
+    # alone) is not evidence about this change.
+    planned = set()
+    for r in reached.values():
+        if r["kind"] == "step" or r.get("inside"):
+            planned.update(r.get("packages") or ())
+    for r in reached.values():
+        r["shared"] = {
+            name: symbols
+            for name, symbols in (r.get("packages") or {}).items()
+            if name in planned
+        }
+
+
+def _short(symbol):
+    """A library name as code writes it: its last two parts
+    (``status.Errorf``, ``Session.commit``)."""
+    return ".".join(symbol.split(".")[-2:])
+
+
+def _planned(row):
+    return row["kind"] == "step" or bool(row.get("inside"))
 
 
 def _used(row, symbols=0):
-    """``uses google.golang.org/grpc (status.Errorf, codes.Internal)``."""
-    used = row.get("packages") or {}
+    """``uses google.golang.org/grpc (status.Errorf, codes.Internal)``: for
+    planned code every outside package it uses, for any other place the
+    packages it shares with the planned code."""
+    used = (
+        row.get("packages")
+        if _planned(row) or "shared" not in row
+        else row.get("shared")
+    ) or {}
     if not used:
         return ""
     parts = []
@@ -564,10 +596,27 @@ def _one_each(rows):
 
 
 def _by_file(rows):
-    """``file: Name (line) [kind], ...``: one line per file, every place."""
-    places = []
+    """``file: Name (line) [kind], ...``: one line per file, every place.
+
+    A file's declarations inside a step are named bare, and the line says
+    once which step holds them: a tag repeated on every name made a long
+    plan too big to list, so files were cut to their first few names."""
+    places, inside = [], {}
     for row in rows:
         p = row["place"]
+        if row.get("inside") and not row.get("why"):
+            steps = inside.setdefault(p.file, [])
+            steps.extend(s for s in row["inside"] if s not in steps)
+            places.append(
+                fmt.Place(
+                    file=p.file,
+                    line=p.line,
+                    name=p.name,
+                    mechanism=p.mechanism,
+                    component=p.component,
+                )
+            )
+            continue
         # The shared planning words (docs/plan-vocabulary.md).
         tag = _tag(row)
         use = {
@@ -589,7 +638,11 @@ def _by_file(rows):
                 component=p.component,
             )
         )
-    return fmt.paste_by_file(places) or ""
+    effects = {
+        file: "untagged names are inside step " + ", ".join(steps)
+        for file, steps in inside.items()
+    }
+    return fmt.paste_by_file(places, effects=effects) or ""
 
 
 def _tag(row):
@@ -618,12 +671,6 @@ def _evidence(row):
 
 _HELD_SHOWN = 40
 _HELD_NAMED = 400
-
-
-def _short(symbol):
-    """A library name as code writes it: its last two parts
-    (``status.Errorf``, ``Session.commit``)."""
-    return ".".join(symbol.split(".")[-2:])
 
 
 def _held(reached, steps):
@@ -712,6 +759,8 @@ def _in_area(place, area):
 
 
 _SHOWN = 60
+# Areas named in the next-step hint.
+_NEXT_AREAS = 300
 _AREAS_SHOWN = 40
 
 
@@ -736,6 +785,25 @@ def _reach(rows):
     return out
 
 
+def _shared_calls(rows, packages=4, symbols=4):
+    """``google.golang.org/grpc in 3 place(s): status.Errorf, codes.Internal``:
+    the outside packages these places share with the planned code, most
+    used first, with the library names they call."""
+    counts, calls = {}, {}
+    for r in rows:
+        for name, used in (r.get("shared") or {}).items():
+            counts[name] = counts.get(name, 0) + 1
+            seen = calls.setdefault(name, [])
+            seen.extend(
+                c for c in (_short(u) for u in used if "." in u) if c not in seen
+            )
+    return "; ".join(
+        f"{name} in {n} place(s)"
+        + (f": {', '.join(calls[name][:symbols])}" if calls[name] else "")
+        for name, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:packages]
+    )
+
+
 def _areas(rows, examples=2):
     """``area: N re-test place(s) in F file(s), e.g. ...``, largest first."""
     by = {}
@@ -750,17 +818,10 @@ def _areas(rows, examples=2):
     for area, rs in ranked:
         files = {r["place"].file for r in rs}
         shown = sorted(rs, key=lambda r: (r["place"].rank, r["place"].file or ""))
-        counts = {}
-        for r in rs:
-            for name in r.get("packages") or ():
-                counts[name] = counts.get(name, 0) + 1
-        used = ", ".join(
-            f"{name} ({n})"
-            for name, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
-        )
+        used = _shared_calls(rs)
         out.append(
             f"{area}: {len(rs)} re-test place(s) in {len(files)} file(s)"
-            + (f"; outside packages they use: {used}" if used else "")
+            + (f"; library calls shared with the planned code: {used}" if used else "")
             + "; e.g. "
             + "; ".join(_evidence(r) for r in shown[:examples])
         )
@@ -1148,11 +1209,16 @@ def _next(open_rows, contradicted, uncovered=()):
             "narrow the step that forces them if they really stay as they "
             "are; a must-change place is never marked not affected."
         )
-    areas = sorted({_area(r["place"]) for r in rows})
+    counts = Counter(_area(r["place"]) for r in rows)
+    areas = sorted(counts)
+    # Every area by name, with its open places: the agent works through
+    # them, so a cut list only sends it looking for the rest.
+    named = ", ".join(f"{a} ({counts[a]})" for a in areas[:_NEXT_AREAS])
     return (
-        f"{len(areas)} area(s) use changed code and have no step: "
-        + ", ".join(areas[:8])
-        + (" ..." if len(areas) > 8 else "")
+        f"{len(areas)} area(s) use changed code and have no step (open "
+        "places in each): "
+        + named
+        + (f" and {len(areas) - _NEXT_AREAS} more" if len(areas) > _NEXT_AREAS else "")
         + ". For each, add a step where code there changes, or note why it "
         f'does not (editPlan decide=["{areas[0]}"], verdict="not_affected", '
         "reason=...). A note keeps its places in the plan's impact."
@@ -1378,7 +1444,7 @@ async def edit_plan(
             )
         specs = [decide] if isinstance(decide, str) else list(decide)
         anchors, unknown, kept = [], [], {}
-        too_wide = []
+        too_wide, shared_alone, shared_noted = [], [], []
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
             areas = {_area(before[a]["place"]) for a in hit}
@@ -1387,6 +1453,19 @@ async def edit_plan(
                 # note: each of its areas is judged on its own.
                 too_wide.append(f"{spec}: " + ", ".join(sorted(areas)[:12]))
                 continue
+            calls = (
+                _shared_calls([before[a] for a in hit if a in before_open])
+                if verdict == "not_affected"
+                else ""
+            )
+            if calls and len(specs) > 1:
+                # Places making the library calls the planned code makes
+                # are where a shared reason is most often wrong: such an
+                # area is noted on its own, with a reason about those calls.
+                shared_alone.append(f"{spec}: {calls}")
+                continue
+            if calls:
+                shared_noted.append(f"{spec}: {calls}")
             if verdict == "not_affected":
                 # A place a step makes a must change is not settled by a
                 # verdict: the step says it changes. Narrowing the step
@@ -1486,6 +1565,18 @@ async def edit_plan(
                 "A component or directory tree spans several areas; note each "
                 "area that does not change on its own (decide=[area]):"
             ] + too_wide
+        if shared_alone:
+            out.setdefault("not_noted", [])
+            out["not_noted"] += [
+                "These areas make library calls the planned code makes; note "
+                "each on its own (decide=[area]) with why those calls stay as "
+                "they are, or add a step where they change:"
+            ] + shared_alone
+        if shared_noted:
+            out["noted_with_shared_calls"] = [
+                "Noted not affected, though these places make library calls "
+                "the planned code makes; check the reason covers them:"
+            ] + shared_noted
     elif kinds == ["document"]:
         known = docs_.documents(record)
         doc = docs_.normal(document, known)
