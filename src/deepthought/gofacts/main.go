@@ -2422,6 +2422,7 @@ func main() {
 		fieldValues(c.files, c.info, c.pkg, packageValues(c.files, c.info, c.pkg))
 		returningMethods(c.files, c.info)
 		stringFunctions(c.files, c.info)
+		indexCalls(c.files, c.info, fset)
 	}
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
@@ -6595,6 +6596,13 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 					return known(text)
 				}
 			}
+			// A field of a struct parameter: what the module's calls of
+			// the function give it (paramField).
+			if id, ok := ast.Unparen(e.X).(*ast.Ident); ok && len(selection.Index()) == 1 {
+				if p, ok := info.Uses[id].(*types.Var); ok {
+					return paramField(p, selection.Obj().Name(), depth+1)
+				}
+			}
 		}
 		return unknown
 	case *ast.BinaryExpr:
@@ -9677,6 +9685,207 @@ func packageEnv(module string, emit func(fact)) {
 			}
 		}
 	}
+}
+
+// callSite is a call of a module function, with the type information of
+// its file.
+type callSite struct {
+	call *ast.CallExpr
+	info *types.Info
+}
+
+// calledAt maps each module function to its static calls in the module,
+// and paramOf each of its parameters to the function and position
+// (indexCalls).
+var calledAt = map[*types.Func][]callSite{}
+
+type paramPlace struct {
+	fn    *types.Func
+	index int
+}
+
+var paramOf = map[*types.Var]paramPlace{}
+
+// valued holds the module functions used as values (not every call of
+// them is a static call).
+var valued = map[*types.Func]bool{}
+
+// indexCalls records the module's static calls of its functions and the
+// parameters of its functions, for paramField.
+func indexCalls(files []*ast.File, info *types.Info, fset *token.FileSet) {
+	for _, file := range files {
+		test := strings.HasSuffix(fset.Position(file.Pos()).Filename, "_test.go")
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncDecl:
+				fn, ok := info.Defs[x.Name].(*types.Func)
+				if !ok {
+					return true
+				}
+				sig := fn.Type().(*types.Signature)
+				for i := 0; i < sig.Params().Len(); i++ {
+					paramOf[sig.Params().At(i)] = paramPlace{fn, i}
+				}
+			case *ast.CallExpr:
+				var fn *types.Func
+				switch fun := ast.Unparen(x.Fun).(type) {
+				case *ast.Ident:
+					fn, _ = info.Uses[fun].(*types.Func)
+				case *ast.SelectorExpr:
+					if selection := info.Selections[fun]; selection != nil {
+						if selection.Kind() == types.MethodVal && !types.IsInterface(selection.Recv()) {
+							fn, _ = selection.Obj().(*types.Func)
+						}
+					} else {
+						fn, _ = info.Uses[fun.Sel].(*types.Func)
+					}
+				}
+				if fn != nil && !test {
+					// Tests' calls are not what the code is given when
+					// it runs.
+					fn = fn.Origin()
+					calledAt[fn] = append(calledAt[fn], callSite{x, info})
+				}
+			}
+			return true
+		})
+		called := map[*ast.Ident]bool{}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				switch fun := ast.Unparen(call.Fun).(type) {
+				case *ast.Ident:
+					called[fun] = true
+				case *ast.SelectorExpr:
+					called[fun.Sel] = true
+				}
+			}
+			return true
+		})
+		for id, obj := range info.Uses {
+			if fn, ok := obj.(*types.Func); ok && !called[id] && id.Pos() >= file.Pos() && id.Pos() <= file.End() {
+				valued[fn.Origin()] = true
+			}
+		}
+	}
+}
+
+// paramField is the texts field name of struct parameter p holds: what
+// each of the module's calls of p's function passes there, a composite
+// literal of the struct (an element left out is the empty string), or a
+// parameter of the caller, followed the same way through the caller's
+// calls. A caller the module never calls adds nothing. Unknown when no
+// call gives a value, a function on the way is used as a value (not every
+// call is static), or any call passes something else.
+func paramField(p *types.Var, name string, depth int) value {
+	texts, ok := paramTexts(p, name, depth)
+	if !ok || len(texts) == 0 {
+		return unknown
+	}
+	return known(texts...)
+}
+
+// paramTexts gives the texts of parameter p (of its field name, when name
+// is not empty) over the module's calls of its function, ok false when one
+// is not known; no texts when nothing calls the function.
+func paramTexts(p *types.Var, name string, depth int) ([]string, bool) {
+	place, ok := paramOf[p]
+	if !ok || depth > 8 || valued[place.fn] {
+		return nil, false
+	}
+	sig := place.fn.Type().(*types.Signature)
+	if sig.Variadic() && place.index == sig.Params().Len()-1 {
+		return nil, false
+	}
+	position := -1
+	if name != "" {
+		t := p.Type()
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return nil, false
+		}
+		for i := 0; i < st.NumFields(); i++ {
+			if st.Field(i).Name() == name {
+				position = i
+			}
+		}
+		if position < 0 || !isString(st.Field(position).Type()) {
+			return nil, false
+		}
+	} else if !isString(p.Type()) {
+		return nil, false
+	}
+	sites := calledAt[place.fn]
+	if len(sites) > 32 {
+		return nil, false
+	}
+	var found []string
+	for _, site := range sites {
+		if place.index >= len(site.call.Args) || site.call.Ellipsis.IsValid() {
+			return nil, false
+		}
+		// The texts of an expression at this call: a parameter of the
+		// caller is what the caller's calls give it.
+		dead := false
+		at := func(e ast.Expr) ([]string, bool) {
+			v := valueOf(e, site.info, func(id *ast.Ident) (value, bool) {
+				v, ok := site.info.Uses[id].(*types.Var)
+				if !ok {
+					return unknown, false
+				}
+				texts, ok := paramTexts(v, "", depth+1)
+				if !ok {
+					return unknown, false
+				}
+				if len(texts) == 0 {
+					dead = true
+					return known(""), true
+				}
+				return known(texts...), true
+			}, depth+1)
+			return v.texts, v.known
+		}
+		arg := ast.Unparen(site.call.Args[place.index])
+		var got []string
+		ok := true
+		if name == "" {
+			got, ok = at(arg)
+		} else {
+			if u, isAddress := arg.(*ast.UnaryExpr); isAddress && u.Op == token.AND {
+				arg = ast.Unparen(u.X)
+			}
+			switch x := arg.(type) {
+			case *ast.CompositeLit:
+				got = []string{""}
+				for i, element := range x.Elts {
+					if kv, isKeyed := element.(*ast.KeyValueExpr); isKeyed {
+						if key, isName := kv.Key.(*ast.Ident); isName && key.Name == name {
+							got, ok = at(kv.Value)
+						}
+					} else if i == position {
+						got, ok = at(element)
+					}
+				}
+			case *ast.Ident:
+				v, isVar := site.info.Uses[x].(*types.Var)
+				if !isVar {
+					return nil, false
+				}
+				got, ok = paramTexts(v, name, depth+1)
+			default:
+				return nil, false
+			}
+		}
+		if !ok {
+			return nil, false
+		}
+		if !dead {
+			found = append(found, got...)
+		}
+	}
+	return found, true
 }
 
 // scopedFields emits a "scoped" fact for a method that sets fields of its
