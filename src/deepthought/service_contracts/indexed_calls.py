@@ -233,6 +233,8 @@ class IndexedCalls:
         if (self.indexed is None and not dynamic) or file not in self.sources:
             return []
         content = self.sources[file][1]
+        if self.language == "go" and function.type == "func_literal":
+            return self._local_calls(file, function, depth)
         if self.language == "go":
             # A Go method's receiver is not among its parameters.
             if function.type not in ("function_declaration", "method_declaration"):
@@ -367,6 +369,53 @@ class IndexedCalls:
         if caller in self.tests:
             return True
         return [s for s in implementations if s[0] not in self.tests] == [site]
+
+    def _local_calls(self, file, function, depth):
+        """Calls of a Go function literal its function binds to a name
+        (``ping := func(subject string) {...}``): the calls of that name, in
+        the function, that the binding reaches."""
+        holder = function.parent
+        if holder is None or holder.type != "expression_list":
+            return []
+        declaration = holder.parent
+        if (
+            declaration is None
+            or declaration.type not in ("short_var_declaration", "var_spec")
+            or len(holder.named_children) != 1
+        ):
+            return []
+        names = declaration.child_by_field_name(
+            "left" if declaration.type == "short_var_declaration" else "name"
+        )
+        if names is None:
+            return []
+        if names.type == "expression_list":
+            names = names.named_children[0] if len(names.named_children) == 1 else None
+        if names is None or names.type != "identifier":
+            return []
+        content = self.sources[file][1]
+        name = text(names, content)
+        folder = self._folder(file)
+        scope = folder.scope_of(declaration)
+        if scope is folder.root:
+            return []
+        found = []
+        for node in _walk(scope):
+            if node.type != "call_expression":
+                continue
+            callee = node.child_by_field_name("function")
+            if callee is None or callee.type != "identifier":
+                continue
+            if text(callee, content) != name:
+                continue
+            bound = folder.binding(callee)
+            if bound is None or bound[1] != function:
+                continue
+            arguments = self._arguments(node, file, {}, 0)
+            if arguments is None:
+                continue
+            found.extend(self._expanded(file, node, arguments, depth))
+        return found
 
     def _call_at(self, file, line, paren):
         """The Go call of ``file`` whose argument list opens at ``line``

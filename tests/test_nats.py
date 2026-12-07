@@ -74,6 +74,17 @@ func Durable(ctx context.Context, js jetstream.JetStream) {
 
 """
 
+LOCAL = """package local
+
+import "github.com/nats-io/nats.go"
+
+func Run(nc *nats.Conn) {
+\tpublish := func(subject string) { nc.Publish(subject, nil) }
+\tpublish("orders.audited")
+\tpublish("orders.archived")
+}
+"""
+
 QUEUES = """package queues
 
 import (
@@ -293,12 +304,14 @@ class GoNatsTests(unittest.TestCase):
 )
 class GoConsumerWrapperTests(unittest.TestCase):
     def test_filter_subjects_a_wrapper_is_given(self):
-        """Subjects a wrapper puts in a consumer configuration take what
-        its callers pass, at the line of the call that gives them."""
+        """Subjects a wrapper puts in a consumer configuration, or a
+        function literal publishes to, take what its callers pass, at the
+        line of the call that gives them."""
         files = {
             **go_stub_files(),
             "shop/go.mod": go_mod("shop", "github.com/nats-io/nats.go"),
             "shop/queues/queues.go": QUEUES,
+            "shop/local/local.go": LOCAL,
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "repo"
@@ -331,7 +344,13 @@ class GoConsumerWrapperTests(unittest.TestCase):
         )
         self.assertEqual(
             edges,
-            [("orders.shipped", "CONSUMES", 16, ("shop/queues/queues.go:16",))],
+            [
+                # A function literal bound in its function takes what the
+                # calls of its name there pass.
+                ("orders.archived", "PUBLISHES", 8, ("shop/local/local.go:8",)),
+                ("orders.audited", "PUBLISHES", 7, ("shop/local/local.go:7",)),
+                ("orders.shipped", "CONSUMES", 16, ("shop/queues/queues.go:16",)),
+            ],
         )
 
 

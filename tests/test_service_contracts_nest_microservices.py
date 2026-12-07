@@ -61,6 +61,10 @@ export class Gateway {
     this.events.emit('user_created', {});
     this.client.send(this.name(), {});
   }
+  health() {
+    const ping = (subject: string) => this.client.send(subject, {});
+    return [ping('servers.health'), ping('ping')];
+  }
 }
 """
 
@@ -119,7 +123,10 @@ class NestMicroservicesTests(unittest.TestCase):
                 ("event:user_created", "CONSUMES", "MathController.created", 13),
                 ("event:user_created", "PUBLISHES", "Gateway.run", 17),
                 ("message:ping", "CONSUMES", "MathController.ping", 10),
+                ("message:ping", "PUBLISHES", "Gateway.health", 22),
                 ("message:ping", "PUBLISHES", "Gateway.run", 14),
+                # A helper declared in the method takes what its calls pass.
+                ("message:servers.health", "PUBLISHES", "Gateway.health", 22),
                 # Keys sorted as Nest sorts them, from a const object too.
                 (sum_route, "CONSUMES", "MathController.sum", 7),
                 (sum_route, "PUBLISHES", "Gateway.run", 13),
