@@ -538,11 +538,12 @@ def _evidence(row):
 
 
 def _area(place):
-    """The area a place is in: its directory, at most three levels deep
-    (``pkg/worker``, ``sdks/typescript/src``). A component (a whole module
-    or package) is too coarse to judge with one note."""
+    """The area a place is in: its directory, the unit a package or module
+    of code lives in (``pkg/services/ngalert/store``). A wider prefix
+    (``pkg/services/ngalert``, a whole module) is too coarse to judge with
+    one note."""
     parts = (place.file or "?").split("/")[:-1]
-    return "/".join(parts[:3]) or (place.file or "?")
+    return "/".join(parts) or (place.file or "?")
 
 
 def _in_area(place, area):
@@ -550,6 +551,7 @@ def _in_area(place, area):
 
 
 _SHOWN = 60
+_AREAS_SHOWN = 40
 
 
 def _reach(rows):
@@ -578,13 +580,23 @@ def _areas(rows, examples=2):
     by = {}
     for r in rows:
         by.setdefault(_area(r["place"]), []).append(r)
-    out = []
-    for area, rs in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+    out, ranked = [], sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    if len(ranked) > _AREAS_SHOWN:
+        rest = ranked[_AREAS_SHOWN:]
+        ranked = ranked[:_AREAS_SHOWN]
+    else:
+        rest = []
+    for area, rs in ranked:
         files = {r["place"].file for r in rs}
         shown = sorted(rs, key=lambda r: (r["place"].rank, r["place"].file or ""))
         out.append(
             f"{area}: {len(rs)} re-test place(s) in {len(files)} file(s), e.g. "
             + "; ".join(_evidence(r) for r in shown[:examples])
+        )
+    if rest:
+        out.append(
+            f"{len(rest)} more area(s): "
+            + ", ".join(f"{area} ({len(rs)})" for area, rs in rest)
         )
     return out
 
@@ -1196,13 +1208,9 @@ async def edit_plan(
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
             areas = {_area(before[a]["place"]) for a in hit}
-            if (
-                verdict == "not_affected"
-                and len(areas) > 1
-                and not any(_in_area(before[a]["place"], str(spec)) for a in hit)
-            ):
-                # A whole component is too coarse for one note: each of
-                # its areas is judged on its own.
+            if verdict == "not_affected" and len(areas) > 1:
+                # A component or a directory tree is too coarse for one
+                # note: each of its areas is judged on its own.
                 too_wide.append(f"{spec}: " + ", ".join(sorted(areas)[:12]))
                 continue
             if verdict == "not_affected":
@@ -1301,8 +1309,8 @@ async def edit_plan(
             ]
         if too_wide:
             out["not_noted"] = [
-                "A component spans several areas; note each area that does "
-                "not change on its own (decide=[area]):"
+                "A component or directory tree spans several areas; note each "
+                "area that does not change on its own (decide=[area]):"
             ] + too_wide
     elif kinds == ["document"]:
         known = docs_.documents(record)
