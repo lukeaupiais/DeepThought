@@ -242,6 +242,7 @@ class FastifyPlugins:
         # {(file, start, end) of a plugin function: set of prefixes}
         self.plugins = {}
         self.unread = []
+        self.calls = []
         self._final = True
         candidates = [
             m
@@ -264,6 +265,7 @@ class FastifyPlugins:
                     == "register"
                 ):
                     calls.append((module, node, function))
+        self.calls = calls
         # A register call inside a function not yet known as a plugin waits
         # until the known prefixes settle (the file registering the function
         # may come later); only then does it run under an unknown prefix.
@@ -396,6 +398,47 @@ class FastifyPlugins:
         key, fp = plugin
         own = self._register_prefix(module, options, fp)
         self._add(key, {p + own for p in prefixes})
+
+    def registrations(self, packages):
+        """[(file, register call, options node or None, prefixes)] of the
+        register calls whose plugin is the module one of ``packages`` names
+        (a default import, a ``require``, ``require(...)`` written in place,
+        or a name the SCIP index resolves into the package), after the prefixes settled; ``prefixes`` is the instance's
+        set, holding ``PLACEHOLDER`` where a prefix is not known."""
+        found = []
+        for module, call, function in self.calls:
+            arguments = _arguments(call)
+            if not arguments:
+                continue
+            plugin = arguments[0]
+            if plugin.type == "identifier":
+                named = module.module_of(text(plugin, module.content))
+                if named not in packages and any(
+                    s.startswith(f"scip-typescript npm {p} ")
+                    for s in self._symbols(module.file, plugin)
+                    for p in packages
+                ):
+                    named = next(iter(packages))
+            else:
+                named = module.required(plugin)
+            if named not in packages:
+                continue
+            prefixes = self._instance_prefixes(
+                module, call, function.child_by_field_name("object")
+            )
+            if prefixes is None or prefixes is _DEFERRED:
+                enclosing = self._enclosing_any(module, call)
+                if enclosing is not None:
+                    prefixes = set(self.plugins[enclosing])
+                elif self._typed(
+                    module.file, function.child_by_field_name("property"), "register"
+                ):
+                    prefixes = {""}
+                else:
+                    continue
+            options = arguments[1] if len(arguments) > 1 else None
+            found.append((module.file, call, options, sorted(prefixes)))
+        return found
 
     def _enclosing_any(self, module, node):
         current = node.parent
