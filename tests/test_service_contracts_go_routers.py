@@ -338,6 +338,27 @@ func routes(middleware func(http.Handler) http.Handler) func(r chi.Router) {
 		r.Get("/built", List)
 	}
 }
+
+// Options a generated server's callers fill: the base path is a field no
+// call that runs sets.
+type Options struct {
+	BaseURL    string
+	BaseRouter chi.Router
+}
+
+func Handler() http.Handler { return HandlerWithOptions(Options{}) }
+
+func HandlerWithBase(r chi.Router, base string) http.Handler {
+	return HandlerWithOptions(Options{BaseURL: base, BaseRouter: r})
+}
+
+func HandlerWithOptions(options Options) http.Handler {
+	r := chi.NewRouter()
+	r.Get(options.BaseURL+"/status", List)
+	return r
+}
+
+func init() { _ = Handler() }
 """
 
 CLIENT = """package client
@@ -420,6 +441,10 @@ class ChiRouterTests(unittest.TestCase):
                 # Route given a call of a function returning a func literal
                 # scopes the literal's router parameter.
                 (59, "chi", ("GET",), "/v3/built", False, "List"),
+                # A field of a struct parameter is what the calls that run
+                # give it: no call sets the base, so it is empty (a caller
+                # nothing calls adds nothing).
+                (78, "chi", ("GET",), "/status", False, "List"),
             ],
         )
 

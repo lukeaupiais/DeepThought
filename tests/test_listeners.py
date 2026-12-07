@@ -172,6 +172,74 @@ class ListenSiteTests(unittest.TestCase):
             ("linked", "service-contracts.http-local-port", "auth/server.js"),
         )
 
+    @needs_typescript
+    def test_a_port_read_from_the_environment_with_a_fallback(self):
+        """``process.env.PORT || N``: the port the deployment running the
+        program sets, else the fallback."""
+        env_app = APP.replace("app.listen(%d);", "app.listen(process.env.PORT || %d);")
+        files = {
+            "auth/package.json": '{"dependencies": {"express": "4"}}',
+            "auth/server.js": env_app % 4100,
+            "legacy/package.json": '{"dependencies": {"express": "4"}}',
+            "legacy/server.js": env_app % 4200,
+            "billing/package.json": '{"dependencies": {"express": "4"}}',
+            "billing/Dockerfile": 'FROM node:20\nCOPY . .\nCMD ["node", "server.js"]\n',
+            "billing/server.js": env_app % 4300,
+            "docker-compose.yml": (
+                "services:\n"
+                "  billing:\n"
+                "    build: ./billing\n"
+                "    environment:\n"
+                "      PORT: 4500\n"
+            ),
+            "web/package.json": '{"dependencies": {"axios": "1"}}',
+            "web/api.js": CLIENT
+            + 'export const pay = () => axios.post("http://localhost:4500/login", {});\n',
+        }
+        _, routes, requests, _, resolutions = self.analyze(files)
+        by_id = {r.id: r for r in routes}
+        found = {
+            q.url: (s.status, by_id[s.route_id].file if s.route_id else None)
+            for q, s in zip(requests, resolutions)
+        }
+        self.assertEqual(
+            found,
+            {
+                "http://localhost:4100/login": ("linked", "auth/server.js"),
+                "http://localhost:4500/login": ("linked", "billing/server.js"),
+            },
+        )
+
+    @needs_typescript
+    def test_a_python_port_read_from_the_environment(self):
+        app = (
+            "import os\n"
+            "import uvicorn\n"
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n"
+            '@app.post("/login")\n'
+            "def login():\n"
+            "    return {}\n"
+            'uvicorn.run(app, port=int(os.getenv("PORT", %d)))\n'
+        )
+        files = {
+            "auth/pyproject.toml": '[project]\nname = "auth"\n',
+            "auth/main.py": app % 4100,
+            "legacy/pyproject.toml": '[project]\nname = "legacy"\n',
+            "legacy/main.py": app % 4200,
+            "web/package.json": '{"dependencies": {"axios": "1"}}',
+            "web/api.js": CLIENT,
+        }
+        _, routes, requests, _, resolutions = self.analyze(files)
+        by_id = {r.id: r for r in routes}
+        ((resolution,),) = [
+            (s,) for q, s in zip(requests, resolutions) if "4100" in q.url
+        ]
+        self.assertEqual(
+            (resolution.status, by_id[resolution.route_id].file),
+            ("linked", "auth/main.py"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
