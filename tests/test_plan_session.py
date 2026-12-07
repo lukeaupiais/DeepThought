@@ -211,6 +211,24 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("also named alike: Task (class, entity.ts:1", answer["says"])
 
+    async def test_a_member_two_readers_record_is_one_target(self):
+        repo, snapshot, names = await self.write(
+            {
+                "panel.ts": "export class Panel {\n"
+                "  handle = (n: number) => n + 1;\n"
+                "}\n",
+                "use.ts": "import { Panel } from './panel';\n"
+                "export function run(p: Panel) {\n"
+                "  return p.handle(1);\n"
+                "}\n",
+            }
+        )
+        plan = (await self.service.open_plan(repo, snapshot_id=snapshot))["session_id"]
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "change_signature", "target": "Panel.handle"}
+        )
+        self.assertNotEqual(answer.get("status"), "unknown_target", answer)
+
     async def test_bad_targets_and_sessions(self):
         _, _, names, plan = await self.open()
         answer = await self.service.add_plan_edit(
