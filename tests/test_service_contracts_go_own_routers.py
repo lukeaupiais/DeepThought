@@ -142,6 +142,9 @@ func Main() {
 	s.reg.Register(mux)
 	mux.Get("/health", Health)
 	mux.Handle("SET", "not a route", nil)
+	signed := Signed
+	authorize := Allow(2)
+	mux.Get("/me", signed, authorize("read"), Login)
 	_ = http.ListenAndServe(":80", mux)
 }
 
@@ -150,6 +153,16 @@ func Login(w http.ResponseWriter, r *http.Request)  {}
 func Show(w http.ResponseWriter, r *http.Request)   {}
 func Create(w http.ResponseWriter, r *http.Request) {}
 func Health(w http.ResponseWriter, r *http.Request) {}
+
+// Guards held in variables: one a package variable made by a factory,
+// one made by calling a function a factory returned.
+var Signed = Guard(true)
+
+func Guard(on bool) web.Handler { return Health }
+
+func Allow(level int) func(string) web.Handler {
+	return func(string) web.Handler { return Health }
+}
 """
 
 
@@ -194,6 +207,7 @@ class OwnRouterTests(unittest.TestCase):
                 (api, 20, ("POST",), "/api/admin/orders", True, "Create"),
                 # The router type's own method, its prefix not known.
                 (api, 30, ("GET",), "/health", True, "Health"),
+                (api, 34, ("GET",), "/me", True, "Login"),
             ],
         )
         self.assertEqual([u for u in unread if u.kind == "route"], [])
@@ -207,7 +221,18 @@ class OwnRouterTests(unittest.TestCase):
             for r in self.output.relationships
             if r.type == "HANDLES"
         )
-        self.assertEqual(found, [(16, ()), (18, ()), (20, ("Auth",)), (30, ())])
+        self.assertEqual(
+            found,
+            [
+                (16, ()),
+                (18, ()),
+                (20, ("Auth",)),
+                (30, ()),
+                # Guards held in variables written once: the factory
+                # that made each.
+                (34, ("Guard", "Allow")),
+            ],
+        )
 
 
 if __name__ == "__main__":
