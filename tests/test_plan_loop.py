@@ -838,7 +838,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "modify", "aspect": "behaviour", "target": "base.py"}],
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "behaviour",
+                    "target": "base.py",
+                    "parts": ["Base", "helper"],
+                }
+            ],
         )
         exported = await plan_loop.export_plan(self.service, plan)
         run = next(p for p in exported["places"] if p["name"].endswith("Base.run"))
@@ -870,29 +877,81 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         text = plan_loop.places_text(exported)
         self.assertIn("Areas noted not affected (1)", text)
 
-    async def test_a_step_lists_the_declarations_it_holds(self):
+    async def test_a_file_step_reaches_from_the_declarations_it_names(self):
         plan, names = await self.open()
+        # Naming only the file says nothing about what in it changes: no
+        # declaration of it is held, and the step is asked to name them.
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             steps=[{"op": "modify", "aspect": "behaviour", "target": "app.py"}],
         )
+        self.assertNotIn("held", answer)
+        self.assertIn("e1 target a file and name none", answer["name_what_changes"])
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertFalse(
+            [p for p in exported["places"] if p["name"].endswith("top")], exported
+        )
+        # Naming a part holds that declaration only; the rest of the file is
+        # reached through its links (top calls use, so it must change).
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "signature",
+                    "target": "app.py",
+                    "parts": ["use"],
+                }
+            ],
+        )
         held = answer["held"]
-        self.assertTrue(held[0].startswith("e1 holds 2 declaration(s): app.py:"), held)
-        self.assertIn("use:", held[0])
-        self.assertIn("top:", held[0])
-        # Nothing reaches top, yet it is the step's own code: a place of
-        # the plan, inside the step.
+        self.assertTrue(held[0].startswith("e2 holds 1 declaration(s): app.py:"), held)
+        self.assertIn("use", held[0])
+        self.assertNotIn("top", held[0])
         exported = await plan_loop.export_plan(self.service, plan)
         top = next(p for p in exported["places"] if p["name"].endswith("top"))
-        self.assertEqual(top["verdict"], "covered", top)
-        report = await plan_loop.check_plan(self.service, plan, report=True)
-        line = next(
-            x for x in report["plan_places"].splitlines() if x.startswith("app.py")
+        self.assertNotEqual(top.get("inside"), ["e2"], top)
+
+    async def test_a_class_step_holds_the_members_that_use_what_it_names(self):
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "class Store:\n"
+                "    def find(self, key):\n"
+                "        return self.load(key)\n"
+                "\n"
+                "    def load(self, key):\n"
+                "        return key\n"
+                "\n"
+                "    def size(self):\n"
+                "        return 0\n",
+            }
         )
-        self.assertIn("top (", line)
-        self.assertNotIn("top [", line)
-        self.assertIn("untagged names are inside step e1", line)
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Change load", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "signature",
+                    "target": names["Store"],
+                    "parts": ["load"],
+                }
+            ],
+        )
+        held = " ".join(answer.get("held") or [])
+        self.assertIn("load", held, answer)
+        self.assertNotIn("size", held)
 
     async def test_a_step_on_a_schema_file_reaches_what_serves_it(self):
         # The .proto declares the RPC; the servicer handles it. Changing the
@@ -929,7 +988,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "modify", "aspect": "behaviour", "target": "demo.proto"}],
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "signature",
+                    "target": "demo.proto",
+                    "parts": ["EmailService"],
+                }
+            ],
         )
         exported = await plan_loop.export_plan(self.service, plan)
         reached = {p["file"]: p for p in exported["places"]}

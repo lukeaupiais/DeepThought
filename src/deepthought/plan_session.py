@@ -38,6 +38,7 @@ from .blast_radius import (
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
     _DIRECT,
+    _USES,
     injected_replacement,
     BREAKING,
     _is_place,
@@ -406,6 +407,202 @@ async def _generated_dependents(tx, rows, walked, repo_url, snapshot_id):
     return {i: n for i, n in candidates.items() if n["file"] in paths}
 
 
+# Edits that change a file's code without taking the file away: the
+# declarations that change are the ones the edit names (``parts``); the
+# rest of the file is reached only through its links. Removing, moving or
+# replacing a file takes everything in it.
+_NAMED_OPS = ("change_signature", "change_behaviour", "deprecate", "rename")
+
+# The declarations of a file the edit names, what they contain, and the
+# contracts (RPCs, routes, messages) declared inside them.
+_FILE_PARTS = (
+    "MATCH (f:File) WHERE elementId(f) = $file "
+    "CALL { WITH f "
+    "MATCH (f)-[:DECLARES|CONTAINS|DEFINES]->(d) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "AND NOT d:Component AND d.source_definition_id IS NULL "
+    "AND last(split(coalesce(d.name, d.qualified_name), '.')) IN $parts "
+    "OPTIONAL MATCH (d)-[:CONTAINS|DEFINES|HAS_FIELD|HAS_COLUMN*1..10]->(m) "
+    "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
+    "AND m.source_definition_id IS NULL "
+    "WITH f, d, collect(DISTINCT m) AS inside "
+    "OPTIONAL MATCH (c:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE c.declared_in IS NOT NULL AND d.start_line IS NOT NULL "
+    "AND any(at IN CASE WHEN c.declared_in IS :: STRING "
+    "THEN [c.declared_in] ELSE c.declared_in END "
+    "WHERE at STARTS WITH f.path + ':' "
+    "AND toInteger(last(split(at, ':'))) >= d.start_line "
+    "AND toInteger(last(split(at, ':'))) <= coalesce(d.end_line, d.start_line)) "
+    "WITH d, inside, collect(DISTINCT c) AS declared "
+    "UNWIND [d] + inside + declared AS s "
+    "RETURN s, s = d AS named "
+    # A contract the file declares (an RPC, a route, an operation) is a part
+    # too, named as its name or a path segment of it: a service's name
+    # names its RPCs.
+    "UNION WITH f "
+    "MATCH (s:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE s.declared_in IS NOT NULL "
+    "AND any(at IN CASE WHEN s.declared_in IS :: STRING "
+    "THEN [s.declared_in] ELSE s.declared_in END WHERE at STARTS WITH f.path + ':') "
+    "AND any(p IN $parts WHERE s.name = p "
+    "OR any(seg IN split(replace(s.name, '.', '/'), '/') WHERE seg = p)) "
+    "RETURN s, true AS named } "
+    "RETURN elementId(s) AS id, s " + _NODE + " AS node, named"
+)
+
+# Of the declarations a step holds, the ones that use what it names, along
+# the links impact follows (calls, type uses, reads, implementations...).
+_LINKED = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (s)-[:" + _USES + "*1..3]->(t) WHERE elementId(t) IN $named "
+    "RETURN DISTINCT id"
+)
+
+
+def _part(node):
+    return (node.get("name") or node.get("qualified_name") or "").rsplit(".", 1)[-1]
+
+
+def _segments(node):
+    """The names a part answers to: its own name's last part, and for a
+    contract each path segment of its name."""
+    name = node.get("name") or node.get("qualified_name") or ""
+    out = {_part(node), name}
+    if node.get("contract"):
+        out |= set(name.replace(".", "/").split("/"))
+    return out - {""}
+
+
+def _no_such_parts(root, parts, found, there):
+    """Raise when ``parts`` names a declaration the target does not hold."""
+    missing = sorted(set(parts) - {seg for n in found for seg in _segments(n)})
+    if missing:
+        listed = ", ".join(sorted({_part(n) for n in there} - {""})[:30]) or "none"
+        raise UnknownParts(
+            f"{root.get('name')} has no part named {', '.join(missing)}; "
+            f"its parts: {listed}"
+        )
+
+
+def _root_id(root, seeds):
+    """The element id of an edit's target among its seeds."""
+    for ident, node in seeds.items():
+        if node is root:
+            return ident
+    for ident, node in seeds.items():
+        if node.get("qualified_name") == root.get("qualified_name") and (
+            node.get("file") == root.get("file")
+        ):
+            return ident
+    return None
+
+
+async def _named_seeds(tx, root, seeds, edit, repo_url, snapshot_id):
+    """(seeds, named): an edit on a file that changes its code reaches from
+    the declarations it names (``parts``), not from every declaration in
+    the file. With no parts it names none: only what links to the file
+    itself is reached, and the step is asked to name what changes.
+    ``named`` is None when the edit takes its whole target."""
+    if edit["op"] not in _NAMED_OPS:
+        return seeds, None
+    parts = [p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()]
+    if not root.get("file_node"):
+        if not parts:
+            return seeds, {_root_id(root, seeds)} - {None}
+        named = {
+            ident
+            for ident, node in seeds.items()
+            if node is not root and (node.get("name") or "").rsplit(".", 1)[-1] in parts
+        }
+        _no_such_parts(root, parts, [seeds[i] for i in named], list(seeds.values()))
+        if edit["op"] in BREAKING:
+            # Users of the other parts are split off by ``split_by_parts``.
+            return seeds, named
+        # A behaviour change in some parts reaches from those parts and
+        # what they contain, not from the rest of the declaration.
+        inside = await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+            "MATCH (d)-[:CONTAINS|DEFINES|HAS_FIELD|HAS_COLUMN*1..10]->(m) "
+            "WHERE elementId(m) IN $seeds RETURN DISTINCT elementId(m) AS id",
+            ids=sorted(named),
+            seeds=sorted(seeds),
+        )
+        keep = named | {row["id"] for row in inside}
+        return {i: n for i, n in seeds.items() if i in keep}, named
+    kept = {ident: node for ident, node in seeds.items() if node.get("file_node")}
+    if not parts:
+        return kept, set()
+    rows = await _rows(
+        tx,
+        _FILE_PARTS,
+        file=_root_id(root, seeds),
+        parts=parts,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+        contract_kinds=_CONTRACT_KINDS,
+    )
+    named = {row["id"] for row in rows if row["named"]}
+    matched = {
+        p for p in parts for row in rows if row["named"] and p in _segments(row["node"])
+    }
+    if matched < set(parts):
+        there = await _rows(
+            tx,
+            "MATCH (f:File) WHERE elementId(f) = $file "
+            "CALL { WITH f MATCH (f)-[:DECLARES|CONTAINS|DEFINES]->(d) "
+            "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+            "AND NOT d:Component RETURN d AS s "
+            "UNION WITH f MATCH (s:Contract {repo_url: $repo_url, "
+            "snapshot_id: $snapshot_id}) WHERE s.declared_in IS NOT NULL "
+            "AND any(at IN CASE WHEN s.declared_in IS :: STRING "
+            "THEN [s.declared_in] ELSE s.declared_in END "
+            "WHERE at STARTS WITH f.path + ':') RETURN s } "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node",
+            file=_root_id(root, seeds),
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+            contract_kinds=_CONTRACT_KINDS,
+        )
+        _no_such_parts(
+            root,
+            parts,
+            [row["node"] for row in rows if row["named"]],
+            [row["node"] for row in there],
+        )
+    for row in rows:
+        kept.setdefault(row["id"], row["node"])
+    return kept, named
+
+
+async def _held(tx, root, seeds, named, repo_url, snapshot_id):
+    """The declarations a step holds that its change reaches: all of them
+    when the step takes its whole target; else the ones it names and the
+    ones that use those, by a link the graph holds."""
+    held = {
+        ident: node
+        for ident, node in seeds.items()
+        if node.get("file") and not node.get("contract") and not node.get("file_node")
+    }
+    if named is None:
+        return held
+    rest = sorted(set(held) - named)
+    linked = set()
+    if rest and named:
+        linked = {
+            row["id"]
+            for row in await _rows(
+                tx,
+                _LINKED,
+                ids=rest,
+                named=sorted(named),
+                repo_url=repo_url,
+                snapshot_id=snapshot_id,
+            )
+        }
+    return {i: n for i, n in held.items() if i in named or i in linked}
+
+
 async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     """Resolve one edit and read what it forces and what hides from it."""
     target = copied_target(edit["target"])
@@ -424,6 +621,10 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         try:
             await service._marker(tx, repo_url, snapshot_id)
             root, seeds = await edit_seeds(tx, target, op, repo_url, snapshot_id)
+            seeds, names_changed = await _named_seeds(
+                tx, root, seeds, edit, repo_url, snapshot_id
+            )
+            held = await _held(tx, root, seeds, names_changed, repo_url, snapshot_id)
             replacement = None
             if edit.get("replacement"):
                 # What replaces the target: in the snapshot already, or new.
@@ -569,7 +770,13 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 )
             found = _sites(rows, edit["id"])
             retest_parts = {}
-            if edit.get("parts") and edit["op"] in BREAKING:
+            # A file's named parts already narrowed its seeds: every user
+            # found uses one of them.
+            if (
+                edit.get("parts")
+                and edit["op"] in BREAKING
+                and not root.get("file_node")
+            ):
                 found, retest_parts = await split_by_parts(
                     tx,
                     root,
@@ -624,6 +831,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "target": target,
         "root": root,
         "seeds": set(seeds),
+        # A step on a file's code that names none of its declarations.
+        "names_nothing": bool(root.get("file_node")) and names_changed == set(),
         # The declarations the target holds (a file's, a class's members):
         # the step's own code, each a place of the plan.
         "held": {
@@ -632,11 +841,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 "line": node.get("start_line"),
                 "name": node.get("name") or fmt.short_name(node.get("qualified_name")),
             }
-            for ident, node in seeds.items()
-            if ident != root.get("id")
-            and node.get("file")
-            and not node.get("contract")
-            and not node.get("file_node")
+            for ident, node in held.items()
         },
         # Users that must change with a breaking edit; users to re-test
         # after a behaviour change.
