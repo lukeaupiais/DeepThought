@@ -74,7 +74,12 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         for line in retest:
             self.assertIn(line.split(": ")[0], answer["retest_paste"])
         answer = await self.service.add_plan_edit(
-            plan, {"op": "change_behaviour", "target": "tests/test_base.py"}
+            plan,
+            {
+                "op": "change_behaviour",
+                "target": "tests/test_base.py",
+                "parts": ["test_helper"],
+            },
         )
         self.assertIn("its edits name 3, 0 more must change", answer["plan_now"])
         self.assertTrue(answer["next"].startswith("Nothing open"))
@@ -172,9 +177,15 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(answer["complete"].startswith("Not complete:"))
         self.assertIn("named helper could not be linked", answer["complete"])
-        for target in (names["Base"], "app.py", "tests/test_base.py"):
+        for target, parts in (
+            (names["Base"], None),
+            ("app.py", ["use"]),
+            ("tests/test_base.py", ["test_helper"]),
+        ):
             answer = await self.service.add_plan_edit(
-                plan, {"op": "change_behaviour", "target": target}
+                plan,
+                {"op": "change_behaviour", "target": target}
+                | ({"parts": parts} if parts else {}),
             )
         self.assertIn("0 more must change", answer["plan_now"])
         status = self.service.plan_status(plan)

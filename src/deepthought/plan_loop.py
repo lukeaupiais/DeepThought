@@ -688,9 +688,10 @@ _HELD_NAMED = 400
 
 
 def _held(reached, steps):
-    """What each step holds: the declarations of the file, class or
-    package it targets, with the outside packages each uses. They are the
-    step's own code; the plan names the ones the change touches.
+    """What each step holds: the declarations it names, and those of its
+    target that use them by a link the graph holds (all of them when the
+    step removes, moves or replaces its target), with the outside packages
+    each uses. They are the step's own code.
 
     A step holding more than ``_HELD_SHOWN`` declarations is listed in
     groups, one per outside package, naming every declaration that uses it
@@ -1452,6 +1453,18 @@ async def edit_plan(
         held = _held(reached, [c["id"] for c in added])
         if held:
             out["held"] = held
+        edits = ps._session(service, session_id)["edits"]
+        bare = [
+            c["id"] for c in added if (edits.get(c["id"]) or {}).get("names_nothing")
+        ]
+        if bare:
+            out["name_what_changes"] = (
+                f"{', '.join(bare)} target a file and name none of its "
+                "declarations, so they reach only what links to the file "
+                "itself, not every declaration in it. Name what changes: "
+                "parts=[...] (its declarations, or the RPCs or routes it "
+                "declares), or target the declarations (targets=[...])."
+            )
         if refused:
             out["not_added"] = refused
         if added:
