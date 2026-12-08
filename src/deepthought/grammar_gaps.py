@@ -189,7 +189,8 @@ def with_grammar_gaps(result, root, environ=None, timeout=600):
             GRAMMAR_GAP,
             f"{d.file}: the tree-sitter grammar cannot parse syntax the "
             "language's own parser accepts; declarations and calls inside "
-            "the unparsed part are missing",
+            "the unparsed part are missing"
+            + ("; " + d.message.split("; ", 1)[1] if "; lines " in d.message else ""),
             d.file,
             d.line,
         )

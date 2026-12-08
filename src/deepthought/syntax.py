@@ -907,7 +907,98 @@ def script_source(file, content: bytes):
 
 
 def parse_source(parser, language: str, suffix: str, content: bytes):
-    """The tree of ``content``, parsed from ``prepare_source``. In a
+    """The tree of ``content`` (``read_source`` without the rows it read
+    as blank)."""
+    return read_source(parser, language, suffix, content)[0]
+
+
+# A Go top-level declaration starts a line (gofmt writes them at column 0).
+_GO_TOP = re.compile(rb"^(?:func|type|var|const|import)\b", re.M)
+_GO_DECLARATIONS = {
+    "function_declaration",
+    "method_declaration",
+    "type_declaration",
+    "var_declaration",
+    "const_declaration",
+    "import_declaration",
+}
+
+
+def _go_swallowing(tree, starts):
+    """The first top-level node that loses declarations, or None: an error
+    node (it holds a declaration the grammar could not close), or a node
+    with an error that spans the start of a later top-level declaration."""
+    for child in tree.root_node.children:
+        if child.type == "ERROR":
+            return child
+        if child.has_error and any(
+            child.start_byte < at < child.end_byte for at in starts
+        ):
+            return child
+    return None
+
+
+def _first_error_row(node, skip):
+    """The row of the first innermost error or missing node under ``node``
+    on a row not in ``skip`` (the declaration's own first row, rows already
+    read as blank)."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        inner = [c for c in current.children if c.has_error or c.is_missing]
+        if (
+            (current.type == "ERROR" or current.is_missing)
+            and not [c for c in current.children if c.has_error]
+            and current.start_point.row not in skip
+        ):
+            return current.start_point.row
+        stack.extend(reversed(inner))
+    return None
+
+
+def _go_recovered(parser, tree, source):
+    """(tree, rows): a Go grammar that lags the language (tree-sitter-go
+    0.25 rejects Go 1.26's ``new(expr)``) can read the error as an
+    unclosed construct that swallows every declaration after it. While a
+    top-level node with an error spans the start of a later top-level
+    declaration (a line starting ``func``, ``type``, ``var``, ``const`` or
+    ``import``), the row of its first innermost error is read as blank
+    (line breaks kept, so every offset stays) and the source parsed again.
+    A top-level error node (a declaration the grammar could not close) is
+    read the same way. The tree is used when it holds more top-level
+    declarations; ``rows``
+    are the rows read as blank, for the run's diagnostics."""
+    starts = [m.start() for m in _GO_TOP.finditer(source)]
+    repaired, rows, current = bytearray(source), [], tree
+    lines = source.split(b"\n")
+    offsets, offset = [], 0
+    for line in lines:
+        offsets.append(offset)
+        offset += len(line) + 1
+    for _ in range(len(lines)):
+        node = _go_swallowing(current, starts)
+        if node is None:
+            break
+        row = _first_error_row(node, {node.start_point.row, *rows})
+        if row is None:
+            break
+        rows.append(row)
+        for index in range(offsets[row], offsets[row] + len(lines[row])):
+            if repaired[index] not in (0x0A, 0x0D):
+                repaired[index] = 0x20
+        current = parser.parse(bytes(repaired))
+
+    def declared(t):
+        return sum(1 for c in t.root_node.children if c.type in _GO_DECLARATIONS)
+
+    if rows and declared(current) > declared(tree):
+        return current, sorted(rows)
+    return tree, []
+
+
+def read_source(parser, language: str, suffix: str, content: bytes):
+    """(tree, rows): the tree of ``content``, parsed from ``prepare_source``,
+    and the rows read as blank to parse what follows them (Go, below). In a
     TypeScript file (not TSX) the grammar reads a type member that starts
     a line with ``<`` (a generic call signature, ``<T>(x: T): T``) after a
     member without a separator as part of that member's type, and fails.
@@ -919,7 +1010,13 @@ def parse_source(parser, language: str, suffix: str, content: bytes):
     source = prepare_source(language, content)
     tree = parser.parse(source)
     if not tree.root_node.has_error:
-        return tree
+        return tree, []
+    if language == "go":
+        return _go_recovered(parser, tree, source)
+    return _repaired(parser, language, suffix, tree, source), []
+
+
+def _repaired(parser, language, suffix, tree, source):
     if language == "javascript":
         # The JavaScript grammar rejects the JSX attribute name `class`
         # (`<div class="a">`, as Preact and Solid write it), and the error
