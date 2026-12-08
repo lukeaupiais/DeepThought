@@ -1048,6 +1048,26 @@ class PackageEvidenceTests(unittest.TestCase):
         self.assertIn("pkg/a11 (1)", hint)
         self.assertNotIn(" more", hint)
 
+    def test_after_an_edit_the_hint_names_only_the_areas_it_opened(self):
+        before = [self.row(f"pkg/a{i:02}/f.go", "F", {}) for i in range(12)]
+        rows = before + [
+            self.row("pkg/a00/g.go", "G", {}),
+            self.row("pkg/b/h.go", "H", {}),
+        ]
+        hint = plan_loop._next(
+            rows, [], before={f"k{i}": r for i, r in enumerate(before)}
+        )
+        self.assertIn("13 area(s) use changed code and have no step", hint)
+        self.assertIn("opened or added to 2", hint)
+        self.assertIn("pkg/a00 (2), pkg/b (1)", hint)
+        self.assertNotIn("pkg/a01", hint)
+        self.assertIn("checkPlan lists every open area", hint)
+        same = plan_loop._next(
+            before, [], before={f"k{i}": r for i, r in enumerate(before)}
+        )
+        self.assertIn("this edit opened none", same)
+        self.assertNotIn("pkg/a01", same)
+
     def test_a_package_used_all_over_the_reach_is_not_evidence(self):
         import asyncio
 
