@@ -68,8 +68,9 @@ PLAN_IN_ROUNDS = (
     "the link that ties it to the change, and re-test places folded into "
     "areas, each with the library calls it shares with the planned code "
     "(an area making them is noted on its own). A place inside the "
-    "code a step targets is part of that step; held lists what each step "
-    "holds and the library names each declaration uses. "
+    "code a step targets is part of that step; held lists the declarations "
+    "a step names and those in its target that use them, with the library "
+    "names each uses. "
     "Refine the plan by its steps: add the preparations, consumers and "
     "contracts the impact calls for. A must-change place needs a step; if "
     "it really stays as it is, narrow the step that forces it. For an area "
@@ -736,7 +737,10 @@ def create_server(instructions=None):
               ``op`` add (new code: ``name``, and ``target`` for where it
               goes), remove, modify (``aspect`` name, location, signature or
               behaviour; ``to`` for the new name or location; ``parts`` for
-              the members, fields or columns that change), link or unlink
+              the members, fields or columns that change, or a file's
+              declarations and the RPCs or routes it declares: a step that
+              changes a file's code reaches from the parts it names, and
+              with none only what links to the file itself), link or unlink
               (from ``target`` to ``to``, ``kind`` the link's type such as
               CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
               replace (``to`` replaces ``target``). rename, move,

@@ -64,7 +64,8 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("close the services and contracts first", answer["step"])
         self.assertIn("services and contracts 2", answer["step"])
         answer = await self.service.add_plan_edit(
-            plan, {"op": "change_signature", "target": "orders/main.py"}
+            plan,
+            {"op": "change_signature", "target": "orders/main.py", "parts": ["item"]},
         )
         self.assertEqual(len(answer["now_covered"]), 1)
         self.assertIn(

@@ -109,7 +109,7 @@ class ParsePlanTests(unittest.TestCase):
             ({"edits": [{"op": "remove", "target": "x", "why": 1}]}, "unknown fields"),
             (
                 {"edits": [{"op": "move", "target": "x", "parts": ["a"]}]},
-                "only change_signature, remove, rename take parts",
+                "only change_signature, remove, rename, change_behaviour, deprecate take parts",
             ),
             ({"edits": [{"op": "remove", "target": "x", "parts": []}]}, "parts must"),
             (
