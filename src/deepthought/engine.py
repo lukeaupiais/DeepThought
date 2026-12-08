@@ -46,7 +46,7 @@ from .syntax import (
     extract_packages,
     extract_supertypes,
     make_parser,
-    parse_source,
+    read_source,
     rust_macro_rules,
     script_source,
     RustExpander,
@@ -542,12 +542,22 @@ def analyze_repository(
                     impls.extend(facts.impls)
                     continue
                 stats["parsed"] += 1
-                tree = parse_source(parsers[key], language, suffix, content)
-                if tree.root_node.has_error:
+                tree, blank = read_source(parsers[key], language, suffix, content)
+                if tree.root_node.has_error or blank:
                     coverage.append(FileCoverage(relative, language, "partial", digest))
                     diagnostics.append(
                         Diagnostic(
-                            "syntax_error", "Source contains syntax errors", relative
+                            "syntax_error",
+                            "Source contains syntax errors"
+                            + (
+                                "; lines "
+                                + ", ".join(str(row + 1) for row in blank)
+                                + " the grammar cannot read were read as blank "
+                                "so the declarations after them are kept"
+                                if blank
+                                else ""
+                            ),
+                            relative,
                         )
                     )
                 else:
