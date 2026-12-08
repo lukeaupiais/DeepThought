@@ -1060,6 +1060,35 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     )
     for row in members:
         seeds.setdefault(row["id"], row["node"])
+    # A schema file (a .proto, a GraphQL schema, an OpenAPI spec) changes
+    # what it declares: its messages and their fields, and the RPCs, routes
+    # and operations whose declaration it holds. Their handlers, clients
+    # and generated code are what the file reaches.
+    files = [ident for ident, node in seeds.items() if node.get("file_node")]
+    if files:
+        declared = await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (f:File) WHERE elementId(f) = id "
+            "CALL { WITH f MATCH (f)-[:DECLARES]->(d) "
+            "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+            # A compose file declares services; changing the file is not
+            # changing their code.
+            "AND NOT d:Component "
+            "OPTIONAL MATCH (d)-[:CONTAINS|HAS_FIELD|HAS_COLUMN*1..3]->(m) "
+            "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
+            "WITH d, collect(m) AS inside UNWIND [d] + inside AS s RETURN s "
+            "UNION WITH f MATCH (s:Contract {repo_url: $repo_url, "
+            "snapshot_id: $snapshot_id}) WHERE s.declared_in IS NOT NULL "
+            "AND any(at IN CASE WHEN s.declared_in IS :: STRING "
+            "THEN [s.declared_in] ELSE s.declared_in END "
+            "WHERE at STARTS WITH f.path + ':') RETURN s } "
+            "WITH DISTINCT s WHERE s.source_definition_id IS NULL "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node",
+            ids=files,
+            **scope,
+        )
+        for row in declared:
+            seeds.setdefault(row["id"], row["node"])
     # A service (a component) that stops: what it produces stops with it.
     # Its outputs are the change: the tables and columns its code writes,
     # the destinations it publishes to, the routes and RPCs it serves and

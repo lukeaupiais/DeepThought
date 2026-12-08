@@ -892,6 +892,48 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("top [", line)
         self.assertIn("untagged names are inside step e1", line)
 
+    async def test_a_step_on_a_schema_file_reaches_what_serves_it(self):
+        # The .proto declares the RPC; the servicer handles it. Changing the
+        # file changes the RPC, so its handler is a place of the plan.
+        repo, snapshot, names = await self.write(
+            {
+                "demo.proto": 'syntax = "proto3";\n'
+                "package shop;\n"
+                "service EmailService {\n"
+                "  rpc Send(SendRequest) returns (SendReply) {}\n"
+                "}\n"
+                "message SendRequest { string to = 1; }\n"
+                "message SendReply { bool ok = 1; }\n",
+                "email_server.py": "import demo_pb2_grpc\n\n\n"
+                "class Email(demo_pb2_grpc.EmailServiceServicer):\n"
+                "    def Send(self, request, context):\n"
+                "        pass\n",
+                "other.py": "def unrelated():\n    return 1\n",
+            },
+            contracts=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Change the email RPC",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "modify", "aspect": "behaviour", "target": "demo.proto"}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        reached = {p["file"]: p for p in exported["places"]}
+        self.assertIn("email_server.py", reached, exported["places"])
+        self.assertNotIn("other.py", reached)
+
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
