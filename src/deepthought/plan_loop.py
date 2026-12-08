@@ -1195,7 +1195,7 @@ def _same_file(a, b):
     return bool(a and b) and (a == b or a.endswith("/" + b) or b.endswith("/" + a))
 
 
-def _next(open_rows, contradicted, uncovered=()):
+def _next(open_rows, contradicted, uncovered=(), before=None):
     if contradicted:
         return (
             "Decide again on the contradicted places (editPlan with decide), "
@@ -1229,6 +1229,34 @@ def _next(open_rows, contradicted, uncovered=()):
         )
     counts = Counter(_area(r["place"]) for r in rows)
     areas = sorted(counts)
+    how = (
+        "For each, add a step where code there changes, or note why it "
+        'does not (editPlan decide=["{first}"], verdict="not_affected", '
+        "reason=...). A note keeps its places in the plan's impact."
+    )
+    if before is not None:
+        # After an edit, only the areas the edit opened or grew: the rest
+        # were named before and checkPlan lists them all again.
+        old_rows, _ = _tests_apart(list(before.values()))
+        had = Counter(_area(r["place"]) for r in (old_rows or before.values()))
+        changed = [a for a in areas if counts[a] > had.get(a, 0)]
+        said = f"{len(areas)} area(s) use changed code and have no step"
+        if not changed:
+            return (
+                said
+                + "; this edit opened none (checkPlan lists them all). "
+                + how.format(first=areas[0])
+            )
+        named = ", ".join(f"{a} ({counts[a]})" for a in changed[:_NEXT_AREAS])
+        more = len(changed) - _NEXT_AREAS
+        return (
+            said + f"; this edit opened or added to {len(changed)} (open places "
+            "in each): "
+            + named
+            + (f" and {more} more" if more > 0 else "")
+            + ". checkPlan lists every open area. "
+            + how.format(first=changed[0])
+        )
     # Every area by name, with its open places: the agent works through
     # them, so a cut list only sends it looking for the rest.
     named = ", ".join(f"{a} ({counts[a]})" for a in areas[:_NEXT_AREAS])
@@ -1237,9 +1265,8 @@ def _next(open_rows, contradicted, uncovered=()):
         "places in each): "
         + named
         + (f" and {len(areas) - _NEXT_AREAS} more" if len(areas) > _NEXT_AREAS else "")
-        + ". For each, add a step where code there changes, or note why it "
-        f'does not (editPlan decide=["{areas[0]}"], verdict="not_affected", '
-        "reason=...). A note keeps its places in the plan's impact."
+        + ". "
+        + how.format(first=areas[0])
     )
 
 
@@ -1283,7 +1310,7 @@ def _answer(plan, reached, decided, before=None, says=""):
         if clash:
             out["overlay_conflicts"] = clash
     out["open_count"] = len(open_rows)
-    out["next"] = _next(open_rows, contradicted)
+    out["next"] = _next(open_rows, contradicted, before=before)
     return out
 
 
@@ -1379,7 +1406,7 @@ async def edit_plan(
     await _uses(record, before)
     await _follow_code(record, before)
     decided = _decisions(record)
-    before_open = set(_open(before, decided))
+    before_open = _open(before, decided)
 
     if kinds == ["step"]:
         given = list(steps or []) + ([step] if step else [])
