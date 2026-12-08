@@ -286,6 +286,20 @@ async def _packages(plan, reached):
     for r in reached.values():
         if r["kind"] == "step" or r.get("inside"):
             planned.update(r.get("packages") or ())
+    # A package that code all over the reach uses (the application
+    # framework, an ORM, a logger) says nothing about one area: only a
+    # package used in a few of the reached areas is evidence.
+    areas, using = set(), {}
+    for r in reached.values():
+        if r["kind"] == "step" or r.get("inside"):
+            continue
+        area = _area(r["place"])
+        areas.add(area)
+        for name in r.get("packages") or ():
+            if name in planned:
+                using.setdefault(name, set()).add(area)
+    common = max(_SHARED_MIN_AREAS, _SHARED_SHARE * len(areas))
+    planned = {name for name in planned if len(using.get(name, ())) <= common}
     for r in reached.values():
         r["shared"] = {
             name: symbols
@@ -759,6 +773,10 @@ def _in_area(place, area):
 
 
 _SHOWN = 60
+# A planned package used in more than this share of the reached areas (and
+# more than this many) is background, not evidence about one area.
+_SHARED_SHARE = 0.1
+_SHARED_MIN_AREAS = 5
 # Areas named in the next-step hint.
 _NEXT_AREAS = 300
 _AREAS_SHOWN = 40

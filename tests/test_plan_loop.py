@@ -1006,6 +1006,23 @@ class PackageEvidenceTests(unittest.TestCase):
         self.assertIn("pkg/a11 (1)", hint)
         self.assertNotIn(" more", hint)
 
+    def test_a_package_used_all_over_the_reach_is_not_evidence(self):
+        import asyncio
+
+        grpc = {"google.golang.org/grpc": ["status.Errorf"]}
+        log = {"github.com/rs/zerolog": ["zerolog.Logger"]}
+        reached = {
+            "s": self.row("svc/server.go", "Serve", {**grpc, **log}, kind="step")
+        }
+        for i in range(20):
+            reached[f"l{i}"] = self.row(f"pkg/a{i:02}/f.go", "F", log)
+        reached["g"] = self.row("pkg/a00/h.go", "H", {**grpc, **log})
+        plan = {"packages": {r["node"]: r["packages"] for r in reached.values()}}
+        asyncio.run(plan_loop._packages(plan, reached))
+        # The logger is used in every area: background. gRPC is used in one.
+        self.assertEqual(reached["g"]["shared"], grpc)
+        self.assertEqual(reached["l3"]["shared"], {})
+
 
 if __name__ == "__main__":
     unittest.main()
