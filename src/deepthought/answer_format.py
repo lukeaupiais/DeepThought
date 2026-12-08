@@ -302,6 +302,30 @@ def paste(places, *, total=None, rest=None):
     return "\n".join([head, *lines])
 
 
+def _nested(texts):
+    """``texts`` (``Name (line)`` items of one file, in line order) with a
+    member listed after its declaration written inside it: ``Client (24)
+    {Send (31), Close (40)}`` for ``Client.Send (31)`` and ``Client.Close
+    (40)``. Every name is kept; only the repeated owner prefix goes. A
+    tagged member stays as it is."""
+    out, inside, tops = [], {}, {}
+    for text in texts:
+        bare = re.split(r" [(\[]", text, maxsplit=1)[0]
+        owner = bare.rsplit(".", 1)[0] if "." in bare else None
+        # A member that carries its own tag ([must change: ...]) keeps its
+        # full name: its reason reads on its own.
+        if owner is not None and owner in tops and "[" not in text:
+            inside[tops[owner]].append(text[len(owner) + 1 :])
+            continue
+        tops.setdefault(bare, len(out))
+        inside[len(out)] = []
+        out.append(text)
+    return [
+        t + (" {" + ", ".join(inside[i]) + "}" if inside[i] else "")
+        for i, t in enumerate(out)
+    ]
+
+
 def paste_by_file(places, *, limit=60000, order=None, effects=None, rest=None, keep=40):
     """Every place as one block to paste, one line per file: ``file: Name
     (line), Other (line)``. Nothing is folded into a count, so an agent
@@ -336,7 +360,7 @@ def paste_by_file(places, *, limit=60000, order=None, effects=None, rest=None, k
                 lines.append(file + (f" ({len(names)})" if len(names) > 1 else ""))
                 continue
             shown = names if cap is None else names[:cap]
-            text = file + (": " + ", ".join(shown) if shown else "")
+            text = file + (": " + ", ".join(_nested(shown)) if shown else "")
             if len(shown) < len(names):
                 text += f" and {len(names) - len(shown)} more"
             if effects.get(file):
@@ -375,6 +399,11 @@ def paste_by_file(places, *, limit=60000, order=None, effects=None, rest=None, k
         + ". Paste every line into your answer: each is one file and the "
         "places in it to check or change"
         + (", with how many more a file has past the first few" if cap else "")
+        + (
+            "; names in {braces} are members of the name before them"
+            if any("{" in line for line in lines)
+            else ""
+        )
         + (
             f"; past the first {full:,} files, each is its path and its count"
             if full is not None and full < len(files) - left
