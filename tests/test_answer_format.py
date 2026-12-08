@@ -140,6 +140,21 @@ class PasteByFileTests(unittest.TestCase):
         self.assertIn(" more", short[1])
         self.assertIn("how many more a file has", short[0])
 
+    def test_members_are_written_inside_their_declaration(self):
+        from deepthought.answer_format import Place, paste_by_file
+
+        places = [
+            Place("c.go", 10, "Client", "uses x"),
+            Place("c.go", 12, "Client.Send", "uses x"),
+            Place("c.go", 14, "Client.Close", "uses x"),
+            Place("c.go", 20, "other.Thing", "uses x"),
+        ]
+        text = paste_by_file(places).split("\n")
+        self.assertEqual(
+            text[1], "c.go: Client (10) {Send (12), Close (14)}, other.Thing (20)"
+        )
+        self.assertIn("names in {braces} are members", text[0])
+
 
 class PasteSizeTests(unittest.TestCase):
     def test_a_huge_reach_keeps_the_first_files_whole_and_the_rest_as_paths(self):
