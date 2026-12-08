@@ -1551,7 +1551,7 @@ async def edit_plan(
             record,
             reached,
             decided,
-            None,
+            before_open,
             f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
         )
         must = kept.pop(_MUST_KEPT, set())
@@ -1650,7 +1650,7 @@ async def edit_plan(
             record,
             reached,
             decided,
-            None,
+            before_open,
             f"Document {doc['id']} {'revised' if revised else 'recorded'}.",
         )
         new = [a["about"] for a in doc.get("anchors") or () if a.get("status") == "new"]

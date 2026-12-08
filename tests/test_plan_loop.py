@@ -255,6 +255,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="reads only the unchanged return value",
         )
         self.assertIn("1 place(s) decided not affected", answer["says"], answer)
+        # A decision opens nothing, so the hint does not list the areas again.
+        self.assertNotIn("(open places in each)", answer["next"], answer)
 
     async def test_a_reloaded_plan_reads_its_intent_again(self):
         plan, names = await self.open()
