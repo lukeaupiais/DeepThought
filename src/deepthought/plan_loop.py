@@ -1233,7 +1233,9 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
     how = (
         "For each, add a step where code there changes, or note why it "
         'does not (editPlan decide=["{first}"], verdict="not_affected", '
-        "reason=...). A note keeps its places in the plan's impact."
+        "reason=...; several areas, each with its own reason, in one call: "
+        'decide=[{{"place": "{first}", "reason": ...}}, ...]). A note keeps '
+        "its places in the plan's impact."
     )
     if before is not None:
         # After an edit, only the areas the edit opened or grew: the rest
@@ -1315,6 +1317,82 @@ def _answer(plan, reached, decided, before=None, says=""):
     return out
 
 
+_DECIDE_LISTS = ("not_noted", "noted_with_shared_calls", "kept_open", "not_found")
+
+
+async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, author):
+    """Several decisions in one call, each place with its own verdict, reason
+    and covering step (``{"place", "verdict", "reason", "covered_by"}``; a
+    plain string takes the call's own). Places sharing a verdict, reason and
+    step are one decision, recorded as one commit, so every rule for a
+    decision applies as if each group were its own call: an area making the
+    library calls the planned code makes is noted only with a reason given
+    to it alone. The answer is the last decision's, with what each said."""
+    groups = {}
+    for item in decide:
+        one = item if isinstance(item, dict) else {"place": item}
+        place = one.get("place") or one.get("area") or one.get("target")
+        if not place:
+            raise ValueError(f"a decision names its place: {item!r}")
+        key = (
+            one.get("verdict") or verdict,
+            (one.get("reason") or reason or "").strip(),
+            one.get("covered_by") or covered_by,
+        )
+        if key[0] not in VERDICTS:
+            raise ValueError(f"{place}: verdict is one of {', '.join(VERDICTS)}")
+        if key[0] == "not_affected" and not key[1]:
+            raise ValueError(
+                f"{place}: not_affected needs a reason: why this place does not change"
+            )
+        groups.setdefault(key, []).append(str(place))
+    answers = []
+    for (one_verdict, one_reason, one_step), places in groups.items():
+        answers.append(
+            await edit_plan(
+                service,
+                plan=plan,
+                decide=places,
+                verdict=one_verdict,
+                reason=one_reason or None,
+                covered_by=one_step,
+                author=author,
+            )
+        )
+    out = dict(answers[-1])
+    out["says"] = " ".join(
+        f"{', '.join(places)}: {a['says']}"
+        for places, a in zip(groups.values(), answers)
+        if a.get("says")
+    )
+    commits = [a["commit"] for a in answers if a.get("commit")]
+    if len(commits) > 1:
+        out["commits"] = commits
+    for key in _DECIDE_LISTS:
+        # Each list is headed lines ("...:") with their items under them; one
+        # heading each, with every group's items under it.
+        under = {}
+        for a in answers:
+            head = None
+            for line in a.get(key) or ():
+                if line.endswith(":"):
+                    head = line
+                    under.setdefault(head, [])
+                elif line not in under.setdefault(head, []):
+                    under[head].append(line)
+        lines = [
+            x
+            for head, items in under.items()
+            if items
+            for x in ([head] if head else []) + items
+        ]
+        if lines:
+            out[key] = lines
+        else:
+            out.pop(key, None)
+    return out
+
+
 # --------------------------------------------------------------- the calls
 
 
@@ -1354,6 +1432,17 @@ async def edit_plan(
         raise ValueError(
             "one change per call: a step, a removal, a decision, a document or a revert"
         )
+    if plan is not None and kinds == ["decide"] and not isinstance(decide, str):
+        if any(isinstance(d, dict) for d in decide):
+            return await _decide_each(
+                service,
+                plan,
+                decide,
+                verdict=verdict,
+                reason=reason,
+                covered_by=covered_by,
+                author=author,
+            )
     if plan is None:
         if not (intent and repo_url and snapshot_id):
             raise ValueError(
@@ -1621,14 +1710,16 @@ async def edit_plan(
         if too_wide:
             out["not_noted"] = [
                 "A component or directory tree spans several areas; note each "
-                "area that does not change on its own (decide=[area]):"
+                "area that does not change on its own (decide=[area], or "
+                'decide=[{"place": area, "reason": ...}, ...] for several):'
             ] + too_wide
         if shared_alone:
             out.setdefault("not_noted", [])
             out["not_noted"] += [
                 "These areas make library calls the planned code makes; note "
-                "each on its own (decide=[area]) with why those calls stay as "
-                "they are, or add a step where they change:"
+                "each with its own reason, about why those calls stay as they "
+                'are (decide=[{"place": area, "reason": ...}, ...] notes '
+                "several in one call), or add a step where they change:"
             ] + shared_alone
         if shared_noted:
             out["noted_with_shared_calls"] = [
@@ -1723,6 +1814,7 @@ async def check_plan(
     report=False,
     diff=None,
     own_edits=False,
+    full=False,
 ):
     """Where the plan stands since the last check: places newly open (coarse
     first: by component, then one line per file), decisions newly
@@ -1741,6 +1833,7 @@ async def check_plan(
         record["snapshot_id"] = snapshot_id
         await _rebuild(record)
         record.pop("last_check", None)
+        record.pop("last_report", None)
     await _refresh_holds(record)
     reached = _reached(record)
     await _uses(record, reached)
@@ -1899,7 +1992,77 @@ async def check_plan(
         if noted:
             out["noted_not_affected"] = noted
     out["next"] = _next(open_rows, contradicted, uncovered)
-    return json.loads(json.dumps(out, default=str))
+    out = json.loads(json.dumps(out, default=str))
+    if report:
+        out = _since_last_report(record, out, full)
+    return out
+
+
+# Parts of a report that are counts or pointers, not lists: always given.
+_REPORT_ALWAYS = ("plan", "summary", "intent", "proposed_code", "next")
+
+
+def _report_lines(value):
+    if isinstance(value, list):
+        return [str(x) for x in value]
+    if isinstance(value, str):
+        return value.split("\n")
+    return [json.dumps(value, sort_keys=True)]
+
+
+def _since_last_report(record, out, full):
+    """A report after an earlier one gives each part again only where it
+    changed: the lines added and the lines gone, and for a part that did not
+    change, how many lines it has. The earlier report already gave them;
+    ``full`` lists every part again."""
+    last = record.get("last_report")
+    record["last_report"] = {
+        k: _report_lines(v) for k, v in out.items() if k not in _REPORT_ALWAYS
+    }
+    if full or not last:
+        return out
+    shown = {}
+    same = []
+    for key, value in out.items():
+        if key in _REPORT_ALWAYS or key not in last:
+            shown[key] = value
+            continue
+        now, before = _report_lines(value), last[key]
+        if now == before:
+            same.append(f"{key} ({len(now)} line(s))")
+            continue
+        had, has = set(before), set(now)
+        added = [x for x in now if x not in had]
+        gone = [x for x in before if x not in has]
+        change = (
+            [
+                f"changed since the last report: {len(added)} line(s) added, "
+                f"{len(gone)} gone, {len(now)} in all"
+            ]
+            + [f"+ {x}" for x in added]
+            + [f"- {x}" for x in gone]
+        )
+        # Whichever says it in fewer words: what changed, or the part as it
+        # is now (when most of it went, the part itself is shorter).
+        shown[key] = (
+            change if len(json.dumps(change)) < len(json.dumps(value)) else value
+        )
+    gone_parts = [k for k in last if k not in out]
+    if same or gone_parts:
+        shown["since_last_report"] = (
+            (
+                "Unchanged since the last report: " + ", ".join(same) + ". "
+                if same
+                else ""
+            )
+            + (
+                "No longer in the report: " + ", ".join(gone_parts) + ". "
+                if gone_parts
+                else ""
+            )
+            + "checkPlan(report=true, full=true) lists every part again."
+        )
+    return shown
 
 
 def _noted(reached, decided):
