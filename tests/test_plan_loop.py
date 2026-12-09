@@ -915,10 +915,15 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         exported = await plan_loop.export_plan(self.service, plan)
         top = next(p for p in exported["places"] if p["name"].endswith("top"))
         self.assertNotEqual(top.get("inside"), ["e1"], top)
-        # The report lists what changes one line per file and reason.
+        # The report lists what changes by reason, each reason once with
+        # the files and names it changes.
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertTrue(
-            any(line.startswith("app.py: use") for line in report["changes"]),
+            any(
+                line.startswith("app.py: use")
+                for lines in report["changes"].values()
+                for line in lines
+            ),
             report["changes"],
         )
 
@@ -1128,6 +1133,28 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
 class OneCallTests(unittest.TestCase):
     """Fewer, shorter answers: several decisions per call, reports that do
     not repeat what an earlier report gave."""
+
+    def test_changes_give_each_reason_once_with_what_it_changes(self):
+        from types import SimpleNamespace as P
+
+        def row(file, name, steps):
+            place = P(file=file, name=name, test=False, mechanism="")
+            return {"place": place, "auto": True, "kind": "step", "steps": steps}
+
+        move = {
+            "note": "Move the transport to the new client",
+            "op": "modify",
+            "aspect": "behaviour",
+        }
+        reached = {
+            "a1": row("a.go", "A", {"e1"}),
+            "a2": row("a.go", "B", {"e1", "e2"}),
+            "b1": row("b.go", "C", {"e2"}),
+        }
+        changes = plan_loop._change_list(reached, {}, {"e1": move, "e2": move})
+        why = "Move the transport to the new client (modify behaviour)"
+        # Two steps with the same words give one reason, written once.
+        self.assertEqual(changes, {why: ["a.go: A, B", "b.go: C"]})
 
     def test_a_report_lists_long_parts_when_asked(self):
         out = {
