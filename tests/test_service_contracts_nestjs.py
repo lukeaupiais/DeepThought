@@ -119,7 +119,9 @@ export class ItemsController {
 
 ORDERS_MAIN = """
 async function bootstrap(app) {
-  app.setGlobalPrefix('v1', { exclude: ['orders/status', { path: 'x', method: 0 }] });
+  app.setGlobalPrefix('v1', {
+    exclude: ['orders/status', { path: 'x', method: 0 }, 'orders/internal/{*path}'],
+  });
 }
 """
 
@@ -132,6 +134,8 @@ export class OrdersController {
   list() {}
   @Get('status')
   status() {}
+  @Get('internal/:id')
+  internal() {}
 }
 """
 
@@ -206,6 +210,8 @@ class NestRouteTests(unittest.TestCase):
                 # The global prefix's exclusions are served without it.
                 ("orders.controller.ts", 6, ("GET",), "/v1/orders", True),
                 ("orders.controller.ts", 8, ("GET",), "/orders/status", True),
+                # An exclusion written as a pattern (path-to-regexp wildcard).
+                ("orders.controller.ts", 10, ("GET",), "/orders/internal/{var}", True),
             ],
         )
         self.assertEqual(
@@ -229,7 +235,7 @@ class NestRouteTests(unittest.TestCase):
             and get_rule(r.properties["rule_id"]).rule_id
             == "service-contracts.nestjs-route"
         ]
-        self.assertEqual(len(handles), 10)
+        self.assertEqual(len(handles), 11)
         self.assertIn(
             "CatsController.findOne",
             {h.source_match["qualified_name"].split("::")[2] for h in handles},
@@ -513,3 +519,69 @@ class NestRouterModuleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+WORKSPACE_CONTROLLER = """
+import { Controller, Get } from '@nestjs/common';
+
+@Controller('internal/orders')
+export class OrdersController {
+  @Get(':id')
+  one() {}
+}
+"""
+
+WORKSPACE_CLIENT = """
+export async function order(id: string) {
+  return fetch(`${process.env.ORDERS_URL}/internal/orders/${id}`);
+}
+"""
+
+WORKSPACE_FILES = {
+    "package.json": "{}",
+    "nest-cli.json": (
+        '{"monorepo": true, "projects": {'
+        '"orders": {"type": "application", "root": "apps/orders"},'
+        '"billing": {"type": "application", "root": "apps/billing"}}}'
+    ),
+    "apps/orders/src/orders.controller.ts": WORKSPACE_CONTROLLER,
+    "apps/billing/src/orders.client.ts": WORKSPACE_CLIENT,
+    # The same call inside the serving application itself stays unlinked:
+    # a request whose host is not known does not reach its own program.
+    "apps/orders/src/self.client.ts": WORKSPACE_CLIENT,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class NestWorkspaceTests(unittest.TestCase):
+    """A Nest CLI workspace shares one package.json; each application it
+    declares is still a program of its own."""
+
+    def test_request_reaches_another_application(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write(root, WORKSPACE_FILES)
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+            _, routes, requests, _, resolutions = tool.last_facts
+        by_id = {r.id: r for r in routes}
+        status = {r.request_id: r for r in resolutions}
+        self.assertEqual(
+            sorted(
+                (
+                    q.file,
+                    by_id[status[q.id].route_id].file
+                    if status[q.id].route_id
+                    else None,
+                )
+                for q in requests
+            ),
+            [
+                (
+                    "apps/billing/src/orders.client.ts",
+                    "apps/orders/src/orders.controller.ts",
+                ),
+                ("apps/orders/src/self.client.ts", None),
+            ],
+        )
