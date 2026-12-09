@@ -1007,7 +1007,11 @@ class Folder:
         function, index, key = parameter
         if function.id not in self.substitutions:
             self.parameters_seen[function.id] = function
-            self.indexes_seen.setdefault(function.id, set()).add(index)
+            # A property destructured from an object parameter reads only
+            # that property of the argument: (index, key).
+            self.indexes_seen.setdefault(function.id, set()).add(
+                (index, key) if isinstance(key, str) else index
+            )
             return None
         passed = self.substitutions[function.id]
         name = text(node, self.content)

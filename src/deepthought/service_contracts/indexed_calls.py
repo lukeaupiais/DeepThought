@@ -285,6 +285,7 @@ class IndexedCalls:
         self._by_name = None
         self._renamed = None
         self._computed = None
+        self._assigned_values = {}
         self._extending = None
         self._folders = {}
         self._found = {}
@@ -495,6 +496,8 @@ class IndexedCalls:
             )
             if resolved and self.language not in ("python", "go"):
                 resolved = self._through_properties(resolved)
+                if site not in resolved:
+                    resolved = resolved + self._property_values(resolved)
             if resolved and site in resolved:
                 seen.add((caller, call.id))
                 yield caller, call, True
@@ -599,6 +602,49 @@ class IndexedCalls:
                     or ()
                 )
         return found
+
+    def _property_values(self, sites):
+        """The sites of the functions object literals give the properties
+        defined at ``sites`` (a member of an interface or object type): a
+        call of the property (``const { send } = useContext(Api);
+        send(...)``, ``api.send(...)``) may run each value an object of the
+        type holds (``const api: Api = { send }``, ``{ send: sendIt }``).
+        Only values that are names (shorthand or not) are followed: their
+        definitions."""
+        key = tuple(sites)
+        if key in self._assigned_values:
+            return self._assigned_values[key]
+        found = []
+        for file, line, column, _ in self.indexed.references_to(sites):
+            source = self.sources.get(file)
+            if source is None:
+                continue
+            tree, content = source
+            node = tree.root_node.named_descendant_for_point_range(
+                (line - 1, column), (line - 1, column)
+            )
+            if node is None:
+                continue
+            if node.type == "shorthand_property_identifier":
+                named = node
+            elif (
+                node.type == "property_identifier"
+                and node.parent is not None
+                and node.parent.type == "pair"
+                and node.parent.child_by_field_name("key") == node
+            ):
+                named = node.parent.child_by_field_name("value")
+                if named is None or named.type != "identifier":
+                    continue
+            else:
+                continue
+            for value in self.indexed.definition_sites(
+                file, named.start_point.row + 1, named.start_point.column
+            ) or ():
+                if value not in sites and value not in found:
+                    found.append(value)
+        self._assigned_values[key] = tuple(found)
+        return self._assigned_values[key]
 
     def _through_properties(self, sites, hops=4):
         """``sites`` and, for a site that names an object property (a

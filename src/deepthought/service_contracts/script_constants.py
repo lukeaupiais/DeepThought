@@ -13,7 +13,9 @@ import re
 
 from .folding import (
     _JS_CLASSES,
+    MISSING,
     Arguments,
+    Fields,
     Folder,
     _heritage,
     ALTERNATIVES,
@@ -553,6 +555,7 @@ class ScriptCalls:
                 for caller, local in imports.get((file, holder), [])
             ]
         found = []
+        seen = set()
         for caller, local, own in callers:
             tree, content, language = self.constants.sources[caller]
             folder = Folder(
@@ -591,7 +594,53 @@ class ScriptCalls:
                         continue
                 elif folder._bound(function):
                     continue  # shadowed by a local name
+                seen.add((caller, node.id))
                 found.extend(self._call(folder, node, caller, depth))
+        if "." not in name:
+            found.extend(self._indexed_function_calls(file, name, depth, seen))
+        return found
+
+    def _indexed_function_calls(self, file, name, depth, seen):
+        """Calls of the module-level function ``name`` of ``file`` that its
+        name in the caller does not show: those the index resolves to it
+        through what holds it (an object's property it is given as,
+        ``const api: Api = { send }`` called as ``api.send(...)``); none
+        without an index."""
+        if self.indexed is None:
+            return []
+        tree, content, _ = self.constants.sources[file]
+        named = None
+        for statement in tree.root_node.named_children:
+            if statement.type == "export_statement":
+                statement = statement.child_by_field_name(
+                    "declaration"
+                ) or next(iter(statement.named_children), statement)
+            if statement.type in ("function_declaration", "generator_function_declaration"):
+                candidate = statement.child_by_field_name("name")
+                if candidate is not None and text(candidate, content) == name:
+                    named = candidate
+            elif statement.type in ("lexical_declaration", "variable_declaration"):
+                for declarator in statement.named_children:
+                    candidate = declarator.child_by_field_name("name")
+                    if (
+                        declarator.type == "variable_declarator"
+                        and candidate is not None
+                        and text(candidate, content) == name
+                    ):
+                        named = candidate
+        if named is None:
+            return []
+        site = (file, named.start_point.row + 1, named.start_point.column)
+        found = []
+        for caller, call, resolved in self.indexed._callers(name, site):
+            if not resolved or (caller, call.id) in seen:
+                continue
+            if caller in self.indexed.tests and file not in self.indexed.tests:
+                continue
+            if caller not in self.constants.sources:
+                continue
+            seen.add((caller, call.id))
+            found.extend(self._call(self._folder(caller), call, caller, depth))
         return found
 
     def _call(self, folder, node, caller, depth, chosen=None):
@@ -609,26 +658,35 @@ class ScriptCalls:
         if call is None:
             return []
         values, site = call
-        if needed is not None and not values.spread:
-            # Only the arguments the value folded needs: others left
-            # unknown do not send it further out.
-            values_needed = {i: values.get(i) for i in needed}
+        narrowed = needed is not None and not values.spread
+        if narrowed:
+            # Only the arguments the value folded needs (or the properties
+            # of an object argument it reads): others left unknown do not
+            # send it further out.
+            values_needed = {item: _needed_value(values, item) for item in needed}
             if depth >= _CALL_DEPTH or not _has_unknown(values_needed):
                 return [call]
         elif depth >= _CALL_DEPTH or not _has_unknown(values):
             return [call]
-        if len(folder.parameters_seen) != 1:
+        functions = folder.parameters_seen
+        if narrowed:
+            # The functions whose parameters what is needed reads.
+            read = set()
+            for item in needed:
+                read |= set(_needed_reads(values, item))
+            functions = {i: f for i, f in functions.items() if i in read} or functions
+        if len(functions) != 1:
             return [call]
-        function = next(iter(folder.parameters_seen.values()))
+        function = next(iter(functions.values()))
         outer = _callable_name(function, folder.content)
         if outer is None:
             return [call]
         name, method = outer
         further = None
-        if needed is not None and not values.spread:
+        if narrowed:
             further = set()
-            for i in needed:
-                further |= values.reads.get(i, {}).get(function.id, set())
+            for item in needed:
+                further |= _needed_reads(values, item).get(function.id, set())
         token = _NEEDED.set(frozenset(further) if further else None)
         try:
             found = self.calls(caller, name, method, depth + 1)
@@ -841,6 +899,27 @@ _CALL_DEPTH = 5
 _NEEDED = contextvars.ContextVar("needed_arguments", default=None)
 
 
+def _needed_value(values, item):
+    """The argument a needed ``item`` names: an index, or (index, key) for
+    one property of an object argument."""
+    if isinstance(item, tuple):
+        index, key = item
+        value = values.get(index)
+        if isinstance(value, Fields):
+            found = value.lookup(key)
+            return PLACEHOLDER if found is None else ("" if found is MISSING else found)
+        return value
+    return values.get(item)
+
+
+def _needed_reads(values, item):
+    """{function id: parameter items} the needed argument ``item`` reads."""
+    if isinstance(item, tuple) and item in values.reads:
+        return values.reads[item]
+    index = item[0] if isinstance(item, tuple) else item
+    return values.reads.get(index, {})
+
+
 def _has_unknown(value):
     """A value (text, ``Fields`` or {index: value}) holds unknown text, or
     is an object that may hold keys not known (``Fields.open``)."""
@@ -992,6 +1071,10 @@ def _call(folder, node, caller, chosen=None):
         for function, indexes in reads[index].items():
             before.setdefault(function, set()).update(indexes)
         folder.indexes_seen = before
+        if isinstance(values[index], Fields):
+            # What each property of an object literal reads.
+            for key, seen in _property_reads(folder, argument).items():
+                reads[(index, key)] = seen
         if folder._omitted(argument):
             undefined.add(index)
         if argument.type == "array":
@@ -1005,6 +1088,40 @@ def _call(folder, node, caller, chosen=None):
 
 # How many modules re-exporting a name are followed to its declaration.
 _REEXPORT_DEPTH = 8
+
+
+def _property_reads(folder, node):
+    """{key: {function id: parameter items}} of the parameters each plain
+    property of an object literal argument reads."""
+    while node is not None and node.type in (
+        "as_expression",
+        "satisfies_expression",
+        "non_null_expression",
+        "parenthesized_expression",
+    ):
+        node = next((c for c in node.named_children if c.type != "comment"), None)
+    if node is None or node.type != "object":
+        return {}
+    found = {}
+    for pair in node.named_children:
+        if pair.type == "shorthand_property_identifier":
+            key, value = text(pair, folder.content), pair
+        elif pair.type == "pair" and pair.child_by_field_name("key").type in (
+            "property_identifier",
+            "string",
+        ):
+            key = text(pair.child_by_field_name("key"), folder.content)
+            if pair.child_by_field_name("key").type == "string":
+                key = key[1:-1]
+            value = pair.child_by_field_name("value")
+        else:
+            continue
+        before = folder.indexes_seen
+        folder.indexes_seen = {}
+        folder.evaluate(value)
+        found[key] = folder.indexes_seen
+        folder.indexes_seen = before
+    return found
 
 
 def _declared_by(reexports, target, name):
