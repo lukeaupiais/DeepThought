@@ -38,6 +38,7 @@ from uuid import uuid4
 
 from . import answer_format as fmt
 from . import code_identity as ci
+from . import plan_check as pc
 from . import plan_docs as docs_
 from . import plan_layer as pl
 from . import plan_overlay as ov
@@ -372,6 +373,66 @@ async def _uses(plan, reached):
         names = sorted({name for _, name in r["calls"]})
         r["use"] = result_use(r["place"].file, code, start, lines, names)
     await _packages(plan, reached)
+    await _only(plan, reached)
+
+
+_USERS = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "OPTIONAL MATCH (k)-[:CONTAINS]->(n) WHERE k:Class OR k:Interface "
+    "WITH id, coalesce(k, n) AS o "
+    "MATCH (u)-[:" + pc._USES + "]->(o) "
+    "WITH id, o, u, coalesce(u.file_path, u.path) AS file "
+    "WHERE file IS NOT NULL AND file <> coalesce(o.file_path, o.path) "
+    "RETURN id, collect(DISTINCT [elementId(u), file, u:File]) AS users"
+)
+
+
+async def _only(plan, reached):
+    """Tag each re-test place whose code (or the class holding it) is used
+    from outside its file, tests aside, only by code the plan changes: a
+    call, an import, a registration or a type use that a step rewrites is
+    its only way in. If the step drops that link the place is left with no
+    caller, so it is the step's to keep or remove, never cleared by a note
+    on its whole area."""
+    cache = plan.setdefault("users", {})
+    rows = [r for r in reached.values() if r["kind"] == "retest" and r["node"]]
+    missing = sorted({r["node"] for r in rows if r["node"] not in cache})
+    if missing:
+        try:
+            found = await _read(plan["service"], _USERS, ids=missing)
+        except Exception:  # noqa: BLE001 - a tag, never a failure
+            found = []
+        for node in missing:
+            cache[node] = []
+        for f in found:
+            cache[f["id"]] = [
+                (u, file, bool(is_file))
+                for u, file, is_file in f["users"]
+                if not ps._is_test(file)
+            ]
+    # The code a step changes: its targets and what they hold, and the
+    # files the targets are declared in (a file's own imports and
+    # registrations are the code around its targets).
+    nodes, files = {}, {}
+    session = ps._session(plan["service"], plan["session_id"])
+    for ident, state in session["edits"].items():
+        for node in state.get("seeds") or ():
+            nodes.setdefault(node, set()).add(ident)
+        if state["root"].get("file"):
+            files.setdefault(state["root"]["file"], set()).add(ident)
+    for r in rows:
+        r.pop("only", None)
+        users = cache.get(r["node"]) or []
+        if not users:
+            continue
+        steps = set()
+        for u, file, is_file in users:
+            by = nodes.get(u) or (files.get(file) if is_file else None)
+            if not by:
+                break
+            steps |= by
+        else:
+            r["only"] = sorted(steps)
 
 
 async def _prints(plan, rows):
@@ -593,6 +654,7 @@ def _retest_kept():
 
 
 _MUST_KEPT = "\0must"
+_ONLY_KEPT = "\0only"
 _STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
 
 
@@ -730,6 +792,9 @@ def _evidence(row):
     used = _used(row)
     if used:
         why = f"{why}; {used}" if why else used
+    if row.get("only"):
+        only = "only used by code " + ", ".join(row["only"]) + " changes"
+        why = f"{why}; {only}" if why else only
     return f"{where} {p.name} [{_tag(row)}]" + (f": {why}" if why else "")
 
 
@@ -1672,6 +1737,8 @@ async def edit_plan(
                 for a in hit:
                     if before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
+                    elif not one and before[a].get("only"):
+                        kept.setdefault(_ONLY_KEPT, set()).add(a)
                     elif not one and before[a]["kind"] == "retest" and _retest_kept():
                         kept.setdefault(_RETEST_KEPT, set()).add(a)
             if kept:
@@ -1738,6 +1805,28 @@ async def edit_plan(
                 "narrow it (parts=[...] naming only the members that change, "
                 "or a weaker op such as behaviour instead of signature) or "
                 "remove it, and what no longer depends on it drops to re-test.",
+            ]
+        only = kept.pop(_ONLY_KEPT, set())
+        if only:
+            by_step = {}
+            for a in only:
+                for step in before[a]["only"]:
+                    by_step.setdefault(step, set()).add(a)
+            out.setdefault("kept_open", [])
+            out["kept_open"] += [
+                f"{len(only)} place(s) stay open: code the plan changes is "
+                "their only way in ("
+                + "; ".join(
+                    f"{step}: "
+                    + ", ".join(f"{a} {before[a]['place'].name}" for a in sorted(v)[:4])
+                    + (" ..." if len(v) > 4 else "")
+                    for step, v in sorted(by_step.items())
+                )
+                + ")",
+                "Each is reached only through what that step changes. If the "
+                "step drops the link, the place is left unused: remove it or "
+                "rewrite it with a step. If the step keeps the link, decide "
+                "it by its own file:line.",
             ]
         retest = kept.pop(_RETEST_KEPT, set())
         if retest:
