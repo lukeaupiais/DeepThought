@@ -545,15 +545,20 @@ class IndexedCalls:
         type or constructed value to: ``this.x`` or ``x`` declared ``x:
         Router`` or given ``new Router(...)`` (as an initializer or a
         ``this.x = ...`` assignment in its class)."""
-        named = owner.child_by_field_name("property") if owner.type == (
-            "member_expression"
-        ) else owner
+        named = (
+            owner.child_by_field_name("property")
+            if owner.type == ("member_expression")
+            else owner
+        )
         if named is None or named.type not in ("identifier", "property_identifier"):
             return ()
         found = set()
-        for site in self.indexed.definition_sites(
-            file, named.start_point.row + 1, named.start_point.column
-        ) or ():
+        for site in (
+            self.indexed.definition_sites(
+                file, named.start_point.row + 1, named.start_point.column
+            )
+            or ()
+        ):
             source = self.sources.get(site[0])
             if source is None:
                 continue
@@ -564,7 +569,10 @@ class IndexedCalls:
             holder = declared.parent if declared is not None else None
             if holder is None:
                 continue
-            given = [holder.child_by_field_name("type"), holder.child_by_field_name("value")]
+            given = [
+                holder.child_by_field_name("type"),
+                holder.child_by_field_name("value"),
+            ]
             if holder.type in ("public_field_definition", "field_definition"):
                 body = holder.parent
                 property_name = text(declared, content)

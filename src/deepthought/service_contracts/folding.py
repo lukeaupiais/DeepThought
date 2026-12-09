@@ -810,7 +810,11 @@ class Folder:
             block = statement.parent if statement is not None else None
             if statement is None or statement.type != "expression_statement":
                 return None
-            guarded = block.parent if block is not None and block.type == "statement_block" else block
+            guarded = (
+                block.parent
+                if block is not None and block.type == "statement_block"
+                else block
+            )
             if guarded is None or guarded.type != "if_statement":
                 return None
             consequence = guarded.child_by_field_name("consequence")
@@ -871,7 +875,9 @@ class Folder:
             function = node.child_by_field_name("function")
             arguments = node.child_by_field_name("arguments")
             given = [
-                c for c in (arguments.named_children if arguments else ()) if c.type != "comment"
+                c
+                for c in (arguments.named_children if arguments else ())
+                if c.type != "comment"
             ]
             if (
                 function is None
@@ -893,7 +899,11 @@ class Folder:
             operator = text(operator, content) if operator is not None else None
             left = node.child_by_field_name("left")
             right = node.child_by_field_name("right")
-            if operator not in ("===", "==", "!==", "!=") or left is None or right is None:
+            if (
+                operator not in ("===", "==", "!==", "!=")
+                or left is None
+                or right is None
+            ):
                 return False if shape else None
             sides = [left, right]
             tested = None
@@ -903,7 +913,9 @@ class Folder:
                         "undefined",
                         "null",
                     ):
-                        tested = "null" if text(other, content) == "null" else "undefined"
+                        tested = (
+                            "null" if text(other, content) == "null" else "undefined"
+                        )
                 elif (
                     this.type == "unary_expression"
                     and text(this, content) == f"typeof {name}"
@@ -1231,7 +1243,9 @@ class Folder:
                     ):
                         fields.open = True
                         continue
-                    fields[name] = self.evaluate(pair.child_by_field_name("value"), depth)
+                    fields[name] = self.evaluate(
+                        pair.child_by_field_name("value"), depth
+                    )
                     continue
                 if key is None or key.type not in (
                     "property_identifier",
@@ -2246,8 +2260,10 @@ class Folder:
         if any(m in subject for m in (PLACEHOLDER, ITEMS, ALTERNATIVES)):
             return PLACEHOLDER
         count = count_of[written]
-        return subject.replace(old, new) if count is None else subject.replace(
-            old, new, count
+        return (
+            subject.replace(old, new)
+            if count is None
+            else subject.replace(old, new, count)
         )
 
     def _this_call(self, node, depth):

@@ -3001,7 +3001,9 @@ def extract_javascript(context, nest=None, axios_imports=None):
             for (verb, path), _ in folded:
                 if verb is not None:
                     for each in alternatives(verb):
-                        paths[each].extend(path.replace(ALTERNATIVES, ITEMS).split(ITEMS))
+                        paths[each].extend(
+                            path.replace(ALTERNATIVES, ITEMS).split(ITEMS)
+                        )
             if not paths:
                 context.unread.append(
                     Unread(context.file, node.start_point.row + 1, "route", "method")
