@@ -420,6 +420,7 @@ async def _only(plan, reached):
             nodes.setdefault(node, set()).add(ident)
         if state["root"].get("file"):
             files.setdefault(state["root"]["file"], set()).add(ident)
+    await _elsewhere(plan, reached, set(nodes))
     for r in rows:
         r.pop("only", None)
         users = cache.get(r["node"]) or []
@@ -433,6 +434,64 @@ async def _only(plan, reached):
             steps |= by
         else:
             r["only"] = sorted(steps)
+
+
+_DATA_TYPES = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (d)-[:READS_FIELD|WRITES_FIELD]->(:Field)<-[:CONTAINS|HAS_FIELD]-(t) "
+    "RETURN DISTINCT elementId(t) AS type"
+)
+_FROM_ELSEWHERE = (
+    "UNWIND $ids AS id MATCH (p) WHERE elementId(p) = id "
+    "MATCH (p)-[:CALLS]->(u)-[:SIGNATURE_USES]->(t) "
+    "WHERE elementId(t) IN $types AND NOT elementId(u) IN $planned "
+    "RETURN id, collect(DISTINCT [u.name, t.name])[..3] AS got"
+)
+
+
+async def _elsewhere(plan, reached, planned):
+    """Tag each re-test place that also gets the data the change inspects
+    from code no step changes: a call to a declaration outside the plan
+    whose signature takes or returns a type whose fields the planned code
+    reads or writes. Such a place hands on that data by a path the change
+    does not cover, so one note on its whole area does not settle it."""
+    try:
+        types = await _read(plan["service"], _DATA_TYPES, ids=sorted(planned))
+    except Exception:  # noqa: BLE001 - a tag, never a failure
+        types = []
+    types = sorted({t["type"] for t in types})
+    rows = [r for r in reached.values() if r["kind"] == "retest" and r["node"]]
+    for r in rows:
+        r.pop("elsewhere", None)
+    if not types or not rows:
+        return
+    key = json.dumps([types, sorted(planned)])
+    cache = plan.get("elsewhere") or {}
+    if cache.get("key") != key:
+        cache = plan["elsewhere"] = {"key": key, "rows": {}}
+    missing = sorted({r["node"] for r in rows} - set(cache["rows"]))
+    if missing:
+        try:
+            found = await _read(
+                plan["service"],
+                _FROM_ELSEWHERE,
+                ids=missing,
+                types=types,
+                planned=sorted(planned),
+            )
+        except Exception:  # noqa: BLE001 - a tag, never a failure
+            found = []
+        for node in missing:
+            cache["rows"][node] = []
+        for f in found:
+            cache["rows"][f["id"]] = [
+                f"{fmt.short_name(t) or t} from {fmt.short_name(u) or u}"
+                for u, t in f["got"]
+            ]
+    for r in rows:
+        got = cache["rows"].get(r["node"])
+        if got:
+            r["elsewhere"] = got
 
 
 async def _prints(plan, rows):
@@ -655,6 +714,7 @@ def _retest_kept():
 
 _MUST_KEPT = "\0must"
 _ONLY_KEPT = "\0only"
+_ELSEWHERE_KEPT = "\0elsewhere"
 _STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
 
 
@@ -792,6 +852,9 @@ def _evidence(row):
     used = _used(row)
     if used:
         why = f"{why}; {used}" if why else used
+    if row.get("elsewhere"):
+        got = "also gets " + ", ".join(row["elsewhere"]) + ", which no step changes"
+        why = f"{why}; {got}" if why else got
     if row.get("only"):
         only = "only used by code " + ", ".join(row["only"]) + " changes"
         why = f"{why}; {only}" if why else only
@@ -1739,6 +1802,8 @@ async def edit_plan(
                         kept.setdefault(_MUST_KEPT, set()).add(a)
                     elif not one and before[a].get("only"):
                         kept.setdefault(_ONLY_KEPT, set()).add(a)
+                    elif not one and before[a].get("elsewhere"):
+                        kept.setdefault(_ELSEWHERE_KEPT, set()).add(a)
                     elif not one and before[a]["kind"] == "retest" and _retest_kept():
                         kept.setdefault(_RETEST_KEPT, set()).add(a)
             if kept:
@@ -1805,6 +1870,21 @@ async def edit_plan(
                 "narrow it (parts=[...] naming only the members that change, "
                 "or a weaker op such as behaviour instead of signature) or "
                 "remove it, and what no longer depends on it drops to re-test.",
+            ]
+        elsewhere = kept.pop(_ELSEWHERE_KEPT, set())
+        if elsewhere:
+            out.setdefault("kept_open", [])
+            out["kept_open"] += [
+                f"{len(elsewhere)} place(s) stay open: they also get the data "
+                "the change inspects from code no step changes: "
+                + "; ".join(
+                    f"{a} {before[a]['place'].name} ({before[a]['elsewhere'][0]})"
+                    for a in sorted(elsewhere)[:6]
+                )
+                + (" ..." if len(elsewhere) > 6 else ""),
+                "The change does not cover that path. Decide each by its own "
+                "file:line, with why that data needs no change there, or add "
+                "a step where it does.",
             ]
         only = kept.pop(_ONLY_KEPT, set())
         if only:
