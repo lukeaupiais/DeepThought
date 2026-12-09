@@ -29,7 +29,7 @@ one language, framework or codebase.
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 import json
 import os
@@ -174,6 +174,46 @@ def _reached(plan):
         )
         if row is not None:
             row["why"] = h["why"]
+    # A place inside the code a step changes (a declaration of a file the
+    # step targets, a member of a class it targets) is part of that step:
+    # the step's own work, not a place to re-test or to clear.
+    inside = {}
+    for ident, state in session["edits"].items():
+        for node in state.get("seeds") or ():
+            inside.setdefault(node, set()).add(ident)
+    for row in out.values():
+        steps = inside.get(row["node"])
+        if steps and not row["auto"]:
+            row["auto"] = "covered"
+            row["inside"] = sorted(steps)
+            row["steps"] |= steps
+    # Every declaration a step holds is a place of the plan, whether or not
+    # another step reaches it: the step's own code, listed so the plan
+    # says which of it the change touches.
+    seen = {row["node"] for row in out.values() if row["node"]}
+    for ident, state in session["edits"].items():
+        for node, held in (state.get("held") or {}).items():
+            if node in seen:
+                continue
+            seen.add(node)
+            place = fmt.Place(
+                file=held["file"],
+                line=held.get("line"),
+                name=held.get("name") or held["file"],
+                mechanism="",
+                test=ps._is_test(held["file"]),
+            )
+            key = _anchor(place)
+            if key in out:
+                continue
+            out[key] = {
+                "place": place,
+                "kind": "step",
+                "steps": {ident},
+                "auto": "covered",
+                "inside": [ident],
+                "node": node,
+            }
     return out
 
 
@@ -209,6 +249,104 @@ RETURN id, n.source_code AS code,
 """
 
 
+_PACKAGES = """
+UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
+MATCH (n)-[r:USES_PACKAGE]->(p)
+RETURN id, p.name AS package, r.symbols AS symbols
+"""
+
+
+async def _packages(plan, reached):
+    """Tag each place with the outside packages its code uses (the
+    indexers' USES_PACKAGE links, with the library names it uses): what a
+    change of a library, a framework or a protocol touches at that place."""
+    cache = plan.setdefault("packages", {})
+    nodes = {r["node"] for r in reached.values() if r.get("node")}
+    missing = sorted(nodes - set(cache))
+    if missing:
+        try:
+            found = await _read(plan["service"], _PACKAGES, ids=missing)
+        except Exception:  # noqa: BLE001 - a tag, never a failure
+            found = []
+        for node in missing:
+            cache[node] = {}
+        for f in found:
+            used = cache[f["id"]].setdefault(f["package"], [])
+            used.extend(s for s in f["symbols"] or () if s not in used)
+    for r in reached.values():
+        if r.get("node"):
+            r["packages"] = cache.get(r["node"]) or {}
+    # The outside packages the planned code itself uses (each step's
+    # targets and the declarations it holds): a place elsewhere that uses
+    # the same package makes the same kind of library calls the change is
+    # rewriting, whatever language or library. Every other package a place
+    # uses (a test framework, type declarations, a logger the plan leaves
+    # alone) is not evidence about this change.
+    planned = set()
+    for r in reached.values():
+        if r["kind"] == "step" or r.get("inside"):
+            planned.update(r.get("packages") or ())
+    # A package that code all over the reach uses (the application
+    # framework, an ORM, a logger) says nothing about one area: only a
+    # package used in a few of the reached areas is evidence.
+    areas, using = set(), {}
+    for r in reached.values():
+        if r["kind"] == "step" or r.get("inside"):
+            continue
+        area = _area(r["place"])
+        areas.add(area)
+        for name in r.get("packages") or ():
+            if name in planned:
+                using.setdefault(name, set()).add(area)
+    common = max(_SHARED_MIN_AREAS, _SHARED_SHARE * len(areas))
+    planned = {name for name in planned if len(using.get(name, ())) <= common}
+    for r in reached.values():
+        r["shared"] = {
+            name: symbols
+            for name, symbols in (r.get("packages") or {}).items()
+            if name in planned
+        }
+
+
+def _short(symbol):
+    """A library name as code writes it: its last two parts
+    (``status.Errorf``, ``Session.commit``)."""
+    return ".".join(symbol.split(".")[-2:])
+
+
+def _planned(row):
+    return row["kind"] == "step" or bool(row.get("inside"))
+
+
+def _used(row, symbols=0):
+    """``uses google.golang.org/grpc (status.Errorf, codes.Internal)``: for
+    planned code every outside package it uses, for any other place the
+    packages it shares with the planned code."""
+    used = (
+        row.get("packages")
+        if _planned(row) or "shared" not in row
+        else row.get("shared")
+    ) or {}
+    if not used:
+        return ""
+    parts = []
+    for name in sorted(used, key=lambda n: (-len(used[n]), n))[:3]:
+        # A library name as code writes it: its last two parts
+        # (``status.Errorf``, ``Session.commit``).
+        names = (
+            list(
+                dict.fromkeys(
+                    ".".join(s.split(".")[-2:]) for s in used[name] if "." in s
+                )
+            )[:symbols]
+            if symbols
+            else []
+        )
+        parts.append(name + (f" ({', '.join(names)})" if names else ""))
+    more = len(used) - 3
+    return "uses " + ", ".join(parts) + (f" and {more} more" if more > 0 else "")
+
+
 async def _uses(plan, reached):
     """Tag each re-test place with what it does with the changed call's
     result: returns it (passes the change on), uses it, or ignores it."""
@@ -233,6 +371,7 @@ async def _uses(plan, reached):
         lines = sorted({line for line, _ in r["calls"]})
         names = sorted({name for _, name in r["calls"]})
         r["use"] = result_use(r["place"].file, code, start, lines, names)
+    await _packages(plan, reached)
 
 
 async def _prints(plan, rows):
@@ -471,17 +610,29 @@ def _one_each(rows):
 
 
 def _by_file(rows):
-    """``file: Name (line) [kind], ...``: one line per file, every place."""
-    places = []
+    """``file: Name (line) [kind], ...``: one line per file, every place.
+
+    A file's declarations inside a step are named bare, and the line says
+    once which step holds them: a tag repeated on every name made a long
+    plan too big to list, so files were cut to their first few names."""
+    places, inside = [], {}
     for row in rows:
         p = row["place"]
+        if row.get("inside") and not row.get("why"):
+            steps = inside.setdefault(p.file, [])
+            steps.extend(s for s in row["inside"] if s not in steps)
+            places.append(
+                fmt.Place(
+                    file=p.file,
+                    line=p.line,
+                    name=p.name,
+                    mechanism=p.mechanism,
+                    component=p.component,
+                )
+            )
+            continue
         # The shared planning words (docs/plan-vocabulary.md).
-        tag = {
-            "step": "planned",
-            "forced": "must change",
-            "member": "must change",
-            "retest": "re-test",
-        }.get(row["kind"], row["kind"])
+        tag = _tag(row)
         use = {
             "returns": "returns the result as is",
             "uses": "uses the result",
@@ -491,16 +642,214 @@ def _by_file(rows):
             tag += ": " + use
         if row.get("why"):
             tag += ": " + row["why"]
+        used = _used(row)
         places.append(
             fmt.Place(
                 file=p.file,
                 line=p.line,
                 name=f"{p.name} [{tag}]",
-                mechanism=p.mechanism,
+                mechanism="; ".join(m for m in (p.mechanism, used) if m),
                 component=p.component,
             )
         )
-    return fmt.paste_by_file(places) or ""
+    effects = {
+        file: "untagged names are inside step " + ", ".join(steps)
+        for file, steps in inside.items()
+    }
+    return fmt.paste_by_file(places, effects=effects) or ""
+
+
+def _tag(row):
+    tag = {
+        "step": "planned",
+        "forced": "must change",
+        "member": "must change",
+        "retest": "re-test",
+    }.get(row["kind"], row["kind"])
+    if row.get("inside"):
+        tag = "inside step " + ", ".join(row["inside"])
+    return tag
+
+
+def _evidence(row):
+    """``file:line Name [must change]: calls helper``: one place with the
+    link that ties it to the change."""
+    p = row["place"]
+    where = f"{p.file}:{p.line}" if p.line else p.file
+    why = row.get("why") or p.mechanism
+    used = _used(row)
+    if used:
+        why = f"{why}; {used}" if why else used
+    return f"{where} {p.name} [{_tag(row)}]" + (f": {why}" if why else "")
+
+
+_HELD_SHOWN = 40
+_HELD_NAMED = 400
+
+
+def _held(reached, steps):
+    """What each step holds: the declarations it names, and those of its
+    target that use them by a link the graph holds (all of them when the
+    step removes, moves or replaces its target), with the outside packages
+    each uses. They are the step's own code.
+
+    A step holding more than ``_HELD_SHOWN`` declarations is listed in
+    groups, one per outside package, naming every declaration that uses it
+    (a declaration using two packages is in both groups), so each one is
+    named with the evidence that tells them apart instead of being cut
+    after the first ones."""
+    out = []
+    for ident in steps:
+        rows = sorted(
+            (r for r in reached.values() if ident in (r.get("inside") or ())),
+            key=lambda r: (r["place"].file or "", r["place"].line or 0),
+        )
+        if not rows:
+            continue
+        head = f"{ident} holds {len(rows)} declaration(s): "
+        if len(rows) <= _HELD_SHOWN:
+            files = {}
+            for r in rows:
+                p = r["place"]
+                used = _used(r, symbols=3)
+                files.setdefault(p.file, []).append(
+                    f"{p.name}"
+                    + (f":{p.line}" if p.line else "")
+                    + (f" ({used})" if used else "")
+                )
+            out.append(
+                head
+                + " | ".join(f"{f}: " + "; ".join(names) for f, names in files.items())
+            )
+            continue
+        groups = {}
+        for r in rows[:_HELD_NAMED]:
+            for main in r.get("packages") or ("",):
+                groups.setdefault(main, []).append(r)
+        parts = []
+        for main in sorted(groups, key=lambda m: (m == "", -len(groups[m]), m)):
+            members = groups[main]
+            if main:
+                symbols = list(
+                    dict.fromkeys(
+                        _short(s)
+                        for r in members
+                        for s in (r.get("packages") or {}).get(main, ())
+                        if "." in s
+                    )
+                )
+                label = f"use {main}" + (
+                    f" ({', '.join(symbols[:6])})" if symbols else ""
+                )
+            else:
+                label = "use no outside package"
+            names = []
+            last = None
+            for r in members:
+                p = r["place"]
+                where = f"{p.name}" + (f":{p.line}" if p.line else "")
+                if p.file != last:
+                    where = f"{p.file}: {where}"
+                    last = p.file
+                names.append(where)
+            parts.append(f"{len(members)} {label}: " + ", ".join(names))
+        text = head + " | ".join(parts)
+        if len(rows) > _HELD_NAMED:
+            text += f" | and {len(rows) - _HELD_NAMED} more"
+        out.append(text)
+    return out
+
+
+def _area(place):
+    """The area a place is in: its directory, the unit a package or module
+    of code lives in (``pkg/services/ngalert/store``). A wider prefix
+    (``pkg/services/ngalert``, a whole module) is too coarse to judge with
+    one note."""
+    parts = (place.file or "?").split("/")[:-1]
+    return "/".join(parts) or (place.file or "?")
+
+
+def _in_area(place, area):
+    return bool(place.file) and place.file.startswith(area.rstrip("/") + "/")
+
+
+_SHOWN = 60
+# A planned package used in more than this share of the reached areas (and
+# more than this many) is background, not evidence about one area.
+_SHARED_SHARE = 0.1
+_SHARED_MIN_AREAS = 5
+# Areas named in the next-step hint.
+_NEXT_AREAS = 300
+_AREAS_SHOWN = 40
+
+
+def _reach(rows):
+    """What a change reaches, as the agent works through it: every
+    must-change place with the link that ties it to the change (each needs
+    a step), then the re-test places folded into one line per area, with a
+    few examples and their links. The whole list is in
+    ``checkPlan(report=true)``."""
+    hand, _ = _tests_apart(rows)
+    must = sorted(
+        (r for r in hand if r["kind"] in _MUST),
+        key=lambda r: (r["place"].file or "", r["place"].line or 0),
+    )
+    out = [_evidence(r) for r in must[:_SHOWN]]
+    if len(must) > _SHOWN:
+        out.append(
+            f"... {len(must) - _SHOWN} more must-change place(s) "
+            "(checkPlan(report=true) lists all)"
+        )
+    out += _areas([r for r in hand if r["kind"] not in _MUST])
+    return out
+
+
+def _shared_calls(rows, packages=4, symbols=4):
+    """``google.golang.org/grpc in 3 place(s): status.Errorf, codes.Internal``:
+    the outside packages these places share with the planned code, most
+    used first, with the library names they call."""
+    counts, calls = {}, {}
+    for r in rows:
+        for name, used in (r.get("shared") or {}).items():
+            counts[name] = counts.get(name, 0) + 1
+            seen = calls.setdefault(name, [])
+            seen.extend(
+                c for c in (_short(u) for u in used if "." in u) if c not in seen
+            )
+    return "; ".join(
+        f"{name} in {n} place(s)"
+        + (f": {', '.join(calls[name][:symbols])}" if calls[name] else "")
+        for name, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:packages]
+    )
+
+
+def _areas(rows, examples=2):
+    """``area: N re-test place(s) in F file(s), e.g. ...``, largest first."""
+    by = {}
+    for r in rows:
+        by.setdefault(_area(r["place"]), []).append(r)
+    out, ranked = [], sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    if len(ranked) > _AREAS_SHOWN:
+        rest = ranked[_AREAS_SHOWN:]
+        ranked = ranked[:_AREAS_SHOWN]
+    else:
+        rest = []
+    for area, rs in ranked:
+        files = {r["place"].file for r in rs}
+        shown = sorted(rs, key=lambda r: (r["place"].rank, r["place"].file or ""))
+        used = _shared_calls(rs)
+        out.append(
+            f"{area}: {len(rs)} re-test place(s) in {len(files)} file(s)"
+            + (f"; library calls shared with the planned code: {used}" if used else "")
+            + "; e.g. "
+            + "; ".join(_evidence(r) for r in shown[:examples])
+        )
+    if rest:
+        out.append(
+            f"{len(rest)} more area(s): "
+            + ", ".join(f"{area} ({len(rs)})" for area, rs in rest)
+        )
+    return out
 
 
 def _components(rows):
@@ -833,6 +1182,9 @@ def _resolve(spec, reached, open_only):
     hits = [a for a, r in pool.items() if r["place"].component == spec]
     if hits:
         return hits
+    hits = [a for a, r in pool.items() if _in_area(r["place"], spec)]
+    if hits:
+        return hits
     return [
         a
         for a, r in reached.items()
@@ -844,7 +1196,7 @@ def _same_file(a, b):
     return bool(a and b) and (a == b or a.endswith("/" + b) or b.endswith("/" + a))
 
 
-def _next(open_rows, contradicted, uncovered=()):
+def _next(open_rows, contradicted, uncovered=(), before=None):
     if contradicted:
         return (
             "Decide again on the contradicted places (editPlan with decide), "
@@ -867,11 +1219,55 @@ def _next(open_rows, contradicted, uncovered=()):
             "a contract) with editPlan."
         )
     hand, _ = _tests_apart(open_rows)
-    first = (hand or open_rows)[0]["place"]
+    rows = hand or open_rows
+    must = [r for r in rows if r["kind"] in _MUST]
+    if must:
+        return (
+            f"{len(must)} must-change place(s) have no step (each listed with "
+            "the link that ties it to the change). Add steps for them, or "
+            "narrow the step that forces them if they really stay as they "
+            "are; a must-change place is never marked not affected."
+        )
+    counts = Counter(_area(r["place"]) for r in rows)
+    areas = sorted(counts)
+    how = (
+        "For each, add a step where code there changes, or note why it "
+        'does not (editPlan decide=["{first}"], verdict="not_affected", '
+        "reason=...). A note keeps its places in the plan's impact."
+    )
+    if before is not None:
+        # After an edit, only the areas the edit opened or grew: the rest
+        # were named before and checkPlan lists them all again.
+        old_rows, _ = _tests_apart(list(before.values()))
+        had = Counter(_area(r["place"]) for r in (old_rows or before.values()))
+        changed = [a for a in areas if counts[a] > had.get(a, 0)]
+        said = f"{len(areas)} area(s) use changed code and have no step"
+        if not changed:
+            return (
+                said
+                + "; this edit opened none (checkPlan lists them all). "
+                + how.format(first=areas[0])
+            )
+        named = ", ".join(f"{a} ({counts[a]})" for a in changed[:_NEXT_AREAS])
+        more = len(changed) - _NEXT_AREAS
+        return (
+            said + f"; this edit opened or added to {len(changed)} (open places "
+            "in each): "
+            + named
+            + (f" and {more} more" if more > 0 else "")
+            + ". checkPlan lists every open area. "
+            + how.format(first=changed[0])
+        )
+    # Every area by name, with its open places: the agent works through
+    # them, so a cut list only sends it looking for the rest.
+    named = ", ".join(f"{a} ({counts[a]})" for a in areas[:_NEXT_AREAS])
     return (
-        f"{len(open_rows)} place(s) have no decision. Decide them by file or "
-        f'component (editPlan decide=["{first.file}"], verdict=..., reason=...), '
-        "or add a step where a place needs its own work."
+        f"{len(areas)} area(s) use changed code and have no step (open "
+        "places in each): "
+        + named
+        + (f" and {len(areas) - _NEXT_AREAS} more" if len(areas) > _NEXT_AREAS else "")
+        + ". "
+        + how.format(first=areas[0])
     )
 
 
@@ -905,8 +1301,7 @@ def _answer(plan, reached, decided, before=None, says=""):
     if before is not None:
         new = [r for a, r in _open(reached, decided).items() if a not in before]
         if new:
-            out["newly_reached"] = _by_file(new)
-            out["newly_reached_by_component"] = _components(new)
+            out["newly_reached"] = _reach(new)
     if contradicted:
         out["contradicted"] = contradicted
     items = _overlay(plan)
@@ -916,7 +1311,7 @@ def _answer(plan, reached, decided, before=None, says=""):
         if clash:
             out["overlay_conflicts"] = clash
     out["open_count"] = len(open_rows)
-    out["next"] = _next(open_rows, contradicted)
+    out["next"] = _next(open_rows, contradicted, before=before)
     return out
 
 
@@ -1012,7 +1407,7 @@ async def edit_plan(
     await _uses(record, before)
     await _follow_code(record, before)
     decided = _decisions(record)
-    before_open = set(_open(before, decided))
+    before_open = _open(before, decided)
 
     if kinds == ["step"]:
         given = list(steps or []) + ([step] if step else [])
@@ -1055,6 +1450,21 @@ async def edit_plan(
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, says or "No step added.")
+        held = _held(reached, [c["id"] for c in added])
+        if held:
+            out["held"] = held
+        edits = ps._session(service, session_id)["edits"]
+        bare = [
+            c["id"] for c in added if (edits.get(c["id"]) or {}).get("names_nothing")
+        ]
+        if bare:
+            out["name_what_changes"] = (
+                f"{', '.join(bare)} target a file and name none of its "
+                "declarations, so they reach only what links to the file "
+                "itself, not every declaration in it. Name what changes: "
+                "parts=[...] (its declarations, or the RPCs or routes it "
+                "declares), or target the declarations (targets=[...])."
+            )
         if refused:
             out["not_added"] = refused
         if added:
@@ -1080,6 +1490,9 @@ async def edit_plan(
         out = _answer(
             record, reached, decided, before_open, f"Removed step {remove_step}."
         )
+        dropped = _dropped(before, reached, decided, f"Removing {remove_step}")
+        if dropped:
+            out["dropped_from_plan"] = dropped
     elif kinds == ["decide"]:
         if verdict not in VERDICTS:
             raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
@@ -1089,8 +1502,28 @@ async def edit_plan(
             )
         specs = [decide] if isinstance(decide, str) else list(decide)
         anchors, unknown, kept = [], [], {}
+        too_wide, shared_alone, shared_noted = [], [], []
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
+            areas = {_area(before[a]["place"]) for a in hit}
+            if verdict == "not_affected" and len(areas) > 1:
+                # A component or a directory tree is too coarse for one
+                # note: each of its areas is judged on its own.
+                too_wide.append(f"{spec}: " + ", ".join(sorted(areas)[:12]))
+                continue
+            calls = (
+                _shared_calls([before[a] for a in hit if a in before_open])
+                if verdict == "not_affected"
+                else ""
+            )
+            if calls and len(specs) > 1:
+                # Places making the library calls the planned code makes
+                # are where a shared reason is most often wrong: such an
+                # area is noted on its own, with a reason about those calls.
+                shared_alone.append(f"{spec}: {calls}")
+                continue
+            if calls:
+                shared_noted.append(f"{spec}: {calls}")
             if verdict == "not_affected":
                 # A place a step makes a must change is not settled by a
                 # verdict: the step says it changes. Narrowing the step
@@ -1131,7 +1564,7 @@ async def edit_plan(
             record,
             reached,
             decided,
-            None,
+            before_open,
             f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
         )
         must = kept.pop(_MUST_KEPT, set())
@@ -1185,6 +1618,23 @@ async def edit_plan(
                 f"{u}: not a place the plan reaches (use file:line, a file or a component from checkPlan)"
                 for u in unknown
             ]
+        if too_wide:
+            out["not_noted"] = [
+                "A component or directory tree spans several areas; note each "
+                "area that does not change on its own (decide=[area]):"
+            ] + too_wide
+        if shared_alone:
+            out.setdefault("not_noted", [])
+            out["not_noted"] += [
+                "These areas make library calls the planned code makes; note "
+                "each on its own (decide=[area]) with why those calls stay as "
+                "they are, or add a step where they change:"
+            ] + shared_alone
+        if shared_noted:
+            out["noted_with_shared_calls"] = [
+                "Noted not affected, though these places make library calls "
+                "the planned code makes; check the reason covers them:"
+            ] + shared_noted
     elif kinds == ["document"]:
         known = docs_.documents(record)
         doc = docs_.normal(document, known)
@@ -1213,7 +1663,7 @@ async def edit_plan(
             record,
             reached,
             decided,
-            None,
+            before_open,
             f"Document {doc['id']} {'revised' if revised else 'recorded'}.",
         )
         new = [a["about"] for a in doc.get("anchors") or () if a.get("status") == "new"]
@@ -1236,6 +1686,9 @@ async def edit_plan(
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
+        dropped = _dropped(before, reached, decided, f"Reverting {revert}")
+        if dropped:
+            out["dropped_from_plan"] = dropped
     if commit:
         out["commit"] = commit["commit_id"]
     await _refresh_holds(record)
@@ -1366,7 +1819,9 @@ async def check_plan(
             )
         )
     hand, tests = _tests_apart(shown_open)
-    if shown_open:
+    if shown_open and not report:
+        out["open"] = _reach(shown_open)
+    elif shown_open:
         out["open_by_component"] = _components(shown_open)
         out["open"] = _by_file(hand)
         if tests:
@@ -1439,8 +1894,61 @@ async def check_plan(
                 or (_retest_kept() and r["kind"] == "retest" and a not in decided)
             )
         )
+    if report:
+        noted = _noted(reached, decided)
+        if noted:
+            out["noted_not_affected"] = noted
     out["next"] = _next(open_rows, contradicted, uncovered)
     return json.loads(json.dumps(out, default=str))
+
+
+def _noted(reached, decided):
+    """Places the plan reaches and notes as not affected, one line per area
+    and reason: the notes stay part of the plan's impact."""
+    by = {}
+    for a, d in decided.items():
+        row = reached.get(a)
+        if row is not None and d["verdict"] == "not_affected":
+            key = (_area(row["place"]), d.get("reason") or "")
+            by.setdefault(key, []).append(row["place"].file)
+    return [
+        f"{area}: {len(files)} place(s) in {len(set(files))} file(s) not "
+        f"affected: {why}"
+        for (area, why), files in sorted(by.items(), key=lambda kv: -len(kv[1]))
+    ]
+
+
+def _dropped(before, after, decided, what):
+    """What a removed or reverted step takes out of the plan: places that
+    were in it (a step's own target or code, or a place a step forces) and
+    now are only re-test or no longer reached."""
+
+    def held(row):
+        return bool(row and (row["auto"] or row["kind"] in _MUST))
+
+    gone = [
+        r
+        for a, r in before.items()
+        if held(r)
+        and not held(after.get(a))
+        and decided.get(a, {}).get("verdict") not in ("change", "covered")
+        and not r["place"].test
+        and not r["place"].generated
+    ]
+    if not gone:
+        return []
+    retest = sum(1 for r in gone if _anchor(r["place"]) in after)
+    files = {r["place"].file for r in gone}
+    head = (
+        f"{what} takes {len(gone)} place(s) in {len(files)} file(s) out of the "
+        f"plan: {retest} drop to re-test, {len(gone) - retest} are no longer "
+        "reached. If any of them still change, add a step for them."
+    )
+    shown = sorted(gone, key=lambda r: (r["place"].file or "", r["place"].line or 0))
+    lines = [_evidence(r) for r in shown[:_SHOWN]]
+    if len(gone) > _SHOWN:
+        lines.append(f"... {len(gone) - _SHOWN} more")
+    return [head] + lines
 
 
 async def _layer_contracts(plan):
@@ -1594,6 +2102,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
     record = await _load(service, plan, branch)
     await _refresh_holds(record)
     reached = _reached(record)
+    await _packages(record, reached)
     decided = _decisions(record)
     places = []
     for anchor, row in sorted(reached.items()):
@@ -1614,6 +2123,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 "verdict": verdict or "open",
                 "reason": (d or {}).get("reason", ""),
                 "steps": sorted(row["steps"]),
+                "uses": sorted(row.get("packages") or ()),
             }
         )
     return {
@@ -1667,7 +2177,7 @@ def places_text(exported):
     affected (the graph and the plan disagree; a reviewer settles it), one
     line each and grouped by file. The list comes from the plan itself, so
     nothing is lost retyping it."""
-    seen, changed, opened, overruled = set(), [], [], []
+    seen, changed, opened, overruled, noted = set(), [], [], [], {}
 
     def line(file, at, name, how):
         return f"- {file}:{at or ''} {name or ''}: {how}".rstrip()
@@ -1708,6 +2218,9 @@ def places_text(exported):
                     line(p["file"], p.get("line"), p.get("name"), how),
                 )
             )
+        elif verdict == "not_affected":
+            area = _area(fmt.Place(file=p["file"], line=None, name="", mechanism=""))
+            noted.setdefault((area, p.get("reason") or ""), []).append(p["file"])
         elif verdict == "open":
             how = "open: " + (p.get("kind") or "reached")
             opened.append(
@@ -1740,6 +2253,13 @@ def places_text(exported):
             + section(
                 "Places a step forces that the plan marks not affected", overruled
             )
+            + ["", f"## Areas noted not affected ({len(noted)})"]
+            + [
+                f"- {area}: {len(files)} place(s) in {len(set(files))} file(s): {why}"
+                for (area, why), files in sorted(
+                    noted.items(), key=lambda kv: -len(kv[1])
+                )
+            ]
         )
         + "\n"
     )

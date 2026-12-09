@@ -10,7 +10,7 @@ module-level function (``ScriptCalls``), for values passed as arguments.
 import json
 import re
 
-from .folding import _JS_CLASSES, Folder, _heritage, lists_folding, text
+from .folding import _JS_CLASSES, Arguments, Folder, _heritage, lists_folding, text
 from .http import PLACEHOLDER
 
 _CONFLICT = object()
@@ -747,9 +747,10 @@ def _call(folder, node, caller):
     if arguments is None or arguments.type != "arguments":
         return None
     positional = [c for c in arguments.named_children if c.type != "comment"]
-    values = {}
+    values = Arguments()
     for index, argument in enumerate(positional):
         if argument.type == "spread_element":
+            values.spread = True
             break
         values[index] = folder.argument(argument)
     return values, f"{caller}:{node.start_point.row + 1}"

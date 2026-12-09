@@ -11,7 +11,11 @@ import unittest
 from deepthought._scip import scip_pb2
 from deepthought.scip import ingest_scip
 from deepthought.scip_calls import ScipReferences
-from deepthought.service_contracts.messaging import _class_key, extract_messaging
+from deepthought.service_contracts.messaging import (
+    _class_key,
+    _routed,
+    extract_messaging,
+)
 
 PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -121,6 +125,135 @@ class InstalledImplementationTests(unittest.TestCase):
     def test_a_test_implementation_does_not(self):
         found = self.symbols([("tests/fake.py", FAKE)], tests=["tests/fake.py"])
         self.assertIn(PRODUCE + "produce().", found)
+
+
+TS_SOURCE = b"""export abstract class Base {
+  constructor(private producer: Producer, private channel: Channel) {}
+  async publish(data: string) {
+    await this.producer.send({ topic: "orders", messages: [] });
+    await this.channel.publish("billing", "invoice.paid", data);
+    await this.other.send({ topic: "ignored", messages: [] });
+  }
+}
+
+export async function listen(consumer: Consumer) {
+  await consumer.subscribe({ topic: "payments" });
+}
+"""
+KAFKAJS = "scip-typescript npm kafkajs 2.2.4 types/`index.d.ts`/"
+AMQPLIB = "scip-typescript npm @types/amqplib 0.10.5 `index.d.ts`/"
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("tree_sitter")
+    and importlib.util.find_spec("tree_sitter_typescript"),
+    "tree-sitter-typescript is not installed",
+)
+class TypedScriptClientTests(unittest.TestCase):
+    """A kafkajs or amqplib call whose method the index resolves to the
+    library's client type, on a receiver the file binds no client to."""
+
+    def endpoints(self, symbols):
+        import tree_sitter
+        import tree_sitter_typescript
+
+        parser = tree_sitter.Parser(
+            tree_sitter.Language(tree_sitter_typescript.language_typescript())
+        )
+        tree = parser.parse(TS_SOURCE)
+
+        def symbols_at(node):
+            return symbols.get((node.start_point.row + 1, node.start_point.column))
+
+        endpoints, _ = extract_messaging(
+            tree,
+            TS_SOURCE,
+            "repo",
+            "src/base.ts",
+            (),
+            "typescript",
+            symbols_at=symbols_at,
+        )
+        return sorted((e.role, e.destination, e.client, e.found_by) for e in endpoints)
+
+    def test_calls_resolved_to_the_library_types_are_client_calls(self):
+        found = self.endpoints(
+            {
+                (4, 24): (KAFKAJS + "Sender#typeLiteral21:send().",),
+                (5, 23): (AMQPLIB + "Channel#publish().",),
+                (11, 17): (KAFKAJS + "Consumer#typeLiteral3:subscribe().",),
+            }
+        )
+        self.assertEqual(
+            found,
+            [
+                ("consume", "payments", "kafkajs", "symbol"),
+                ("publish", "billing/invoice.paid", "amqplib", "symbol"),
+                ("publish", "orders", "kafkajs", "symbol"),
+            ],
+        )
+
+    def test_a_method_of_another_type_is_not_a_client_call(self):
+        found = self.endpoints(
+            {
+                (4, 24): ("scip-typescript npm shop 1.0.0 src/`bus.ts`/Bus#send().",),
+                (11, 17): (KAFKAJS + "Admin#typeLiteral1:subscribe().",),
+            }
+        )
+        self.assertEqual(found, [])
+
+    def test_the_method_must_be_the_one_called(self):
+        found = self.endpoints(
+            {(4, 24): (KAFKAJS + "Sender#typeLiteral21:sendBatch().",)}
+        )
+        self.assertEqual(found, [])
+
+
+class RoutedTests(unittest.TestCase):
+    def test_each_key_keeps_its_exchange(self):
+        from deepthought.service_contracts.folding import ALTERNATIVES, ITEMS
+
+        self.assertEqual(_routed("jobs", "run"), "jobs/run")
+        self.assertEqual(
+            _routed("jobs", "high" + ALTERNATIVES + "low"),
+            "jobs/high" + ALTERNATIVES + "jobs/low",
+        )
+        self.assertEqual(_routed("a" + ITEMS + "b", "k"), "a/k" + ITEMS + "b/k")
+        self.assertEqual(_routed("", "q1" + ITEMS + "q2"), "/q1" + ITEMS + "/q2")
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("tree_sitter")
+        and importlib.util.find_spec("tree_sitter_typescript"),
+        "tree-sitter-typescript is not installed",
+    )
+    def test_a_conditional_routing_key_publishes_each_on_the_exchange(self):
+        import tree_sitter
+        import tree_sitter_typescript
+
+        source = b"""const EXCHANGE = "jobs";
+export function send(channel: Channel, high: boolean) {
+  const key = high ? "run.high" : "run.low";
+  channel.publish(EXCHANGE, key, Buffer.from(""));
+}
+"""
+        parser = tree_sitter.Parser(
+            tree_sitter.Language(tree_sitter_typescript.language_typescript())
+        )
+        symbols = {(4, 10): (AMQPLIB + "Channel#publish().",)}
+        endpoints, _ = extract_messaging(
+            parser.parse(source),
+            source,
+            "repo",
+            "src/send.ts",
+            (),
+            "typescript",
+            symbols_at=lambda node: symbols.get(
+                (node.start_point.row + 1, node.start_point.column)
+            ),
+        )
+        self.assertEqual(
+            sorted(e.destination for e in endpoints), ["jobs/run.high", "jobs/run.low"]
+        )
 
 
 if __name__ == "__main__":

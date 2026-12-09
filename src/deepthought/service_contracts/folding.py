@@ -35,13 +35,21 @@ from .http import HTTP_METHODS, PLACEHOLDER
 _MODULES = {}
 
 
+def _pairs(entries):
+    """(content, value) pairs of a {content: value} mapping or of a list of
+    pairs. Files with the same bytes (a module copied into each service)
+    are equal keys of a mapping, so a registry of several files takes a
+    list: each content object keeps its own entry."""
+    return entries.items() if isinstance(entries, dict) else entries
+
+
 @contextmanager
 def module_constants(resolvers):
     """Within the block, folders of the files whose contents are keys of
-    ``resolvers`` ({content bytes: resolver}) fold a name or attribute to
+    ``resolvers`` ({content bytes: resolver}, or a list of those pairs) fold a name or attribute to
     ``resolver.value(node, folder, depth)`` when that is not None
     (``python_constants.ModuleConstants``)."""
-    added = {id(content): resolver for content, resolver in resolvers.items()}
+    added = {id(content): resolver for content, resolver in _pairs(resolvers)}
     _MODULES.update(added)
     try:
         yield
@@ -62,7 +70,7 @@ def environment_values(readers):
     environment variable to ``reader.value(node, folder, depth)``, which is
     None for an expression that is not such a read
     (``environment_reads.EnvironmentValues``)."""
-    added = {id(content): reader for content, reader in readers.items()}
+    added = {id(content): reader for content, reader in _pairs(readers)}
     _ENVIRONMENT.update(added)
     try:
         yield
@@ -103,7 +111,7 @@ def config_values(readers):
     expression that is not such a read (``config_documents.ConfigReads``).
     Looked up when an expression is folded, so folders made before the
     block (cached per file) take it too."""
-    added = {id(content): reader for content, reader in readers.items()}
+    added = {id(content): reader for content, reader in _pairs(readers)}
     _CONFIG.update(added)
     try:
         yield
@@ -199,18 +207,19 @@ _COMPILER = {}
 @contextmanager
 def compiler_values(contents, environment=None):
     """Within the block, folders of the files whose contents are keys of
-    ``contents`` ({content bytes: {(start, end): value}}) take the compiler's
+    ``contents`` ({content bytes: {(start, end): value}}, or a list of those
+    pairs) take the compiler's
     value for a name, member access or call it gives one: the checker
     resolves imports, re-exports, tsconfig paths, enums, const objects and
     functions without parameters returning one value. ``environment``
     ({content bytes: {(start, end): (variable, fallback)}}) gives those
     whose value an environment variable gives, which a folder with an
     environment reader (``environment_values``) resolves."""
-    keep = list(contents) + list(environment or {})
-    _COMPILER.update({id(content): values for content, values in contents.items()})
-    _COMPILER_ENVIRONMENT.update(
-        {id(content): reads for content, reads in (environment or {}).items()}
-    )
+    contents = list(_pairs(contents))
+    environment = list(_pairs(environment or {}))
+    keep = [content for content, _ in contents + environment]
+    _COMPILER.update({id(content): values for content, values in contents})
+    _COMPILER_ENVIRONMENT.update({id(content): reads for content, reads in environment})
     try:
         yield
     finally:
@@ -296,6 +305,28 @@ _LISTS = contextvars.ContextVar("lists", default=False)
 # conditional's branches, the literals a type checker narrowed a name to):
 # a site given them takes each. Unlike a list, they are no one text.
 ALTERNATIVES = "\x1f"
+
+
+def name_at(content, line, column):
+    """The identifier that starts at 1-based ``line`` and UTF-8 byte
+    ``column`` of ``content`` (a definition site the index gives), or None."""
+    if content is None or line < 1:
+        return None
+    lines = content.split(b"\n")
+    if line > len(lines):
+        return None
+    found = re.match(rb"[^\W\d]\w*", lines[line - 1][column:])
+    return found.group(0).decode("utf-8", "replace") if found else None
+
+
+class Arguments(dict):
+    """{parameter index: value} of one call, and whether it spreads a list
+    into its arguments (``f(...args)``), which may then set any parameter
+    from the first spread one on."""
+
+    spread = False
+
+
 # Values fold to their alternatives only where a value given them is used
 # one at a time (a messaging site's destination, ``alternatives_fold``).
 _CHOICES = contextvars.ContextVar("choices", default=False)
@@ -818,6 +849,32 @@ class Folder:
         # An argument the call leaves out takes the default.
         default = self._default(function, index)
         return None if default is None else self.argument(default, depth + 1)
+
+    def _omitted(self, node):
+        """Whether ``node`` is a JavaScript/TypeScript parameter, without a
+        default, that the call being folded leaves out (it is undefined):
+        the call passes fewer arguments and spreads none
+        (``Arguments.spread``)."""
+        if (
+            self.language not in ("javascript", "typescript")
+            or node is None
+            or node.type != "identifier"
+            or self.binding(node) is not None
+        ):
+            return False
+        parameter = self.parameter(node)
+        if parameter is None:
+            return False
+        function, index, key = parameter
+        passed = self.substitutions.get(function.id)
+        if (
+            key is not None
+            or passed is None
+            or index in passed
+            or getattr(passed, "spread", True)
+        ):
+            return False
+        return self._default(function, index) is None
 
     def go_struct(self, node, depth=0):
         """``StructFields`` of a Go struct literal whose elements are all
@@ -2543,8 +2600,18 @@ class Folder:
                         ]
                     )
                 if operator is not None and operator.type in ("??", "||"):
-                    # options.key ?? fallback, with options an object literal.
-                    left = self._field(node.child_by_field_name("left"), depth)
+                    # options.key ?? fallback, with options an object literal;
+                    # a parameter the call leaves out (undefined) takes the
+                    # fallback, a known text (never null or undefined) is
+                    # itself, and an empty one is falsy for ||.
+                    operand = node.child_by_field_name("left")
+                    left = self._field(operand, depth)
+                    if left is None and self._omitted(operand):
+                        left = _MISSING
+                    if left is None:
+                        left = self.evaluate(operand, depth)
+                        if PLACEHOLDER in left:
+                            left = None
                     if left is _MISSING or (operator.type == "||" and left == ""):
                         return self.evaluate(node.child_by_field_name("right"), depth)
                     return PLACEHOLDER if left is None else left

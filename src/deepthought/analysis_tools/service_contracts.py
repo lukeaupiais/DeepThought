@@ -1117,6 +1117,12 @@ _ACCESS_PATH = (
     "itself binds no name to the client."
 )
 
+_TYPED = (
+    " The receiver's type comes from the TypeScript compiler (a constructor "
+    "parameter, field or helper return declared or inferred as the "
+    "library's client type), in this file or another."
+)
+
 
 def _endpoint_rule(endpoint):
     """The MESSAGE_RULES rule of a MessageEndpoint: its client's own rule,
@@ -1427,6 +1433,35 @@ MESSAGE_RULES = {
         "service-contracts.kafkajs-subscribe-access-path",
         "subscribe({topic}) or subscribe({topics: [...]}) on the consumer() of "
         "a kafkajs Kafka names this topic." + _ACCESS_PATH + _SAME_NAME,
+    ),
+    ("kafkajs", "publish", "symbol"): _message_rule(
+        "service-contracts.kafkajs-send-symbol",
+        "send({topic}) or sendBatch({topicMessages: [{topic}]}) whose method "
+        "the SCIP index resolves to a kafkajs Producer (its Sender or "
+        "Transaction type), on a receiver the file does not bind itself, "
+        "names this topic." + _TYPED + _SAME_NAME,
+    ),
+    ("kafkajs", "consume", "symbol"): _message_rule(
+        "service-contracts.kafkajs-subscribe-symbol",
+        "subscribe({topic}) or subscribe({topics: [...]}) whose method the "
+        "SCIP index resolves to a kafkajs Consumer, on a receiver the file "
+        "does not bind itself, names this topic." + _TYPED + _SAME_NAME,
+    ),
+    ("amqplib", "publish", "symbol"): _message_rule(
+        "service-contracts.amqplib-publish-symbol",
+        "publish(exchange, routingKey, ...) or sendToQueue(queue, ...) (the "
+        "default exchange keyed with the queue name) whose method the SCIP "
+        "index resolves to an amqplib Channel or ConfirmChannel, on a "
+        "receiver the file does not bind itself, names this exchange and "
+        "routing key." + _TYPED + _SAME_NAME,
+    ),
+    ("amqplib", "consume", "symbol"): _message_rule(
+        "service-contracts.amqplib-consume-symbol",
+        "consume(queue, ...) whose method the SCIP index resolves to an "
+        "amqplib Channel or ConfirmChannel, on a receiver the file does not "
+        "bind itself, consumes a queue that receives this destination: the "
+        "default exchange keyed with the queue name, or a bindQueue of that "
+        "queue in the same file." + _TYPED + _SAME_NAME,
     ),
     ("ioredis", "publish", "access-path"): _message_rule(
         "service-contracts.ioredis-publish-access-path",
@@ -6526,20 +6561,25 @@ class ServiceContractTool(AnalysisTool):
                 name,
                 fallback,
             )
-        go_config_readers = {
-            content: GoValueReads(
-                config_documents,
-                c.file,
-                config_reads_of.get(c.file, {}),
-                constants_of.get(c.file, {}),
-                config_used,
-                environment_reads_of.get(c.file, {}),
-                environment_of(c.file),
-                field_params_of.get(c.file, {}),
-                go_trees,
-                function_files,
-                returns_of.get(c.file, {}),
-                go_contents,
+        # Lists of (content, reader): files with the same bytes each keep
+        # their own (folding._pairs).
+        go_config_readers = [
+            (
+                content,
+                GoValueReads(
+                    config_documents,
+                    c.file,
+                    config_reads_of.get(c.file, {}),
+                    constants_of.get(c.file, {}),
+                    config_used,
+                    environment_reads_of.get(c.file, {}),
+                    environment_of(c.file),
+                    field_params_of.get(c.file, {}),
+                    go_trees,
+                    function_files,
+                    returns_of.get(c.file, {}),
+                    go_contents,
+                ),
             )
             for c, content, _ in [*sources, *test_sources]
             if c.language == "go"
@@ -6550,7 +6590,7 @@ class ServiceContractTool(AnalysisTool):
                 or c.file in field_params_of
                 or c.file in returns_of
             )
-        }
+        ]
 
         python_modules = ModuleConstants(
             indexed,
@@ -6574,11 +6614,11 @@ class ServiceContractTool(AnalysisTool):
 
         environment_found += python_modules.settings_reads(deployed_spelling)
 
-        python_constants = {
-            content: python_modules
+        python_constants = [
+            (content, python_modules)
             for c, content, tree in [*sources, *test_sources]
             if c.language == "python"
-        }
+        ]
         # Calls of the repository's own one-return script functions (a URL
         # helper) fold to what the function returns.
         script_returns = ScriptReturns(
@@ -6589,9 +6629,9 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             },
         )
-        script_constants = dict.fromkeys(
-            script_returns.file_of_contents(), script_returns
-        )
+        script_constants = [
+            (content, script_returns) for content in script_returns.file_of_contents()
+        ]
         # Values Python code reads from a configuration document it loads
         # (yaml.safe_load, json.load, tomllib.load of a fixed file).
         python_config = PythonConfigReads(
@@ -6604,7 +6644,9 @@ class ServiceContractTool(AnalysisTool):
             },
             config_used,
         )
-        python_config_readers = dict.fromkeys(python_constants, python_config)
+        python_config_readers = [
+            (content, python_config) for content, _ in python_constants
+        ]
 
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
@@ -6701,15 +6743,15 @@ class ServiceContractTool(AnalysisTool):
         if scripts is not None:
             self._compiler_stack.enter_context(
                 compiler_values(
-                    {
-                        content: scripts.compiler.values.get(file, {})
+                    [
+                        (content, scripts.compiler.values.get(file, {}))
                         for file, (_, content, _) in scripts.sources.items()
-                    },
-                    {
-                        content: scripts.compiler.environment[file]
+                    ],
+                    [
+                        (content, scripts.compiler.environment[file])
                         for file, (_, content, _) in scripts.sources.items()
                         if file in scripts.compiler.environment
-                    },
+                    ],
                 )
             )
         if scripts is not None and scripts.compiler.settings:
@@ -6719,17 +6761,20 @@ class ServiceContractTool(AnalysisTool):
             node_config = NodeConfig(root)
             self._compiler_stack.enter_context(
                 config_values(
-                    {
-                        content: ScriptSettings(
-                            node_config,
-                            file,
-                            scripts.compiler.settings[file],
-                            environment_of(file),
-                            config_used,
+                    [
+                        (
+                            content,
+                            ScriptSettings(
+                                node_config,
+                                file,
+                                scripts.compiler.settings[file],
+                                environment_of(file),
+                                config_used,
+                            ),
                         )
                         for file, (_, content, _) in scripts.sources.items()
                         if file in scripts.compiler.settings
-                    }
+                    ]
                 )
             )
         # NestJS settings, read once a prefix taken from a configuration

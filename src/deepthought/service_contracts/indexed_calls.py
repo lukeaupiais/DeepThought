@@ -17,6 +17,7 @@ function takes, in turn, what calls of that function pass, up to
 
 from .folding import (
     _JS_CLASSES,
+    Arguments,
     Folder,
     Methods,
     _heritage,
@@ -734,8 +735,21 @@ class IndexedCalls:
         found = self._folded(folder, one, compute, outer, unknown, indexes)
         for values, calls in found:
             for named in calls or (where,):
-                results.append((dict(zip(indexes, values)), named))
+                given = Arguments(zip(indexes, values))
+                given.spread = self._spreads(call)
+                results.append((given, named))
         return results
+
+    def _spreads(self, call):
+        """Whether a JavaScript or TypeScript call spreads a list into its
+        arguments (``f(a, ...rest)``); True for other languages, whose
+        arguments the folder does not count."""
+        if self.language in ("go", "python"):
+            return True
+        arguments = call.child_by_field_name("arguments")
+        return arguments is None or any(
+            a.type == "spread_element" for a in arguments.named_children
+        )
 
     @staticmethod
     def _folded(folder, one, compute, outer, unknown, indexes):

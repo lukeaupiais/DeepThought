@@ -255,6 +255,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="reads only the unchanged return value",
         )
         self.assertIn("1 place(s) decided not affected", answer["says"], answer)
+        # A decision opens nothing, so the hint does not list the areas again.
+        self.assertNotIn("(open places in each)", answer["next"], answer)
 
     async def test_a_reloaded_plan_reads_its_intent_again(self):
         plan, names = await self.open()
@@ -380,8 +382,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("commit", answer)
         # Its callers must change and have no decision yet.
-        self.assertIn("app.py", answer["newly_reached"])
-        self.assertIn("use", answer["newly_reached"])
+        reached = "\n".join(answer["newly_reached"])
+        self.assertIn("app.py:4 use [must change]: calls helper", reached)
         self.assertGreater(answer["open_count"], 0)
 
         with self.assertRaisesRegex(ValueError, "needs a reason"):
@@ -825,6 +827,181 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             [s for s in report.get("stale", []) if "no longer reached" in s], report
         )
 
+    async def test_impact_is_shown_not_cleared_and_shrinking_says_what_it_drops(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        # Code inside what a step targets is that step's own work.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "behaviour",
+                    "target": "base.py",
+                    "parts": ["Base", "helper"],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        run = next(p for p in exported["places"] if p["name"].endswith("Base.run"))
+        self.assertEqual(run["verdict"], "covered", run)
+        # Removing a step says which places leave the plan, with their links.
+        answer = await plan_loop.edit_plan(self.service, plan=plan, remove_step="e1")
+        dropped = answer["dropped_from_plan"]
+        self.assertIn("Removing e1 takes", dropped[0])
+        self.assertTrue(any("app.py:4 use" in d for d in dropped[1:]), dropped)
+        self.assertIn("1 drop to re-test", dropped[0])
+        # Re-test places (helper's users, through the base.py step) are
+        # folded into areas; a note keeps them in the plan.
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertTrue(any("re-test place(s)" in r for r in check["open"]), check)
+        self.assertIn("area(s) use changed code", check["next"])
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py"],
+            verdict="not_affected",
+            reason="reads only the result",
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertTrue(
+            any("reads only the result" in n for n in report["noted_not_affected"]),
+            report,
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        text = plan_loop.places_text(exported)
+        self.assertIn("Areas noted not affected (1)", text)
+
+    async def test_a_file_step_reaches_from_the_declarations_it_names(self):
+        plan, names = await self.open()
+        # Naming only the file says nothing about what in it changes: no
+        # declaration of it is held, and the step is asked to name them.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "modify", "aspect": "behaviour", "target": "app.py"}],
+        )
+        self.assertNotIn("held", answer)
+        self.assertIn("e1 target a file and name none", answer["name_what_changes"])
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertFalse(
+            [p for p in exported["places"] if p["name"].endswith("top")], exported
+        )
+        # Naming a part holds that declaration only; the rest of the file is
+        # reached through its links (top calls use, so it must change).
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "signature",
+                    "target": "app.py",
+                    "parts": ["use"],
+                }
+            ],
+        )
+        held = answer["held"]
+        self.assertTrue(held[0].startswith("e2 holds 1 declaration(s): app.py:"), held)
+        self.assertIn("use", held[0])
+        self.assertNotIn("top", held[0])
+        exported = await plan_loop.export_plan(self.service, plan)
+        top = next(p for p in exported["places"] if p["name"].endswith("top"))
+        self.assertNotEqual(top.get("inside"), ["e2"], top)
+
+    async def test_a_class_step_holds_the_members_that_use_what_it_names(self):
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "class Store:\n"
+                "    def find(self, key):\n"
+                "        return self.load(key)\n"
+                "\n"
+                "    def load(self, key):\n"
+                "        return key\n"
+                "\n"
+                "    def size(self):\n"
+                "        return 0\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Change load", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "signature",
+                    "target": names["Store"],
+                    "parts": ["load"],
+                }
+            ],
+        )
+        held = " ".join(answer.get("held") or [])
+        self.assertIn("load", held, answer)
+        self.assertNotIn("size", held)
+
+    async def test_a_step_on_a_schema_file_reaches_what_serves_it(self):
+        # The .proto declares the RPC; the servicer handles it. Changing the
+        # file changes the RPC, so its handler is a place of the plan.
+        repo, snapshot, names = await self.write(
+            {
+                "demo.proto": 'syntax = "proto3";\n'
+                "package shop;\n"
+                "service EmailService {\n"
+                "  rpc Send(SendRequest) returns (SendReply) {}\n"
+                "}\n"
+                "message SendRequest { string to = 1; }\n"
+                "message SendReply { bool ok = 1; }\n",
+                "email_server.py": "import demo_pb2_grpc\n\n\n"
+                "class Email(demo_pb2_grpc.EmailServiceServicer):\n"
+                "    def Send(self, request, context):\n"
+                "        pass\n",
+                "other.py": "def unrelated():\n    return 1\n",
+            },
+            contracts=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Change the email RPC",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "signature",
+                    "target": "demo.proto",
+                    "parts": ["EmailService"],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        reached = {p["file"]: p for p in exported["places"]}
+        self.assertIn("email_server.py", reached, exported["places"])
+        self.assertNotIn("other.py", reached)
+
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -838,6 +1015,143 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("use [re-test: returns the result as is]", line, lines)
         tests = report["open_tests_and_generated"]
         self.assertIn("test_helper [re-test: uses the result]", tests)
+
+
+class PackageEvidenceTests(unittest.TestCase):
+    """What outside packages a place uses, as each listing shows it."""
+
+    def row(self, file, name, packages, kind="retest", inside=None):
+        from deepthought import answer_format as fmt
+
+        return {
+            "place": fmt.Place(file=file, line=3, name=name, mechanism="calls f"),
+            "kind": kind,
+            "steps": {"e1"},
+            "auto": "covered" if inside else None,
+            "node": file + name,
+            "packages": packages,
+            **({"inside": inside} if inside else {}),
+        }
+
+    def test_places_and_areas_name_the_packages_they_use(self):
+        grpc = {"google.golang.org/grpc": ["status", "status.Errorf", "codes.Internal"]}
+        rows = [
+            self.row("svc/a.go", "A", grpc),
+            self.row("svc/b.go", "B", grpc),
+            self.row("svc/c.go", "C", {}),
+        ]
+        self.assertIn("uses google.golang.org/grpc", plan_loop._evidence(rows[0]))
+        for r in rows:
+            r["shared"] = r["packages"]
+        area = plan_loop._areas(rows)[0]
+        self.assertIn(
+            "library calls shared with the planned code: google.golang.org/grpc "
+            "in 2 place(s): status.Errorf, codes.Internal",
+            area,
+        )
+        held = plan_loop._held(
+            {"x": self.row("svc/a.go", "A", grpc, kind="step", inside=["e1"])},
+            ["e1"],
+        )
+        self.assertEqual(
+            held,
+            [
+                "e1 holds 1 declaration(s): svc/a.go: A:3 (uses "
+                "google.golang.org/grpc (status.Errorf, codes.Internal))"
+            ],
+        )
+
+    def test_places_show_only_packages_the_planned_code_uses(self):
+        grpc = {"google.golang.org/grpc": ["status.Errorf"]}
+        jest = {"@types/jest": ["jest.describe"]}
+        reached = {
+            "s": self.row("svc/server.go", "Serve", grpc, kind="step"),
+            "a": self.row("svc/a.go", "A", {**grpc, **jest}),
+            "b": self.row("svc/b_test.ts", "B", jest),
+        }
+        plan = {"packages": {r["node"]: r["packages"] for r in reached.values()}}
+        import asyncio
+
+        asyncio.run(plan_loop._packages(plan, reached))
+        self.assertEqual(reached["a"]["shared"], grpc)
+        self.assertEqual(reached["b"]["shared"], {})
+        self.assertNotIn("@types/jest", plan_loop._evidence(reached["a"]))
+        self.assertIn("google.golang.org/grpc", plan_loop._evidence(reached["a"]))
+        # Planned code still lists everything it uses.
+        self.assertIn("google.golang.org/grpc", plan_loop._evidence(reached["s"]))
+
+    def test_a_large_step_names_every_declaration_by_package(self):
+        grpc = {"google.golang.org/grpc": ["status.Errorf"]}
+        log = {"github.com/rs/zerolog": ["zerolog.Logger"]}
+        reached = {}
+        count = plan_loop._HELD_SHOWN + 30
+        for i in range(count):
+            used = grpc if i % 3 == 0 else log if i % 3 == 1 else {}
+            if i == 1:
+                used = {**grpc, **log}
+            reached[str(i)] = self.row(
+                "svc/big.go", f"F{i}", used, kind="step", inside=["e1"]
+            )
+        [text] = plan_loop._held(reached, ["e1"])
+        self.assertTrue(text.startswith(f"e1 holds {count} declaration(s): "), text)
+        self.assertIn(
+            "use google.golang.org/grpc (status.Errorf): svc/big.go: F0:3, F1:3, F3:3",
+            text,
+        )
+        self.assertIn(
+            "use github.com/rs/zerolog (zerolog.Logger): svc/big.go: F1:3, F4:3", text
+        )
+        self.assertIn("use no outside package: svc/big.go: F2:3", text)
+        # The last declaration is still named, nothing is cut.
+        self.assertIn(f"F{count - 1}:3", text)
+        self.assertNotIn("more", text)
+
+    def test_the_next_hint_names_every_open_area(self):
+        rows = [self.row(f"pkg/a{i:02}/f.go", "F", {}) for i in range(12)] + [
+            self.row("pkg/a00/g.go", "G", {})
+        ]
+        hint = plan_loop._next(rows, [])
+        self.assertIn("12 area(s) use changed code and have no step", hint)
+        self.assertIn("pkg/a00 (2), pkg/a01 (1)", hint)
+        self.assertIn("pkg/a11 (1)", hint)
+        self.assertNotIn(" more", hint)
+
+    def test_after_an_edit_the_hint_names_only_the_areas_it_opened(self):
+        before = [self.row(f"pkg/a{i:02}/f.go", "F", {}) for i in range(12)]
+        rows = before + [
+            self.row("pkg/a00/g.go", "G", {}),
+            self.row("pkg/b/h.go", "H", {}),
+        ]
+        hint = plan_loop._next(
+            rows, [], before={f"k{i}": r for i, r in enumerate(before)}
+        )
+        self.assertIn("13 area(s) use changed code and have no step", hint)
+        self.assertIn("opened or added to 2", hint)
+        self.assertIn("pkg/a00 (2), pkg/b (1)", hint)
+        self.assertNotIn("pkg/a01", hint)
+        self.assertIn("checkPlan lists every open area", hint)
+        same = plan_loop._next(
+            before, [], before={f"k{i}": r for i, r in enumerate(before)}
+        )
+        self.assertIn("this edit opened none", same)
+        self.assertNotIn("pkg/a01", same)
+
+    def test_a_package_used_all_over_the_reach_is_not_evidence(self):
+        import asyncio
+
+        grpc = {"google.golang.org/grpc": ["status.Errorf"]}
+        log = {"github.com/rs/zerolog": ["zerolog.Logger"]}
+        reached = {
+            "s": self.row("svc/server.go", "Serve", {**grpc, **log}, kind="step")
+        }
+        for i in range(20):
+            reached[f"l{i}"] = self.row(f"pkg/a{i:02}/f.go", "F", log)
+        reached["g"] = self.row("pkg/a00/h.go", "H", {**grpc, **log})
+        plan = {"packages": {r["node"]: r["packages"] for r in reached.values()}}
+        asyncio.run(plan_loop._packages(plan, reached))
+        # The logger is used in every area: background. gRPC is used in one.
+        self.assertEqual(reached["g"]["shared"], grpc)
+        self.assertEqual(reached["l3"]["shared"], {})
 
 
 if __name__ == "__main__":

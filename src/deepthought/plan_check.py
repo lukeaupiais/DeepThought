@@ -42,7 +42,7 @@ BREAKING = ("change_signature", "remove", "rename", "move", "replace")
 OPS = BREAKING + ("change_behaviour", "deprecate", "add")
 # Edits that may name the parts of their target that change; a move or a
 # replace takes the whole target with it.
-PART_OPS = ("change_signature", "remove", "rename")
+PART_OPS = ("change_signature", "remove", "rename", "change_behaviour", "deprecate")
 _EVIDENCE = ("resolved", "pattern_matched", "name_matched")
 _EVIDENCE_WORDS = {
     "resolved": "linked by a compiler or indexer",
@@ -56,7 +56,7 @@ _USES = (
     "CALLS|INHERITS_FROM|IMPLEMENTS|DISPATCHES_TO|USES_FIXTURE|USES_DEPENDENCY"
     "|REQUESTS|CONSUMES|READS|REFERENCES_TABLE|CARRIES|READS_COLUMN|USES_TYPE"
     "|REFERENCES_FUNCTION|READS_FIELD|WRITES_FIELD|READS_VALUE|WRITES_VALUE"
-    "|USES_PACKAGE"
+    "|USES_PACKAGE|GENERATED_FROM"
 )
 # What serves a contract: a changed contract changes its providers too.
 _PROVIDES = "HANDLES|PUBLISHES|WRITES|WRITES_COLUMN|MAPS_TO|DECLARES"
@@ -223,8 +223,10 @@ async def edit_seeds(tx, target, op, repo_url, snapshot_id):
 # dependents that use each, at the part or anything inside it.
 _PARTS = (
     "UNWIND $roots AS root MATCH (t) WHERE elementId(t) = root "
-    "MATCH (t)-[:CONTAINS|HAS_COLUMN]->(m) "
+    # A file's parts are the declarations it defines or declares.
+    "MATCH (t)-[r:CONTAINS|HAS_COLUMN|DEFINES|DECLARES]->(m) "
     "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
+    "AND (type(r) IN ['CONTAINS', 'HAS_COLUMN'] OR t:File) "
     "OPTIONAL MATCH (m)-[:CONTAINS*1..10]->(x) "
     "WITH m, [m] + collect(DISTINCT x) AS inside "
     "UNWIND inside AS x "

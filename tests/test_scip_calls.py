@@ -580,6 +580,96 @@ class ScipCallTests(unittest.TestCase):
             ],
         )
 
+    def test_a_workspace_package_built_output_resolves_to_its_source(self):
+        # The app imports a sibling workspace package whose `types` point
+        # at its build output; the index names the output's declaration
+        # file (lib/client.d.ts), which the repository does not hold, at a
+        # version other than the workspace's.
+        (self.root / "client" / "src").mkdir(parents=True)
+        (self.root / "client" / "src" / "client.ts").write_text(
+            "export class Client {\n  getChannel() {}\n}\n"
+        )
+        (self.root / "app").mkdir()
+        (self.root / "app" / "a.ts").write_text(
+            'import { Client } from "@x/client";\n'
+            "new Client().getChannel();\n"
+            "new Client().close();\n"
+        )
+        source = "scip-typescript npm @x/client 1.2.0 src/`client.ts`/"
+        built = "scip-typescript npm @x/client 1.1.0 lib/`client.d.ts`/"
+        client = self.index(
+            "client",
+            "scip-typescript",
+            [
+                (
+                    "client/src/client.ts",
+                    [
+                        (0, "Client", source + "Client#", True, 0),
+                        (1, "getChannel", source + "Client#getChannel().", True, 0),
+                    ],
+                )
+            ],
+            2,
+        )
+        app = self.index(
+            "app",
+            "scip-typescript",
+            [
+                (
+                    "app/a.ts",
+                    [
+                        (1, "getChannel", built + "Client#getChannel().", False, 0),
+                        # No source declares close(): still outside.
+                        (2, "close", built + "Client#close().", False, 0),
+                    ],
+                )
+            ],
+            2,
+        )
+        result = analyze_repository(
+            self.root, repository_id="r", languages=("typescript",)
+        )
+        binding = scip_calls.bind_calls(result, [client, app], self.root)
+        rows = {row[1]: row[2:4] for row in self.targets(result, binding)}
+        self.assertEqual(
+            rows["new Client().getChannel"], ("linked", ("Client.getChannel", 2))
+        )
+        self.assertEqual(
+            rows["new Client().close"], ("unresolved", scip_calls.EXTERNAL)
+        )
+
+    def test_declaration_symbols_take_the_closest_source_path(self):
+        from types import SimpleNamespace
+
+        def definitions(root=None):
+            found = scip_calls.SharedDefinitions(root)
+            for path in (
+                "src/a/`util.ts`/f().",
+                "src/b/`util.ts`/f().",
+                "`util.ts`/f().",
+            ):
+                file = "pkg/" + path.split("`/", 1)[0].replace("`", "")
+                found[(package + path,)].append(SimpleNamespace(file=file))
+            return found
+
+        package = "scip-typescript npm @x/client 1.0.0 "
+        built = (package + "lib/b/`util.d.ts`/f().",)
+        self.assertEqual(
+            [d.file for d in definitions().get(built)], ["pkg/src/b/util.ts"]
+        )
+        # Two equally close sources: none chosen.
+        self.assertIsNone(definitions().get((package + "lib/c/`util.d.ts`/f().",)))
+        # Another package's declaration file is not the repository's.
+        self.assertIsNone(
+            definitions().get(
+                ("scip-typescript npm other 1.0.0 lib/b/`util.d.ts`/f().",)
+            )
+        )
+        # A declaration file the workspace holds is the repository's own.
+        (self.root / "pkg" / "lib" / "b").mkdir(parents=True)
+        (self.root / "pkg" / "lib" / "b" / "util.d.ts").write_text("")
+        self.assertIsNone(definitions(self.root).get(built))
+
     def test_impact_follows_calls_bound_from_an_index(self):
         import ground_truth
 

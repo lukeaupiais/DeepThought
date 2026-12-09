@@ -443,7 +443,16 @@ the producer and receipt, and a reason: `scip_no_occurrence` (no reference at
 the name), `scip_external` (a symbol defined outside the index),
 `scip_target_not_declaration` (a definition no parsed declaration names, such
 as a variable) or `multiple_declarations` (more than one target, with the
-candidates). In a Go file, a call with no reference is named for why:
+candidates). A scip-typescript symbol in a declaration file (`.d.ts`, `.d.mts`,
+`.d.cts`) of a package the repository defines in source, at any version,
+stands for the symbol of the same name in that package's source document
+whose path below the output and source directories is the same
+(`lib/client4.d.ts` for `src/client4.ts`), when exactly one shares the
+longest path suffix (`scip_calls.SharedDefinitions`): a workspace package
+whose `types` point at output its install builds, a shared package the
+repository also installs from the registry resolve to the code the
+repository holds. A symbol the indexes define, or one in a declaration
+file the workspace holds, keeps the compiler's binding. In a Go file, a call with no reference is named for why:
 `go_builtin` (a predeclared function or conversion such as `len`, `append`
 or `string(b)`, `Error()` of the predeclared `error` interface, or a member
 of the standard library's `unsafe`, which the compiler implements with no
@@ -5656,7 +5665,15 @@ package.json's entry points (`main`, `module`, `types`, `typings`,
 whole directory) is not linked: the compiler reads each file once by its
 real path, and the excluded link (`dist/`, read before `src/`) took every
 source with it, so the package's own run indexed no file (immich's server:
-`no files got indexed`; now indexed). So a JSON-RPC client
+`no files got indexed`; now indexed). A linked package's `typesVersions`
+targets inside the link lose their declaration extension in the scratch
+copy (`./lib/*.d.ts` becomes `./lib/*`): through the link the compiler
+found `lib/x.ts` for `lib/x.d.ts`, marked the resolution of `pkg/x` as
+written with a TypeScript extension, and failed an internal assertion, so
+scip-typescript abandoned the importing project part way through a file
+(mattermost's `@mattermost/client` importing `@mattermost/types/*`:
+`client4.ts` indexed only its imports, and 1,148 webapp calls of `Client4`
+methods had no definition; now linked). So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods. A member the class
@@ -8937,9 +8954,19 @@ project's agent consumes `postgres-stations` and its table writes publish
 services read their topic names from YAML through their own loader, so
 their six sites are `destination_not_literal`.
 
-A channel passed in from another file is not read. A kafkajs topic given as
-a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
-name typed `Kafka` (a parameter `kafka: Kafka`, say).
+A kafkajs topic given as a regular expression is `consume:topic_pattern`.
+A `Kafka` may also be a name typed `Kafka` (a parameter `kafka: Kafka`,
+say).
+
+A client the file binds no name to (a `Producer` passed to a constructor
+and kept in a field, a `Consumer` a helper in another package returns, a
+`Channel` parameter) is read when the scip-typescript index resolves the
+called method to the library's client type: kafkajs `Producer` (its
+`Sender` and `Transaction` types declare `send` and `sendBatch`) or
+`Consumer`, amqplib `Channel` or `ConfirmChannel` (the library's own
+typings or `@types/amqplib`). The site takes the `-symbol` variant of the
+client's rule (`service-contracts.kafkajs-send-symbol`, say). A method of
+any other type with the same name is not a client call.
 
 #### Values passed to a wrapper function
 
