@@ -6327,9 +6327,11 @@ which only client requests are read:
   or, for a request, each call of the function whose parameter it is
   (`useRequest({ url, method: "post" })`, including a module's default
   export imported under any name). Case conversions (`toLowerCase()`,
-  Python `lower()`, Go `strings.ToLower`) keep the known text. A name of no
+  Python `lower()`, Go `strings.ToLower` as written, not under an import
+  alias) keep the known text. A name of no
   HTTP method (`axios["all"]`) is no request; a route whose method is not
-  known (one per entry of a list built at run time) is unread (`method`).
+  known (one per entry of a list built at run time) is unread (`method`),
+  as is one on a receiver typed as more than one router library (`router`).
 - **URL values.** String literals, `+`, template strings and f-strings,
   `str.format`, `%` and `fmt.Sprintf` (each field is unknown text), and names
   bound once in their function, else at module level, before the use (Python

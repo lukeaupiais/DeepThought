@@ -1308,16 +1308,31 @@ def _method_name(folder, node):
     several (ALTERNATIVES or ITEMS) where it is a conditional or a loop's
     element (``for (const verb of ["get", "post"]) app[verb](...)``)."""
     with alternatives_fold(), lists_fold():
-        return folder.evaluate(node)
+        value = folder.evaluate(node)
+    return value if isinstance(value, str) else PLACEHOLDER
+
+
+# A receiver whose named calls resolve to several router libraries.
+_SEVERAL_ROUTERS = object()
 
 
 def _receiver_key(context, owner):
     """What names the receiver ``owner`` of a method call: its binding's
-    router key for a name, else its text in its class (``this.router``)."""
+    router key for a name; for a member chain, its text with the key of the
+    name it starts from (``api.v1``), or, from ``this``, the class
+    (``this.router``); None for any other receiver."""
     if owner.type == "identifier":
         return router_key(context.folder, owner, context.content)
-    cls = context.folder.enclosing_class(owner)
-    return (text(owner, context.content), cls.start_byte if cls is not None else None)
+    start = owner
+    while start.type == "member_expression":
+        start = start.child_by_field_name("object")
+    written = text(owner, context.content)
+    if start.type == "identifier":
+        return (written, router_key(context.folder, start, context.content))
+    if start.type == "this":
+        cls = context.folder.enclosing_class(owner)
+        return (written, cls.start_byte) if cls is not None else None
+    return None
 
 
 def _js_modules(root, content):
@@ -2808,11 +2823,14 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 typed = context.script_route_of(
                     context.file, called.child_by_field_name("property")
                 )
-                if typed is not None and len(typed) == 2:
-                    receiver = called.child_by_field_name("object")
-                    receiver_routers[_receiver_key(context, receiver)].add(typed[0])
-        found = receiver_routers.get(_receiver_key(context, owner), ())
-        return next(iter(found)) if len(found) == 1 else None
+                key = _receiver_key(context, called.child_by_field_name("object"))
+                if typed is not None and len(typed) == 2 and key is not None:
+                    receiver_routers[key].add(typed[0])
+        key = _receiver_key(context, owner)
+        found = receiver_routers.get(key, ()) if key is not None else ()
+        if len(found) > 1:
+            return _SEVERAL_ROUTERS
+        return next(iter(found)) if found else None
 
     def computed_call(node, function, positional):
         """A call of a method chosen by a value (``axios[method](url)``,
@@ -2848,6 +2866,13 @@ def extract_javascript(context, nest=None, axios_imports=None):
         framework = None if express else router_of(owner)
         if (not express and framework is None) or len(positional) < 2:
             return False
+        if framework is _SEVERAL_ROUTERS:
+            # Named calls on the receiver resolve to more than one router
+            # library: which one this call registers on is not known.
+            context.unread.append(
+                Unread(context.file, node.start_point.row + 1, "route", "router")
+            )
+            return True
         method = _computed_verb(_method_name(context.folder, index), router=True)
         if method is None:
             context.unread.append(
