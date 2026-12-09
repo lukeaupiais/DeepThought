@@ -2418,15 +2418,57 @@ def _mounted_field(context, owner):
     return name in context.mounted_fields
 
 
+def _field_values(context, owner):
+    """The values the class around ``this.NAME`` (``owner``) assigns to the
+    field: ``this.NAME = ...`` anywhere in the class and the field's
+    initializer; None for any other receiver."""
+    if (
+        owner.type != "member_expression"
+        or owner.child_by_field_name("object").type != "this"
+    ):
+        return None
+    cls = context.folder.enclosing_class(owner)
+    if cls is None:
+        return None
+    content = context.content
+    name = text(owner.child_by_field_name("property"), content)
+    values = []
+    for node in _walk(cls):
+        if node.type == "assignment_expression":
+            target = node.child_by_field_name("left")
+            if (
+                target.type == "member_expression"
+                and target.child_by_field_name("object").type == "this"
+                and text(target.child_by_field_name("property"), content) == name
+            ):
+                values.append(node.child_by_field_name("right"))
+        elif node.type in ("public_field_definition", "field_definition"):
+            key = node.child_by_field_name("name") or node.child_by_field_name(
+                "property"
+            )
+            value = node.child_by_field_name("value")
+            if key is not None and value is not None and text(key, content) == name:
+                values.append(value)
+    return values
+
+
 def _own_prefix(context, owner):
-    """The ``prefix`` option a router named ``owner`` is constructed with
-    in its scope (``new Router({prefix: "/users"})``), else ""."""
-    if owner.type != "identifier":
+    """The ``prefix`` option a router named ``owner`` (or held in the
+    instance field ``this.NAME`` its class gives one value) is constructed
+    with (``new Router({prefix: "/users"})``), else "". A prefix built from
+    a constructor's parameter differs per instance: unknown text."""
+    if owner.type == "identifier":
+        found = context.folder.binding(owner)
+        constructed = found[1] if found is not None else None
+    else:
+        values = _field_values(context, owner)
+        constructed = values[0] if values and len(values) == 1 else None
+    if constructed is None or constructed.type not in (
+        "new_expression",
+        "call_expression",
+    ):
         return ""
-    found = context.folder.binding(owner)
-    if found is None or found[1].type not in ("new_expression", "call_expression"):
-        return ""
-    value, base = found[1], ""
+    value, base = constructed, ""
     # Hono: ``new Hono().basePath("/api")``.
     while value.type == "call_expression":
         function = value.child_by_field_name("function")
@@ -2444,11 +2486,16 @@ def _own_prefix(context, owner):
         value = function.child_by_field_name("object")
     if base:
         return base
-    arguments = found[1].child_by_field_name("arguments")
+    arguments = constructed.child_by_field_name("arguments")
     options = [
         c for c in (arguments.named_children if arguments else ()) if c.type == "object"
     ]
     for pair in options[0].named_children if options else ():
+        if pair.type == "shorthand_property_identifier":
+            # ``new Router({ prefix })``
+            if text(pair, context.content) == "prefix":
+                return context.folder.evaluate(pair)
+            continue
         key = pair.child_by_field_name("key")
         if pair.type == "pair" and key is not None:
             if text(key, context.content).strip("'\"") == "prefix":
@@ -2886,33 +2933,11 @@ def extract_javascript(context, nest=None, axios_imports=None):
         gives it one value, a router the index resolves (``this.app = new
         Hono()`` in the constructor, or a field initializer): the receiver of
         a computed method call has no named call of its own to type it."""
-        if (
-            context.script_router_value is None
-            or owner.type != "member_expression"
-            or owner.child_by_field_name("object").type != "this"
-        ):
+        if context.script_router_value is None:
             return None
-        cls = context.folder.enclosing_class(owner)
-        if cls is None:
+        values = _field_values(context, owner)
+        if values is None:
             return None
-        name = text(owner.child_by_field_name("property"), content)
-        values = []
-        for node in _walk(cls):
-            if node.type == "assignment_expression":
-                target = node.child_by_field_name("left")
-                if (
-                    target.type == "member_expression"
-                    and target.child_by_field_name("object").type == "this"
-                    and text(target.child_by_field_name("property"), content) == name
-                ):
-                    values.append(node.child_by_field_name("right"))
-            elif node.type in ("public_field_definition", "field_definition"):
-                key = node.child_by_field_name("name") or node.child_by_field_name(
-                    "property"
-                )
-                value = node.child_by_field_name("value")
-                if key is not None and value is not None and text(key, content) == name:
-                    values.append(value)
         frameworks = {context.script_router_value(value) for value in values}
         return frameworks.pop() if len(frameworks) == 1 else None
 
