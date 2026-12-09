@@ -1111,6 +1111,47 @@ class OneCallTests(unittest.TestCase):
             plan_loop._since_last_report(record, dict(second), True), second
         )
 
+    def test_several_steps_go_in_one_call(self):
+        from deepthought.graph_mcp import plan_steps
+
+        steps = plan_steps(
+            "modify",
+            ["a.go"],
+            ["b.go"],
+            [
+                {"op": "remove", "target": "c.go:3"},
+                {"target": "d.go", "parts": ["F"], "note": "own note"},
+                {"op": "replace", "target": "e.go", "replacement": "f.go"},
+            ],
+            aspect="behaviour",
+            note="shared note",
+        )
+        self.assertEqual(
+            steps,
+            [
+                {
+                    "op": "modify",
+                    "target": "a.go",
+                    "aspect": "behaviour",
+                    "note": "shared note",
+                },
+                {
+                    "op": "modify",
+                    "target": "b.go",
+                    "aspect": "behaviour",
+                    "note": "shared note",
+                },
+                {"op": "remove", "target": "c.go:3"},
+                {"op": "modify", "target": "d.go", "parts": ["F"], "note": "own note"},
+                {"op": "replace", "target": "e.go", "to": "f.go"},
+            ],
+        )
+        self.assertIsNone(plan_steps(None, [], None, None))
+        with self.assertRaises(ValueError):
+            plan_steps(None, [], None, [{"target": "x.go"}])
+        with self.assertRaises(ValueError):
+            plan_steps(None, ["x.go"], None, None)
+
     def test_decisions_in_one_call_are_grouped_by_reason(self):
         import asyncio
         from unittest import mock

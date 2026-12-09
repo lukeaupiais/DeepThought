@@ -91,6 +91,43 @@ PLAN_IN_ROUNDS = (
 )
 
 
+_STEP_FIELDS = (
+    "op",
+    "target",
+    "aspect",
+    "name",
+    "to",
+    "links",
+    "kind",
+    "parts",
+    "note",
+)
+
+
+def plan_steps(op, target, targets, steps, **fields):
+    """The steps one editPlan call adds: ``op`` on each of ``target`` and
+    ``targets`` with the call's own fields, then each of ``steps``, a dict
+    of the same fields (its ``op`` defaulting to the call's). None when the
+    call adds no step."""
+    out = []
+    if op:
+        for one in [t for t in list(target) + list(targets or []) if t] or [None]:
+            change = {"op": op, "target": one, **fields}
+            out.append({k: v for k, v in change.items() if v})
+    elif target or targets or any(fields.get(k) for k in ("name", "to", "links")):
+        raise ValueError("a step needs op")
+    for one in steps or ():
+        one = dict(one)
+        if "replacement" in one and not one.get("to"):
+            one["to"] = one.pop("replacement")
+        change = {k: one.get(k) for k in _STEP_FIELDS}
+        change["op"] = change["op"] or op
+        if not change["op"]:
+            raise ValueError(f"a step needs op: {one!r}")
+        out.append({k: v for k, v in change.items() if v})
+    return out or None
+
+
 async def startup_instructions(timeout=30):
     """The map of what the database's graph holds (``graph_map``), which the
     server sends to the client as its instructions before the first call."""
@@ -720,6 +757,7 @@ def create_server(instructions=None):
             note: str | None = None,
             remove_step: str | None = None,
             decide: list[str | dict] | None = None,
+            steps: list[dict] | None = None,
             verdict: Literal["change", "covered", "not_affected"] | None = None,
             reason: str | None = None,
             covered_by: str | None = None,
@@ -731,7 +769,7 @@ def create_server(instructions=None):
             A plan is refined in rounds, never settled in one answer. Open it
             with ``intent`` (the change, in your words, at any size),
             ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
-            Then, one change per call:
+            Then, per call:
 
             - a step: what the code should become, as general moves on any
               node the graph holds (a declaration, file, component, route,
@@ -750,7 +788,9 @@ def create_server(instructions=None):
               shorthands for modify. ``links`` lists the links new or changed
               code makes ("CALLS Store.save", "IMPLEMENTS Reader"), to code or
               to names the plan adds. ``targets`` applies one move to
-              several targets. Start at the level the change is thought
+              several targets; ``steps`` adds several steps in one call,
+              each a dict of these fields (``op``, ``target``, ``parts``,
+              ``note`` ...). Start at the level the change is thought
               about, then add the preparations and consumer work the impact
               calls for.
             - a decision: ``decide`` (places as ``file:line``, whole files,
@@ -789,27 +829,22 @@ def create_server(instructions=None):
             ``contradicted`` (decisions the graph disagrees with) and
             ``next``.
             """
-            step = None
-            if op:
-                names = [
-                    t for t in ([target] if target else []) + list(targets or []) if t
-                ] or [None]
-                step = []
-                for one in names:
-                    change = {
-                        "op": op,
-                        "target": one,
-                        "aspect": aspect,
-                        "name": name,
-                        "to": to or replacement,
-                        "links": links,
-                        "kind": kind,
-                        "parts": parts,
-                        "note": note,
-                    }
-                    step.append({k: v for k, v in change.items() if v})
-            elif target or targets or name or to or links:
-                return {"status": "invalid_input", "error": "a step needs op"}
+            try:
+                step = plan_steps(
+                    op,
+                    [target] if target else [],
+                    targets,
+                    steps,
+                    aspect=aspect,
+                    name=name,
+                    to=to or replacement,
+                    links=links,
+                    kind=kind,
+                    parts=parts,
+                    note=note,
+                )
+            except ValueError as error:
+                return {"status": "invalid_input", "error": str(error)[:500]}
             from . import plan_loop
 
             try:
