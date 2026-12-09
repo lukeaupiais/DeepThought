@@ -19,11 +19,13 @@ import re
 from ..syntax import decorated_members, identifier
 from .folding import (
     ALTERNATIVES,
+    ITEMS,
     MISSING,
     Folder,
     alternatives,
     alternatives_fold,
     environment_from,
+    lists_fold,
     environment_sources,
     text,
 )
@@ -1277,6 +1279,45 @@ def _client_verb(module, verb):
     if module == "superagent" and verb == "del":
         return "DELETE"
     return _VERBS.get(verb)
+
+
+def _computed_verb(value, module=None, router=False):
+    """The HTTP methods (joined by ALTERNATIVES) a client or router method
+    name chosen by a value names (``axios[method]``, with ``method`` folded
+    to "post", or to "get" or "delete" in a loop over both); "all" is any
+    method on a router. None when a part of the value is not known or names no HTTP
+    method."""
+    names = [
+        name
+        for each in alternatives(value)
+        for name in (each.split(ITEMS) if isinstance(each, str) else [each])
+    ]
+    verbs = []
+    for name in names:
+        if not isinstance(name, str) or PLACEHOLDER in name:
+            return None
+        verb = ANY_METHOD if router and name == "all" else _client_verb(module, name)
+        if verb is None:
+            return None
+        verbs.append(verb)
+    return ALTERNATIVES.join(dict.fromkeys(verbs)) if verbs else None
+
+
+def _method_name(folder, node):
+    """The method names a computed member's index folds to: one text, or
+    several (ALTERNATIVES or ITEMS) where it is a conditional or a loop's
+    element (``for (const verb of ["get", "post"]) app[verb](...)``)."""
+    with alternatives_fold(), lists_fold():
+        return folder.evaluate(node)
+
+
+def _receiver_key(context, owner):
+    """What names the receiver ``owner`` of a method call: its binding's
+    router key for a name, else its text in its class (``this.router``)."""
+    if owner.type == "identifier":
+        return router_key(context.folder, owner, context.content)
+    cls = context.folder.enclosing_class(owner)
+    return (text(owner, context.content), cls.start_byte if cls is not None else None)
 
 
 def _js_modules(root, content):
@@ -2716,6 +2757,112 @@ def extract_javascript(context, nest=None, axios_imports=None):
         ]
         return [i for n, i in enumerate(found) if i != handler and i not in found[:n]]
 
+    def express_route(node, owner, methods, positional):
+        """The routes ``owner.<method>(path, ..., handler)`` registers on an
+        Express app or router, for each of ``methods``."""
+        handler_node = positional[-1]
+        handler = (
+            context.named_function(text(handler_node, content))
+            if handler_node.type == "identifier"
+            else None
+        )
+        mounted = router_key(context.folder, owner, content)
+        middleware = run_before(node, mounted, positional[1:-1], handler)
+        for declared in context.paths(positional[0]):
+            for prefix in context.mounts.get(mounted, [""]):
+                path, base_unknown = _express_path(prefix + declared), False
+                if prefix.startswith(PLACEHOLDER):
+                    # Mounted at a path that is not literal.
+                    path, base_unknown = _unknown_base(path)
+                context.route(
+                    node,
+                    methods,
+                    path,
+                    "express",
+                    handler,
+                    base_unknown,
+                    middleware=middleware,
+                    handler_node=handler_node,
+                )
+
+    # Routers by receiver (``router_key``): the router library the index
+    # resolves the receiver's named method calls in this file to
+    # (``v1.get(...)``), its type, which a computed method call on the same
+    # receiver (``v1[method](...)``) has no name of its own to resolve.
+    receiver_routers = None
+
+    def router_of(owner):
+        nonlocal receiver_routers
+        if context.script_route_of is None:
+            return None
+        if receiver_routers is None:
+            receiver_routers = defaultdict(set)
+            for call in _walk(root):
+                called = (
+                    call.child_by_field_name("function")
+                    if call.type == "call_expression"
+                    else None
+                )
+                if called is None or called.type != "member_expression":
+                    continue
+                typed = context.script_route_of(
+                    context.file, called.child_by_field_name("property")
+                )
+                if typed is not None and len(typed) == 2:
+                    receiver = called.child_by_field_name("object")
+                    receiver_routers[_receiver_key(context, receiver)].add(typed[0])
+        found = receiver_routers.get(_receiver_key(context, owner), ())
+        return next(iter(found)) if len(found) == 1 else None
+
+    def computed_call(node, function, positional):
+        """A call of a method chosen by a value (``axios[method](url)``,
+        ``app[verb](path, handler)``) on an HTTP client or router: a
+        request or route for each method the value folds to. True when
+        the receiver is one."""
+        owner = function.child_by_field_name("object")
+        index = function.child_by_field_name("index")
+        if owner is None or index is None or not positional:
+            return False
+        module = modules.get(text(owner, content))
+        base = None
+        if module not in ("axios", "request", "superagent"):
+            module = None
+            base = instance_base(owner) if owner.type != "this" else None
+            if isinstance(base, OpenapiFetchBase):
+                base = None
+        if module is not None or base is not None:
+            named = _method_name(context.folder, index)
+            if PLACEHOLDER not in named and _computed_verb(named, module) is None:
+                # A method of the client that sends no request (axios.all).
+                return True
+            context.request_folded(
+                node,
+                lambda f, u=positional[0], i=index, m=module, b=base: (
+                    _computed_verb(_method_name(f, i), m),
+                    f.evaluate(u) if b is None else axios_url(b, f.evaluate(u)),
+                ),
+                module or "axios",
+            )
+            return True
+        express = is_app(owner)
+        framework = None if express else router_of(owner)
+        if (not express and framework is None) or len(positional) < 2:
+            return False
+        method = _computed_verb(_method_name(context.folder, index), router=True)
+        if method is None:
+            context.unread.append(
+                Unread(context.file, node.start_point.row + 1, "route", "method")
+            )
+            return True
+        for each in alternatives(method):
+            if express:
+                express_route(node, owner, [each], positional)
+            else:
+                _typed_script_route(
+                    context, node, function, positional, framework, each, run_before
+                )
+        return True
+
     stomp = stomp_names(root, content, modules) if b"tomp" in content else {}
     for node in _walk(root):
         _stomp_handshake(context, node, modules, stomp)
@@ -2755,6 +2902,10 @@ def extract_javascript(context, nest=None, axios_imports=None):
             if implemented:
                 _ts_rest_routes(context, implemented)
                 continue
+        if function.type == "subscript_expression" and computed_call(
+            node, function, positional
+        ):
+            continue
         if function.type == "member_expression":
             owner = text(function.child_by_field_name("object"), content)
             verb = text(function.child_by_field_name("property"), content)
@@ -2790,33 +2941,12 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 and (verb in _VERBS or verb == "all")
                 and len(positional) >= 2
             ):
-                handler_node = positional[-1]
-                handler = (
-                    context.named_function(text(handler_node, content))
-                    if handler_node.type == "identifier"
-                    else None
+                express_route(
+                    node,
+                    function.child_by_field_name("object"),
+                    [ANY_METHOD] if verb == "all" else [_VERBS[verb]],
+                    positional,
                 )
-                methods = [ANY_METHOD] if verb == "all" else [_VERBS[verb]]
-                mounted = router_key(
-                    context.folder, function.child_by_field_name("object"), content
-                )
-                middleware = run_before(node, mounted, positional[1:-1], handler)
-                for declared in context.paths(positional[0]):
-                    for prefix in context.mounts.get(mounted, [""]):
-                        path, base_unknown = _express_path(prefix + declared), False
-                        if prefix.startswith(PLACEHOLDER):
-                            # Mounted at a path that is not literal.
-                            path, base_unknown = _unknown_base(path)
-                        context.route(
-                            node,
-                            methods,
-                            path,
-                            "express",
-                            handler,
-                            base_unknown,
-                            middleware=middleware,
-                            handler_node=handler_node,
-                        )
                 continue
             if owner == "$http" and verb in _VERBS and positional:
                 context.request_folded(

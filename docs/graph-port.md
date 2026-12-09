@@ -6317,6 +6317,19 @@ which only client requests are read:
   http; a config that is not an object literal, or spreads one, gives an
   unknown base. Angular `HttpClient` and `httpResource` (below); Go `http.Get`,
   `http.Head`, `http.Post`, `http.PostForm` and `http.NewRequest[WithContext]`.
+- **Computed methods.** A method chosen by a value
+  (`axios[method](url)`, `api[verb.toLowerCase()](url)`,
+  `app[verb](path, handler)`) on one of the clients above, an Express app or
+  router, or a router whose named calls in the same file the index resolves
+  to a router library (`v1.get(...)` beside `v1[method](...)` on Hono) is a
+  request or route for each HTTP method the value folds to: a literal, a
+  conditional, a loop's element (`for (const verb of ["get", "delete"])`),
+  or, for a request, each call of the function whose parameter it is
+  (`useRequest({ url, method: "post" })`, including a module's default
+  export imported under any name). Case conversions (`toLowerCase()`,
+  Python `lower()`, Go `strings.ToLower`) keep the known text. A name of no
+  HTTP method (`axios["all"]`) is no request; a route whose method is not
+  known (one per entry of a list built at run time) is unread (`method`).
 - **URL values.** String literals, `+`, template strings and f-strings,
   `str.format`, `%` and `fmt.Sprintf` (each field is unknown text), and names
   bound once in their function, else at module level, before the use (Python

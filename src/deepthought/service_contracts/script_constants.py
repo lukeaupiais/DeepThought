@@ -361,6 +361,13 @@ class ScriptCalls:
                         if clause.type != "import_clause":
                             continue
                         for item in clause.named_children:
+                            if item.type == "identifier":
+                                # import local from './m': the module's
+                                # default export.
+                                self._importers.setdefault(
+                                    (target, self._default_name(target)), []
+                                ).append((file, text(item, content)))
+                                continue
                             if item.type == "namespace_import":
                                 local = text(item.named_children[-1], content)
                                 self._importers.setdefault((target, "*"), []).append(
@@ -380,6 +387,29 @@ class ScriptCalls:
                                         (file, local)
                                     )
         return self._importers
+
+    def _default_name(self, file):
+        """The name of the module-level declaration ``file`` exports as its
+        default (``export default name``, ``export default function name``),
+        "default" for an anonymous one (``export default (x) => ...``)."""
+        if file not in self.constants.sources:
+            return "default"
+        tree, content, _ = self.constants.sources[file]
+        for node in tree.root_node.named_children:
+            if node.type != "export_statement" or not any(
+                c.type == "default" for c in node.children
+            ):
+                continue
+            value = node.child_by_field_name("value") or node.child_by_field_name(
+                "declaration"
+            )
+            if value is None:
+                return "default"
+            if value.type == "identifier":
+                return text(value, content)
+            named = value.child_by_field_name("name")
+            return text(named, content) if named is not None else "default"
+        return "default"
 
     def _reexports(self):
         """{file: ({exported name: (module, its name)}, [modules of
@@ -777,6 +807,14 @@ def _callable_name(function, content):
     name = script_function_name(function)
     if name is not None:
         return text(name, content), function
+    if (
+        function.parent is not None
+        and function.parent.type == "export_statement"
+        and any(c.type == "default" for c in function.parent.children)
+    ):
+        # The module's anonymous default export (``export default (x) =>
+        # ...``): its calls are where modules import it by any name.
+        return "default", None
     return None
 
 
