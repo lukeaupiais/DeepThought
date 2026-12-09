@@ -27,6 +27,7 @@ from contextlib import contextmanager
 import contextvars
 import itertools
 import re
+import urllib.parse
 
 from .http import HTTP_METHODS, PLACEHOLDER
 
@@ -325,6 +326,9 @@ class Arguments(dict):
     from the first spread one on."""
 
     spread = False
+    # Indexes given a value that is undefined: a property the object
+    # literal its own caller passes lacks (``f(options.url)``).
+    undefined = frozenset()
 
 
 # Values fold to their alternatives only where a value given them is used
@@ -431,7 +435,24 @@ def _python_returned(body):
 
 class Fields(dict):
     """The folded properties of an object literal passed as an argument,
-    {key: text}; only literals without spreads or computed keys."""
+    {key: text}. ``open`` marks one that may have other keys (a spread of
+    an object that is not known): a key it lacks is unknown, not missing."""
+
+    open = False
+
+    def lookup(self, key):
+        """The key's text; ``_MISSING`` when the object has no such key;
+        None when not known."""
+        if key in self:
+            return self[key]
+        return None if self.open else _MISSING
+
+    def without(self, keys):
+        """The object a rest pattern (``{a, ...rest}``) takes: these keys
+        left out."""
+        rest = Fields((k, v) for k, v in self.items() if k not in keys)
+        rest.open = self.open
+        return rest
 
 
 class StructFields(Fields):
@@ -753,6 +774,9 @@ class Folder:
                 key = _pattern_key(target, name, self.content)
                 if key is not None:
                     return scope, index, key
+                rest = _pattern_rest(target, name, self.content)
+                if rest is not None:
+                    return scope, index, rest
         return None
 
     def _python_parameter(self, node):
@@ -840,8 +864,12 @@ class Folder:
             fields = passed.get(index)
             if not isinstance(fields, Fields):
                 return None
+            if isinstance(key, _Rest):
+                return fields.without(key.keys)
             if key in fields:
                 return fields[key]
+            if fields.open:
+                return None
             default = _pattern_default(function, index, key, self.content)
             return None if default is None else self.argument(default, depth + 1)
         if index in passed:
@@ -867,6 +895,17 @@ class Folder:
             return False
         function, index, key = parameter
         passed = self.substitutions.get(function.id)
+        if key is not None and passed is not None and not isinstance(key, _Rest):
+            # A destructured property the passed object literal lacks.
+            fields = passed.get(index)
+            return (
+                isinstance(fields, Fields)
+                and not fields.open
+                and key not in fields
+                and _pattern_default(function, index, key, self.content) is None
+            )
+        if passed is not None and index in getattr(passed, "undefined", ()):
+            return key is None and self._default(function, index) is None
         if (
             key is not None
             or passed is None
@@ -991,6 +1030,22 @@ class Folder:
             for pair in node.named_children:
                 if pair.type == "comment":
                     continue
+                if pair.type == "spread_element":
+                    # ``{...given, key: value}``: the spread object's keys,
+                    # which win over the keys written before it; one that is
+                    # not known may hold any key.
+                    spread = (
+                        self.argument(pair.named_children[0], depth + 1)
+                        if pair.named_children and depth <= _CALL_FOLD_DEPTH
+                        else None
+                    )
+                    if isinstance(spread, Fields):
+                        fields.update(spread)
+                        fields.open = fields.open or spread.open
+                    else:
+                        fields.clear()
+                        fields.open = True
+                    continue
                 if pair.type == "shorthand_property_identifier":
                     fields[text(pair, self.content)] = self.evaluate(pair, depth)
                     continue
@@ -1048,7 +1103,7 @@ class Folder:
         fields = self._passed(owner, depth)
         if not isinstance(fields, Fields):
             return None
-        return fields.get(text(key, self.content), _MISSING)
+        return fields.lookup(text(key, self.content))
 
     def _format(self, template, arguments, depth):
         """``template.format(...)``: each ``{}``, ``{0}`` or ``{name}`` field
@@ -1939,9 +1994,12 @@ class Folder:
             return None
         returned = _returned(method.child_by_field_name("body"))
         if returned is None:
+            returned = several_returned(method)
+        if returned is None:
             return None
         arguments = node.child_by_field_name("arguments")
-        values = {}
+        values = Arguments()
+        undefined = set()
         for index, argument in enumerate(
             c
             for c in (arguments.named_children if arguments else ())
@@ -1950,6 +2008,9 @@ class Folder:
             if argument.type == "spread_element":
                 return None
             values[index] = self.argument(argument, depth + 1)
+            if self._omitted(argument):
+                undefined.add(index)
+        values.undefined = frozenset(undefined)
         return self.with_arguments(method, values), returned
 
     def _this_call(self, node, depth):
@@ -1958,8 +2019,24 @@ class Folder:
         if found is None:
             return None
         inner, returned = found
+        if isinstance(returned, list):
+            return inner.returned_value(returned, depth + 1)
         value = inner.evaluate(returned, depth + 1)
         return value if isinstance(value, str) else None
+
+    def returned_value(self, returns, depth):
+        """The value a function with several ``return`` expressions gives,
+        folded here (see ``one_of``); a parameter the call leaves out (an
+        early ``return options.url`` when given one) returns undefined and
+        gives no URL."""
+        values = [
+            self.evaluate(r, depth)
+            for r in returns
+            if not (r.type == "identifier" and self._omitted(r))
+        ]
+        if not values or not all(isinstance(v, str) for v in values):
+            return None
+        return one_of(values)
 
     def object_field(self, node, key, depth=0):
         """The ``key`` property of the object ``node`` evaluates to, for a
@@ -2022,13 +2099,15 @@ class Folder:
                 return self.object_field(bound[1], key, depth + 1)
             passed = self._passed(node, depth)
             if isinstance(passed, Fields):
-                return passed.get(key, _MISSING)
+                return passed.lookup(key)
             return None
         if node.type == "call_expression":
             found = self._this_returned(node, depth)
             if found is None:
                 return None
             inner, returned = found
+            if isinstance(returned, list):
+                return None
             return inner.object_field(returned, key, depth + 1)
         return None
 
@@ -2270,6 +2349,76 @@ class Folder:
             }
             below |= frontier
         return any(c.id in below and self._methods(c, name) for c in classes)
+
+    def _new_url(self, node, depth):
+        """The text of a WHATWG ``new URL(input, base)`` (the global URL
+        class): ``input`` when absolute, else resolved against a known
+        absolute ``base``; a path under an unknown base (a page's
+        location) stays the path, as a browser-relative URL does. None for
+        any other constructor."""
+        constructor = node.child_by_field_name("constructor")
+        if (
+            constructor is None
+            or constructor.type != "identifier"
+            or text(constructor, self.content) != "URL"
+            or self._bound(constructor)
+            or "URL" in self._top_classes()
+        ):
+            return None
+        arguments = node.child_by_field_name("arguments")
+        given = [
+            c
+            for c in (arguments.named_children if arguments is not None else ())
+            if c.type != "comment"
+        ]
+        if not given or any(c.type == "spread_element" for c in given):
+            return PLACEHOLDER
+        value = self.evaluate(given[0], depth + 1)
+        if not isinstance(value, str):
+            return PLACEHOLDER
+        if _ABSOLUTE.match(value) or len(given) == 1:
+            return value
+        base = self.evaluate(given[1], depth + 1)
+        if (
+            isinstance(base, str)
+            and _ABSOLUTE.match(base)
+            and PLACEHOLDER not in base
+            and ALTERNATIVES not in base
+            and ITEMS not in base
+            and not value.startswith(PLACEHOLDER)
+        ):
+            return urllib.parse.urljoin(base, value)
+        return value if value.startswith("/") else PLACEHOLDER
+
+    def _url_part(self, node, part, depth):
+        """A part of the URL object ``node`` is (``new URL(...)``, or a name
+        bound once to one): ``href``/``toString()`` its text, ``pathname``
+        its path, ``search`` an unknown query (code may set it). None when
+        ``node`` is no URL object or ``part`` is not one of these."""
+        if part not in _URL_PARTS or node is None:
+            return None
+        made = node
+        if node.type == "identifier":
+            found = self.binding(node)
+            made = None if found is None else found[1]
+        if made is None or made.type != "new_expression":
+            return None
+        value = self._new_url(made, depth)
+        if value is None:
+            return None
+        if part in ("href", "toString()", "toJSON()"):
+            return value
+        if part == "search":
+            return "?" + PLACEHOLDER
+        # pathname: the path, without the origin, query and fragment.
+        path = re.split(r"[?#]", value, maxsplit=1)[0]
+        absolute = _ABSOLUTE.match(path)
+        if absolute:
+            rest = path[absolute.end() :]
+            if PLACEHOLDER in rest.split("/", 1)[0]:
+                return PLACEHOLDER
+            path = "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+        return path
 
     def _this_field(self, node, depth):
         found = self.instance_field(node)
@@ -2718,7 +2867,18 @@ class Folder:
                     if left is _MISSING or (operator.type == "||" and left == ""):
                         return self.evaluate(node.child_by_field_name("right"), depth)
                     return PLACEHOLDER if left is None else left
+            if kind == "new_expression":
+                value = self._new_url(node, depth)
+                if value is not None:
+                    return value
             if kind == "member_expression":
+                value = self._url_part(
+                    node.child_by_field_name("object"),
+                    text(node.child_by_field_name("property"), content),
+                    depth,
+                )
+                if value is not None:
+                    return value
                 value = self._field(node, depth)
                 if value is not None:
                     return PLACEHOLDER if value is _MISSING else value
@@ -2746,6 +2906,15 @@ class Folder:
                         return converted(
                             self.evaluate(function.child_by_field_name("object"), depth)
                         )
+                    if not (arguments is not None and arguments.named_children):
+                        value = self._url_part(
+                            function.child_by_field_name("object"),
+                            text(function.child_by_field_name("property"), content)
+                            + "()",
+                            depth,
+                        )
+                        if value is not None:
+                            return value
                 if (
                     function is not None
                     and function.type == "member_expression"
@@ -2847,6 +3016,12 @@ class Folder:
                         return self._sprintf(template, arguments[1:], depth)
             return PLACEHOLDER
         return PLACEHOLDER
+
+
+# A URL with a scheme (``https://host``) or protocol-relative (``//host``):
+# the match ends where its host begins.
+_ABSOLUTE = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//")
+_URL_PARTS = frozenset(("href", "toString()", "toJSON()", "pathname", "search"))
 
 
 # The standard library's case conversions of a string, by language:
@@ -3022,6 +3197,83 @@ def _pattern_entries(pattern, content):
                 and value.type == "identifier"
             ):
                 yield text(key, content), value, default
+
+
+def several_returned(function):
+    """The expressions of a function's ``return`` statements, outside the
+    functions and classes it declares, when its body is a block with
+    several and each returns one; else None."""
+    body = function.child_by_field_name("body")
+    if body is None or body.type != "statement_block":
+        return None
+    found, stack = [], list(body.named_children)
+    while stack:
+        node = stack.pop()
+        if node.type in _NESTED_SCOPES:
+            continue
+        if node.type == "return_statement":
+            values = [c for c in node.named_children if c.type != "comment"]
+            if len(values) != 1:
+                return None
+            found.append(values[0])
+            continue
+        stack.extend(node.named_children)
+    return found if len(found) > 1 else None
+
+
+_NESTED_SCOPES = frozenset(
+    (
+        "arrow_function",
+        "function_expression",
+        "function",
+        "function_declaration",
+        "generator_function",
+        "generator_function_declaration",
+        "method_definition",
+        "class",
+        "class_declaration",
+    )
+)
+
+
+def one_of(values):
+    """The value of several returned texts: their one value; the resource
+    they share when they differ only after a query or fragment (``path``,
+    ``url.pathname + url.search``); or, where a value is used one at a time
+    (``alternatives_fold``), each of them; else unknown text."""
+    distinct = list(dict.fromkeys(values))
+    if len(distinct) == 1:
+        return distinct[0]
+    resources = {re.split(r"[?#]", v, maxsplit=1)[0] for v in distinct}
+    if len(resources) == 1:
+        resource = resources.pop()
+        if resource and ITEMS not in resource:
+            return resource
+    if _CHOICES.get() and all(
+        v and PLACEHOLDER not in v and ITEMS not in v for v in distinct
+    ):
+        return ALTERNATIVES.join(
+            dict.fromkeys(a for v in distinct for a in alternatives(v))
+        )
+    return PLACEHOLDER
+
+
+class _Rest:
+    """The key of a parameter a rest pattern binds (``{a, b, ...rest}``):
+    the passed object without ``keys``."""
+
+    def __init__(self, keys):
+        self.keys = frozenset(keys)
+
+
+def _pattern_rest(pattern, name, content):
+    """``_Rest`` of the object pattern's ``...name``, or None."""
+    for item in pattern.named_children:
+        if item.type == "rest_pattern" and item.named_children:
+            local = item.named_children[0]
+            if local.type == "identifier" and text(local, content) == name:
+                return _Rest(key for key, _, _ in _pattern_entries(pattern, content))
+    return None
 
 
 def _pattern_key(pattern, name, content):
