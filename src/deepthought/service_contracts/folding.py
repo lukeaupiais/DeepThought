@@ -332,6 +332,8 @@ class Arguments(dict):
     # {index: {function id: parameter indexes}} of the parameters of
     # functions around the call each argument reads.
     reads = {}
+    # Indexes given an array literal (``f([path])``).
+    lists = frozenset()
 
 
 # Values fold to their alternatives only where a value given them is used
@@ -758,6 +760,11 @@ class Folder:
         if scope is self.root:
             return None
         bindings = self._collect(scope).get(name)
+        if bindings and len(bindings) > 1 and self._guards(scope, name) is not None:
+            # Reassigned only to normalise what a call leaves out or gives
+            # in another shape (``if (x === undefined) x = ...``): the
+            # parameter, where the call's argument settles each guard.
+            bindings = [b for b in bindings if b[0].type == "formal_parameters"]
         if not bindings or len(bindings) != 1:
             return None
         single = _single_parameter(scope)
@@ -784,6 +791,143 @@ class Folder:
                 if rest is not None:
                     return scope, index, rest
         return None
+
+    def _guards(self, scope, name):
+        """The conditions of the ``if`` statements whose body reassigns the
+        JavaScript/TypeScript parameter ``name`` of ``scope``, when every
+        reassignment is a statement of such a body and each condition tests
+        only the parameter (``_guard``); else None."""
+        bindings = self._collect(scope).get(name) or ()
+        if not any(b[0].type == "formal_parameters" for b in bindings):
+            return None
+        conditions = []
+        for binding, _ in bindings:
+            if binding.type == "formal_parameters":
+                continue
+            if binding.type != "assignment_expression":
+                return None
+            statement = binding.parent
+            block = statement.parent if statement is not None else None
+            if statement is None or statement.type != "expression_statement":
+                return None
+            guarded = block.parent if block is not None and block.type == "statement_block" else block
+            if guarded is None or guarded.type != "if_statement":
+                return None
+            consequence = guarded.child_by_field_name("consequence")
+            if consequence is None or not (
+                consequence.id == statement.id or consequence.id == block.id
+            ):
+                return None
+            condition = guarded.child_by_field_name("condition")
+            if condition is None or not self._guard_shape(condition, name):
+                return None
+            conditions.append(condition)
+        return conditions
+
+    def _guard_shape(self, node, name):
+        return self._guard(node, name, None, None, shape=True)
+
+    def _guard(self, node, name, passed, index, shape=False):
+        """Whether a guard on the parameter ``name`` holds for the call's
+        arguments ``passed`` (``index`` the parameter's): ``x === undefined``
+        (``==``, ``!==``, ``!=``, ``null``, ``typeof x === "undefined"``),
+        ``Array.isArray(x)``, ``x`` and their negation. True or False; None
+        where the argument does not settle it. With ``shape``, whether the
+        condition is such a guard at all."""
+        while node is not None and node.type == "parenthesized_expression":
+            inner = [c for c in node.named_children if c.type != "comment"]
+            node = inner[0] if len(inner) == 1 else None
+        if node is None:
+            return False if shape else None
+        content = self.content
+        missing = None
+        value = None
+        if not shape:
+            missing = index not in passed or index in passed.undefined
+            value = passed.get(index)
+        if node.type == "identifier":
+            if text(node, content) != name:
+                return False if shape else None
+            if shape:
+                return True
+            if missing:
+                return False
+            if isinstance(value, Fields) or (
+                isinstance(value, str) and value and PLACEHOLDER not in value
+            ):
+                return True
+            return None
+        if node.type == "unary_expression":
+            operator = node.child_by_field_name("operator")
+            if operator is None or text(operator, content) != "!":
+                return False if shape else None
+            decided = self._guard(
+                node.child_by_field_name("argument"), name, passed, index, shape
+            )
+            if shape or decided is None:
+                return decided
+            return not decided
+        if node.type == "call_expression":
+            function = node.child_by_field_name("function")
+            arguments = node.child_by_field_name("arguments")
+            given = [
+                c for c in (arguments.named_children if arguments else ()) if c.type != "comment"
+            ]
+            if (
+                function is None
+                or text(function, content) != "Array.isArray"
+                or len(given) != 1
+                or given[0].type != "identifier"
+                or text(given[0], content) != name
+            ):
+                return False if shape else None
+            if shape:
+                return True
+            if index in getattr(passed, "lists", ()):
+                return True
+            if missing or isinstance(value, Fields):
+                return False
+            return None
+        if node.type == "binary_expression":
+            operator = node.child_by_field_name("operator")
+            operator = text(operator, content) if operator is not None else None
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if operator not in ("===", "==", "!==", "!=") or left is None or right is None:
+                return False if shape else None
+            sides = [left, right]
+            tested = None
+            for this, other in (sides, sides[::-1]):
+                if this.type == "identifier" and text(this, content) == name:
+                    if other.type in ("undefined", "null") or text(other, content) in (
+                        "undefined",
+                        "null",
+                    ):
+                        tested = "null" if text(other, content) == "null" else "undefined"
+                elif (
+                    this.type == "unary_expression"
+                    and text(this, content) == f"typeof {name}"
+                    and other.type == "string"
+                    and text(other, content)[1:-1] == "undefined"
+                ):
+                    tested = "undefined"
+            if tested is None:
+                return False if shape else None
+            if shape:
+                return True
+            known = isinstance(value, Fields) or (
+                isinstance(value, str) and value and PLACEHOLDER not in value
+            )
+            if operator in ("==", "!="):
+                equal = True if missing else (False if known else None)
+            elif tested == "undefined":
+                equal = True if missing else (False if index in passed else None)
+            else:
+                equal = False if known else None
+            if equal is None:
+                return None
+            return equal if operator in ("===", "==") else not equal
+        return False if shape else None
 
     def _python_parameter(self, node):
         """(function, index, None) when the Python identifier ``node`` names
@@ -866,6 +1010,11 @@ class Folder:
             self.indexes_seen.setdefault(function.id, set()).add(index)
             return None
         passed = self.substitutions[function.id]
+        name = text(node, self.content)
+        for condition in self._guards(function, name) or ():
+            if self._guard(condition, name, passed, index) is not False:
+                # The guard may hold: the reassigned value is not folded.
+                return None
         if key is not None:
             # A destructured property of the object the call passes.
             fields = passed.get(index)
@@ -1033,6 +1182,14 @@ class Folder:
     def argument(self, node, depth=0):
         """An argument's value: ``Fields`` for a JavaScript/TypeScript
         object literal of fixed keys, else its text."""
+        while (
+            node is not None
+            and node.type
+            in ("as_expression", "satisfies_expression", "non_null_expression")
+            and self.language in ("javascript", "typescript")
+        ):
+            # ``{...} as Options``: the value under the type.
+            node = next((c for c in node.named_children if c.type != "comment"), None)
         if node is not None and node.type == "object":
             fields = Fields()
             for pair in node.named_children:
@@ -1062,6 +1219,20 @@ class Folder:
                     if pair.type in ("pair", "method_definition")
                     else None
                 )
+                if key is not None and key.type == "computed_property_name":
+                    # ``{ [verb.toLowerCase()]: handler }``: the key its
+                    # expression folds to; one not known may be any key.
+                    inner = next(
+                        (c for c in key.named_children if c.type != "comment"), None
+                    )
+                    name = self.evaluate(inner, depth) if inner is not None else None
+                    if not isinstance(name, str) or any(
+                        m in name for m in (PLACEHOLDER, ITEMS, ALTERNATIVES)
+                    ):
+                        fields.open = True
+                        continue
+                    fields[name] = self.evaluate(pair.child_by_field_name("value"), depth)
+                    continue
                 if key is None or key.type not in (
                     "property_identifier",
                     "string",
@@ -1094,6 +1265,14 @@ class Folder:
             ):
                 # A name bound once to an object literal no code writes a
                 # property of.
+                return self.argument(bound[1], depth + 1)
+            elif (
+                bound[1].type == "identifier"
+                and depth <= _CALL_FOLD_DEPTH
+                and not self._key_written(node, None)
+            ):
+                # Another name for an object (``const operations =
+                # endpoints``).
                 return self.argument(bound[1], depth + 1)
         return self.evaluate(node, depth)
 
@@ -1694,7 +1873,9 @@ class Folder:
         if prop is None or text(prop, self.content) not in _ARRAY_ITERATION:
             return None
         value = self.evaluate(method.child_by_field_name("object"), depth + 1)
-        if not isinstance(value, str) or PLACEHOLDER in value or ITEMS not in value:
+        # A string has no array iteration methods: a plain text is the
+        # one item of a list (``[path].forEach(...)``).
+        if not isinstance(value, str) or PLACEHOLDER in value:
             return PLACEHOLDER
         return value
 
@@ -2020,6 +2201,54 @@ class Folder:
                 undefined.add(index)
         values.undefined = frozenset(undefined)
         return self.with_arguments(method, values), returned
+
+    def _object_keys(self, call, depth):
+        """``Object.keys(o)`` where lists fold: the keys of an object
+        literal ``o`` is, is bound once to, or a call passes for the
+        parameter ``o``, as a list (ITEMS); unknown text for an object that
+        may hold other keys or one not known; None for any other call."""
+        function = call.child_by_field_name("function")
+        arguments = call.child_by_field_name("arguments")
+        if (
+            function is None
+            or function.type != "member_expression"
+            or text(function, self.content) != "Object.keys"
+            or arguments is None
+        ):
+            return None
+        given = [c for c in arguments.named_children if c.type != "comment"]
+        if len(given) != 1 or not _LISTS.get():
+            return PLACEHOLDER
+        fields = self.argument(given[0], depth + 1)
+        if not isinstance(fields, Fields) or fields.open or not fields:
+            return PLACEHOLDER
+        return ITEMS.join(fields)
+
+    def _replace(self, function, arguments, depth):
+        """The value of ``s.replace(old, new)`` (``replaceAll``, Python's
+        ``str.replace``) with two string arguments: the replaced text of
+        ``s``, or unknown text where ``s`` has unknown parts, which may
+        hold the pattern; None for any other call."""
+        name = function.child_by_field_name(
+            "attribute" if self.language == "python" else "property"
+        )
+        count_of = _REPLACEMENTS.get(self.language, {})
+        written = text(name, self.content) if name is not None else None
+        if written not in count_of or arguments is None:
+            return None
+        given = [c for c in arguments.named_children if c.type != "comment"]
+        if len(given) != 2 or any(c.type != "string" for c in given):
+            return None
+        old, new = (self.evaluate(c, depth) for c in given)
+        subject = self.evaluate(function.child_by_field_name("object"), depth)
+        if not isinstance(subject, str) or not old:
+            return None
+        if any(m in subject for m in (PLACEHOLDER, ITEMS, ALTERNATIVES)):
+            return PLACEHOLDER
+        count = count_of[written]
+        return subject.replace(old, new) if count is None else subject.replace(
+            old, new, count
+        )
 
     def _this_call(self, node, depth):
         """``this.name(...)`` folded: see ``_this_returned``."""
@@ -2792,6 +3021,11 @@ class Folder:
                     return value
                 function = node.child_by_field_name("function")
                 if function.type == "attribute":
+                    replaced = self._replace(
+                        function, node.child_by_field_name("arguments"), depth
+                    )
+                    if replaced is not None:
+                        return replaced
                     converted = _CASE_CONVERSIONS[self.language].get(
                         text(function.child_by_field_name("attribute"), content)
                     )
@@ -2902,6 +3136,9 @@ class Folder:
                 value = self._this_call(node, depth)
                 if value is not None:
                     return value
+                value = self._object_keys(node, depth)
+                if value is not None:
+                    return value
                 function = node.child_by_field_name("function")
                 if function is not None and function.type == "member_expression":
                     converted = _CASE_CONVERSIONS[self.language].get(
@@ -2914,6 +3151,9 @@ class Folder:
                         return converted(
                             self.evaluate(function.child_by_field_name("object"), depth)
                         )
+                    replaced = self._replace(function, arguments, depth)
+                    if replaced is not None:
+                        return replaced
                     if not (arguments is not None and arguments.named_children):
                         value = self._url_part(
                             function.child_by_field_name("object"),
@@ -3030,6 +3270,16 @@ class Folder:
 # the match ends where its host begins.
 _ABSOLUTE = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//")
 _URL_PARTS = frozenset(("href", "toString()", "toJSON()", "pathname", "search"))
+
+
+# The standard library's string replacements given two strings, by
+# language: how many occurrences each replaces (None: every one).
+# JavaScript's ``replace`` with a string pattern replaces the first.
+_REPLACEMENTS = {
+    "javascript": {"replace": 1, "replaceAll": None},
+    "python": {"replace": None},
+}
+_REPLACEMENTS["typescript"] = _REPLACEMENTS["javascript"]
 
 
 # The standard library's case conversions of a string, by language:
