@@ -249,17 +249,6 @@ RETURN id, n.source_code AS code,
 """
 
 
-# What a re-test place also calls beside the changed code: declarations
-# of the files the plan changes that no step changes (a sibling check, an
-# older variant): a place that calls both can take either path.
-_SIBLINGS = """
-UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
-MATCH (n)-[:CALLS]->(t)
-WHERE coalesce(t.file_path, t.path) IN $files AND NOT elementId(t) IN $planned
-RETURN id, collect(DISTINCT t.name) AS names
-"""
-
-
 _PACKAGES = """
 UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
 MATCH (n)-[r:USES_PACKAGE]->(p)
@@ -382,45 +371,7 @@ async def _uses(plan, reached):
         lines = sorted({line for line, _ in r["calls"]})
         names = sorted({name for _, name in r["calls"]})
         r["use"] = result_use(r["place"].file, code, start, lines, names)
-        r["link"] = sorted({fmt.short_name(n) or n for n in names})
-    await _siblings(plan, reached, rows)
     await _packages(plan, reached)
-
-
-async def _siblings(plan, reached, rows):
-    """Tag each re-test place with the unchanged declarations of the
-    planned files it also calls (``also``)."""
-    planned = [r for r in reached.values() if _planned(r)]
-    files = sorted({r["place"].file for r in planned if r["place"].file})
-    nodes = sorted({r["node"] for r in planned if r.get("node")})
-    ids = sorted({r["node"] for r in rows})
-    if not (files and ids):
-        return
-    key = json.dumps([files, nodes])
-    cache = plan.setdefault("siblings", {})
-    if cache.get("key") != key:
-        cache.clear()
-        cache["key"] = key
-        cache["found"] = {}
-    found = cache["found"]
-    missing = [i for i in ids if i not in found]
-    if missing:
-        try:
-            rows_ = await _read(
-                plan["service"], _SIBLINGS, ids=missing, files=files, planned=nodes
-            )
-        except Exception:  # noqa: BLE001 - a tag, never a failure
-            rows_ = []
-        for i in missing:
-            found[i] = []
-        for f in rows_:
-            found[f["id"]] = sorted({fmt.short_name(n) or n for n in f["names"] if n})
-    # The planned code itself, by name too: a step's own target may be
-    # held under another id than the node a call links to.
-    names = {fmt.short_name(r["place"].name) or r["place"].name for r in planned}
-    for r in rows:
-        link = set(r.get("link") or ())
-        r["also"] = [n for n in found.get(r["node"]) or [] if n not in names | link]
 
 
 async def _prints(plan, rows):
@@ -868,28 +819,12 @@ def _area(place):
     return "/".join(parts) or (place.file or "?")
 
 
-def _group(row):
-    """The group a re-test place is judged in: its area and the changed
-    code it uses (``area via Name``), and apart from those, the places that
-    also call an unchanged declaration of a planned file (``... also calls
-    unchanged Other``): code that can take either path. One note covers
-    one group, so a reason is given about one link to the change."""
-    area = _area(row["place"])
-    link = row.get("link") or ()
-    if not link:
-        return area
-    group = f"{area} via {', '.join(link)}"
-    if row.get("also"):
-        group += f" also calls unchanged {', '.join(row['also'])}"
-    return group
-
-
 def _in_area(place, area):
     return bool(place.file) and place.file.startswith(area.rstrip("/") + "/")
 
 
 _SHOWN = 60
-# Groups a refused note names per place it was given; the rest are counted
+# Areas a refused note names per place it was given; the rest are counted
 # (checkPlan names them all), so a refusal stays short.
 _WIDE_SHOWN = 8
 # A planned package used in more than this share of the reached areas (and
@@ -945,7 +880,7 @@ def _areas(rows, examples=2):
     """``area: N re-test place(s) in F file(s), e.g. ...``, largest first."""
     by = {}
     for r in rows:
-        by.setdefault(_group(r), []).append(r)
+        by.setdefault(_area(r["place"]), []).append(r)
     out, ranked = [], sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     if len(ranked) > _AREAS_SHOWN:
         rest = ranked[_AREAS_SHOWN:]
@@ -1300,9 +1235,6 @@ def _resolve(spec, reached, open_only):
     hits = [a for a, r in pool.items() if r["place"].component == spec]
     if hits:
         return hits
-    hits = [a for a, r in pool.items() if _group(r) == spec]
-    if hits:
-        return hits
     hits = [a for a, r in pool.items() if _in_area(r["place"], spec)]
     if hits:
         return hits
@@ -1349,7 +1281,7 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
             "narrow the step that forces them if they really stay as they "
             "are; a must-change place is never marked not affected."
         )
-    counts = Counter(_group(r) for r in rows)
+    counts = Counter(_area(r["place"]) for r in rows)
     areas = sorted(counts)
     how = (
         "For each, add a step where code there changes, or note why it "
@@ -1362,7 +1294,7 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
         # After an edit, only the areas the edit opened or grew: the rest
         # were named before and checkPlan lists them all again.
         old_rows, _ = _tests_apart(list(before.values()))
-        had = Counter(_group(r) for r in (old_rows or before.values()))
+        had = Counter(_area(r["place"]) for r in (old_rows or before.values()))
         changed = [a for a in areas if counts[a] > had.get(a, 0)]
         said = f"{len(areas)} area(s) use changed code and have no step"
         if not changed:
@@ -1703,18 +1635,17 @@ async def edit_plan(
         too_wide, shared_alone, shared_noted = [], [], []
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
-            areas = {_group(before[a]) for a in hit}
+            areas = {_area(before[a]["place"]) for a in hit}
             if verdict == "not_affected" and len(areas) > 1:
-                # A component, a directory tree or a directory whose places
-                # use the change by different links is too coarse for one
-                # note: each group is judged on its own.
-                shown = sorted(areas, key=lambda g: (len(g), g))[:_WIDE_SHOWN]
+                # A component or a directory tree is too coarse for one
+                # note: each of its areas is judged on its own.
+                shown = sorted(areas)[:_WIDE_SHOWN]
                 more = len(areas) - len(shown)
                 too_wide.append(
-                    f"{spec} ({len(areas)} groups): "
-                    + "; ".join(shown)
+                    f"{spec} ({len(areas)} areas): "
+                    + ", ".join(shown)
                     + (
-                        f"; and {more} more (checkPlan names every group)"
+                        f"; and {more} more (checkPlan names every area)"
                         if more
                         else ""
                     )
@@ -1829,11 +1760,9 @@ async def edit_plan(
             ]
         if too_wide:
             out["not_noted"] = [
-                "A component, directory tree or directory spans several "
-                "groups (an area and the changed code its places use); note "
-                "each group that does not change on its own, with a reason "
-                "about its link (decide=[group], or "
-                'decide=[{"place": group, "reason": ...}, ...] for several):'
+                "A component or directory tree spans several areas; note each "
+                "area that does not change on its own (decide=[area], or "
+                'decide=[{"place": area, "reason": ...}, ...] for several):'
             ] + too_wide
         if shared_alone:
             out.setdefault("not_noted", [])
@@ -2220,7 +2149,7 @@ def _noted(reached, decided):
     for a, d in decided.items():
         row = reached.get(a)
         if row is not None and d["verdict"] == "not_affected":
-            key = (_group(row), d.get("reason") or "")
+            key = (_area(row["place"]), d.get("reason") or "")
             by.setdefault(key, []).append(row["place"].file)
     return [
         f"{area}: {len(files)} place(s) in {len(set(files))} file(s) not "

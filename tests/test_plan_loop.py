@@ -1043,55 +1043,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reasons.get(files[0]), "reads the result only", exported)
         self.assertEqual(reasons.get(files[1]), "a test; re-run it", exported)
 
-    async def test_a_note_covers_one_link_to_the_change(self):
-        repo, snapshot, names = await self.write(
-            {
-                "guard.py": "def check(user):\n    return bool(user)\n\n"
-                "def other(user):\n    return True\n",
-                "svc/a.py": "from guard import check\n\n"
-                "def read(user):\n    return check(user)\n",
-                "svc/b.py": "from guard import check, other\n\n"
-                "def fetch(user):\n    return check(user) or other(user)\n",
-            }
-        )
-        opened = await plan_loop.edit_plan(
-            self.service, intent="Change check", repo_url=repo, snapshot_id=snapshot
-        )
-        plan = opened["plan"]
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["check"]}],
-        )
-        # Both places are in svc and use check; fetch can also take the
-        # unchanged other, so it is judged apart from read.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["svc"],
-            verdict="not_affected",
-            reason="they inherit the check",
-        )
-        refused = " ".join(answer["not_noted"])
-        self.assertIn("svc (2 groups): svc via check;", refused)
-        self.assertIn("svc via check also calls unchanged other", refused)
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["svc via check"],
-            verdict="not_affected",
-            reason="returns the check as is",
-        )
-        self.assertIn("decided not affected", answer["says"])
-        exported = await plan_loop.export_plan(self.service, plan)
-        verdicts = {
-            p["file"]: p["verdict"]
-            for p in exported["places"]
-            if p["file"].startswith("svc")
-        }
-        self.assertEqual(verdicts.get("svc/a.py"), "not_affected", exported)
-        self.assertNotEqual(verdicts.get("svc/b.py"), "not_affected", exported)
-
     async def test_a_report_names_its_long_parts_and_lists_them_on_request(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
