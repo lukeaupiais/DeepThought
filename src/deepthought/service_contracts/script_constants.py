@@ -679,6 +679,7 @@ class ScriptCalls:
         )
         body = method.parent
         found = []
+        seen = set()
         stack = [body]
         while stack:
             node = stack.pop()
@@ -693,7 +694,32 @@ class ScriptCalls:
                 continue
             if not _this_is_class(node, body):
                 continue
+            seen.add((file, node.id))
             found.extend(self._call(folder, node, file, depth))
+        return found + self._indexed_method_calls(file, method, depth, seen)
+
+    def _indexed_method_calls(self, file, method, depth, seen):
+        """Calls of the class method ``method`` of ``file`` outside its own
+        ``this.name(...)`` calls: those the index resolves to the method
+        (``instance.name(...)``, ``make().name(...)``), with their arguments
+        folded as ``_call`` folds them; none without an index."""
+        if self.indexed is None or method.type != "method_definition":
+            return []
+        named = method.child_by_field_name("name")
+        if named is None:
+            return []
+        site = (file, named.start_point.row + 1, named.start_point.column)
+        name = text(named, self.constants.sources[file][1])
+        found = []
+        for caller, call, resolved in self.indexed._callers(name, site):
+            if not resolved or (caller, call.id) in seen:
+                continue
+            if caller in self.indexed.tests and file not in self.indexed.tests:
+                continue
+            if caller not in self.constants.sources:
+                continue
+            seen.add((caller, call.id))
+            found.extend(self._call(self._folder(caller), call, caller, depth))
         return found
 
 

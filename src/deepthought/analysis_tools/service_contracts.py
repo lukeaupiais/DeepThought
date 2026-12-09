@@ -6892,8 +6892,9 @@ class ServiceContractTool(AnalysisTool):
             for language in ("python", "go")
         }
         # JavaScript and TypeScript calls the index resolves to a method,
-        # from any class (an injected repository's method): ScriptCalls
-        # follows only this.method(...) of the method's own class.
+        # from any class (an injected repository's method) or instance
+        # (``client.get(...)``): ScriptCalls finds this.method(...) of the
+        # method's own class itself and takes the rest from here.
         script_indexed_calls = IndexedCalls(
             indexed,
             {
