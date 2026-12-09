@@ -69,7 +69,9 @@ PLAN_IN_ROUNDS = (
     "areas, each with the library calls it shares with the planned code "
     "(an area making them is noted with a reason of its own; "
     'decide=[{{"place": area, "reason": ...}}, ...] notes several areas in '
-    "one call). A place inside the "
+    'one call, and {{"places": [area, ...], "reason": ...}} notes each of '
+    "several areas on its own with one reason, recording each area's "
+    "library calls in its note). A place inside the "
     "code a step targets is part of that step; held lists the declarations "
     "a step names and those in its target that use them, with the library "
     "names each uses. "
@@ -803,7 +805,10 @@ def create_server(instructions=None):
               stays open instead, and the answer names the step to narrow.
               Several decisions go in one call as ``{"place", "reason"}``
               items (``verdict`` and ``covered_by`` too, else the call's):
-              each place keeps its own reason.
+              each place keeps its own reason. ``{"places": [...],
+              "reason": ...}`` gives several places one reason and notes
+              each on its own; a place making library calls the planned
+              code makes gets those calls recorded after the reason.
             - a decision document: ``document`` with ``title``,
               ``rationale``, ``context``, ``constraints`` and ``acceptance``
               (lists), ``about`` (the code it concerns, named as for

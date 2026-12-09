@@ -1508,12 +1508,24 @@ async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, au
     step are one decision, recorded as one commit, so every rule for a
     decision applies as if each group were its own call: an area making the
     library calls the planned code makes is noted only with a reason given
-    to it alone. The answer is the last decision's, with what each said."""
-    groups = {}
+    to it alone. ``{"places": [...], "reason": ...}`` gives several places
+    one reason and notes each on its own, as if it had its own item: the
+    note on a place that makes library calls the planned code makes records
+    those calls after the reason. An item with more than one place is
+    still one bulk note: code a note on a whole area leaves open (its only
+    way in changes, or it gets the changed data from code no step changes)
+    stays open. The answer is the last decision's, with what each said."""
+    groups, bulk = {}, {}
     for item in decide:
         one = item if isinstance(item, dict) else {"place": item}
+        several = one.get("places")
+        if isinstance(several, str):
+            several = [several]
+        places = list(several or ())
         place = one.get("place") or one.get("area") or one.get("target")
-        if not place:
+        if place:
+            places.insert(0, place)
+        if not places:
             raise ValueError(f"a decision names its place: {item!r}")
         key = (
             one.get("verdict") or verdict,
@@ -1521,14 +1533,23 @@ async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, au
             one.get("covered_by") or covered_by,
         )
         if key[0] not in VERDICTS:
-            raise ValueError(f"{place}: verdict is one of {', '.join(VERDICTS)}")
+            raise ValueError(f"{places[0]}: verdict is one of {', '.join(VERDICTS)}")
         if key[0] == "not_affected" and not key[1]:
             raise ValueError(
-                f"{place}: not_affected needs a reason: why this place does not change"
+                f"{places[0]}: not_affected needs a reason: why this place does "
+                "not change"
             )
-        groups.setdefault(key, []).append(str(place))
+        if several is None:
+            groups.setdefault(key + (None,), []).append(str(places[0]))
+            continue
+        for p in places:
+            # Each place of a "places" item is its own decision; with more
+            # than one place, the item is still one bulk note, so code a
+            # bulk note leaves open stays open.
+            groups.setdefault(key + (str(p),), []).append(str(p))
+            bulk[str(p)] = bulk.get(str(p), False) or len(places) > 1
     answers = []
-    for (one_verdict, one_reason, one_step), places in groups.items():
+    for (one_verdict, one_reason, one_step, alone), places in groups.items():
         answers.append(
             await edit_plan(
                 service,
@@ -1538,6 +1559,8 @@ async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, au
                 reason=one_reason or None,
                 covered_by=one_step,
                 author=author,
+                _with_calls=alone is not None,
+                _bulk=alone is not None and bulk.get(alone, False),
             )
         )
     out = dict(answers[-1])
@@ -1594,6 +1617,8 @@ async def edit_plan(
     revert=None,
     document=None,
     author="agent",
+    _with_calls=False,
+    _bulk=False,
 ):
     """One recorded change to a plan. Exactly one of: ``intent`` with no
     ``plan`` (open a plan), ``step`` / ``steps`` (add), ``remove_step``,
@@ -1792,6 +1817,10 @@ async def edit_plan(
                 continue
             if calls:
                 shared_noted.append(f"{spec}: {calls}")
+                if _with_calls and reason:
+                    # One reason given to several places: each note
+                    # records the library calls its own place makes.
+                    reason = f"{reason} (library calls here: {calls})"
             if verdict == "not_affected":
                 # A place a step makes a must change is not settled by a
                 # verdict: the step says it changes. Narrowing the step
@@ -1800,9 +1829,9 @@ async def edit_plan(
                 for a in hit:
                     if before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
-                    elif not one and before[a].get("only"):
+                    elif (not one or _bulk) and before[a].get("only"):
                         kept.setdefault(_ONLY_KEPT, set()).add(a)
-                    elif not one and before[a].get("elsewhere"):
+                    elif (not one or _bulk) and before[a].get("elsewhere"):
                         kept.setdefault(_ELSEWHERE_KEPT, set()).add(a)
                     elif not one and before[a]["kind"] == "retest" and _retest_kept():
                         kept.setdefault(_RETEST_KEPT, set()).add(a)
@@ -1939,7 +1968,9 @@ async def edit_plan(
                 "These areas make library calls the planned code makes; note "
                 "each with its own reason, about why those calls stay as they "
                 'are (decide=[{"place": area, "reason": ...}, ...] notes '
-                "several in one call), or add a step where they change:"
+                'several in one call; {"places": [area, ...], "reason": ...} '
+                "notes each on its own with one reason and records its calls), "
+                "or add a step where they change:"
             ] + shared_alone
         if shared_noted:
             out["noted_with_shared_calls"] = [
