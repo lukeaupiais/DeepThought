@@ -220,6 +220,36 @@ class FoldingTest(unittest.TestCase):
             PLACEHOLDER,
         )
 
+    def test_regex_replacements(self):
+        # A JavaScript regex literal: the first match, or every one with g.
+        self.assertEqual(
+            _value("'//a//b'.replace(/\\/+/, '/')", "'//a//b'.replace(/\\/+/, '/')"),
+            "/a//b",
+        )
+        self.assertEqual(
+            _value("'//a//b'.replace(/\\/+/g, '/')", "'//a//b'.replace(/\\/+/g, '/')"),
+            "/a/b",
+        )
+        self.assertEqual(
+            _value("'/A/b'.replace(/a/i, 'c')", "'/A/b'.replace(/a/i, 'c')"), "/c/b"
+        )
+        # \d is ASCII in JavaScript: a non-ASCII digit stays.
+        self.assertEqual(
+            _value(
+                "'\u0663/1'.replace(/\\d/g, 'n')", "'\u0663/1'.replace(/\\d/g, 'n')"
+            ),
+            "\u0663/n",
+        )
+        # replaceAll without g throws; $ patterns and named groups are not
+        # read.
+        for written in (
+            "'//a'.replaceAll(/\\/+/, '/')",
+            "'//a'.replace(/(\\/+)/, '$1')",
+            "'//a'.replace(/(?<s>\\/+)/, '/')",
+            "'a b'.replace(/\\s/, '-')",
+        ):
+            self.assertIn(_value(written, written), (None, PLACEHOLDER))
+
     def test_object_keys(self):
         self.assertEqual(
             _value(
