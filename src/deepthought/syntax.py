@@ -358,7 +358,7 @@ def extract(
             name = content[name_node.start_byte : name_node.end_byte].decode("utf-8")
             if name.startswith("r#"):
                 name = name[2:]  # A Rust raw identifier names the bare word.
-            if script and name_node.type == "string":
+            if script and name_node.type == "string" and node.type in _QUOTABLE_MEMBERS:
                 # A member keyed by a string literal (`'settings.changed':
                 # ...`) is named by the string: `'x'` and `x` are one key.
                 name = name[1:-1]
@@ -525,6 +525,20 @@ def extract(
             (child, scope, in_class, owner) for child in reversed(children(node))
         )
     return definitions
+
+
+# Members whose key may be written as a string literal.
+_QUOTABLE_MEMBERS = frozenset(
+    (
+        "property_signature",
+        "method_signature",
+        "abstract_method_signature",
+        "method_definition",
+        "public_field_definition",
+        "field_definition",
+        "pair",
+    )
+)
 
 
 def _object_typed_member(node, content):
