@@ -3083,7 +3083,7 @@ def _nest_route(node, folder, content, objects=None, declared=None, depth=0):
         if len(found) == 1:
             file, language, root, defined, value = found[0]
             value = _unwrapped(value)
-            if value is not None and value.type == "object":
+            if value is not None and value.type in _NEST_LITERALS:
                 return _nest_route(
                     value,
                     Folder(language, root, defined),
@@ -3092,6 +3092,19 @@ def _nest_route(node, folder, content, objects=None, declared=None, depth=0):
                     (file, declared[1]),
                     depth + 1,
                 )
+            if value is not None and value.type in ("identifier", "member_expression"):
+                # A const naming another declaration (``ALIAS = PATTERNS.X``)
+                # is followed in its own module.
+                route = _nest_route(
+                    value,
+                    Folder(language, root, defined),
+                    defined,
+                    None,
+                    (file, declared[1]),
+                    depth + 1,
+                )
+                if route != PLACEHOLDER and PLACEHOLDER not in route:
+                    return route
     if node.type == "number":
         written = text(node, content)
         return written if re.fullmatch(r"-?\d+", written) else PLACEHOLDER
@@ -3107,11 +3120,14 @@ def _nest_route(node, folder, content, objects=None, declared=None, depth=0):
             key = folder.evaluate(pair.child_by_field_name("key"))
             if pair.child_by_field_name("key").type == "property_identifier":
                 key = text(pair.child_by_field_name("key"), content)
-            value = pair.child_by_field_name("value")
-            if value.type in ("string", "template_string"):
-                route = f'"{_nest_escape(folder.evaluate(value))}"'
-            else:
-                route = _nest_route(value, folder, content, objects, declared, depth)
+            route = _nest_member(
+                pair.child_by_field_name("value"),
+                folder,
+                content,
+                objects,
+                declared,
+                depth,
+            )
             parts.append((key, route))
         keys = [k for k, _ in parts]
         if len(set(keys)) != len(keys) or not _nest_keys_ordered(keys):
@@ -3124,6 +3140,53 @@ def _nest_route(node, folder, content, objects=None, declared=None, depth=0):
 
 # How many declarations a NestJS pattern is followed through.
 _NEST_DEPTH = 4
+# Declared values a pattern name stands for.
+_NEST_LITERALS = ("object", "string", "template_string", "number")
+
+
+def _nest_member(value, folder, content, objects, declared, depth):
+    """The route of an object pattern's property value: a string, written
+    or held in a name (``{cmd: PATTERNS.LOGIN}`` where ``LOGIN: 'login'``,
+    in this module or another), quoted as JSON quotes it; numbers,
+    booleans, null and objects as ``_nest_route`` gives them."""
+    if value.type in ("string", "template_string"):
+        return f'"{_nest_escape(folder.evaluate(value))}"'
+    if value.type in ("number", "true", "false", "null", "object"):
+        return _nest_route(value, folder, content, objects, declared, depth)
+    if (
+        declared is not None
+        and declared[1] is not None
+        and depth < _NEST_DEPTH
+        and value.type in ("identifier", "member_expression")
+    ):
+        name = (
+            value
+            if value.type == "identifier"
+            else value.child_by_field_name("property")
+        )
+        found = declared[1](declared[0], name) if name is not None else []
+        if len(found) == 1:
+            file, language, root, defined, held = found[0]
+            held = _unwrapped(held)
+            if held is not None and held.type in _NEST_LITERALS + (
+                "identifier",
+                "member_expression",
+                "true",
+                "false",
+                "null",
+            ):
+                return _nest_member(
+                    held,
+                    Folder(language, root, defined),
+                    defined,
+                    None,
+                    (file, declared[1]),
+                    depth + 1,
+                )
+    route = _nest_route(value, folder, content, objects, declared, depth)
+    if route.startswith("{") or route == PLACEHOLDER:
+        return route
+    return f'"{_nest_escape(route)}"'
 
 
 def _unwrapped(node):

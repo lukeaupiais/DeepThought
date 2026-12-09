@@ -9187,6 +9187,13 @@ is the pattern as Nest's `transformPatternToRoute` writes it:
 - An object becomes `{"key":value,...}`, with string values quoted and `"`
   and `\` escaped. A `const` object declared once in the file counts as
   written in place.
+- A name or member the SCIP index resolves to one declaration, in this
+  module or another (`PATTERNS.LOGIN` where a shared package declares
+  `PATTERNS = {LOGIN: {cmd: 'auth.login'}}`, or `{cmd: AUTH.Login}` where
+  `Login: 'Auth.Login'`), is that declaration's value: an object, a string
+  or a number, followed through a `const` that names another declaration
+  (up to four). A string held in a name is quoted inside an object, as
+  `JSON.stringify` writes it.
 - Nest sorts keys with `localeCompare`. Only keys of ASCII letters and
   digits, whose order does not depend on case, are read, because that is
   where code-point order is known to agree. Other keys are
@@ -9198,6 +9205,8 @@ not checked.
 | Repository | Sites | Outcome |
 |---|---|---|
 | Denrox/nestjs-microservices-example `112c1d3` | 13 patterns, 15 client sends | All 28 read, and every one of the 13 patterns has a sender and a handler. The gateway reaches the user, task, token and permission services, and the user service reaches the mailer. supertest's `.send()` in the e2e tests is not read |
+| Leroyalle/letube-backend | patterns in a shared constants module | 5 -> 43 sites read; every handler pattern has its sender |
+| batuubasar/ecommerce-microservice-project | `{cmd: X_PATTERNS.Name}` from a shared `libs/` package | 0 -> 64 sites read (66 unread before, 2 left: Kafka producers whose topic is a runtime value); every pattern has a sender and a handler |
 | nestjs/nest `sample/03-microservices` | 1 pattern, 1 send | The send (a `const pattern = { cmd: 'sum' }`) meets its handler |
 
 No edge is wrong. On the corpora, nothing changes.
