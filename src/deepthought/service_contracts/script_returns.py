@@ -10,16 +10,19 @@ function expression, exported or not) whose body returns one expression
 ``const`` declarations and calls run), the call folds to that expression,
 folded in the function's own file with the call's arguments, folded where
 the call is made, in place of its parameters. The ``const`` names of the
-block fold as the file's folding folds names bound once. Anything else (a
-method, a function with several returns, a spread argument, a file no
-index covers) is left to the calling file's own folding.
+block fold as the file's folding folds names bound once. A function with
+several ``return`` statements folds to their one value, or the resource
+they share when they differ only in a query (``return path`` beside
+``return url.pathname + url.search``; see ``Folder.returned_value``).
+Anything else (a method, a spread argument, a file no index covers) is
+left to the calling file's own folding.
 
 This is the script counterpart of ``python_constants.ModuleConstants``'s
 one-return functions.
 """
 
 from .environment_reads import EnvironmentValues
-from .folding import Folder
+from .folding import Folder, several_returned
 
 _MAX_DEPTH = 8
 _FUNCTIONS = ("arrow_function", "function_expression", "function")
@@ -70,7 +73,8 @@ class ScriptReturns:
         if function is None:
             return None
         returned = _returned(function)
-        if returned is None:
+        several = several_returned(function) if returned is None else None
+        if returned is None and not several:
             return None
         module = Folder(language, root, content)
         if folder.environment is not None:
@@ -81,8 +85,10 @@ class ScriptReturns:
             function, {i: folder.evaluate(a, depth + 1) for i, a in enumerate(passed)}
         )
         module.modules = self
-        value = module.evaluate(returned, depth + 1)
-        return value if isinstance(value, str) else None
+        if returned is not None:
+            value = module.evaluate(returned, depth + 1)
+            return value if isinstance(value, str) else None
+        return module.returned_value(several, depth + 1)
 
 
 def _module_function(name, root):

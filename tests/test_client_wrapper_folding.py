@@ -1,0 +1,135 @@
+"""Requests sent through a repository's own client wrapper: a fetch made by
+a function given fetch (``fetchRetry(fetch)``), URL objects
+(``new URL(path, base)``), helpers with several returns, and request
+configs passed on through object spreads and rest patterns."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought.analysis_tools import ServiceContractTool
+from deepthought.service_contracts.folding import Folder
+from deepthought.service_contracts.http import PLACEHOLDER
+from deepthought.syntax import make_parser
+from typescript_ready import needs_typescript
+
+READY = (
+    importlib.util.find_spec("tree_sitter")
+    and importlib.util.find_spec("tree_sitter_typescript")
+    and importlib.util.find_spec("tree_sitter_javascript")
+)
+
+
+def _value(content, expression):
+    content = content.encode()
+    tree = make_parser("typescript", ".ts").parse(content)
+    start = content.rindex(expression.encode())
+    node = tree.root_node.descendant_for_byte_range(start, start + len(expression))
+    while node.end_byte - node.start_byte < len(expression):
+        node = node.parent
+    return Folder("typescript", tree.root_node, content).evaluate(node)
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class UrlObjectTests(unittest.TestCase):
+    def test_parts(self):
+        source = (
+            "const a = new URL('/api/items', window.location.href);\n"
+            "a.search = query;\n"
+            "const b = new URL('items/1', 'http://orders:8080/api/');\n"
+            "x(a.pathname + a.search, a.href, b.toString(), b.pathname);\n"
+        )
+        self.assertEqual(
+            _value(source, "a.pathname + a.search"), "/api/items?" + PLACEHOLDER
+        )
+        self.assertEqual(_value(source, "a.href"), "/api/items")
+        self.assertEqual(
+            _value(source, "b.toString()"), "http://orders:8080/api/items/1"
+        )
+        self.assertEqual(_value(source, "b.pathname"), "/api/items/1")
+        # Not the global URL class.
+        self.assertEqual(
+            _value("class URL {}\nconst c = new URL('/x');\nx(c.href);\n", "c.href"),
+            PLACEHOLDER,
+        )
+
+
+FILES = {
+    "web/src/http.ts": (
+        "import fetchRetry from 'fetch-retry';\n"
+        "async function send({ url, method = 'GET' }) {\n"
+        "  const retrying = fetchRetry(fetch, { retries: 3 });\n"
+        "  return retrying(url, { method });\n"
+        "}\n"
+        "async function timed({ timeout, ...rest }) {\n"
+        "  return send(rest);\n"
+        "}\n"
+        "export class Client {\n"
+        "  base(endpoint?: string, url?: string) {\n"
+        "    if (url) return url;\n"
+        "    return `/api/${endpoint}`;\n"
+        "  }\n"
+        "  request({ endpoint, url, ...config }) {\n"
+        "    return timed({ ...config, url: this.base(endpoint, url), timeout: 5 });\n"
+        "  }\n"
+        "  get(config) {\n"
+        "    return this.request({ ...config, method: 'GET' });\n"
+        "  }\n"
+        "  remove(id: string) {\n"
+        "    return this.request({ endpoint: `items/${id}`, method: 'DELETE' });\n"
+        "  }\n"
+        "  list() {\n"
+        "    return this.get({ endpoint: 'items' });\n"
+        "  }\n"
+        "}\n"
+    ),
+    "api/src/server.ts": (
+        "import express from 'express';\n"
+        "const app = express();\n"
+        "app.get('/api/items', (req, res) => res.json([]));\n"
+        "app.delete('/api/items/:id', (req, res) => res.end());\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class ClientWrapperTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        root = Path(self.directory.name)
+        for name, text in FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.tool = ServiceContractTool(root)
+        asyncio.run(self.tool.analyze("r"))
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_requests_link(self):
+        _, routes, requests, _, resolutions = self.tool.last_facts
+        status = {r.request_id: r for r in resolutions}
+        by_id = {r.id: r for r in routes}
+        found = sorted(
+            (
+                q.method,
+                q.url.replace(PLACEHOLDER, "{?}"),
+                by_id[status[q.id].route_id].path if status[q.id].route_id else None,
+            )
+            for q in requests
+        )
+        self.assertEqual(
+            found,
+            [
+                ("DELETE", "/api/items/{?}", "/api/items/{var}"),
+                ("GET", "/api/items", "/api/items"),
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
