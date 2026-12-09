@@ -51,6 +51,66 @@ class GrammarGapTests(unittest.TestCase):
         # The declarations around the unparsed part are still there.
         self.assertTrue(any(d.symbol == "Deadline" for d in after.definitions))
 
+    def test_declarations_after_an_unreadable_line_are_kept(self):
+        # The grammar cannot read new(expr) (Go 1.26); here its error swallows
+        # the rest of the file (how far depends on the bytes skipped); the line is read as blank and the
+        # declarations after it are kept, with the line named.
+        swallowed = {
+            "go.mod": "module example.com/p\n\ngo 1.26\n",
+            "config.go": (
+                "package p\n"
+                "\n"
+                "import (\n"
+                '\t"net/http"\n'
+                '\t"slices"\n'
+                "\n"
+                '\t"example.com/model"\n'
+                ")\n"
+                "\n"
+                "func reportingConfigForSettings(moderationSettingsForTeam model.ModerationSettingsForTeam, asReviewer bool) *model.ModerationReportingConfiguration {\n"
+                "\tconfig := &model.ModerationReportingConfiguration{\n"
+                "\t\tReasons:                 moderationSettingsForTeam.AdditionalSettings.Reasons,\n"
+                "\t\tReporterCommentRequired: moderationSettingsForTeam.AdditionalSettings.ReporterCommentRequired,\n"
+                "\t\tReviewerCommentRequired: moderationSettingsForTeam.AdditionalSettings.ReviewerCommentRequired,\n"
+                "\t}\n"
+                "\n"
+                "\tif asReviewer {\n"
+                "\t\tconfig.NotifyReporterOnRemoval = new(slices.Contains(moderationSettingsForTeam.NotificationSettings.EventTargetMapping[model.EventContentRemoved], model.TargetReporter))\n"
+                "\n"
+                "\t\tconfig.NotifyReporterOnDismissal = new(slices.Contains(moderationSettingsForTeam.NotificationSettings.EventTargetMapping[model.EventContentDismissed], model.TargetReporter))\n"
+                "\t}\n"
+                "\n"
+                "\treturn config\n"
+                "}\n"
+                "\n"
+                "func getModerationFields(c *Context, w http.ResponseWriter, r *http.Request) {\n"
+                "\tif c.Err != nil {\n"
+                "\t\treturn\n"
+                "\t}\n"
+                "\n"
+                "\tgroupId, err := c.App.ModerationGroupId()\n"
+                "\tif err != nil {\n"
+                '\t\tc.Err = model.NewAppError("getModerationGroupId", "app.moderation.get_group.error", nil, "", http.StatusInternalServerError).Wrap(err)\n'
+                "\t\treturn\n"
+                "\t}\n"
+                "\n"
+                "\tw.Write([]byte(groupId))\n"
+                "}\n"
+                "\n"
+                "type Later struct{}\n"
+            ),
+        }
+        before, (after, gaps) = self.analyze(swallowed)
+        symbols = {d.symbol for d in after.definitions}
+        self.assertTrue(
+            {"reportingConfigForSettings", "getModerationFields", "Later"} <= symbols,
+            symbols,
+        )
+        message = next(d.message for d in before.diagnostics if d.file == "config.go")
+        self.assertIn("lines 18 the grammar cannot read were read as blank", message)
+        self.assertEqual(after.status, "succeeded")
+        self.assertIn("lines 18", gaps[0].message)
+
     def test_broken_source_stays_a_syntax_error(self):
         broken = {
             **FILES,
