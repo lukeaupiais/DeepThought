@@ -1713,7 +1713,11 @@ async def edit_plan(
                 too_wide.append(
                     f"{spec} ({len(areas)} groups): "
                     + "; ".join(shown)
-                    + (f"; and {more} more (checkPlan names every group)" if more else "")
+                    + (
+                        f"; and {more} more (checkPlan names every group)"
+                        if more
+                        else ""
+                    )
                 )
                 continue
             calls = (
