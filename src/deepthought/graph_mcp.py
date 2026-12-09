@@ -779,8 +779,8 @@ def create_server(instructions=None):
               behaviour; ``to`` for the new name or location; ``parts`` for
               the members, fields or columns that change, or a file's
               declarations and the RPCs or routes it declares: a step that
-              changes a file's code reaches from the parts it names, and
-              with none only what links to the file itself), link or unlink
+              changes a file's code names the parts that change: one naming
+              none is refused with the file's declarations listed), link or unlink
               (from ``target`` to ``to``, ``kind`` the link's type such as
               CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
               replace (``to`` replaces ``target``). rename, move,
@@ -883,7 +883,9 @@ def create_server(instructions=None):
             repeated. ``report=true`` lists the whole plan once, for the
             final report: every step, everything open, ``plan_places``
             (every place the plan changes, one line per file, to report as
-            is) and ``noted_not_affected`` (areas noted as not affected,
+            is), ``changes`` (the same places one line per file and reason:
+            ``path: A, B: why``, in the shape of a change list) and
+            ``noted_not_affected`` (areas noted as not affected,
             with their reasons). A later report gives each part again only
             where it changed (lines added and gone) and names the parts
             that did not; ``full=true`` lists every part again. A newer
