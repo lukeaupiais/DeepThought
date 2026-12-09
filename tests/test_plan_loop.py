@@ -1101,10 +1101,17 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         full = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         short = await plan_loop.check_plan(self.service, plan, report=True)
-        # What the answer is written from is always whole.
-        self.assertEqual(short["plan_places"], full["plan_places"])
-        self.assertEqual(short["changes"], full["changes"])
+        # What the answer is written from was given whole by the last
+        # report and has not changed, so it is named, not repeated.
+        self.assertNotIn("plan_places", short)
+        self.assertNotIn("changes", short)
+        self.assertIn("plan_places (", short["same_as_last_report"])
+        self.assertIn("changes (", short["same_as_last_report"])
         self.assertEqual(short["summary"], full["summary"])
+        again = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["changes"]
+        )
+        self.assertEqual(again["changes"], full["changes"])
         self.assertNotIn("steps", short)
         self.assertNotIn("open", short)
         self.assertIn("steps (1 line(s))", short["more_parts"])
@@ -1176,6 +1183,22 @@ class OneCallTests(unittest.TestCase):
         self.assertEqual(asked["open"], out["open"])
         self.assertIn("steps (2 line(s))", asked["more_parts"])
         self.assertEqual(plan_loop._report_parts(dict(out), True, None), out)
+
+    def test_a_report_names_what_its_last_report_gave_unchanged(self):
+        record = {}
+        out = {"plan": "p", "plan_places": "1 place\na.go: A", "next": "n"}
+        first = plan_loop._report_parts(dict(out), False, None, record)
+        self.assertEqual(first["plan_places"], out["plan_places"])
+        second = plan_loop._report_parts(dict(out), False, None, record)
+        self.assertNotIn("plan_places", second)
+        self.assertNotIn("next", second)
+        self.assertEqual(second["plan"], "p")
+        self.assertIn("plan_places (2 line(s))", second["same_as_last_report"])
+        # A part that changed is given whole again.
+        moved = dict(out, plan_places="2 places\na.go: A\nb.go: B")
+        third = plan_loop._report_parts(moved, False, None, record)
+        self.assertEqual(third["plan_places"], moved["plan_places"])
+        self.assertIn("next (1 line(s))", third["same_as_last_report"])
 
     def test_several_steps_go_in_one_call(self):
         from deepthought.graph_mcp import plan_steps

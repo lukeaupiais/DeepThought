@@ -894,7 +894,10 @@ def create_server(instructions=None):
             parts (``steps``, ``open``, ``open_tests_and_generated``,
             ``overlay``, ``noted_not_affected``, ``documents``) with their
             line counts in ``more_parts``: ``parts=["open", ...]`` lists
-            those, ``full=true`` every part. A newer
+            those, ``full=true`` every part. A part the plan's last
+            report gave whole and that has not changed since is named in
+            ``same_as_last_report`` instead of repeated; ``parts=[...]``
+            gives it again. A newer
             ``snapshot_id`` re-reads the plan on that snapshot
             first. ``stale_documents`` lists decision documents whose code
             changed or went since they were written. ``diff`` (a unified
