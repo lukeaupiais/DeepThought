@@ -6053,7 +6053,22 @@ which only client requests are read:
   bound to other names (`api = UserDto.api`); an unknown part leaves the
   base unknown. Before, none of these were read: AI-Horde 0 -> 106 routes
   (72 of 73 resources), flask-restplus-boilerplate 0 -> 5 with full
-  prefixes. Express `get`/`post`/.../`all` calls on an app or Router
+  prefixes. Flask-AppBuilder views and APIs
+  (`service_contracts/flask_appbuilder.py`, rule `flask-appbuilder-route`):
+  a repository class reaching one of the library's view or API classes
+  through its bases (as the index resolves them) serves each method
+  decorated with the library's `expose` (its own or a repository base's)
+  under its `route_base`, else `/api/<version>/<resource_name>` for an
+  API and `/<class name>` for a view, lowercased as `create_blueprint`
+  makes them; `ModelRestApi` adds its CRUD routes (`/_info`, `/<pk>`, `/`).
+  `include_route_methods` / `exclude_route_methods` filter the routes
+  when their names are known, through constants and unions
+  (`RouteMethod.REST_MODEL_VIEW_CRUD_SET | {...}`). Classes only
+  extended, and not passed to a call (`add_api(X)`), are shared bases and
+  have no routes; a class on another library class (the security APIs,
+  chart views) without its own `route_base` is unread
+  (`base_not_known`). Superset's server 0 -> 384 routes; the library's
+  example apps read their CRUD and exposed routes. Express `get`/`post`/.../`all` calls on an app or Router
   made from the `express` module and bound once; Go `HandleFunc`/`Handle` in a
   file importing `net/http` or `gorilla/mux`, with the methods of a chained
   `.Methods(...)` or a Go 1.22 `"METHOD /path"` pattern. A first argument
