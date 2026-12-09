@@ -161,7 +161,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         again = await plan_loop.check_plan(self.service, plan)
         self.assertNotIn("intent_not_covered", again)
         self.assertIn("library rpclib", again["next"])
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("intent_not_covered", report)
 
     async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
@@ -216,7 +216,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service, plan=plan, steps=[{"op": "remove", "target": names["item"]}]
         )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         lines = report.get("contracts_changed") or []
         self.assertTrue(
             any("not in the plan" in c and "fetch" in c for c in lines), report
@@ -244,7 +244,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             any("stay re-test" in k for k in answer.get("kept_open", [])), answer
         )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("re-test", report["plan_places"], report)
         # Decided by its own file:line, it is settled.
         answer = await plan_loop.edit_plan(
@@ -342,7 +342,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertNotIn("holds no", json.dumps(report))
         # A type it holds no way to reach: the class must take one.
         await plan_loop.edit_plan(
@@ -357,7 +357,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("Service holds no Clock", json.dumps(report), report)
         # Removing a field's only reader leaves it read by nothing.
         await plan_loop.edit_plan(
@@ -365,7 +365,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             plan=plan,
             steps=[{"op": "remove", "target": names["Service.read"]}],
         )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         # A later report gives the lines added since the last one.
         self.assertIn(
             "Service.store [must change: Service.store is read by nothing",
@@ -414,7 +414,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         answer = await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py"], verdict="change"
         )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("app.py", report["plan_places"])
         self.assertNotIn("contradicted", report)
         # A plain check lists only what changed since the last one.
@@ -578,7 +578,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn({"name": "helper", "deleted": True}, rows)
         self.assertIn({"name": "helper_v2", "deleted": False}, rows)
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertTrue(any("add helper_v2" in line for line in report["overlay"]))
 
     async def test_the_merge_gate_compares_new_code_with_the_proposal(self):
@@ -652,7 +652,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             repo, {p: "# moved\n# down\n# three\n" + c for p, c in SOURCES.items()}
         )
         report = await plan_loop.check_plan(
-            self.service, plan, snapshot_id=later, report=True
+            self.service, plan, snapshot_id=later, report=True, full=True
         )
         self.assertNotIn("stale", report)
         self.assertTrue(report["moved"], report)
@@ -692,7 +692,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         later = await self.snapshot_of(repo, renamed)
         report = await plan_loop.check_plan(
-            self.service, plan, snapshot_id=later, report=True
+            self.service, plan, snapshot_id=later, report=True, full=True
         )
         moved = report.get("moved") or []
         self.assertTrue(
@@ -711,7 +711,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         later = await self.snapshot_of(repo, changed)
         report = await plan_loop.check_plan(
-            self.service, plan, snapshot_id=later, report=True
+            self.service, plan, snapshot_id=later, report=True, full=True
         )
         stale = report.get("stale") or []
         self.assertTrue(
@@ -779,7 +779,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         later = await self.snapshot_of(repo, gone)
         report = await plan_loop.check_plan(
-            self.service, plan, snapshot_id=later, report=True
+            self.service, plan, snapshot_id=later, report=True, full=True
         )
         self.assertFalse(report.get("moved"), report)
         self.assertIn("app.py:7: no longer reached by the plan", report["stale"])
@@ -804,7 +804,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py", "base.py"], verdict="change"
         )
-        before = await plan_loop.check_plan(self.service, plan, report=True)
+        before = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         record = await plan_loop._load(self.service, plan)
         # helper renamed to compute everywhere, its code otherwise the same.
         renamed = {
@@ -812,7 +812,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         }
         later = await self.snapshot_of(record["repo_url"], renamed)
         report = await plan_loop.check_plan(
-            self.service, plan, snapshot_id=later, report=True
+            self.service, plan, snapshot_id=later, report=True, full=True
         )
         moved = report.get("moved") or []
         self.assertTrue(
@@ -869,7 +869,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             verdict="not_affected",
             reason="reads only the result",
         )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertTrue(
             any("reads only the result" in n for n in report["noted_not_affected"]),
             report,
@@ -916,7 +916,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         top = next(p for p in exported["places"] if p["name"].endswith("top"))
         self.assertNotEqual(top.get("inside"), ["e1"], top)
         # The report lists what changes one line per file and reason.
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertTrue(
             any(line.startswith("app.py: use") for line in report["changes"]),
             report["changes"],
@@ -1087,23 +1087,28 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verdicts.get("svc/a.py"), "not_affected", exported)
         self.assertNotEqual(verdicts.get("svc/b.py"), "not_affected", exported)
 
-    async def test_a_second_report_gives_only_what_changed(self):
+    async def test_a_report_names_its_long_parts_and_lists_them_on_request(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
             steps=[{"op": "change_behaviour", "target": names["helper"]}],
         )
-        first = await plan_loop.check_plan(self.service, plan, report=True)
-        again = await plan_loop.check_plan(self.service, plan, report=True)
-        self.assertIn("steps", first)
-        self.assertNotIn("steps", again)
-        self.assertIn("steps", again["since_last_report"])
-        # The list a report is pasted from is always whole.
-        self.assertEqual(again["plan_places"], first["plan_places"])
-        self.assertEqual(again["summary"], first["summary"])
         full = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertEqual(full["steps"], first["steps"])
+        short = await plan_loop.check_plan(self.service, plan, report=True)
+        # What the answer is written from is always whole.
+        self.assertEqual(short["plan_places"], full["plan_places"])
+        self.assertEqual(short["changes"], full["changes"])
+        self.assertEqual(short["summary"], full["summary"])
+        self.assertNotIn("steps", short)
+        self.assertNotIn("open", short)
+        self.assertIn("steps (1 line(s))", short["more_parts"])
+        asked = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["open", "steps", "nothing"]
+        )
+        self.assertEqual(asked["open"], full["open"])
+        self.assertEqual(asked["steps"], full["steps"])
+        self.assertEqual(asked["parts_not_in_report"], ["nothing"])
 
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
@@ -1112,7 +1117,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             plan=plan,
             steps=[{"op": "change_behaviour", "target": names["helper"]}],
         )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         lines = report["open"].splitlines()
         line = next(x for x in lines if x.startswith("app.py"))
         self.assertIn("use [re-test: returns the result as is]", line, lines)
@@ -1124,48 +1129,26 @@ class OneCallTests(unittest.TestCase):
     """Fewer, shorter answers: several decisions per call, reports that do
     not repeat what an earlier report gave."""
 
-    def test_a_later_report_lists_only_what_changed(self):
-        MANY = "".join(f"\npkg/f{i}.go: F{i}" for i in range(20))
-        record = {}
-        first = {
+    def test_a_report_lists_long_parts_when_asked(self):
+        out = {
             "plan": "p",
-            "summary": "s1",
+            "summary": "s",
             "steps": ["e1: a", "e2: b"],
-            "open": "2 places in 2 files.\na.go: A\nb.go: B" + MANY,
-            "noted_not_affected": ["x: why"],
+            "open": "1 place\na.go: A",
+            "plan_places": "2 places\na.go: A\nb.go: B",
+            "changes": ["a.go: A: why"],
+            "contradicted": ["x"],
         }
-        self.assertEqual(
-            plan_loop._since_last_report(record, dict(first), False), first
-        )
-        second = {
-            "plan": "p",
-            "summary": "s2",
-            "steps": ["e1: a", "e2: b"],
-            "open": "3 places in 3 files.\na.go: A\nb.go: B\nc.go: C" + MANY,
-        }
-        shown = plan_loop._since_last_report(record, dict(second), False)
-        self.assertEqual(shown["summary"], "s2")
+        shown = plan_loop._report_parts(dict(out), False, None)
+        for key in ("plan", "summary", "plan_places", "changes", "contradicted"):
+            self.assertEqual(shown[key], out[key])
         self.assertNotIn("steps", shown)
-        self.assertIn("steps (2 line(s))", shown["since_last_report"])
-        self.assertIn(
-            "No longer in the report: noted_not_affected", shown["since_last_report"]
-        )
-        places = shown["open"]
-        # plan_places, the list a report is pasted from, is always given whole.
-        self.assertEqual(
-            plan_loop._since_last_report(
-                {"last_report": {"plan_places": ["x"]}}, {"plan_places": "x"}, False
-            )["plan_places"],
-            "x",
-        )
-        self.assertIn("2 line(s) added, 1 gone, 24 in all", places[0])
-        self.assertIn("+ c.go: C", places)
-        self.assertIn("+ 3 places in 3 files.", places)
-        self.assertIn("- 2 places in 2 files.", places)
-        self.assertNotIn("+ a.go: A", places)
-        self.assertEqual(
-            plan_loop._since_last_report(record, dict(second), True), second
-        )
+        self.assertNotIn("open", shown)
+        self.assertIn("steps (2 line(s)), open (2 line(s))", shown["more_parts"])
+        asked = plan_loop._report_parts(dict(out), False, ["open"])
+        self.assertEqual(asked["open"], out["open"])
+        self.assertIn("steps (2 line(s))", asked["more_parts"])
+        self.assertEqual(plan_loop._report_parts(dict(out), True, None), out)
 
     def test_several_steps_go_in_one_call(self):
         from deepthought.graph_mcp import plan_steps

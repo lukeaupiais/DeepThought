@@ -87,7 +87,8 @@ PLAN_IN_ROUNDS = (
     "its plan_places, grouped by "
     "component or step, then its overlay (the code the plan adds, removes "
     "or changes), then the re-test places still open and the "
-    "noted_not_affected lines."
+    'noted_not_affected lines (checkPlan(report=true, parts=["overlay", '
+    '"open", "noted_not_affected"]) lists those).'
 )
 
 
@@ -874,6 +875,7 @@ def create_server(instructions=None):
             report: bool = False,
             diff: str = "",
             full: bool = False,
+            parts: list[str] | None = None,
         ) -> dict:
             """What changed in a plan since the last check: places newly
             reached with no step or decision (``open``: each must-change
@@ -886,9 +888,12 @@ def create_server(instructions=None):
             is), ``changes`` (the same places one line per file and reason:
             ``path: A, B: why``, in the shape of a change list) and
             ``noted_not_affected`` (areas noted as not affected,
-            with their reasons). A later report gives each part again only
-            where it changed (lines added and gone) and names the parts
-            that did not; ``full=true`` lists every part again. A newer
+            with their reasons). A report gives ``plan_places``,
+            ``changes`` and every short part whole, and names the long
+            parts (``steps``, ``open``, ``open_tests_and_generated``,
+            ``overlay``, ``noted_not_affected``, ``documents``) with their
+            line counts in ``more_parts``: ``parts=["open", ...]`` lists
+            those, ``full=true`` every part. A newer
             ``snapshot_id`` re-reads the plan on that snapshot
             first. ``stale_documents`` lists decision documents whose code
             changed or went since they were written. ``diff`` (a unified
@@ -911,6 +916,7 @@ def create_server(instructions=None):
                     report=report,
                     diff=diff or None,
                     full=full,
+                    parts=parts,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
