@@ -889,6 +889,9 @@ def _in_area(place, area):
 
 
 _SHOWN = 60
+# Groups a refused note names per place it was given; the rest are counted
+# (checkPlan names them all), so a refusal stays short.
+_WIDE_SHOWN = 8
 # A planned package used in more than this share of the reached areas (and
 # more than this many) is background, not evidence about one area.
 _SHARED_SHARE = 0.1
@@ -1705,7 +1708,13 @@ async def edit_plan(
                 # A component, a directory tree or a directory whose places
                 # use the change by different links is too coarse for one
                 # note: each group is judged on its own.
-                too_wide.append(f"{spec}: " + "; ".join(sorted(areas)))
+                shown = sorted(areas, key=lambda g: (len(g), g))[:_WIDE_SHOWN]
+                more = len(areas) - len(shown)
+                too_wide.append(
+                    f"{spec} ({len(areas)} groups): "
+                    + "; ".join(shown)
+                    + (f"; and {more} more (checkPlan names every group)" if more else "")
+                )
                 continue
             calls = (
                 _shared_calls([before[a] for a in hit if a in before_open])
