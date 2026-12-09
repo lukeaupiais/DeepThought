@@ -7306,9 +7306,18 @@ service as `/...`. The tool reads four kinds of gateway route
 - **nginx.** `location /prefix/ { proxy_pass http://host[:port][/uri]; }` in
   `*.conf` and `*.conf.template` files outside hidden, `node_modules` and
   `vendor` folders. A `proxy_pass` with a URI replaces the prefix with it, as
-  nginx does; one without passes the path on. Exact (`=`) and regex
-  locations, and `proxy_pass` URIs with variables, are counted as unread; a
-  host with a variable (`${CART_HOST}`) leaves the target unknown.
+  nginx does; one without passes the path on. An exact location (`location
+  = /path`) takes that path only. A `location /a` beside a `location /a/`
+  takes `/a` itself, as nginx picks the longer prefix for paths under it; a
+  location ending inside a segment is read for whole segments (its other
+  matches, such as `/ab` for `/a`, are counted as unread). A
+  `proxy_pass` naming variables the file `set`s to one literal value
+  (`set $svc http://cart:8080; proxy_pass $svc;`) is read with the value put
+  in; since nginx then sends a URI in it as the whole path, such a URI is
+  read for exact locations only (`proxy_pass_variable_uri` otherwise).
+  Regex locations, and URIs with other variables, are counted as unread; a
+  host with a variable not set in the file (`${CART_HOST}`) leaves the
+  target unknown.
 - **Caddy.** In files named `Caddyfile`, `Caddyfile.*` or `*.caddyfile`
   (same folders), each `handle @matcher`, `handle /path*` or
   `handle_path /path*` block that sends requests on with `reverse_proxy`,
