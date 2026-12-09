@@ -709,11 +709,13 @@ def _by_file(rows):
 
 
 def _change_list(reached, decided, steps):
-    """The places the plan changes, one line per file and reason:
-    ``path: A, B: why``. A place a step targets or holds takes the step's
-    own words; one the plan decides changes takes its decision's reason;
-    one a step forces takes the link that forces it. Tests are left out."""
-    lines = {}
+    """The places the plan changes, grouped by reason: each reason once,
+    with the files and names it changes (``{why: ["path: A, B", ...]}``).
+    A place a step targets or holds takes the step's own words (each step
+    it is in, every distinct reason once); one the plan decides changes
+    takes its decision's reason; one a step forces takes the link that
+    forces it. Tests are left out."""
+    by_why = {}
     for a, row in reached.items():
         p = row["place"]
         if p.test:
@@ -726,26 +728,26 @@ def _change_list(reached, decided, steps):
         if verdict == "not_affected":
             continue
         if verdict in ("change", "covered") and decided[a].get("reason"):
-            why = decided[a]["reason"]
+            whys = [decided[a]["reason"]]
         elif row["kind"] in _MUST and not row["auto"]:
-            why = "must change: " + (p.mechanism or "a step changes what it uses")
+            whys = ["must change: " + (p.mechanism or "a step changes what it uses")]
         else:
-            why = (
-                "; ".join(
-                    _step_words(steps.get(i))
-                    for i in sorted(row["steps"])
-                    if i in steps
-                )
-                or "a step changes it"
-            )
-        names = lines.setdefault((p.file, why), [])
+            whys = [
+                _step_words(steps.get(i)) for i in sorted(row["steps"]) if i in steps
+            ]
+            whys = [w for w in whys if w] or ["a step changes it"]
         name = fmt.short_name(p.name) or p.name
-        if name != p.file and name not in names:
-            names.append(name)
-    return [
-        f"{file}: {', '.join(names)}: {why}" if names else f"{file}: {why}"
-        for (file, why), names in sorted(lines.items())
-    ]
+        for why in dict.fromkeys(whys):
+            names = by_why.setdefault(why, {}).setdefault(p.file, [])
+            if name != p.file and name not in names:
+                names.append(name)
+    return {
+        why: [
+            f"{file}: {', '.join(names)}" if names else file
+            for file, names in sorted(files.items())
+        ]
+        for why, files in sorted(by_why.items())
+    }
 
 
 def _step_words(step):

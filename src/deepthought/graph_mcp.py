@@ -885,8 +885,9 @@ def create_server(instructions=None):
             repeated. ``report=true`` lists the whole plan once, for the
             final report: every step, everything open, ``plan_places``
             (every place the plan changes, one line per file, to report as
-            is), ``changes`` (the same places one line per file and reason:
-            ``path: A, B: why``, in the shape of a change list) and
+            is), ``changes`` (the same places grouped by reason, each reason
+            once with the files and names it changes:
+            ``{why: ["path: A, B", ...]}``) and
             ``noted_not_affected`` (areas noted as not affected,
             with their reasons). A report gives ``plan_places``,
             ``changes`` and every short part whole, and names the long
