@@ -17,7 +17,7 @@ of method names) filter them all when they are literal.
 
 The classes read are the ones the application can register: classes no
 repository class extends, and classes passed as the argument of a method
-call (``appbuilder.add_api(ChartRestApi)``); a base class only extended is
+call (``appbuilder.add_api(ItemApi)``); a base class only extended is
 the library's pattern for sharing routes and has no blueprint of its own.
 A ``<converter:name>`` is a path variable.
 """
@@ -316,8 +316,11 @@ def appbuilder_routes(python_sources, references, definitions, repository_id):
             reader.unread.append(Unread(file, line, "route", "path_not_literal"))
             continue
         elif kind == "unknown":
-            # Built on a library class that may set its own route_base.
-            reader.unread.append(Unread(file, line, "route", "base_not_known"))
+            # Built on another library class (a model, a form, a security
+            # view): one that exposes methods of its own may get its
+            # route_base from that class.
+            if any(urls for urls, _ in exposed.values()):
+                reader.unread.append(Unread(file, line, "route", "base_not_known"))
             continue
         elif kind == "api":
             version = attribute("version", "v1")

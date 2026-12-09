@@ -6067,8 +6067,8 @@ which only client requests are read:
   extended, and not passed to a call (`add_api(X)`), are shared bases and
   have no routes; a class on another library class (the security APIs,
   chart views) without its own `route_base` is unread
-  (`base_not_known`). Superset's server 0 -> 384 routes; the library's
-  example apps read their CRUD and exposed routes. Express `get`/`post`/.../`all` calls on an app or Router
+  (`base_not_known`) when it exposes methods of its own. Superset's server 0 -> 384 routes; the library's
+  example apps and Airflow 2.10's webserver (115 routes) read right. Express `get`/`post`/.../`all` calls on an app or Router
   made from the `express` module and bound once; Go `HandleFunc`/`Handle` in a
   file importing `net/http` or `gorilla/mux`, with the methods of a chained
   `.Methods(...)` or a Go 1.22 `"METHOD /path"` pattern. A first argument
