@@ -1135,12 +1135,14 @@ def _pyright_files(command, root, project, files, timeout):
     for item in report.get("generalDiagnostics", []):
         if item.get("severity") != "error":
             continue
-        start = item["range"]["start"]
+        # An error without a range (of a whole file or of the
+        # configuration) is reported at line 0, column 0.
+        start = (item.get("range") or {}).get("start") or {}
         found.append(
             (
-                _relative(item["file"], root),
-                start["line"] + 1,
-                start["character"] + 1,
+                _relative(item["file"], root) if item.get("file") else "",
+                start.get("line", -1) + 1,
+                start.get("character", -1) + 1,
                 item.get("rule") or "pyright",
                 item.get("message", "").splitlines()[0],
             )

@@ -242,6 +242,14 @@ def record(index, pairs, chosen):
     return added
 
 
+def _start_line(diagnostic):
+    """The 1-based line a pyright diagnostic starts on; None when it has no
+    range (an error of a whole file or of the configuration)."""
+    start = (diagnostic.get("range") or {}).get("start") or {}
+    line = start.get("line")
+    return line + 1 if isinstance(line, int) else None
+
+
 def link_protocols(index, command, cwd, env, scratch, timeout):
     """Check the index's Protocol candidates with pyright (``command``, run
     in ``cwd`` with ``env``, the environment the index was made in) and
@@ -272,11 +280,27 @@ def link_protocols(index, command, cwd, env, scratch, timeout):
             "status": "failed",
             "reason": completed.stderr.decode(errors="replace").strip()[:300],
         }
-    errors = {
-        item["range"]["start"]["line"] + 1
-        for item in report.get("generalDiagnostics", [])
-        if item.get("severity") == "error" and item.get("file", "").endswith(path.name)
-    }
+    errors, unplaced = set(), []
+    for item in report.get("generalDiagnostics", []):
+        if item.get("severity") != "error" or not item.get("file", "").endswith(
+            path.name
+        ):
+            continue
+        line = _start_line(item)
+        if line is None:
+            unplaced.append(item.get("message", "").splitlines()[0:1])
+        else:
+            errors.add(line)
+    if unplaced:
+        # An error pyright gives the check file without a line (a file- or
+        # configuration-level error) answers none of its questions, so no
+        # answer can be trusted.
+        return {
+            "candidates": len(pairs),
+            "status": "failed",
+            "reason": "pyright error without a line: "
+            + (unplaced[0][0] if unplaced[0] else "")[:300],
+        }
     chosen = satisfied(pairs, errors, questions)
     return {
         "candidates": len(pairs),

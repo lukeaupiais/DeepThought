@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -638,3 +639,31 @@ class WorkingCopyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PyrightRangelessErrorTests(unittest.TestCase):
+    def test_an_error_without_a_range_is_kept_at_line_zero(self):
+        from deepthought.edit_check import _pyright_files
+
+        report = (
+            '{"generalDiagnostics": ['
+            '{"file": "%s/a.py", "severity": "error", "message": "Cycle"},'
+            '{"severity": "error", "message": "Bad config"},'
+            '{"file": "%s/a.py", "severity": "error", "message": "x",'
+            ' "range": {"start": {"line": 2, "character": 4}}}]}'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "fake_pyright.py"
+            script.write_text(f"print({report!r} % ({str(root)!r}, {str(root)!r}))\n")
+            found = _pyright_files(
+                [sys.executable, str(script)], root, root, ["a.py"], 60
+            )
+        self.assertEqual(
+            found,
+            [
+                ("a.py", 0, 0, "pyright", "Cycle"),
+                ("", 0, 0, "pyright", "Bad config"),
+                ("a.py", 3, 5, "pyright", "x"),
+            ],
+        )
