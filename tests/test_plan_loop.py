@@ -1165,16 +1165,25 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
         self.assertEqual(verdicts.get("other"), "not_affected", exported)
         self.assertNotEqual(verdicts.get("Handler.run"), "not_affected", exported)
-        # Given on its own, the exact place is decided.
-        await plan_loop.edit_plan(
+        # Even on its own it is not cleared: its fate is the step's, so it
+        # is decided covered by that step (or changed).
+        answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[{"places": ["svc/h.py:5"], "reason": "reads only x"}],
             verdict="not_affected",
         )
+        self.assertIn("only way in", " ".join(answer.get("kept_open") or []))
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["svc/h.py:5"],
+            verdict="covered",
+            covered_by="e2",
+        )
         exported = await plan_loop.export_plan(self.service, plan)
         verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
-        self.assertEqual(verdicts.get("Handler.run"), "not_affected", exported)
+        self.assertEqual(verdicts.get("Handler.run"), "covered", exported)
 
     async def test_an_area_note_leaves_code_that_gets_the_data_elsewhere(self):
         repo, snapshot, names = await self.write(

@@ -1829,7 +1829,10 @@ async def edit_plan(
                 for a in hit:
                     if before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
-                    elif (not one or _bulk) and before[a].get("only"):
+                    elif before[a].get("only"):
+                        # Code reached only through what a step changes
+                        # goes with that step: kept, rewritten or removed
+                        # by it, never left as untouched.
                         kept.setdefault(_ONLY_KEPT, set()).add(a)
                     elif (not one or _bulk) and before[a].get("elsewhere"):
                         kept.setdefault(_ELSEWHERE_KEPT, set()).add(a)
@@ -1932,10 +1935,11 @@ async def edit_plan(
                     for step, v in sorted(by_step.items())
                 )
                 + ")",
-                "Each is reached only through what that step changes. If the "
-                "step drops the link, the place is left unused: remove it or "
-                "rewrite it with a step. If the step keeps the link, decide "
-                "it by its own file:line.",
+                "Each is reached only through what that step changes, so its "
+                "fate is that step's. If the step keeps the link, decide it "
+                'covered by that step (verdict="covered", covered_by=the '
+                "step). If the step drops the link, the place is left unused: "
+                "remove or rewrite it with a step, or decide it change.",
             ]
         retest = kept.pop(_RETEST_KEPT, set())
         if retest:
