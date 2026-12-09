@@ -1922,6 +1922,7 @@ async def check_plan(
     diff=None,
     own_edits=False,
     full=False,
+    parts=None,
 ):
     """Where the plan stands since the last check: places newly open (coarse
     first: by component, then one line per file), decisions newly
@@ -1940,7 +1941,6 @@ async def check_plan(
         record["snapshot_id"] = snapshot_id
         await _rebuild(record)
         record.pop("last_check", None)
-        record.pop("last_report", None)
     await _refresh_holds(record)
     reached = _reached(record)
     await _uses(record, reached)
@@ -2105,7 +2105,7 @@ async def check_plan(
     out["next"] = _next(open_rows, contradicted, uncovered)
     out = json.loads(json.dumps(out, default=str))
     if report:
-        out = _since_last_report(record, out, full)
+        out = _report_parts(out, full, parts)
     return out
 
 
@@ -2121,6 +2121,18 @@ _REPORT_ALWAYS = (
     "changes",
 )
 
+# Parts a report names with their size and lists when asked for them: the
+# steps, open places, notes and proposed code the agent made or saw
+# answer by answer while planning.
+_REPORT_ON_REQUEST = (
+    "steps",
+    "open",
+    "open_tests_and_generated",
+    "overlay",
+    "noted_not_affected",
+    "documents",
+)
+
 
 def _report_lines(value):
     if isinstance(value, list):
@@ -2130,58 +2142,30 @@ def _report_lines(value):
     return [json.dumps(value, sort_keys=True)]
 
 
-def _since_last_report(record, out, full):
-    """A report after an earlier one gives each part again only where it
-    changed: the lines added and the lines gone, and for a part that did not
-    change, how many lines it has. The earlier report already gave them;
-    ``full`` lists every part again."""
-    last = record.get("last_report")
-    record["last_report"] = {
-        k: _report_lines(v) for k, v in out.items() if k not in _REPORT_ALWAYS
-    }
-    if full or not last:
+def _report_parts(out, full, parts):
+    """A report gives what the answer is written from and every short part
+    whole, and names the long parts (steps, open places, notes, proposed
+    code) with how many lines each has; ``parts`` lists the ones named in
+    full, ``full`` lists every part."""
+    if full:
         return out
-    shown = {}
-    same = []
+    asked = set(parts or ())
+    unknown = sorted(asked - set(out))
+    shown, named = {}, []
     for key, value in out.items():
-        if key in _REPORT_ALWAYS or key not in last:
+        if key in _REPORT_ON_REQUEST and key not in asked:
+            named.append(f"{key} ({len(_report_lines(value))} line(s))")
+        else:
             shown[key] = value
-            continue
-        now, before = _report_lines(value), last[key]
-        if now == before:
-            same.append(f"{key} ({len(now)} line(s))")
-            continue
-        had, has = set(before), set(now)
-        added = [x for x in now if x not in had]
-        gone = [x for x in before if x not in has]
-        change = (
-            [
-                f"changed since the last report: {len(added)} line(s) added, "
-                f"{len(gone)} gone, {len(now)} in all"
-            ]
-            + [f"+ {x}" for x in added]
-            + [f"- {x}" for x in gone]
+    if named:
+        shown["more_parts"] = (
+            "Also in this report, listed when asked for: "
+            + ", ".join(named)
+            + '. checkPlan(report=true, parts=["open"]) lists a part, '
+            "full=true every part."
         )
-        # Whichever says it in fewer words: what changed, or the part as it
-        # is now (when most of it went, the part itself is shorter).
-        shown[key] = (
-            change if len(json.dumps(change)) < len(json.dumps(value)) else value
-        )
-    gone_parts = [k for k in last if k not in out]
-    if same or gone_parts:
-        shown["since_last_report"] = (
-            (
-                "Unchanged since the last report: " + ", ".join(same) + ". "
-                if same
-                else ""
-            )
-            + (
-                "No longer in the report: " + ", ".join(gone_parts) + ". "
-                if gone_parts
-                else ""
-            )
-            + "checkPlan(report=true, full=true) lists every part again."
-        )
+    if unknown:
+        shown["parts_not_in_report"] = unknown
     return shown
 
 
