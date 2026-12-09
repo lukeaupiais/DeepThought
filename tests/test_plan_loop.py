@@ -1438,6 +1438,23 @@ class OneCallTests(unittest.TestCase):
         )
         self.assertEqual(answer["commits"], ["c1", "c2", "c3"])
         self.assertEqual(answer["not_noted"], [shared, "a: grpc", "b: grpc"])
+        self.assertNotIn("same_reason", answer)
+        # A reason repeated word for word by several items: the answer says
+        # it can be given once.
+        with mock.patch.object(plan_loop, "edit_plan", one):
+            answer = asyncio.run(
+                plan_loop._decide_each(
+                    None,
+                    "p",
+                    [{"place": x, "reason": "same"} for x in ("a", "b", "c")],
+                    verdict="not_affected",
+                    reason=None,
+                    covered_by=None,
+                    author="agent",
+                )
+            )
+        self.assertIn("3 items repeated 1 reason(s)", answer["same_reason"])
+        self.assertIn('"places"', answer["same_reason"])
         # One reason for several places: each place is its own decision,
         # and its note records the library calls it makes.
         calls.clear()
