@@ -749,6 +749,57 @@ class FieldTypeUsesTest(unittest.TestCase):
         self.assertIn(("USES_TYPE", ("Class", "StreamStore"), "Stream"), edges)
         self.assertNotIn(("USES_TYPE", ("Class", "StreamStore"), "Store"), edges)
 
+    def test_typescript_string_keyed_members_are_fields(self):
+        # A member keyed by a string literal, in an interface or in the
+        # object type a type alias names, is a field named by the string;
+        # members of a member's own object type belong to that member.
+        files = {
+            "package.json": '{"name": "app"}',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+            "app.ts": (
+                "export type Routes = {\n"
+                "  '/v1/rooms': { GET: () => string[] };\n"
+                "  plain: number;\n"
+                "};\n"
+                "export interface Events {\n"
+                '  "user.changed": string;\n'
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("typescript",)
+            )
+            indexes = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                TreeSitterTool(root).analyze(
+                    "r", languages=["typescript"], scip_indexes=indexes
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: (n.labels[0], n.properties.get("name"))
+            for n in output.nodes
+        }
+        contained = {
+            (
+                names[r.source_match["qualified_name"]][1],
+                names[r.target_match["qualified_name"]],
+            )
+            for r in output.relationships
+            if r.type == "CONTAINS" and r.source_match["qualified_name"] in names
+        }
+        for member in (
+            ("Routes", ("Field", "Routes./v1/rooms")),
+            ("Routes", ("Field", "Routes.plain")),
+            ("Routes", ("Method", "Routes./v1/rooms.GET")),
+            ("Events", ("Field", "Events.user.changed")),
+        ):
+            self.assertIn(member, contained, contained)
+
     def test_typescript_parameter_properties_are_fields(self):
         # `constructor(private readonly x: T)` declares a field the class
         # holds: its type is the field's, the constructor sets it, and the
