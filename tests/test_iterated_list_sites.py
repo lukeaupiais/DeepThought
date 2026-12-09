@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_javascript"
@@ -54,6 +55,7 @@ def _write(root, files):
 
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
 class IteratedListSiteTests(unittest.TestCase):
     def test_each_item_is_a_site(self):
         with tempfile.TemporaryDirectory() as directory:
