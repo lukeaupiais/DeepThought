@@ -905,6 +905,18 @@ SCIP_TYPESCRIPT_IMPLEMENTATION_RULE = register_rule(
         "bound to the base or interface method can run.",
     )
 )
+SCIP_PYTHON_IMPLEMENTATION_RULE = register_rule(
+    EvidenceRule(
+        scip_implements.SCIP_PYTHON_IMPLEMENTATION,
+        "resolved",
+        "scip-python, type-checking the project with pyright, records an "
+        "is_implementation relationship from a class method of the analyzed "
+        "files to the method it overrides in a class it extends, or the "
+        "protocol method it implements, declared there: the base or protocol "
+        "method DISPATCHES_TO the method, which a call bound to the base or "
+        "protocol method can run.",
+    )
+)
 TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE = register_rule(
     EvidenceRule(
         "typescript.checker-implementation",
@@ -2266,6 +2278,10 @@ class TreeSitterTool(AnalysisTool):
                 (pair, SCIP_TYPESCRIPT_IMPLEMENTATION_RULE, recorded.producers[pair])
                 for pair in recorded.typescript_dispatches
             ]
+            + [
+                (pair, SCIP_PYTHON_IMPLEMENTATION_RULE, recorded.producers[pair])
+                for pair in recorded.python_dispatches
+            ]
         )
         # What the TypeScript checker gives a class through an implements
         # clause that names an alias or a mapped type over an interface,
@@ -2631,6 +2647,11 @@ class TreeSitterTool(AnalysisTool):
                 "typescript_dispatches": {
                     SCIP_TYPESCRIPT_IMPLEMENTATION_RULE.rule_id: len(
                         recorded.typescript_dispatches
+                    ),
+                },
+                "python_dispatches": {
+                    SCIP_PYTHON_IMPLEMENTATION_RULE.rule_id: len(
+                        recorded.python_dispatches
                     ),
                 },
                 "python_ast_unparsed": {

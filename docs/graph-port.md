@@ -5703,6 +5703,20 @@ records only for the class's own members: on novuhq/novu 46 such pairs
 (the repositories' base-class methods); immich and domain-driven-hexagon,
 whose base classes name the interface themselves, gain none.
 
+**Python overrides.** scip-python (pyright) records the same relationship
+from a Python class method to the method it overrides in a class it extends,
+and to the method of a `Protocol` the class implements. The tree-sitter tool
+links each recorded pair whose two methods are declarations of the analyzed
+files: the base or protocol method DISPATCHES_TO the method
+(`scip.python-implementation`, resolved, `producer` the indexer), so a call
+bound to an abstract or protocol method reaches the code it runs. Before,
+these pairs were read only for TypeScript and JavaScript. Untuned:
+fastapi-microservices-platform 9 pairs (two `Protocol` ports and their
+implementations), Superset's tasks, commands and async events 54 (abstract
+`TaskContext` methods in its core package to the host implementations,
+`BaseCommand.run` to each command); a project with no class hierarchy
+(contest-review-platform, a Flask-AppBuilder example) gains none.
+
 A class also implements an interface it never names: TypeScript's types are
 structural, so a class value put where the checker expects an interface or
 object type is one (an argument, a return, an initializer, an assignment, an

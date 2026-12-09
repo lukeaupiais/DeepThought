@@ -30,7 +30,9 @@ from .scip_calls import ScipReferences, _declaration, _key
 
 SCIP_GO_IMPLEMENTATION = "scip.go-implementation"
 SCIP_TYPESCRIPT_IMPLEMENTATION = "scip.typescript-implementation"
+SCIP_PYTHON_IMPLEMENTATION = "scip.python-implementation"
 _TYPESCRIPT = {"typescript", "javascript"}
+_PYTHON = {"python"}
 
 _CONCRETE = {"Struct", "Type"}
 
@@ -53,6 +55,8 @@ class ScipImplementations:
     # (base or interface method id, overriding or implementing method id),
     # sorted: TypeScript and JavaScript, from scip-typescript.
     typescript_dispatches: tuple[tuple[str, str], ...] = ()
+    # The same for Python, from scip-python.
+    python_dispatches: tuple[tuple[str, str], ...] = ()
 
     def method_set_stands(self, type_, interface) -> bool:
         """Whether the method-set rule's (type, interface) pair stands:
@@ -111,7 +115,12 @@ def bind_implementations(result, references: ScipReferences) -> ScipImplementati
                         else:
                             continue
                         producers[pair] = (view.tool, view.receipt)
-    typescript = _typescript_dispatches(result, references, languages, producers)
+    typescript = _class_dispatches(
+        references, languages, producers, "scip-typescript@", _TYPESCRIPT
+    )
+    python = _class_dispatches(
+        references, languages, producers, "scip-python@", _PYTHON
+    )
     return ScipImplementations(
         tuple(sorted(implements)),
         tuple(sorted(dispatches)),
@@ -120,25 +129,26 @@ def bind_implementations(result, references: ScipReferences) -> ScipImplementati
         _tested(covered, references.lines),
         {file: references.covering[file].receipt for file in covered},
         typescript,
+        python,
     )
 
 
-def _typescript_dispatches(result, references, languages, producers):
-    """(base method, method) pairs scip-typescript records between methods
-    of the analyzed files: a class method that overrides a method of a class
-    it extends, or implements a method of an interface it implements. A call
-    the checker binds to the base or interface method can run the other."""
+def _class_dispatches(references, languages, producers, tool, wanted):
+    """(base method, method) pairs the indexer ``tool`` (scip-typescript,
+    scip-python) records between methods of the analyzed files of the
+    ``wanted`` languages: a class method that overrides a method of a class
+    it extends, or implements a method of an interface (or abstract base) it
+    implements. A call the type checker binds to the base or interface
+    method can run the other."""
     views = {}
     for file, view in references.covering.items():
-        if view.tool.startswith("scip-typescript@") and languages.get(file) in (
-            _TYPESCRIPT
-        ):
+        if view.tool.startswith(tool) and languages.get(file) in wanted:
             views[id(view.definitions)] = view
     pairs = set()
     for view in views.values():
         for found in view.definitions.values():
             for scip in found:
-                if not scip.implements or languages.get(scip.file) not in _TYPESCRIPT:
+                if not scip.implements or languages.get(scip.file) not in wanted:
                     continue
                 source = _declaration(scip, view, references.lines, references.in_file)
                 if source is None or source.kind != "Method":
