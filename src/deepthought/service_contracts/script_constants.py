@@ -341,10 +341,14 @@ class ScriptCalls:
         self._found = {}
 
     def _imports(self):
-        """{(target file, exported name): [(importing file, local name)]}."""
+        """{(target file, exported name): [(importing file, local name)]}.
+        An import of a name another module re-exports
+        (``export { f } from './f'``, ``export * from './f'``) is also an
+        import of the module that declares it."""
         if self._importers is None:
             self._importers = {}
             constants = self.constants
+            reexports = self._reexports()
             for file, (tree, content, _) in constants.sources.items():
                 for node in tree.root_node.named_children:
                     if node.type != "import_statement":
@@ -371,10 +375,45 @@ class ScriptCalls:
                                 name = text(spec.child_by_field_name("name"), content)
                                 alias = spec.child_by_field_name("alias")
                                 local = text(alias, content) if alias else name
-                                self._importers.setdefault((target, name), []).append(
-                                    (file, local)
-                                )
+                                for key in _declared_by(reexports, target, name):
+                                    self._importers.setdefault(key, []).append(
+                                        (file, local)
+                                    )
         return self._importers
+
+    def _reexports(self):
+        """{file: ({exported name: (module, its name)}, [modules of
+        ``export *``])} of the modules that re-export names."""
+        constants = self.constants
+        found = {}
+        for file, (tree, content, _) in constants.sources.items():
+            for node in tree.root_node.named_children:
+                source = (
+                    node.child_by_field_name("source")
+                    if node.type == "export_statement"
+                    else None
+                )
+                if source is None:
+                    continue
+                module = _module_text(source, content)
+                target = constants.resolve(file, module) if module else None
+                if target is None:
+                    continue
+                named, stars = found.setdefault(file, ({}, []))
+                clause = next(
+                    (c for c in node.named_children if c.type == "export_clause"), None
+                )
+                if clause is None:
+                    if not any(c.type == "namespace_export" for c in node.children):
+                        stars.append(target)
+                    continue
+                for spec in clause.named_children:
+                    if spec.type != "export_specifier":
+                        continue
+                    name = text(spec.child_by_field_name("name"), content)
+                    alias = spec.child_by_field_name("alias")
+                    named[text(alias, content) if alias else name] = (target, name)
+        return found
 
     def calls(self, file, name, method=None, depth=0):
         """[({index: value}, "file:line")] for each call of the module-level
@@ -754,6 +793,32 @@ def _call(folder, node, caller):
             break
         values[index] = folder.argument(argument)
     return values, f"{caller}:{node.start_point.row + 1}"
+
+
+# How many modules re-exporting a name are followed to its declaration.
+_REEXPORT_DEPTH = 8
+
+
+def _declared_by(reexports, target, name):
+    """The (module, name) keys an import of ``name`` from ``target`` reaches:
+    the module itself and, through its re-exports, the modules that may
+    declare the name (each module ``export *`` names, when the name is not
+    re-exported by name)."""
+    keys, pending, seen = [], [(target, name, 0)], set()
+    while pending:
+        module, exported, depth = pending.pop()
+        if (module, exported) in seen:
+            continue
+        seen.add((module, exported))
+        keys.append((module, exported))
+        if depth >= _REEXPORT_DEPTH or module not in reexports:
+            continue
+        named, stars = reexports[module]
+        if exported in named:
+            pending.append((*named[exported], depth + 1))
+        else:
+            pending.extend((star, exported, depth + 1) for star in stars)
+    return keys
 
 
 def fold_through_calls(folder, compute, calls_of, unknown=None):
