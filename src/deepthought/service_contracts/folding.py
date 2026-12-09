@@ -2255,15 +2255,34 @@ class Folder:
         if written not in count_of or arguments is None:
             return None
         given = [c for c in arguments.named_children if c.type != "comment"]
-        if len(given) != 2 or any(c.type != "string" for c in given):
+        if len(given) != 2 or given[1].type != "string":
             return None
-        old, new = (self.evaluate(c, depth) for c in given)
+        count = count_of[written]
+        if given[0].type == "regex" and self.language != "python":
+            # A regular expression literal: its matches, the first or (with
+            # the g flag) every one; a replacement with $ patterns, or a
+            # pattern Python's engine reads differently, is not followed.
+            old = _script_regex(given[0], self.content)
+            new = self.evaluate(given[1], depth)
+            if old is None or not isinstance(new, str) or "$" in new:
+                return None
+            old, every = old
+            if count is None and not every:
+                return None  # replaceAll throws without the g flag
+            count = 0 if every else 1
+        elif given[0].type == "string":
+            old, new = (self.evaluate(c, depth) for c in given)
+            if not old:
+                return None
+        else:
+            return None
         subject = self.evaluate(function.child_by_field_name("object"), depth)
-        if not isinstance(subject, str) or not old:
+        if not isinstance(subject, str) or not isinstance(new, str):
             return None
         if any(m in subject for m in (PLACEHOLDER, ITEMS, ALTERNATIVES)):
             return PLACEHOLDER
-        count = count_of[written]
+        if isinstance(old, re.Pattern):
+            return old.sub(lambda _: new, subject, count=count)
         return (
             subject.replace(old, new)
             if count is None
@@ -3300,6 +3319,37 @@ _REPLACEMENTS = {
     "python": {"replace": None},
 }
 _REPLACEMENTS["typescript"] = _REPLACEMENTS["javascript"]
+
+
+# The JavaScript regular expression syntax that Python's ``re`` reads the
+# same way: escapes, classes, groups (no named or lookbehind groups),
+# quantifiers and anchors; flags i, m, s and u map, g says every match.
+_SCRIPT_REGEX_FLAGS = {"i": re.IGNORECASE, "m": re.MULTILINE, "s": re.DOTALL, "u": 0}
+_SCRIPT_ONLY_SYNTAX = re.compile(r"\(\?<|\\[cku]|\$\{|\\0\d|\[\^?\]")
+
+
+def _script_regex(node, content):
+    """(compiled pattern, every match) of a JavaScript regex literal, or
+    None when Python cannot read it the same way."""
+    pattern = node.child_by_field_name("pattern")
+    flags = node.child_by_field_name("flags")
+    if pattern is None:
+        return None
+    written = text(pattern, content)
+    letters = text(flags, content) if flags is not None else ""
+    if _SCRIPT_ONLY_SYNTAX.search(written):
+        return None
+    bits = 0
+    for letter in letters:
+        if letter == "g":
+            continue
+        if letter not in _SCRIPT_REGEX_FLAGS:
+            return None
+        bits |= _SCRIPT_REGEX_FLAGS[letter]
+    try:
+        return re.compile(written, bits), "g" in letters
+    except re.error:
+        return None
 
 
 # The standard library's case conversions of a string, by language:
