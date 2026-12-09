@@ -5,6 +5,7 @@ method does not, and an unresolved type never counts as satisfying."""
 
 from pathlib import Path
 import os
+import sys
 import tempfile
 import unittest
 
@@ -164,3 +165,33 @@ class ProtocolPyrightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RangelessDiagnosticTests(unittest.TestCase):
+    """pyright can report an error with no range (of a whole file or of the
+    configuration): the check stops with a reason instead of failing."""
+
+    def test_an_error_without_a_line_fails_the_check(self):
+        report = (
+            '{"generalDiagnostics": [{"file": "/x/deepthought_protocols.py",'
+            ' "severity": "error", "message": "Import cycle\\nmore"}]}'
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            script = Path(scratch) / "fake_pyright.py"
+            script.write_text(f"import sys\nprint({report!r})\n")
+            index = _index()
+            outcome = link_protocols(
+                index,
+                [sys.executable, str(script)],
+                Path(scratch),
+                dict(os.environ),
+                Path(scratch),
+                60,
+            )
+        self.assertEqual(outcome["status"], "failed")
+        self.assertEqual(
+            outcome["reason"], "pyright error without a line: Import cycle"
+        )
+        self.assertEqual(
+            _relationships(index), {"`app.ports`/Sender#": [PROTOCOL.split(" ", 4)[-1]]}
+        )
