@@ -3798,6 +3798,43 @@ def _gateways(root, config, sources):
     return routes, unread
 
 
+def _definition_values(indexed, scripts, file, name):
+    """[(file, language, root, content, value node)] of the declarations the
+    index resolves ``name`` (a node of the JavaScript/TypeScript ``file``)
+    to: the initializer of a ``const`` it declares, or the value of an
+    object literal's property it names."""
+    if scripts is None:
+        return []
+    sites = indexed.definition_sites(
+        file, name.start_point.row + 1, name.start_point.column
+    )
+    found = []
+    for defined, line, column in sites or ():
+        if defined not in scripts.sources:
+            continue
+        tree, content, language = scripts.sources[defined]
+        point = (line - 1, column)
+        node = tree.root_node.descendant_for_point_range(point, point)
+        parent = node.parent if node is not None else None
+        if parent is None:
+            continue
+        if parent.type == "pair" and parent.child_by_field_name("key") == node:
+            value = parent.child_by_field_name("value")
+        elif (
+            parent.type == "variable_declarator"
+            and parent.child_by_field_name("name") == node
+            and parent.parent is not None
+            and parent.parent.type == "lexical_declaration"
+            and parent.parent.children[0].type == "const"
+        ):
+            value = parent.child_by_field_name("value")
+        else:
+            continue
+        if value is not None:
+            found.append((defined, language, tree.root_node, content, value))
+    return found
+
+
 def _symbols_at(indexed, file, node):
     """The SCIP symbols ``indexed`` records at ``node``'s start in ``file``."""
     return indexed.symbols(file, node.start_point.row + 1, node.start_point.column)
@@ -7147,6 +7184,11 @@ class ServiceContractTool(AnalysisTool):
                             functools.partial(_symbols_at, indexed, coverage.file)
                             if coverage.language
                             in ("python", "javascript", "typescript")
+                            else None
+                        ),
+                        definition_values=(
+                            functools.partial(_definition_values, indexed, scripts)
+                            if coverage.language in ("javascript", "typescript")
                             else None
                         ),
                         go_facts=go_messaging.get(coverage.file),
