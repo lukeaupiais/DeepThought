@@ -463,7 +463,13 @@ class GatewayReaderTests(unittest.TestCase):
         )
         self.assertEqual(
             [u.reason for u in unread],
-            ["proxy_pass_variable_uri", "proxy_pass_not_literal"],
+            [
+                "proxy_pass_variable_uri",
+                "proxy_pass_not_literal",
+                # "/orders" and "/api/makeline/order" also take "/ordersx".
+                "location_not_segment",
+                "location_not_segment",
+            ],
         )
         self.assertEqual(
             [r.replacement for r in forward(routes, ("orders", "7"))], [()]

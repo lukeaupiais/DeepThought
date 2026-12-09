@@ -7307,7 +7307,8 @@ service as `/...`. The tool reads four kinds of gateway route
   nginx does; one without passes the path on. An exact location (`location
   = /path`) takes that path only. A `location /a` beside a `location /a/`
   takes `/a` itself, as nginx picks the longer prefix for paths under it; a
-  location ending inside a segment is read for whole segments. A
+  location ending inside a segment is read for whole segments (its other
+  matches, such as `/ab` for `/a`, are counted as unread). A
   `proxy_pass` naming variables the file `set`s to one literal value
   (`set $svc http://cart:8080; proxy_pass $svc;`) is read with the value put
   in; since nginx then sends a URI in it as the whole path, such a URI is

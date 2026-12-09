@@ -314,6 +314,10 @@ def nginx_routes(text, file):
         # one the request path is passed on unchanged. ("location /api" also
         # matches "/apix"; only whole segments are read.)
         replacement = _segments(uri) if uri else prefix
+        if not exact and prefix and not location.endswith("/"):
+            # nginx matches the raw prefix: "location /a" also takes "/ab",
+            # which is not read.
+            unread.append(GatewayUnread(file, line, "location_not_segment"))
         location_of[(file, line, prefix, replacement)] = location
         slashed[(prefix, exact)] = slashed.get((prefix, exact), set()) | {
             location.endswith("/")
