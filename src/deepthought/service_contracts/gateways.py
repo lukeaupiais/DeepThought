@@ -14,6 +14,7 @@ the path (another ``RewritePath``, ``SetPath``, a regex location) is
 recorded as unread rather than guessed.
 """
 
+import dataclasses
 from dataclasses import dataclass
 import re
 
@@ -210,10 +211,62 @@ _LOCATION = re.compile(
 )
 
 
+# ``set $name value;``: a variable a later ``proxy_pass`` names.
+_NGINX_SET = re.compile(r"(?<![\w$])set\s+\$(\w+)\s+(\"[^\"]*\"|'[^']*'|[^;\s]+)\s*;")
+
+
+def _nginx_variables(text):
+    """{name: value} of the variables the file sets to one value with no
+    variable in it (``set $svc http://cart:8080;``)."""
+    values = {}
+    for name, value in _NGINX_SET.findall(text):
+        values.setdefault(name, set()).add(value.strip("\"'"))
+    return {
+        name: next(iter(found))
+        for name, found in values.items()
+        if len(found) == 1 and "$" not in next(iter(found))
+    }
+
+
+def _nginx_substituted(url, variables):
+    """``url`` with the variables ``set`` in the file put in, and whether
+    any was; None when it names a variable the file does not set."""
+    used = False
+
+    def value(match):
+        nonlocal used
+        name = match.group(1) or match.group(2)
+        if name not in variables:
+            raise KeyError(name)
+        used = True
+        return variables[name]
+
+    try:
+        return re.sub(r"\$\{(\w+)\}|\$(\w+)", value, url), used
+    except KeyError:
+        return None, False
+
+
+def _nginx_split(route, location, slashed):
+    """``route`` limited by a sibling location that differs only by its
+    trailing slash (``/a`` takes ``/a``, ``/a/`` the paths under it)."""
+    if route.max_rest == 0 or slashed.get((route.prefix, False)) != {True, False}:
+        return route
+    if location.endswith("/"):
+        return dataclasses.replace(route, min_rest=1)
+    return dataclasses.replace(route, max_rest=0)
+
+
 def nginx_routes(text, file):
-    """``location`` prefixes forwarded by ``proxy_pass`` in an nginx file."""
+    """``location`` prefixes forwarded by ``proxy_pass`` in an nginx file.
+    A ``location = /path`` takes that path only. A ``proxy_pass`` naming
+    variables the file ``set``s to one value is read with them put in; as
+    nginx does then, a URI in it is sent as the whole path, so it is read
+    for an exact location only."""
     routes, unread = [], []
     stripped = re.sub(r"#[^\n]*", lambda m: " " * len(m.group(0)), text)
+    file_variables = _nginx_variables(stripped)
+    slashed, location_of = {}, {}
     for match in _LOCATION.finditer(stripped):
         modifier, location, body = (
             (match.group(1) or "").strip(),
@@ -224,26 +277,68 @@ def nginx_routes(text, file):
         if proxy is None:
             continue
         line = stripped.count("\n", 0, match.start()) + 1
-        if modifier not in ("", "^~") or not location.startswith("/"):
+        if modifier not in ("", "^~", "=") or not location.startswith("/"):
             unread.append(GatewayUnread(file, line, "location_not_prefix"))
             continue
+        exact = modifier == "="
         url = proxy.group(1)
+        # A variable the location sets itself wins over the file's.
+        variables = {**file_variables, **_nginx_variables(body)}
+        substituted = False
+        if url.startswith("$"):
+            # A variable holding the whole URL.
+            url, substituted = _nginx_substituted(url, variables)
+            if url is None:
+                unread.append(GatewayUnread(file, line, "proxy_pass_not_literal"))
+                continue
         parsed = re.match(r"(?i)^https?://([^/]+)(/.*)?$", url)
-        if parsed is None or "$" in (parsed.group(2) or ""):
+        if parsed is None:
             unread.append(GatewayUnread(file, line, "proxy_pass_not_literal"))
             continue
-        host = parsed.group(1).split(":")[0]
+        host, uri = parsed.group(1), parsed.group(2)
+        if "$" in host:
+            found, used = _nginx_substituted(host, variables)
+            if found is not None:
+                host, substituted = found, substituted or used
+        if uri and "$" in uri:
+            unread.append(GatewayUnread(file, line, "proxy_pass_not_literal"))
+            continue
+        if substituted and uri and not exact:
+            # With variables nginx sends the URI as the whole path.
+            unread.append(GatewayUnread(file, line, "proxy_pass_variable_uri"))
+            continue
+        host = host.split(":")[0]
         target = None if "$" in host else host.lower()
         prefix = _segments(location)
         # A proxy_pass with a URI replaces the matched prefix with it; without
-        # one the request path is passed on unchanged.
-        replacement = _segments(parsed.group(2)) if parsed.group(2) else prefix
-        if not location.endswith("/") and parsed.group(2):
-            # "location /api" also matches "/apix"; only whole segments are read.
-            unread.append(GatewayUnread(file, line, "location_not_segment"))
-            continue
-        routes.append(GatewayRoute(file, line, "nginx", prefix, replacement, target))
-    return routes, unread
+        # one the request path is passed on unchanged. ("location /api" also
+        # matches "/apix"; only whole segments are read.)
+        replacement = _segments(uri) if uri else prefix
+        location_of[(file, line, prefix, replacement)] = location
+        slashed[(prefix, exact)] = slashed.get((prefix, exact), set()) | {
+            location.endswith("/")
+        }
+        routes.append(
+            GatewayRoute(
+                file,
+                line,
+                "nginx",
+                prefix,
+                replacement,
+                target,
+                max_rest=0 if exact else None,
+            )
+        )
+    # "location /a" beside "location /a/": nginx takes the longer one for
+    # paths under /a, so the first takes /a itself only.
+    return [
+        _nginx_split(
+            route,
+            location_of[(route.file, route.line, route.prefix, route.replacement)],
+            slashed,
+        )
+        for route in routes
+    ], unread
 
 
 def _caddy_blocks(text, start):

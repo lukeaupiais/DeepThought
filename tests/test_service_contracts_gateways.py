@@ -137,6 +137,45 @@ server {
 }
 """
 
+NGINX_VARIABLES = """
+server {
+    resolver 127.0.0.11 valid=10s;
+    set $cart_upstream cart:8080;
+    set $twice a;
+    set $twice b;
+    location /api/cart/ {
+        set $svc http://cart:8080;
+        proxy_pass $svc;
+    }
+    location = /docs/cart {
+        proxy_pass http://$cart_upstream/openapi.json;
+    }
+    location /docs/all/ {
+        proxy_pass http://$cart_upstream/openapi.json;
+    }
+    location /api/twice/ {
+        proxy_pass http://$twice;
+    }
+    location /api/auth/ {
+        set $auth ${AUTH_URL};
+        proxy_pass $auth;
+    }
+    location /api/pay/ {
+        set $svc http://pay:4001;
+        proxy_pass $svc;
+    }
+    location /orders/ {
+        proxy_pass http://orders:3000/;
+    }
+    location /orders {
+        proxy_pass http://orders:3000;
+    }
+    location /api/makeline/order {
+        proxy_pass http://makeline:3001/order;
+    }
+}
+"""
+
 YARP = """{
   // .NET configuration allows comments.
   "Logging": { "LogLevel": { "Default": "Information" } },
@@ -388,11 +427,49 @@ class GatewayReaderTests(unittest.TestCase):
                 (("api", "cart"), (), None),
                 (("api", "keep"), ("api", "keep"), "keep"),
                 (("api", "v2"), ("users",), "user"),
+                # An exact location takes its path only.
+                (("api", "exact"), (), "exact"),
+            ],
+        )
+        self.assertEqual(routes[-1].max_rest, 0)
+        self.assertEqual(
+            [u.reason for u in unread],
+            ["location_not_prefix", "proxy_pass_not_literal"],
+        )
+
+    def test_nginx_set_variables_and_trailing_slashes(self):
+        routes, unread = nginx_routes(NGINX_VARIABLES, "edge/nginx.conf")
+        self.assertEqual(
+            [
+                (r.prefix, r.replacement, r.target, r.min_rest, r.max_rest)
+                for r in routes
+            ],
+            [
+                # The variable's URL; no URI, so the path is passed on.
+                (("api", "cart"), ("api", "cart"), "cart", 0, None),
+                # With variables, a URI is the whole path: exact locations.
+                (("docs", "cart"), ("openapi.json",), "cart", 0, 0),
+                # A host variable set to several values: unknown target.
+                (("api", "twice"), ("api", "twice"), None, 0, None),
+                # Set in the location: its own value, though the file sets
+                # $svc twice.
+                (("api", "pay"), ("api", "pay"), "pay", 0, None),
+                # "/orders/" takes the paths under it, "/orders" itself.
+                (("orders",), (), "orders", 1, None),
+                (("orders",), ("orders",), "orders", 0, 0),
+                # A location ending inside a segment, with a URI.
+                (("api", "makeline", "order"), ("order",), "makeline", 0, None),
             ],
         )
         self.assertEqual(
             [u.reason for u in unread],
-            ["location_not_prefix", "location_not_prefix", "proxy_pass_not_literal"],
+            ["proxy_pass_variable_uri", "proxy_pass_not_literal"],
+        )
+        self.assertEqual(
+            [r.replacement for r in forward(routes, ("orders", "7"))], [()]
+        )
+        self.assertEqual(
+            [r.replacement for r in forward(routes, ("orders",))], [("orders",)]
         )
 
     def test_caddy(self):
@@ -574,7 +651,7 @@ class GatewayToolTests(unittest.TestCase):
         self.assertEqual(get_rule(HTTP_GATEWAY).evidence_type, "pattern_matched")
         metrics = self.output.metadata.custom_metrics
         # Four Spring routes, three nginx ones; node_modules is not read.
-        self.assertEqual(metrics["gateway_routes"], 7)
+        self.assertEqual(metrics["gateway_routes"], 8)
         self.assertEqual(metrics["unread"]["gateway:path_rewritten"], 3)
 
 
