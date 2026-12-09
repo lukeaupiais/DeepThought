@@ -177,6 +177,9 @@ class _Context:
         self.calls_of = None
         self.python_router_of = None
         self.script_route_of = None
+        self.script_router_value = None
+        self.script_mount = None
+        self.mounted_fields = None
         self.fastify_route_of = None
         # ``ts_rest.TsRest.routes(file, call)``: the routes a ts-rest
         # server's router(contract, implementation) call implements.
@@ -2373,15 +2376,99 @@ def _class_members(node, name, content):
     return values
 
 
+def _mounted_field(context, owner):
+    """Whether ``owner`` is a router held in an instance field
+    (``this.app``) that code of the file mounts under a path, given to a
+    ``use`` call or a call the index resolves to a router library's mount
+    method (``parent.app.route(child.base, child.app)``): each instance of
+    the class serves its routes under its own mount path, which is not
+    read, so the routes' base is not known."""
+    if (
+        owner.type != "member_expression"
+        or owner.child_by_field_name("object").type != "this"
+    ):
+        return False
+    name = text(owner.child_by_field_name("property"), context.content)
+    if context.mounted_fields is None:
+        context.mounted_fields = set()
+        for call in _walk(context.root):
+            function = (
+                call.child_by_field_name("function")
+                if call.type == "call_expression"
+                else None
+            )
+            arguments = call.child_by_field_name("arguments")
+            if (
+                function is None
+                or function.type != "member_expression"
+                or arguments is None
+            ):
+                continue
+            prop = function.child_by_field_name("property")
+            if text(prop, context.content) != "use" and not (
+                context.script_mount is not None and context.script_mount(prop)
+            ):
+                continue
+            given = [c for c in arguments.named_children if c.type != "comment"]
+            for argument in given[1:]:
+                if argument.type == "member_expression":
+                    context.mounted_fields.add(
+                        text(argument.child_by_field_name("property"), context.content)
+                    )
+    return name in context.mounted_fields
+
+
+def _field_values(context, owner):
+    """The values the class around ``this.NAME`` (``owner``) assigns to the
+    field: ``this.NAME = ...`` anywhere in the class and the field's
+    initializer; None for any other receiver."""
+    if (
+        owner.type != "member_expression"
+        or owner.child_by_field_name("object").type != "this"
+    ):
+        return None
+    cls = context.folder.enclosing_class(owner)
+    if cls is None:
+        return None
+    content = context.content
+    name = text(owner.child_by_field_name("property"), content)
+    values = []
+    for node in _walk(cls):
+        if node.type == "assignment_expression":
+            target = node.child_by_field_name("left")
+            if (
+                target.type == "member_expression"
+                and target.child_by_field_name("object").type == "this"
+                and text(target.child_by_field_name("property"), content) == name
+            ):
+                values.append(node.child_by_field_name("right"))
+        elif node.type in ("public_field_definition", "field_definition"):
+            key = node.child_by_field_name("name") or node.child_by_field_name(
+                "property"
+            )
+            value = node.child_by_field_name("value")
+            if key is not None and value is not None and text(key, content) == name:
+                values.append(value)
+    return values
+
+
 def _own_prefix(context, owner):
-    """The ``prefix`` option a router named ``owner`` is constructed with
-    in its scope (``new Router({prefix: "/users"})``), else ""."""
-    if owner.type != "identifier":
+    """The ``prefix`` option a router named ``owner`` (or held in the
+    instance field ``this.NAME`` its class gives one value) is constructed
+    with (``new Router({prefix: "/users"})``), else "". A prefix built from
+    a constructor's parameter differs per instance: unknown text."""
+    if owner.type == "identifier":
+        found = context.folder.binding(owner)
+        constructed = found[1] if found is not None else None
+    else:
+        values = _field_values(context, owner)
+        constructed = values[0] if values and len(values) == 1 else None
+    if constructed is None or constructed.type not in (
+        "new_expression",
+        "call_expression",
+    ):
         return ""
-    found = context.folder.binding(owner)
-    if found is None or found[1].type not in ("new_expression", "call_expression"):
-        return ""
-    value, base = found[1], ""
+    value, base = constructed, ""
     # Hono: ``new Hono().basePath("/api")``.
     while value.type == "call_expression":
         function = value.child_by_field_name("function")
@@ -2399,11 +2486,16 @@ def _own_prefix(context, owner):
         value = function.child_by_field_name("object")
     if base:
         return base
-    arguments = found[1].child_by_field_name("arguments")
+    arguments = constructed.child_by_field_name("arguments")
     options = [
         c for c in (arguments.named_children if arguments else ()) if c.type == "object"
     ]
     for pair in options[0].named_children if options else ():
+        if pair.type == "shorthand_property_identifier":
+            # ``new Router({ prefix })``
+            if text(pair, context.content) == "prefix":
+                return context.folder.evaluate(pair)
+            continue
         key = pair.child_by_field_name("key")
         if pair.type == "pair" and key is not None:
             if text(key, context.content).strip("'\"") == "prefix":
@@ -2482,6 +2574,7 @@ def _typed_script_route(
     method,
     run_before=None,
     found_by=None,
+    paths=None,
 ):
     """A route registered by a call whose method the SCIP index resolves to
     a router library's registration method (``script_route_of``). The path
@@ -2491,7 +2584,8 @@ def _typed_script_route(
     ``route``; the handler is the last argument. A call with no handler
     argument (Express's ``app.get("port")`` setting getter) is no route.
     ``found_by`` names how the receiver was found when not by the index
-    ("access-path": Jelly's access-path patterns)."""
+    ("access-path": Jelly's access-path patterns). ``paths``, when given,
+    are the path texts already folded (with the method, through calls)."""
     content = context.content
     if len(positional) < (1 if framework == "express-route" else 2):
         return
@@ -2555,7 +2649,7 @@ def _typed_script_route(
     middleware = (
         run_before(node, mounted, own, handler) if run_before is not None else ()
     )
-    for written in context.paths(path_node):
+    for written in context.paths(path_node) if paths is None else paths:
         if (
             framework == "koa-router"
             and written
@@ -2570,6 +2664,8 @@ def _typed_script_route(
             path, base_unknown = _express_path(prefix + declared), False
             if prefix.startswith(PLACEHOLDER) or path.startswith(PLACEHOLDER):
                 path, base_unknown = _unknown_base(path)
+            elif path.startswith("/") and _mounted_field(context, named):
+                base_unknown = True
             context.route(
                 node,
                 [method],
@@ -2830,7 +2926,20 @@ def extract_javascript(context, nest=None, axios_imports=None):
         found = receiver_routers.get(key, ()) if key is not None else ()
         if len(found) > 1:
             return _SEVERAL_ROUTERS
-        return next(iter(found)) if found else None
+        return next(iter(found)) if found else assigned_router(owner)
+
+    def assigned_router(owner):
+        """The router library of an instance field ``this.NAME`` whose class
+        gives it one value, a router the index resolves (``this.app = new
+        Hono()`` in the constructor, or a field initializer): the receiver of
+        a computed method call has no named call of its own to type it."""
+        if context.script_router_value is None:
+            return None
+        values = _field_values(context, owner)
+        if values is None:
+            return None
+        frameworks = {context.script_router_value(value) for value in values}
+        return frameworks.pop() if len(frameworks) == 1 else None
 
     def computed_call(node, function, positional):
         """A call of a method chosen by a value (``axios[method](url)``,
@@ -2874,6 +2983,44 @@ def extract_javascript(context, nest=None, axios_imports=None):
             )
             return True
         method = _computed_verb(_method_name(context.folder, index), router=True)
+        if method is None and not express:
+            # The method is a parameter of the function around the call (a
+            # router class's ``method(verb, path, ...)`` helper): each call
+            # of the function gives a method with its path.
+            with lists_fold():
+                folded = fold_through_calls(
+                    context.folder,
+                    lambda f: (
+                        _computed_verb(_method_name(f, index), router=True),
+                        f.evaluate(positional[0]),
+                    ),
+                    context.calls_of,
+                    lambda value: value[0] is None or PLACEHOLDER in value[1],
+                )
+            paths = defaultdict(list)
+            for (verb, path), _ in folded:
+                if verb is not None:
+                    for each in alternatives(verb):
+                        paths[each].extend(
+                            path.replace(ALTERNATIVES, ITEMS).split(ITEMS)
+                        )
+            if not paths:
+                context.unread.append(
+                    Unread(context.file, node.start_point.row + 1, "route", "method")
+                )
+            for each, found in paths.items():
+                known = [path for path in found if PLACEHOLDER not in path]
+                _typed_script_route(
+                    context,
+                    node,
+                    function,
+                    positional,
+                    framework,
+                    each,
+                    run_before,
+                    paths=list(dict.fromkeys(known or found[:1])),
+                )
+            return True
         if method is None:
             context.unread.append(
                 Unread(context.file, node.start_point.row + 1, "route", "method")
@@ -3905,6 +4052,8 @@ def extract_web(
     go_routes=None,
     python_router_of=None,
     script_route_of=None,
+    script_router_value=None,
+    script_mount=None,
     fastify_route_of=None,
     client_of=None,
     spec_operations=None,
@@ -3930,6 +4079,10 @@ def extract_web(
     ``script_route_of(file, property node)`` the (framework, method) of a
     JavaScript/TypeScript route registration method the SCIP index resolves
     the called name to (``_script_route_resolver``), or None;
+    ``script_router_value(value node)`` the router library of a value the
+    index resolves to a router constructor (``new Hono()``), or None;
+    ``script_mount(property node)`` whether the index resolves a called name
+    to a router library's mount method (Hono's ``route``);
     ``fastify_route_of(file, call, member)`` the (verb, prefixes) of a
     Fastify route call (``fastify.FastifyPlugins.route_of``), or None;
     ``ts_rest_routes(file, call)`` the routes a ts-rest server's router call
@@ -3950,6 +4103,8 @@ def extract_web(
     context.python_router_of = python_router_of
     context.typed_routers = typed_routers or {}
     context.script_route_of = script_route_of
+    context.script_router_value = script_router_value
+    context.script_mount = script_mount
     context.fastify_route_of = fastify_route_of
     context.ts_rest_routes = ts_rest_routes
     context.client_of = client_of

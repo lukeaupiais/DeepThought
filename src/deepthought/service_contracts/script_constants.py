@@ -11,7 +11,17 @@ import contextvars
 import json
 import re
 
-from .folding import _JS_CLASSES, Arguments, Folder, _heritage, lists_folding, text
+from .folding import (
+    _JS_CLASSES,
+    Arguments,
+    Folder,
+    _heritage,
+    ALTERNATIVES,
+    ITEMS,
+    lists_fold,
+    lists_folding,
+    text,
+)
 from .http import PLACEHOLDER
 
 _CONFLICT = object()
@@ -232,7 +242,49 @@ def script_callee(call):
         and function.named_children
     ):
         return function.named_children[0]
-    return function
+    return _unwrapped(function)
+
+
+# Wrappers that leave the value as it is: parentheses and TypeScript's type
+# assertions (``(x.m as Handler)(...)``, ``x.m!(...)``).
+_VALUE_WRAPPERS = (
+    "parenthesized_expression",
+    "as_expression",
+    "satisfies_expression",
+    "non_null_expression",
+    "type_assertion",
+)
+
+
+def _unwrapped(node):
+    """``node`` without the parentheses and type assertions around it."""
+    while node is not None and node.type in _VALUE_WRAPPERS:
+        inner = [c for c in node.named_children if c.type != "comment"]
+        if not inner:
+            return node
+        # ``x as T``/``<T>x``: the expression is the one child not a type.
+        value = next(
+            (
+                c
+                for c in inner
+                if not c.type.endswith("type")
+                and c.type
+                not in (
+                    "type_identifier",
+                    "type_arguments",
+                    "predefined_type",
+                    "union_type",
+                    "literal_type",
+                    "function_type",
+                    "generic_type",
+                )
+            ),
+            None,
+        )
+        if value is None:
+            return node
+        node = value
+    return node
 
 
 _callee = script_callee
@@ -542,14 +594,18 @@ class ScriptCalls:
                 found.extend(self._call(folder, node, caller, depth))
         return found
 
-    def _call(self, folder, node, caller, depth):
+    def _call(self, folder, node, caller, depth, chosen=None):
         """[({index: value}, "file:line")] of a call: its arguments, or,
         when they are built from parameters of one function around the call,
-        the arguments each call of that function gives them."""
+        the arguments each call of that function gives them. ``chosen``, the
+        index of a computed callee (``obj[verb](...)``), is folded with them
+        under ``_CHOSEN``."""
         needed = _NEEDED.get()
+        if needed is not None and chosen is not None:
+            needed = needed | {_CHOSEN}
         folder.parameters_seen = {}
         folder.indexes_seen = {}
-        call = _call(folder, node, caller)
+        call = _call(folder, node, caller, chosen)
         if call is None:
             return []
         values, site = call
@@ -582,7 +638,9 @@ class ScriptCalls:
             return [call]
         passed = []
         for arguments, outer_site in found:
-            given = _call(folder.with_arguments(function, arguments), node, caller)
+            given = _call(
+                folder.with_arguments(function, arguments), node, caller, chosen
+            )
             if given is not None and given[0] != values:
                 passed.append((given[0], outer_site))
         return passed or [call]
@@ -739,7 +797,38 @@ class ScriptCalls:
                 continue
             seen.add((caller, call.id))
             found.extend(self._call(self._folder(caller), call, caller, depth))
+        cls = method.parent.parent if method.parent is not None else None
+        named = cls.child_by_field_name("name") if cls is not None else None
+        if named is None:
+            return found
+        class_site = (file, named.start_point.row + 1, named.start_point.column)
+        for caller, call, index in self.indexed.computed_callers(name, class_site):
+            if (caller, call.id) in seen or caller not in self.constants.sources:
+                continue
+            if caller in self.indexed.tests and file not in self.indexed.tests:
+                continue
+            seen.add((caller, call.id))
+            # Only where the method chosen folds to this one: its index is
+            # folded with the arguments, through the same calls.
+            for arguments, site in self._call(
+                self._folder(caller), call, caller, depth, index
+            ):
+                chosen = arguments.get(_CHOSEN)
+                if isinstance(chosen, str) and name in chosen.replace(
+                    ALTERNATIVES, ITEMS
+                ).split(ITEMS):
+                    kept = Arguments(
+                        {i: v for i, v in arguments.items() if i != _CHOSEN}
+                    )
+                    kept.spread, kept.undefined = arguments.spread, arguments.undefined
+                    kept.reads, kept.lists = arguments.reads, arguments.lists
+                    found.append((kept, site))
         return found
+
+
+# The key ``_call`` gives a computed call's method value (``obj[verb](...)``)
+# under, beside its arguments.
+_CHOSEN = "chosen method"
 
 
 # How many levels of calling functions an argument is followed through.
@@ -872,15 +961,26 @@ def _callable_name(function, content):
     return None
 
 
-def _call(folder, node, caller):
-    """({index: value}, "file:line") of a call, or None."""
+def _call(folder, node, caller, chosen=None):
+    """({index: value}, "file:line") of a call, or None; with ``chosen``
+    (the index node of a computed callee) its value under ``_CHOSEN``."""
     arguments = node.child_by_field_name("arguments")
     if arguments is None or arguments.type != "arguments":
         return None
     positional = [c for c in arguments.named_children if c.type != "comment"]
     values = Arguments()
     undefined = set()
+    lists = set()
     reads = {}
+    if chosen is not None:
+        before = folder.indexes_seen
+        folder.indexes_seen = {}
+        with lists_fold():
+            values[_CHOSEN] = folder.evaluate(chosen)
+        reads[_CHOSEN] = folder.indexes_seen
+        for function, indexes in reads[_CHOSEN].items():
+            before.setdefault(function, set()).update(indexes)
+        folder.indexes_seen = before
     for index, argument in enumerate(positional):
         if argument.type == "spread_element":
             values.spread = True
@@ -894,7 +994,10 @@ def _call(folder, node, caller):
         folder.indexes_seen = before
         if folder._omitted(argument):
             undefined.add(index)
+        if argument.type == "array":
+            lists.add(index)
     values.undefined = frozenset(undefined)
+    values.lists = frozenset(lists)
     # {argument index: {function id: parameter indexes}} each argument read.
     values.reads = reads
     return values, f"{caller}:{node.start_point.row + 1}"

@@ -6361,6 +6361,17 @@ which only client requests are read:
   HTTP method (`axios["all"]`) is no request; a route whose method is not
   known (one per entry of a list built at run time) is unread (`method`),
   as is one on a receiver typed as more than one router library (`router`).
+  A router held in an instance field (`this.app[verb](path, handler)`) is
+  typed by the router constructor its class assigns to the field. Where the
+  method and path are parameters of the method around the call (a router
+  class of the code), they are folded together through each call of it, so
+  every caller gives one route; a call whose method a value chooses on an
+  instance of such a class (`this.router[verb](...)`) counts as a call of
+  the class method the value folds to, the instance's class resolved by the
+  index through the field's declared type or constructed value. A router
+  field the file mounts under another router (`parent.app.route(child.base,
+  child.app)`) is served under each instance's mount path, which is not
+  read: its routes' base is unknown.
 - **URL values.** String literals, `+`, template strings and f-strings,
   `str.format`, `%` and `fmt.Sprintf` (each field is unknown text), and names
   bound once in their function, else at module level, before the use (Python
@@ -6369,7 +6380,12 @@ which only client requests are read:
   there is unknown text. A conditional (`c ? a : b`, `a if c else b`) whose
   two branches fold to the same text has that text, whatever the condition;
   otherwise it is unknown text. JavaScript and TypeScript also read
-  `this.NAME` and constants shared between modules (below).
+  `this.NAME` and constants shared between modules (below), `replace` and
+  `replaceAll` (Python `str.replace`) with two strings on known text,
+  `Object.keys` of an object literal (computed keys included when they
+  fold), and a parameter reassigned only under a guard the call's argument
+  settles (`if (x === undefined) x = ...`, `if (!Array.isArray(x)) x =
+  [x]`).
 - **Unknown bases.** A URL that starts with unknown text keeps the path after
   it when the path follows directly (`base + "/orders"`), after a port
   (`host + ":" + port + "/orders"`, `host + ":8080/orders"`) or after the rest

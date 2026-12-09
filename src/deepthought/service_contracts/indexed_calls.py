@@ -29,6 +29,7 @@ from .http import PLACEHOLDER
 from .script_constants import (
     _SubclassFields,
     fold_through_calls,
+    script_callee,
     script_function_name,
 )
 
@@ -283,6 +284,7 @@ class IndexedCalls:
         self._by_paren = None
         self._by_name = None
         self._renamed = None
+        self._computed = None
         self._extending = None
         self._folders = {}
         self._found = {}
@@ -512,6 +514,99 @@ class IndexedCalls:
             if call is not None and (caller, call.id) not in seen:
                 seen.add((caller, call.id))
                 yield caller, call, True
+
+    def computed_callers(self, name, class_site):
+        """(file, call node, index node) of each call of a method chosen by
+        a value (``this.router[verb](path)``) on a receiver whose type or
+        constructed value the index resolves to the class declared at
+        ``class_site``: a call of its method ``name`` wherever the index
+        value folds to that name, which the caller decides."""
+        if self.indexed is None or self.language in ("python", "go"):
+            return
+        if self._computed is None:
+            self._computed = []
+            for file, (tree, content) in self.sources.items():
+                for node in _walk(tree.root_node):
+                    if node.type != "call_expression":
+                        continue
+                    callee = script_callee(node)
+                    if callee is not None and callee.type == "subscript_expression":
+                        self._computed.append((file, node, callee))
+        for file, call, callee in self._computed:
+            owner = callee.child_by_field_name("object")
+            index = callee.child_by_field_name("index")
+            if owner is None or index is None:
+                continue
+            if class_site in self._receiver_classes(file, owner):
+                yield file, call, index
+
+    def _receiver_classes(self, file, owner):
+        """The sites of the classes the index resolves a receiver's declared
+        type or constructed value to: ``this.x`` or ``x`` declared ``x:
+        Router`` or given ``new Router(...)`` (as an initializer or a
+        ``this.x = ...`` assignment in its class)."""
+        named = (
+            owner.child_by_field_name("property")
+            if owner.type == ("member_expression")
+            else owner
+        )
+        if named is None or named.type not in ("identifier", "property_identifier"):
+            return ()
+        found = set()
+        for site in (
+            self.indexed.definition_sites(
+                file, named.start_point.row + 1, named.start_point.column
+            )
+            or ()
+        ):
+            source = self.sources.get(site[0])
+            if source is None:
+                continue
+            tree, content = source
+            declared = tree.root_node.named_descendant_for_point_range(
+                (site[1] - 1, site[2]), (site[1] - 1, site[2])
+            )
+            holder = declared.parent if declared is not None else None
+            if holder is None:
+                continue
+            given = [
+                holder.child_by_field_name("type"),
+                holder.child_by_field_name("value"),
+            ]
+            if holder.type in ("public_field_definition", "field_definition"):
+                body = holder.parent
+                property_name = text(declared, content)
+                for node in _walk(body):
+                    if node.type != "assignment_expression":
+                        continue
+                    target = node.child_by_field_name("left")
+                    if (
+                        target.type == "member_expression"
+                        and target.child_by_field_name("object").type == "this"
+                        and text(target.child_by_field_name("property"), content)
+                        == property_name
+                    ):
+                        given.append(node.child_by_field_name("right"))
+            for value in given:
+                if value is None:
+                    continue
+                if value.type == "type_annotation":
+                    value = next(iter(value.named_children), None)
+                    if value is not None and value.type == "generic_type":
+                        value = value.child_by_field_name("name")
+                elif value.type == "new_expression":
+                    value = value.child_by_field_name("constructor")
+                else:
+                    continue
+                if value is None or value.type not in ("type_identifier", "identifier"):
+                    continue
+                found.update(
+                    self.indexed.definition_sites(
+                        site[0], value.start_point.row + 1, value.start_point.column
+                    )
+                    or ()
+                )
+        return found
 
     def _through_properties(self, sites, hops=4):
         """``sites`` and, for a site that names an object property (a

@@ -4369,9 +4369,17 @@ def _client_resolver(references):
 
 def _script_router_constructor(references, file):
     """``is_router(value)``: whether the index resolves ``value`` (``new
-    Router()``) to a koa-router Router constructor."""
+    Router()``) to a router constructor (``_SCRIPT_ROUTER_CONSTRUCTORS``)."""
+    framework_of = _script_router_framework(references, file)
+    return lambda value: framework_of(value) is not None
 
-    def is_router(value):
+
+def _script_router_framework(references, file):
+    """``framework_of(value)``: the router library ("koa-router", "hono")
+    whose constructor the index resolves ``value`` (``new Router()``, or a
+    chain of calls on it) to, or None."""
+
+    def framework_of(value):
         # A chain of calls on a new router is the router: Hono's
         # ``new Hono().basePath("/api")`` and route methods return the app.
         while (
@@ -4381,20 +4389,22 @@ def _script_router_constructor(references, file):
         ):
             value = value.child_by_field_name("function").child_by_field_name("object")
         if value.type != "new_expression" or not references.covers(file):
-            return False
+            return None
         constructor = value.child_by_field_name("constructor")
         if constructor is None:
-            return False
+            return None
         if constructor.type == "member_expression":
             constructor = constructor.child_by_field_name("property")
-        return any(
-            _SCRIPT_ROUTER_CONSTRUCTORS.match(symbol)
+        found = {
+            "hono" if symbol.startswith("scip-typescript npm hono ") else "koa-router"
             for symbol in references.symbols(
                 file, constructor.start_point.row + 1, constructor.start_point.column
             )
-        )
+            if _SCRIPT_ROUTER_CONSTRUCTORS.match(symbol)
+        }
+        return found.pop() if len(found) == 1 else None
 
-    return is_router
+    return framework_of
 
 
 def _script_mount_method(references, file):
@@ -7067,6 +7077,16 @@ class ServiceContractTool(AnalysisTool):
                         typed_routers=typed_routers.get(coverage.file),
                         script_route_of=_with_access_paths(
                             script_route_of, library_calls
+                        ),
+                        script_router_value=(
+                            _script_router_framework(indexed, coverage.file)
+                            if coverage.language in ("javascript", "typescript")
+                            else None
+                        ),
+                        script_mount=(
+                            _script_mount_method(indexed, coverage.file)
+                            if coverage.language in ("javascript", "typescript")
+                            else None
                         ),
                         fastify_route_of=fastify.route_of,
                         ts_rest_routes=ts_rest.routes,
