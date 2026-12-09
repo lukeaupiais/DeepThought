@@ -2881,6 +2881,10 @@ def _javascript_client_call(
             topics = [
                 c for c in options["topics"].named_children if c.type != "comment"
             ]
+        elif "topics" in options:
+            # A list held in a name or passed in (``{topics}``): its items,
+            # each a destination (``Sites.add``), where it folds to a list.
+            topics = [options["topics"]]
         else:
             topics = [None]
         for topic in topics:

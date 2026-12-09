@@ -8224,7 +8224,7 @@ a traced value, and consumer groups, brokers and clusters are not checked.
 | FastStream (Kafka, RabbitMQ, NATS, Redis) | `broker.publish(message, ...)`, `publish` on a `broker.publisher(...)` object, `@broker.publisher(...)` | `@broker.subscriber(...)` |
 | Faust (`faust`, `faust-streaming`) | `send`/`send_soon` on an `app.topic(...)`, an agent's `send`/`cast`/`ask`/`map`/`join`..., `app.send(channel)`, an agent's `sink=[...]` | `@app.agent(channel)` |
 | Go `amqp` (streadway, amqp091-go) | `Publish(exchange, key, ...)` | `Consume(queue, ...)` |
-| kafkajs | `send({topic})` or `sendBatch({topicMessages: [{topic}]})` on a name every assignment binds to `producer()` of a kafkajs `Kafka` | `subscribe({topic})` or `subscribe({topics: [...]})` on a `consumer()` of one |
+| kafkajs | `send({topic})` or `sendBatch({topicMessages: [{topic}]})` on a name every assignment binds to `producer()` of a kafkajs `Kafka` | `subscribe({topic})` or `subscribe({topics: [...]})` on a `consumer()` of one; `topics` held in a name or passed in (`subscribe({topics})`) gives each item of the list it folds to |
 | amqplib (promise and callback APIs) | `publish(exchange, key, ...)` or `sendToQueue(queue, ...)` on a channel | `consume(queue, ...)` on a channel |
 | segmentio/kafka-go | a `Writer`, `WriterConfig` or `Message` literal with `Topic` | a `ReaderConfig` literal with `Topic` or `GroupTopics` |
 | sarama (IBM, Shopify) | a `ProducerMessage` literal with `Topic` | `ConsumePartition(topic, ...)`, or a group's `Consume(ctx, []string{...}, handler)` |
@@ -8988,7 +8988,15 @@ instead, each value a call of that function passes:
 - **Calls.** Calls in the function's own module, and in modules that import
   it by name (`import { publishEvent as send } from './broker'`) or as a
   namespace (`ns.publishEvent(...)`), resolved as for constants across
-  modules. A member of an object literal takes `holder.key(...)` in its own
+  modules. An import through modules that re-export the function
+  (`export { publishSafe as publish } from './kafka/producer'`, `export *
+  from './kafka/consumer'`, up to eight) reaches it too: a shared package's
+  index re-exporting its helpers. A workspace package whose entry names its
+  source (`"exports": {".": "./src/index.ts"}`, run from source and never
+  built) resolves to that file without an install (helio, elmo,
+  micro-service, ADITISONIC: Temporal task queues, pg-boss queues, HTTP
+  calls and Kafka topics given by the services that call the shared
+  helpers). A member of an object literal takes `holder.key(...)` in its own
   module and `local.key(...)` where the holder is imported by name. A local
   name that shadows the function is not a call of it. A
   class method (not static, not an accessor) takes the calls

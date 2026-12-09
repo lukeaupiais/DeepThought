@@ -1219,7 +1219,10 @@ def _unbuilt_entries(directory, root=None, built_too=False):
     ``root`` (the workspace ``directory`` copies), and whose source is one
     file: a condition naming an existing source file, else the file the
     subpath names (``_subpath_source``). ``built_too`` also gives the
-    entries whose built targets exist."""
+    entries whose built targets exist, and those that name their source
+    file itself (``"exports": "./src/index.ts"``, a package run from
+    source), which a module resolution without the installed packages
+    does not find either."""
     directory = Path(directory)
     for walked, names, filenames in os.walk(directory):
         names[:] = sorted(
@@ -1238,10 +1241,9 @@ def _unbuilt_entries(directory, root=None, built_too=False):
                 for p in paths
                 if p.suffix in _DECLARATIONS or p.name.endswith(_DECLARATION_SUFFIXES)
             ]
-            if (
+            if not built_too and (
                 not built
-                or not built_too
-                and any(
+                or any(
                     os.path.lexists(p)
                     or (
                         root is not None
@@ -1266,7 +1268,7 @@ def _unbuilt_entries(directory, root=None, built_too=False):
                 named[0]
                 if len(named) == 1
                 else _subpath_source(here, subpath)
-                if not named
+                if not named and built
                 else None
             )
             if source is None:
