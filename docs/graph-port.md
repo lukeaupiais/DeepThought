@@ -8345,7 +8345,13 @@ its source through the tsconfig's `outDir`; without a `rootDir`, the one
 directory `include` names (`["src"]`) is the compiler's root, as `tsc` infers
 it. On Gitpod (`components/gitpod-db` publishing and `components/server`
 subscribing to `@gitpod/gitpod-protocol`'s channel constants, re-exported by
-its `src/index.ts`) the three channels were unread before.
+its `src/index.ts`) the three channels were unread before. A tsconfig
+`paths` entry that maps the package's name into its own build output
+(`"@ecommerce/types": ["../libs/dist"]`, committed or built) reads the
+source the entry was built from instead: the declarations there widen
+`LOGIN: "Auth.Login"` to `LOGIN: string`. On erhanfirat/nest-my-commerce
+(every service mapping the shared `libs` package that way) 46 NestJS
+patterns were unread before; 45 are read now.
 A template string or `+` join of such parts is read too. A Go go-redis site
 is read from go/types facts, where a `+` join is read the same way.
 
