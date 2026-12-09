@@ -880,19 +880,20 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_file_step_reaches_from_the_declarations_it_names(self):
         plan, names = await self.open()
-        # Naming only the file says nothing about what in it changes: no
-        # declaration of it is held, and the step is asked to name them.
+        # Naming only the file says nothing about what in it changes: the
+        # step is refused, with the file's declarations listed to name.
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             steps=[{"op": "modify", "aspect": "behaviour", "target": "app.py"}],
         )
         self.assertNotIn("held", answer)
-        self.assertIn("e1 target a file and name none", answer["name_what_changes"])
+        refused = answer["not_added"][0]["error"]
+        self.assertIn("app.py is a file: name the declarations", refused)
+        self.assertIn("top", refused)
+        self.assertIn("use", refused)
         exported = await plan_loop.export_plan(self.service, plan)
-        self.assertFalse(
-            [p for p in exported["places"] if p["name"].endswith("top")], exported
-        )
+        self.assertFalse(exported["steps"], exported)
         # Naming a part holds that declaration only; the rest of the file is
         # reached through its links (top calls use, so it must change).
         answer = await plan_loop.edit_plan(
@@ -908,12 +909,18 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         held = answer["held"]
-        self.assertTrue(held[0].startswith("e2 holds 1 declaration(s): app.py:"), held)
+        self.assertTrue(held[0].startswith("e1 holds 1 declaration(s): app.py:"), held)
         self.assertIn("use", held[0])
         self.assertNotIn("top", held[0])
         exported = await plan_loop.export_plan(self.service, plan)
         top = next(p for p in exported["places"] if p["name"].endswith("top"))
-        self.assertNotEqual(top.get("inside"), ["e2"], top)
+        self.assertNotEqual(top.get("inside"), ["e1"], top)
+        # The report lists what changes one line per file and reason.
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertTrue(
+            any(line.startswith("app.py: use") for line in report["changes"]),
+            report["changes"],
+        )
 
     async def test_a_class_step_holds_the_members_that_use_what_it_names(self):
         repo, snapshot, names = await self.write(

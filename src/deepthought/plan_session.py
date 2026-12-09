@@ -497,6 +497,27 @@ def _root_id(root, seeds):
     return None
 
 
+async def _file_declarations(tx, file_id, repo_url, snapshot_id):
+    """The declarations a file declares and the contracts declared in it."""
+    return await _rows(
+        tx,
+        "MATCH (f:File) WHERE elementId(f) = $file "
+        "CALL { WITH f MATCH (f)-[:DECLARES|CONTAINS|DEFINES]->(d) "
+        "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+        "AND NOT d:Component RETURN d AS s "
+        "UNION WITH f MATCH (s:Contract {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id}) WHERE s.declared_in IS NOT NULL "
+        "AND any(at IN CASE WHEN s.declared_in IS :: STRING "
+        "THEN [s.declared_in] ELSE s.declared_in END "
+        "WHERE at STARTS WITH f.path + ':') RETURN s } "
+        "RETURN elementId(s) AS id, s " + _NODE + " AS node",
+        file=file_id,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+        contract_kinds=_CONTRACT_KINDS,
+    )
+
+
 async def _named_seeds(tx, root, seeds, edit, repo_url, snapshot_id):
     """(seeds, named): an edit on a file that changes its code reaches from
     the declarations it names (``parts``), not from every declaration in
@@ -532,7 +553,19 @@ async def _named_seeds(tx, root, seeds, edit, repo_url, snapshot_id):
         return {i: n for i, n in seeds.items() if i in keep}, named
     kept = {ident: node for ident, node in seeds.items() if node.get("file_node")}
     if not parts:
-        return kept, set()
+        # A change to a file's code is a change to some of its declarations:
+        # the step names them, so the plan (and an answer read from it)
+        # says which declarations change, not just which file.
+        there = await _file_declarations(
+            tx, _root_id(root, seeds), repo_url, snapshot_id
+        )
+        names = sorted({_part(row["node"]) for row in there} - {""})
+        raise UnknownParts(
+            f"{root.get('name')} is a file: name the declarations whose code "
+            "changes, parts=[...] (or the RPCs or routes it declares), or "
+            "target them (targets=[...]). It declares: "
+            + (", ".join(names) or "nothing the graph holds")
+        )
     rows = await _rows(
         tx,
         _FILE_PARTS,
@@ -547,22 +580,8 @@ async def _named_seeds(tx, root, seeds, edit, repo_url, snapshot_id):
         p for p in parts for row in rows if row["named"] and p in _segments(row["node"])
     }
     if matched < set(parts):
-        there = await _rows(
-            tx,
-            "MATCH (f:File) WHERE elementId(f) = $file "
-            "CALL { WITH f MATCH (f)-[:DECLARES|CONTAINS|DEFINES]->(d) "
-            "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
-            "AND NOT d:Component RETURN d AS s "
-            "UNION WITH f MATCH (s:Contract {repo_url: $repo_url, "
-            "snapshot_id: $snapshot_id}) WHERE s.declared_in IS NOT NULL "
-            "AND any(at IN CASE WHEN s.declared_in IS :: STRING "
-            "THEN [s.declared_in] ELSE s.declared_in END "
-            "WHERE at STARTS WITH f.path + ':') RETURN s } "
-            "RETURN elementId(s) AS id, s " + _NODE + " AS node",
-            file=_root_id(root, seeds),
-            repo_url=repo_url,
-            snapshot_id=snapshot_id,
-            contract_kinds=_CONTRACT_KINDS,
+        there = await _file_declarations(
+            tx, _root_id(root, seeds), repo_url, snapshot_id
         )
         _no_such_parts(
             root,

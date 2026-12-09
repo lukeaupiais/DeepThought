@@ -659,6 +659,54 @@ def _by_file(rows):
     return fmt.paste_by_file(places, effects=effects) or ""
 
 
+def _change_list(reached, decided, steps):
+    """The places the plan changes, one line per file and reason:
+    ``path: A, B: why``. A place a step targets or holds takes the step's
+    own words; one the plan decides changes takes its decision's reason;
+    one a step forces takes the link that forces it. Tests are left out."""
+    lines = {}
+    for a, row in reached.items():
+        p = row["place"]
+        if p.test:
+            continue
+        verdict = decided.get(a, {}).get("verdict")
+        if not (
+            row["auto"] or row["kind"] in _MUST or verdict in ("change", "covered")
+        ):
+            continue
+        if verdict == "not_affected":
+            continue
+        if verdict in ("change", "covered") and decided[a].get("reason"):
+            why = decided[a]["reason"]
+        elif row["kind"] in _MUST and not row["auto"]:
+            why = "must change: " + (p.mechanism or "a step changes what it uses")
+        else:
+            why = (
+                "; ".join(
+                    _step_words(steps.get(i))
+                    for i in sorted(row["steps"])
+                    if i in steps
+                )
+                or "a step changes it"
+            )
+        names = lines.setdefault((p.file, why), [])
+        name = fmt.short_name(p.name) or p.name
+        if name != p.file and name not in names:
+            names.append(name)
+    return [
+        f"{file}: {', '.join(names)}: {why}" if names else f"{file}: {why}"
+        for (file, why), names in sorted(lines.items())
+    ]
+
+
+def _step_words(step):
+    if not step:
+        return ""
+    words = step.get("note") or step.get("why") or ""
+    what = " ".join(x for x in (step.get("op"), step.get("aspect")) if x)
+    return f"{words} ({what})" if words and what else words or what
+
+
 def _tag(row):
     tag = {
         "step": "planned",
@@ -1542,18 +1590,6 @@ async def edit_plan(
         held = _held(reached, [c["id"] for c in added])
         if held:
             out["held"] = held
-        edits = ps._session(service, session_id)["edits"]
-        bare = [
-            c["id"] for c in added if (edits.get(c["id"]) or {}).get("names_nothing")
-        ]
-        if bare:
-            out["name_what_changes"] = (
-                f"{', '.join(bare)} target a file and name none of its "
-                "declarations, so they reach only what links to the file "
-                "itself, not every declaration in it. Name what changes: "
-                "parts=[...] (its declarations, or the RPCs or routes it "
-                "declares), or target the declarations (targets=[...])."
-            )
         if refused:
             out["not_added"] = refused
         if added:
@@ -1988,6 +2024,10 @@ async def check_plan(
             )
         )
     if report:
+        out["changes"] = _change_list(
+            reached, decided, {i: _change(st) for i, st in _steps(record).items()}
+        )
+    if report:
         noted = _noted(reached, decided)
         if noted:
             out["noted_not_affected"] = noted
@@ -1999,8 +2039,16 @@ async def check_plan(
 
 
 # Parts of a report always given in full: counts and pointers, and
-# plan_places, the list a report is pasted from.
-_REPORT_ALWAYS = ("plan", "summary", "intent", "proposed_code", "next", "plan_places")
+# plan_places and changes, the lists an answer is written from.
+_REPORT_ALWAYS = (
+    "plan",
+    "summary",
+    "intent",
+    "proposed_code",
+    "next",
+    "plan_places",
+    "changes",
+)
 
 
 def _report_lines(value):
