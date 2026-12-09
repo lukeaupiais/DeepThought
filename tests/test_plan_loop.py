@@ -1040,12 +1040,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         first = await plan_loop.check_plan(self.service, plan, report=True)
         again = await plan_loop.check_plan(self.service, plan, report=True)
-        self.assertIn("plan_places", first)
-        self.assertNotIn("plan_places", again)
-        self.assertIn("plan_places", again["since_last_report"])
+        self.assertIn("steps", first)
+        self.assertNotIn("steps", again)
+        self.assertIn("steps", again["since_last_report"])
+        # The list a report is pasted from is always whole.
+        self.assertEqual(again["plan_places"], first["plan_places"])
         self.assertEqual(again["summary"], first["summary"])
         full = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertEqual(full["plan_places"], first["plan_places"])
+        self.assertEqual(full["steps"], first["steps"])
 
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
@@ -1073,7 +1075,7 @@ class OneCallTests(unittest.TestCase):
             "plan": "p",
             "summary": "s1",
             "steps": ["e1: a", "e2: b"],
-            "plan_places": "2 places in 2 files.\na.go: A\nb.go: B" + MANY,
+            "open": "2 places in 2 files.\na.go: A\nb.go: B" + MANY,
             "noted_not_affected": ["x: why"],
         }
         self.assertEqual(
@@ -1083,7 +1085,7 @@ class OneCallTests(unittest.TestCase):
             "plan": "p",
             "summary": "s2",
             "steps": ["e1: a", "e2: b"],
-            "plan_places": "3 places in 3 files.\na.go: A\nb.go: B\nc.go: C" + MANY,
+            "open": "3 places in 3 files.\na.go: A\nb.go: B\nc.go: C" + MANY,
         }
         shown = plan_loop._since_last_report(record, dict(second), False)
         self.assertEqual(shown["summary"], "s2")
@@ -1092,7 +1094,14 @@ class OneCallTests(unittest.TestCase):
         self.assertIn(
             "No longer in the report: noted_not_affected", shown["since_last_report"]
         )
-        places = shown["plan_places"]
+        places = shown["open"]
+        # plan_places, the list a report is pasted from, is always given whole.
+        self.assertEqual(
+            plan_loop._since_last_report(
+                {"last_report": {"plan_places": ["x"]}}, {"plan_places": "x"}, False
+            )["plan_places"],
+            "x",
+        )
         self.assertIn("2 line(s) added, 1 gone, 24 in all", places[0])
         self.assertIn("+ c.go: C", places)
         self.assertIn("+ 3 places in 3 files.", places)
