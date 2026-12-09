@@ -1998,8 +1998,9 @@ async def check_plan(
     return out
 
 
-# Parts of a report that are counts or pointers, not lists: always given.
-_REPORT_ALWAYS = ("plan", "summary", "intent", "proposed_code", "next")
+# Parts of a report always given in full: counts and pointers, and
+# plan_places, the list a report is pasted from.
+_REPORT_ALWAYS = ("plan", "summary", "intent", "proposed_code", "next", "plan_places")
 
 
 def _report_lines(value):
