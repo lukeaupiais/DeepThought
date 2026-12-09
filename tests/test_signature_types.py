@@ -93,6 +93,7 @@ def named_types(files, language):
             names[r.target_match["qualified_name"]],
             r.properties["line"],
             r.properties["rule_id"],
+            tuple(r.properties["roles"]),
         )
         for r in edges
     )
@@ -104,7 +105,7 @@ class SignatureTypeTests(unittest.TestCase):
         output, found = named_types(TYPESCRIPT, "typescript")
         rule = "scip.signature-type-reference"
         self.assertEqual(
-            found,
+            [row[:4] for row in found],
             [
                 ("GuideClient.getFeature", "Feature", 3, rule),
                 ("GuideClient.getFeature", "Point", 3, rule),
@@ -116,6 +117,44 @@ class SignatureTypeTests(unittest.TestCase):
             ],
         )
         self.assertEqual(output.metadata.custom_metrics["signature_types"], 6)
+        # A callback's parameter types are what the function takes.
+        self.assertEqual({row[4] for row in found}, {("takes",)})
+
+    def test_typescript_result_types_are_returned(self):
+        files = dict(TYPESCRIPT)
+        files["make.ts"] = (
+            'import { Point, Feature } from "./pb/guide_pb";\n'
+            "export function make(f: Feature): Point { return new Point(); }\n"
+            "export const m2 = (p: Point): Feature => new Feature();\n"
+            "export interface S { get(p: Point): Promise<Feature>; }\n"
+        )
+        _, found = named_types(files, "typescript")
+        self.assertEqual(
+            {row[:2]: row[4] for row in found if row[0] in ("make", "m2", "S.get")},
+            {
+                ("make", "Feature"): ("takes",),
+                ("make", "Point"): ("returns",),
+                ("m2", "Point"): ("takes",),
+                ("m2", "Feature"): ("returns",),
+                ("S.get", "Point"): ("takes",),
+                ("S.get", "Feature"): ("returns",),
+            },
+        )
+
+    def test_roles_say_what_a_signature_takes_and_returns(self):
+        _, found = named_types(PYTHON, "python")
+        self.assertEqual(
+            {row[:2]: row[4] for row in found},
+            {
+                ("Service.get", "Feature"): ("returns",),
+                ("Service.get", "Point"): ("takes",),
+                ("alone", "Feature"): ("takes",),
+                # Named as a parameter's type and as the result.
+                ("lookup", "Feature"): ("returns", "takes"),
+                ("lookup", "Point"): ("takes",),
+                ("lookup.inner", "Point"): ("takes",),
+            },
+        )
 
     def test_python_annotations_defaults_and_nested_functions(self):
         _, found = named_types(PYTHON, "python")

@@ -5633,7 +5633,11 @@ defined at, as call binding does (see "SCIP references"); a class, interface,
 struct, Go type, type alias, enum, record, trait or union becomes a
 `SIGNATURE_USES` edge from the function to it (`resolved`, rule
 `scip.signature-type-reference`, at the first reference's line and UTF-8
-column). A nested function's signature is its own, not its parent's. String
+column). The edge's `roles` say where in the signature the type is named:
+`returns` inside the result type (the grammar's `result` or `return_type`
+field), `receiver` inside a Go method's receiver, `takes` anywhere else
+(parameters, defaults, type parameters, a variable's annotation); a type named
+in several parts has each role. A nested function's signature is its own, not its parent's. String
 annotations (`point: "Point"`) and generic arguments (`Optional[Feature]`,
 `ServerUnaryCall<Point, Feature>`) count, since the indexer resolves them.
 Types declared outside the repository have no parsed declaration and are not

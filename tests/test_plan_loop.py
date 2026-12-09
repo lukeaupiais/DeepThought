@@ -1194,12 +1194,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 "def allowed(item: Item, user) -> bool:\n"
                 "    return item.owner == user\n",
                 "store.py": "from model import Item\n\n"
-                "def load(i) -> Item:\n    return Item(i)\n",
+                "def load(i) -> Item:\n    return Item(i)\n\n"
+                "def log(item: Item) -> None:\n    print(item.owner)\n",
                 "api/a.py": "from guard import allowed\nfrom store import load\n\n"
                 "def show(i, user):\n    item = load(i)\n"
                 "    if allowed(item, user):\n        return item\n",
-                "api/b.py": "from guard import allowed\n\n"
-                "def ok(item, user):\n    return allowed(item, user)\n",
+                "api/b.py": "from guard import allowed\nfrom store import log\n\n"
+                "def ok(item, user):\n    log(item)\n"
+                "    return allowed(item, user)\n",
             }
         )
         opened = await plan_loop.edit_plan(
@@ -1212,7 +1214,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             steps=[{"op": "change_behaviour", "target": names["allowed"]}],
         )
         # show also gets an Item from load, which no step changes; ok only
-        # passes on what allowed says.
+        # passes on what allowed says (log takes an Item, it returns none).
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
