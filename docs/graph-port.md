@@ -9107,7 +9107,11 @@ instead, each value a call of that function passes:
   function around the call takes, in turn, what calls of that function pass,
   up to three levels (`api.get('articles')` → `get(path)` →
   `send({ method: 'GET', path })` → `fetch`); `argument_from` names the
-  outermost calls.
+  outermost calls. Only the arguments the value reads are followed out: a
+  call that fixes them (`progress(room, 'started')` for an event read from
+  the second parameter) gives the value itself, however many of its other
+  arguments are unknown, so `argument_from` names that call and not the
+  callers of the function around it.
 - **Members a subclass gives.** A base class may read a member it leaves
   to its subclasses: `this.topic` declared `abstract`, declared without an
   initializer, or not declared at all (JavaScript), or Python `self.topic`

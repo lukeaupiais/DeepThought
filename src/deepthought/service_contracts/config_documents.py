@@ -354,6 +354,7 @@ class GoValueReads:
                 passed = folder.substitutions.get(function.id)
                 if passed is None:
                     folder.parameters_seen[function.id] = function
+                    folder.indexes_seen.setdefault(function.id, set()).add(index)
                     return PLACEHOLDER
                 found = passed.get(index)
                 return PLACEHOLDER if found is None else found

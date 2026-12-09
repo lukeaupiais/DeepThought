@@ -329,6 +329,9 @@ class Arguments(dict):
     # Indexes given a value that is undefined: a property the object
     # literal its own caller passes lacks (``f(options.url)``).
     undefined = frozenset()
+    # {index: {function id: parameter indexes}} of the parameters of
+    # functions around the call each argument reads.
+    reads = {}
 
 
 # Values fold to their alternatives only where a value given them is used
@@ -554,6 +557,9 @@ class Folder:
         # ``parameters_seen`` as its function node.
         self.substitutions = {}
         self.parameters_seen = {}
+        # {function id: {parameter index}} of the parameters read without a
+        # value, beside ``parameters_seen``.
+        self.indexes_seen = {}
 
     def with_arguments(self, function, values):
         """A folder of the same file in which the parameters of ``function``
@@ -857,6 +863,7 @@ class Folder:
         function, index, key = parameter
         if function.id not in self.substitutions:
             self.parameters_seen[function.id] = function
+            self.indexes_seen.setdefault(function.id, set()).add(index)
             return None
         passed = self.substitutions[function.id]
         if key is not None:
@@ -1017,6 +1024,7 @@ class Folder:
         function_node, index, _ = parameter
         if function_node.id not in self.substitutions:
             self.parameters_seen[function_node.id] = function_node
+            self.indexes_seen.setdefault(function_node.id, set()).add(index)
             return PLACEHOLDER
         passed = self.substitutions[function_node.id].get(index)
         methods = getattr(passed, "methods", None) or {}
