@@ -3879,12 +3879,36 @@ _MANIFESTS = (
 )
 
 
+def _workspace_projects(root):
+    """Repository directories that a Nest CLI workspace file declares as
+    the roots of its projects (``projects.<name>.root``)."""
+    roots = set()
+    for path in _config_paths(root, ("nest-cli.json",)):
+        try:
+            config = json.loads((root / path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        projects = config.get("projects") if isinstance(config, dict) else None
+        if not isinstance(projects, dict):
+            continue
+        base = PurePosixPath(path).parent
+        for entry in projects.values():
+            where = entry.get("root") if isinstance(entry, dict) else None
+            if isinstance(where, str) and where.strip("./"):
+                roots.add(posixpath.normpath((base / where).as_posix()))
+    return roots
+
+
 def _projects(root, sources=()):
     """file -> the nearest directory above it with a build manifest (or a
     .csproj); None when there is none, or when it is a Go module holding
     more than one ``package main`` directory (several programs, so which
-    one a file belongs to is not known)."""
+    one a file belongs to is not known). A Nest CLI workspace
+    (``nest-cli.json``) declares where each of its applications and
+    libraries lives; each of those roots is a project of its own even when
+    the workspace shares one package.json."""
     cache = {}
+    declared = _workspace_projects(root)
     programs = {
         PurePosixPath(c.file).parent
         for c, content, _ in sources
@@ -3908,8 +3932,10 @@ def _projects(root, sources=()):
                 break
             seen.append(key)
             directory = root / path
-            if any((directory / m).is_file() for m in _MANIFESTS) or any(
-                directory.glob("*.csproj")
+            if (
+                key in declared
+                or any((directory / m).is_file() for m in _MANIFESTS)
+                or any(directory.glob("*.csproj"))
             ):
                 found = None if several_programs(key, directory) else key
                 break

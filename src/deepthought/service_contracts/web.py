@@ -3226,6 +3226,30 @@ def _nest_prefix_exclusions(folder, node, content):
     return tuple(found)
 
 
+def _excluded_by(path, pattern):
+    """Whether a route path is one a ``setGlobalPrefix`` exclude entry
+    names. The entry is a path-to-regexp pattern, as Nest matches it: a
+    ``:name`` segment matches any one segment, and a wildcard segment
+    (``*``, ``*name``, ``{*name}``, ``(.*)``, or ``{/*name}`` after a
+    segment) the rest of the path."""
+    if path == pattern:
+        return True
+    # An optional wildcard group (``.well-known{/*rest}``) is the rest too.
+    pattern = re.sub(r"\{/\*(\w*)\}", r"/*\1", pattern)
+    route = [s for s in path.split("/") if s]
+    parts = [s for s in pattern.split("/") if s]
+    for index, part in enumerate(parts):
+        if part in ("*", "(.*)") or re.fullmatch(r"\{?\*\w*\}?", part):
+            return index == len(parts) - 1
+        if index >= len(route):
+            return False
+        if part.startswith(":"):
+            continue
+        if part != route[index]:
+            return False
+    return len(route) == len(parts)
+
+
 def _nest_router_routes(folder, node, content, parent):
     """[(module class name, path)] of a literal ``RouterModule.register``
     routes array, child paths joined to their parent's; None when any
@@ -3404,7 +3428,11 @@ def extract_nest(context, modules, nest):
                                 unprefixed = _nest_path(join_paths(segment, base, path))
                                 full = (
                                     unprefixed
-                                    if excluded and unprefixed in excluded
+                                    if excluded
+                                    and any(
+                                        _excluded_by(unprefixed, pattern)
+                                        for pattern in excluded
+                                    )
                                     else _nest_path(
                                         join_paths(prefix or "", segment, base, path)
                                     )
