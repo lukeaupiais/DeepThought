@@ -6381,7 +6381,9 @@ which only client requests are read:
   two branches fold to the same text has that text, whatever the condition;
   otherwise it is unknown text. JavaScript and TypeScript also read
   `this.NAME` and constants shared between modules (below), `replace` and
-  `replaceAll` (Python `str.replace`) with two strings on known text,
+  `replaceAll` (Python `str.replace`) with two strings on known text (or,
+  in JavaScript, a regex literal Python's `re` reads the same way: first
+  match, every match with `g`, no `$` patterns in the replacement),
   `Object.keys` of an object literal (computed keys included when they
   fold), and a parameter reassigned only under a guard the call's argument
   settles (`if (x === undefined) x = ...`, `if (!Array.isArray(x)) x =
