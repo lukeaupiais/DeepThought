@@ -1088,6 +1088,49 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verdicts.get("other"), "not_affected", exported)
         self.assertNotEqual(verdicts.get("run"), "not_affected", exported)
 
+    async def test_an_area_note_leaves_code_that_gets_the_data_elsewhere(self):
+        repo, snapshot, names = await self.write(
+            {
+                "model.py": "class Item:\n    def __init__(self, owner):\n"
+                "        self.owner = owner\n",
+                "guard.py": "from model import Item\n\n"
+                "def allowed(item: Item, user) -> bool:\n"
+                "    return item.owner == user\n",
+                "store.py": "from model import Item\n\n"
+                "def load(i) -> Item:\n    return Item(i)\n",
+                "api/a.py": "from guard import allowed\nfrom store import load\n\n"
+                "def show(i, user):\n    item = load(i)\n"
+                "    if allowed(item, user):\n        return item\n",
+                "api/b.py": "from guard import allowed\n\n"
+                "def ok(item, user):\n    return allowed(item, user)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Change allowed", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["allowed"]}],
+        )
+        # show also gets an Item from load, which no step changes; ok only
+        # passes on what allowed says.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["api"],
+            verdict="not_affected",
+            reason="they only ask allowed",
+        )
+        kept = " ".join(answer.get("kept_open") or [])
+        self.assertIn("Item from load", kept, answer)
+        self.assertIn("show", kept, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
+        self.assertEqual(verdicts.get("ok"), "not_affected", exported)
+        self.assertNotEqual(verdicts.get("show"), "not_affected", exported)
+
     async def test_a_report_names_its_long_parts_and_lists_them_on_request(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
