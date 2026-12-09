@@ -162,3 +162,35 @@ class LoopElementTests(unittest.TestCase):
             _used("typescript", ".ts", source, "use(t)"), "a" + ITEMS + "b"
         )
         self.assertEqual(_used("typescript", ".ts", source, "use(x)"), "c")
+
+    def test_script_iteration_callbacks(self):
+        source = (
+            'const topics = ["a", "b"];\n'
+            "topics.forEach((t) => use(t));\n"
+            "topics.map(async function (u, i) { use(u); use(i); });\n"
+            "topics.forEach(v => use(v));\n"
+            "topics.reduce((w) => use(w));\n"
+            '"ab".split("").forEach((s) => use(s));\n'
+        )
+        for call in ("use(t)", "use(u)", "use(v)"):
+            self.assertEqual(
+                _used("typescript", ".ts", source, call), "a" + ITEMS + "b"
+            )
+        # Only where lists fold; an index, a callback of another method, or
+        # a list that does not fold is no item.
+        self.assertEqual(
+            _used("typescript", ".ts", source, "use(t)", lists=False), PLACEHOLDER
+        )
+        for call in ("use(i)", "use(w)", "use(s)"):
+            self.assertEqual(_used("typescript", ".ts", source, call), PLACEHOLDER)
+
+    def test_python_comprehensions(self):
+        source = (
+            'TOPICS = ["a", "b"]\n'
+            "x = [use(t) for t in TOPICS]\n"
+            "y = {use(k): 1 for k in TOPICS if k}\n"
+            'z = [use(c) for c in "ab"]\n'
+        )
+        self.assertEqual(_used("python", ".py", source, "use(t)"), "a" + ITEMS + "b")
+        self.assertEqual(_used("python", ".py", source, "use(k)"), "a" + ITEMS + "b")
+        self.assertEqual(_used("python", ".py", source, "use(c)"), PLACEHOLDER)

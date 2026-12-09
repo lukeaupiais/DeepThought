@@ -1240,6 +1240,8 @@ class Folder:
             if name in self.externals and not self._bound(node):
                 return self.externals[name]
             element = self._loop_element(node, depth)
+            if element is None:
+                element = self._iterated_element(node, depth)
             if element is not None:
                 return element
             invoked = self._invoked_argument(node)
@@ -1503,18 +1505,23 @@ class Folder:
         if not _LISTS.get():
             return None
         name = text(node, self.content)
-        scope = self._binding_scope(node, name)
-        bindings = self._collect(scope).get(name)
-        if not bindings or len(bindings) != 1:
-            return None
-        loop = bindings[0][0]
+        loop = self._comprehension_clause(node, name)
+        if loop is None:
+            scope = self._binding_scope(node, name)
+            bindings = self._collect(scope).get(name)
+            if not bindings or len(bindings) != 1:
+                return None
+            loop = bindings[0][0]
         iterable = None
         if self.language == "go" and loop.type == "range_clause":
             left = loop.child_by_field_name("left")
             names = left.named_children if left is not None else []
             if len(names) == 2 and text(names[1], self.content) == name:
                 iterable = loop.child_by_field_name("right")
-        elif self.language == "python" and loop.type == "for_statement":
+        elif self.language == "python" and loop.type in (
+            "for_statement",
+            "for_in_clause",
+        ):
             left = loop.child_by_field_name("left")
             if left is not None and left.type == "identifier":
                 iterable = loop.child_by_field_name("right")
@@ -1530,16 +1537,101 @@ class Folder:
                 and left.type == "identifier"
             ):
                 iterable = loop.child_by_field_name("right")
-        # The use is in the loop (a Go range clause's loop is its parent).
-        around = loop.parent if loop.type == "range_clause" else loop
+        # The use is in the loop (a Go range clause's loop is its parent, a
+        # comprehension's clause the comprehension, whose element comes
+        # first).
+        around = loop.parent if loop.type in ("range_clause", "for_in_clause") else loop
         if iterable is None or not (
-            iterable.end_byte <= node.start_byte and node.end_byte <= around.end_byte
+            around.start_byte <= node.start_byte
+            and node.end_byte <= around.end_byte
+            and not (
+                iterable.start_byte <= node.start_byte
+                and node.end_byte <= iterable.end_byte
+            )
+            and (loop.type == "for_in_clause" or iterable.end_byte <= node.start_byte)
         ):
             return None
         value = self.evaluate(iterable, depth + 1)
         if not isinstance(value, str) or PLACEHOLDER in value:
             return PLACEHOLDER
         if self.language != "go" and ITEMS not in value:
+            return PLACEHOLDER
+        return value
+
+    def _comprehension_clause(self, node, name):
+        """The ``for name in ...`` clause of the nearest Python comprehension
+        around ``node`` that binds ``name``, or None."""
+        if self.language != "python":
+            return None
+        around = node.parent
+        while around is not None and around.type not in _FUNCTIONS[self.language]:
+            if around.type in (
+                "list_comprehension",
+                "set_comprehension",
+                "dictionary_comprehension",
+                "generator_expression",
+            ):
+                for clause in around.named_children:
+                    left = clause.child_by_field_name("left")
+                    if (
+                        clause.type == "for_in_clause"
+                        and left is not None
+                        and text(left, self.content) == name
+                    ):
+                        return clause
+            around = around.parent
+        return None
+
+    def _iterated_element(self, node, depth):
+        """The items of the list a callback's element parameter ``node``
+        takes when the callback is given to an array iteration method of
+        JavaScript (``topics.forEach((t) => ...)``, ``topics.map(function
+        (t) {...})``): one per call, as a loop variable's (see
+        ``_loop_element``). None for any other name."""
+        if not _LISTS.get() or self.language not in ("javascript", "typescript"):
+            return None
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        if scope is self.root or scope.type not in (
+            "arrow_function",
+            "function_expression",
+        ):
+            return None
+        bindings = self._collect(scope).get(name)
+        if not bindings or len(bindings) != 1:
+            return None
+        single = _single_parameter(scope)
+        if single is not None:
+            first = single
+        else:
+            parameters = scope.child_by_field_name("parameters")
+            if parameters is None or bindings[0][0].id != parameters.id:
+                return None
+            given = [p for p in parameters.named_children if p.type != "comment"]
+            if not given:
+                return None
+            first = given[0].child_by_field_name("pattern") or given[0]
+        if first.type != "identifier" or text(first, self.content) != name:
+            return None
+        arguments = scope.parent
+        if arguments is None or arguments.type != "arguments":
+            return None
+        passed = [a for a in arguments.named_children if a.type != "comment"]
+        call = arguments.parent
+        method = call.child_by_field_name("function") if call is not None else None
+        if (
+            not passed
+            or passed[0].id != scope.id
+            or call.type != "call_expression"
+            or method is None
+            or method.type != "member_expression"
+        ):
+            return None
+        prop = method.child_by_field_name("property")
+        if prop is None or text(prop, self.content) not in _ARRAY_ITERATION:
+            return None
+        value = self.evaluate(method.child_by_field_name("object"), depth + 1)
+        if not isinstance(value, str) or PLACEHOLDER in value or ITEMS not in value:
             return PLACEHOLDER
         return value
 
@@ -2837,6 +2929,12 @@ def _heritage(cls):
     return clause.child_by_field_name("value") or next(
         iter(clause.named_children), None
     )
+
+
+# Array.prototype methods that call their callback with each element first.
+_ARRAY_ITERATION = frozenset(
+    ("forEach", "map", "flatMap", "filter", "find", "findIndex", "some", "every")
+)
 
 
 def _single_parameter(function):

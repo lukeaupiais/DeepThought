@@ -2961,6 +2961,16 @@ or default lists. confluent-kafka-go's `SubscribeTopics` and sarama's
 `Consume` take a list the type checker does not fix from the callers of
 the function around them.
 
+A name that takes each item of a folded list in turn is a site for each
+item: a loop variable (`for _, t := range topics`, `for t in topics`,
+`for (const t of topics)`), a Python comprehension's variable
+(`[consumer.subscribe(t) for t in topics]`), and the first parameter of a
+callback given to a JavaScript array iteration method (`forEach`, `map`,
+`flatMap`, `filter`, `find`, `findIndex`, `some`, `every`), so
+`topics.map((topic) => consumer.subscribe({ topic }))` in a helper whose
+callers pass the list subscribes to each topic. A string iterates over its
+characters, so only a list gives items.
+
 A file runs where the units building its nearest directory run it. Where
 some of those containers run a language's test runner (`go test`,
 `pytest`, `python -m unittest`, `jest`, `vitest`, `mocha`, `npm|yarn|pnpm|bun

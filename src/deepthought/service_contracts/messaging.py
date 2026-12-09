@@ -332,7 +332,20 @@ class _Sites:
         A binding is (queue, key, exchange), optionally with the identity of
         the declaration its queue comes from: a queue whose name is not
         known (the broker names it) still has the bindings of the same
-        declaration."""
+        declaration. A queue that is a list (or one of several values) is a
+        consumer of each."""
+        if ITEMS in queue or ALTERNATIVES in queue:
+            for item in dict.fromkeys(queue.replace(ALTERNATIVES, ITEMS).split(ITEMS)):
+                self.consume_queue(
+                    node,
+                    item,
+                    bindings,
+                    client,
+                    declaration_id,
+                    identity,
+                    argument_from,
+                )
+            return
         self.add(
             node,
             "consume",
