@@ -560,6 +560,15 @@ A field's declaration line is the field's own use: the type it declares
 Field, not from the type that holds it. A field `__init__` or a constructor
 body declares (`self.x = ...`, `this.x = ...`) stays its method's use.
 
+A member of the object type a TypeScript type alias names (`type Routes =
+{ plain: number }`, which scip-typescript names `Routes#typeLiteral0:plain.`)
+is a field of the alias, as an interface's member is of the interface. A
+member keyed by a string literal (`'/v1/rooms': {...}`,
+`"settings.changed": T`) is named by the string, since `'x'` and `x` are one
+key, and the members of a member's own object type (`'/v1/rooms': { GET:
+() => R }`) are named under it (`Routes./v1/rooms.GET`), so maps keyed by
+paths, event names or settings keep one declaration per key.
+
 A TypeScript constructor parameter property (`constructor(private readonly
 store: Store)`) is a field too: scip-typescript names it as the
 constructor's parameter (``T#`<constructor>`().(store)``), and it is read as

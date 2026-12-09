@@ -74,7 +74,10 @@ FUNCTION_KINDS = frozenset({"Function", "Method"})
 VALUE_RULE = "scip.value-definition"
 
 # A term defined on a type: ``...Type#name.``, not a method (``name().``).
-_FIELD = re.compile(r"#(`[^`]+`|[^#./()`\s]+)\.$")
+# A member of a type, or of the object type a type alias names
+# (``Alias#typeLiteral0:name.``, as scip-typescript names an anonymous
+# object type).
+_FIELD = re.compile(r"#(?:typeLiteral\d+:)?(`[^`]+`|[^#./()`:\s]+)\.$")
 # A TypeScript constructor parameter property (``constructor(private x: T)``):
 # the index names it as the constructor's parameter (``#`<constructor>`().(x)``)
 # though the class holds it as a field, read as ``this.x`` by its members.
@@ -740,7 +743,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             return None
         key = (owner.id, scip.native_id)
         if key not in fields:
-            name = match.group(1).strip("`")
+            name = member_name(match.group(1).strip("`"))
             fields[key] = Field(
                 identifier(owner.id, scip.file, scip.native_id, "Field", 0),
                 scip.file,
@@ -1145,6 +1148,15 @@ class _HeldAnnotations:
             for field in field_lines.get((file, at), ())
             if field.name == name
         ]
+
+
+def member_name(written):
+    """The name a member is declared with: a member keyed by a string
+    literal (``'settings.changed': T``, ``"x": T``) is named by the string,
+    as TypeScript and JavaScript read ``'x'`` and ``x`` as one key."""
+    if len(written) >= 2 and written[0] == written[-1] and written[0] in "'\"":
+        return written[1:-1]
+    return written
 
 
 def _parameter_property(text, column):

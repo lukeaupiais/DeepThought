@@ -358,6 +358,10 @@ def extract(
             name = content[name_node.start_byte : name_node.end_byte].decode("utf-8")
             if name.startswith("r#"):
                 name = name[2:]  # A Rust raw identifier names the bare word.
+            if script and name_node.type == "string":
+                # A member keyed by a string literal (`'settings.changed':
+                # ...`) is named by the string: `'x'` and `x` are one key.
+                name = name[1:-1]
             symbol = ".".join((*scope, name))
             if node.type == "method_declaration" and node.child_by_field_name(
                 "receiver"
@@ -511,10 +515,32 @@ def extract(
             scope = (*scope, name)
             in_class = kind == "Class"
             owner = symbol
+        elif script and node.type == "property_signature":
+            # The members of an object type held by a member (`'/v1/rooms':
+            # { GET: ... }`) belong to that member.
+            member = _object_typed_member(node, content)
+            if member is not None:
+                scope = (*scope, member)
         stack.extend(
             (child, scope, in_class, owner) for child in reversed(children(node))
         )
     return definitions
+
+
+def _object_typed_member(node, content):
+    """The name of a TypeScript property signature whose type is an object
+    type literal (``'/v1/rooms': { GET: ... }``), unquoted; else None."""
+    annotation = node.child_by_field_name("type")
+    value = (
+        annotation.named_children[0]
+        if annotation is not None and annotation.named_children
+        else None
+    )
+    name = node.child_by_field_name("name")
+    if value is None or value.type != "object_type" or name is None:
+        return None
+    written = content[name.start_byte : name.end_byte].decode("utf-8")
+    return written[1:-1] if name.type == "string" else written
 
 
 # C: declarators that wrap the declared name.
