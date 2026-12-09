@@ -1073,7 +1073,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="they inherit the check",
         )
         refused = " ".join(answer["not_noted"])
-        self.assertIn("svc via check;", refused)
+        self.assertIn("svc (2 groups): svc via check;", refused)
         self.assertIn("svc via check also calls unchanged other", refused)
         answer = await plan_loop.edit_plan(
             self.service,
