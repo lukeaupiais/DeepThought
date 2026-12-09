@@ -97,5 +97,57 @@ class UnbuiltEntryConstantsTest(unittest.TestCase):
         self.assertEqual(values(facts).get("QueueName.Emails"), "emails-queue")
 
 
+# A service maps the shared package to its committed build output through
+# tsconfig paths; the declarations there widen the constant to a string.
+MAPPED = {
+    "libs/package.json": json.dumps(
+        {"name": "@acme/types", "main": "dist/index.js", "types": "dist/index.d.ts"}
+    ),
+    "libs/src/index.ts": 'export const PATTERNS = { LOGIN: "auth.login" };\n',
+    "libs/dist/index.d.ts": "export declare const PATTERNS: { LOGIN: string };\n",
+    "libs/dist/index.js": "",
+    "gateway/package.json": '{"name": "gateway"}',
+    "gateway/tsconfig.json": json.dumps(
+        {
+            "compilerOptions": {
+                "baseUrl": "./",
+                "paths": {"@acme/types": ["../libs/dist"]},
+            }
+        }
+    ),
+    "gateway/src/app.ts": (
+        'import { PATTERNS } from "@acme/types";\n'
+        "export const login = PATTERNS.LOGIN;\n"
+    ),
+}
+
+
+@needs_typescript
+class MappedBuildOutputTest(unittest.TestCase):
+    def test_a_path_into_the_build_output_reads_the_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in MAPPED.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            files = ["gateway/src/app.ts", "libs/src/index.ts"]
+            facts = ts_facts.collect(
+                root,
+                files,
+                unbuilt=js_dependencies.unbuilt_entries(root, built_too=True),
+            )
+        self.assertEqual(
+            facts.modules.get(("gateway/src/app.ts", "@acme/types")),
+            "libs/src/index.ts",
+        )
+        content = MAPPED["gateway/src/app.ts"].encode()
+        values = {
+            content[s:e].decode(): v
+            for (s, e), v in facts.values.get("gateway/src/app.ts", {}).items()
+        }
+        self.assertEqual(values.get("PATTERNS.LOGIN"), "auth.login")
+
+
 if __name__ == "__main__":
     unittest.main()

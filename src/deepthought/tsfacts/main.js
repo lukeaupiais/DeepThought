@@ -96,12 +96,43 @@ const defines = JSON.parse(process.argv[4] || "[]");
 // it would read the built declarations, through each program's paths.
 const unbuilt = JSON.parse(process.argv[5] || "{}");
 
+// The directory of the package.json nearest above a file.
+function packageDirectory(file) {
+  let directory = path.dirname(file);
+  for (;;) {
+    if (fs.existsSync(path.join(directory, "package.json"))) return directory;
+    const parent = path.dirname(directory);
+    if (parent === directory) return null;
+    directory = parent;
+  }
+}
+
 function withUnbuilt(options) {
   const names = Object.keys(unbuilt);
   if (names.length === 0) return options;
   const paths = { ...(options.paths || {}) };
+  const base = options.baseUrl || options.pathsBasePath || root;
   for (const name of names) {
-    if (!(name in paths)) paths[name] = [unbuilt[name]];
+    if (!(name in paths)) {
+      paths[name] = [unbuilt[name]];
+      continue;
+    }
+    // A mapping into the package's own build output
+    // ("@scope/lib": ["../lib/dist"]) declares types only: read the
+    // source it was built from, as an import through node_modules does.
+    const pkg = packageDirectory(unbuilt[name]);
+    const targets = paths[name];
+    if (
+      pkg !== null &&
+      Array.isArray(targets) &&
+      targets.length > 0 &&
+      targets.every((t) => {
+        const resolved = path.resolve(base, t);
+        return resolved !== pkg && resolved.startsWith(pkg + path.sep);
+      })
+    ) {
+      paths[name] = [unbuilt[name]];
+    }
   }
   return {
     ...options,
