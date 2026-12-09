@@ -439,12 +439,15 @@ async def _only(plan, reached):
 _DATA_TYPES = (
     "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
     "MATCH (d)-[:READS_FIELD|WRITES_FIELD]->(:Field)<-[:CONTAINS|HAS_FIELD]-(t) "
+    "WHERE EXISTS { MATCH (d)-[s:SIGNATURE_USES]->(t) "
+    "WHERE 'takes' IN coalesce(s.roles, ['takes']) } "
     "RETURN DISTINCT elementId(t) AS type"
 )
 _FROM_ELSEWHERE = (
     "UNWIND $ids AS id MATCH (p) WHERE elementId(p) = id "
-    "MATCH (p)-[:CALLS]->(u)-[:SIGNATURE_USES]->(t) "
+    "MATCH (p)-[:CALLS]->(u)-[s:SIGNATURE_USES]->(t) "
     "WHERE elementId(t) IN $types AND NOT elementId(u) IN $planned "
+    "AND 'returns' IN coalesce(s.roles, ['returns']) "
     "RETURN id, collect(DISTINCT [u.name, t.name])[..3] AS got"
 )
 
@@ -452,8 +455,9 @@ _FROM_ELSEWHERE = (
 async def _elsewhere(plan, reached, planned):
     """Tag each re-test place that also gets the data the change inspects
     from code no step changes: a call to a declaration outside the plan
-    whose signature takes or returns a type whose fields the planned code
-    reads or writes. Such a place hands on that data by a path the change
+    that returns a type the planned code takes in and reads or writes
+    fields of (the signature roles ``signature_types`` records; a type only
+    a receiver, or only returned, by the planned code is not its input). Such a place hands on that data by a path the change
     does not cover, so one note on its whole area does not settle it."""
     try:
         types = await _read(plan["service"], _DATA_TYPES, ids=sorted(planned))

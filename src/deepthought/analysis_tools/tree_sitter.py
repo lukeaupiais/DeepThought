@@ -2131,6 +2131,7 @@ class TreeSitterTool(AnalysisTool):
                     {
                         "line": fact.line,
                         "column": fact.column,
+                        "roles": list(fact.roles),
                         **_evidence(SIGNATURE_TYPE_RULE),
                     },
                 )

@@ -11,6 +11,12 @@ and the declarations that are types (classes, interfaces, structs, type
 aliases, enums) are the types the signature names. A function's own name
 and its parameters are definitions, not references, and are skipped.
 
+Each fact also says the part of the signature that names the type
+(``roles``): ``returns`` inside the result type (the grammar's ``result``
+or ``return_type`` field), ``receiver`` inside a Go method's receiver, and
+``takes`` anywhere else (parameters, their defaults, type parameters, a
+variable's annotation). A type named in several parts has every role.
+
 Only files an index covers are read; a type declared outside the
 repository (a library's) has no parsed declaration and is not reported.
 """
@@ -39,6 +45,12 @@ TYPE_KINDS = frozenset(
 )
 # The SCIP role bit of a definition occurrence.
 _DEFINITION = 1
+# Grammar fields of a signature that are not what the declaration takes.
+_PART_FIELDS = (
+    ("result", "returns"),
+    ("return_type", "returns"),
+    ("receiver", "receiver"),
+)
 
 
 @dataclass(frozen=True)
@@ -49,6 +61,7 @@ class SignatureType:
     type_id: str
     line: int
     column: int  # UTF-8 bytes
+    roles: tuple = ("takes",)  # sorted: receiver, returns, takes
 
 
 def _language(file):
@@ -59,9 +72,10 @@ def _language(file):
 
 
 def signature_spans(root, file, definitions):
-    """{definition id: ((start line, column), (end line, column))}: the
-    signature of each function-like definition of ``file`` (1-based lines,
-    UTF-8 byte columns), up to its body."""
+    """{definition id: (start, end, parts)}: the signature of each
+    function-like definition of ``file`` up to its body, as (1-based line,
+    UTF-8 byte column) points, and ``parts``, the (role, start, end) of its
+    result type and receiver (``_PART_FIELDS``)."""
     language = _language(file)
     wanted = {(d.line, d.column): d for d in definitions if d.kind in FUNCTION_KINDS}
     if language is None or not wanted:
@@ -94,9 +108,19 @@ def signature_spans(root, file, definitions):
             holder = node.child_by_field_name("value") or node
         body = holder.child_by_field_name("body")
         end = body.start_point if body is not None else node.end_point
+        parts = tuple(
+            (
+                role,
+                (part.start_point.row + 1, part.start_point.column),
+                (part.end_point.row + 1, part.end_point.column),
+            )
+            for field, role in _PART_FIELDS
+            if (part := holder.child_by_field_name(field)) is not None
+        )
         spans[found.id] = (
             (node.start_point.row + 1, node.start_point.column),
             (end.row + 1, end.column),
+            parts,
         )
     return spans
 
@@ -130,7 +154,7 @@ def signature_types(result, indexes, root):
         for (file, _, _), found in view.references.items():
             if covering.get(file) is view:
                 references[file].extend(found)
-    facts = {}
+    facts, roles = {}, defaultdict(set)
     for file in sorted(references):
         view = covering[file]
         spans = signature_spans(root, file, in_file[file])
@@ -149,17 +173,30 @@ def signature_types(result, indexes, root):
             # signature lies inside its parent's body, never its signature.
             holders = [
                 definition_id
-                for definition_id, (start, end) in ordered
+                for definition_id, (start, end, _) in ordered
                 if start <= point < end
             ]
             if not holders:
                 continue
             owner = holders[-1]
+            role = next(
+                (r for r, start, end in spans[owner][2] if start <= point < end),
+                "takes",
+            )
             for scip in view.definitions.get(_key(file, reference.native_id), ()):
                 parsed = _declaration(scip, view, lines, in_file)
                 if parsed is None or parsed.kind not in TYPE_KINDS:
                     continue
                 key = (owner, parsed.id)
+                roles[key].add(role)
                 if key not in facts or point < (facts[key].line, facts[key].column):
                     facts[key] = SignatureType(owner, parsed.id, *point)
-    return sorted(facts.values(), key=lambda f: (f.definition_id, f.type_id))
+    return sorted(
+        (
+            SignatureType(
+                f.definition_id, f.type_id, f.line, f.column, tuple(sorted(roles[k]))
+            )
+            for k, f in facts.items()
+        ),
+        key=lambda f: (f.definition_id, f.type_id),
+    )
