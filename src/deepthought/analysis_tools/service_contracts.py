@@ -52,6 +52,7 @@ from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
 from ..service_contracts.tornado_routes import tornado_routes
 from ..service_contracts.falcon_routes import falcon_routes
+from ..service_contracts.flask_appbuilder import appbuilder_routes
 from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
 from ..service_contracts.script_proxies import ProxyRoutes
@@ -535,6 +536,19 @@ ROUTE_RULES = {
             "post, ... methods (its own or a repository base's), else the "
             "methods given, its methods attribute or GET. The Blueprint's "
             "composed prefixes are joined.",
+        )
+    ),
+    "flask-appbuilder": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-appbuilder-route",
+            "pattern_matched",
+            "A method decorated with expose, which the scip-python index "
+            "resolves to Flask-AppBuilder's, on a view or API class of the "
+            "repository (a class reaching one of the library's classes through "
+            "its bases), or a ModelRestApi built-in CRUD method, serves this "
+            "path under the class's route_base: the attribute, else "
+            "/api/<version>/<resource_name> for an API and /<class name> for a "
+            "view, as the library builds its blueprints.",
         )
     ),
     "flask-restful": register_rule(
@@ -7443,6 +7457,16 @@ class ServiceContractTool(AnalysisTool):
         )
         routes.extend(found_falcon)
         unread.extend(unread_falcon)
+        # Flask-AppBuilder views and APIs, identified through the scip-python
+        # index.
+        found_fab, unread_fab = appbuilder_routes(
+            [source for source in sources if source[0].language == "python"],
+            indexed,
+            result.definitions,
+            repo_url,
+        )
+        routes.extend(found_fab)
+        unread.extend(unread_fab)
         # Flask views registered in code, Flask-RESTful/RESTX resources.
         found_flask, unread_flask = flask_view_routes(
             [source for source in sources if source[0].language == "python"],
