@@ -7,6 +7,7 @@ compiling a file replaces with a string literal, and the calls of each
 module-level function (``ScriptCalls``), for values passed as arguments.
 """
 
+import contextvars
 import json
 import re
 
@@ -458,6 +459,7 @@ class ScriptCalls:
             method.id if method is not None else None,
             depth,
             lists_folding(),
+            _NEEDED.get(),
         )
         if key not in self._found:
             self._found[key] = []  # a call cycle finds nothing more
@@ -544,12 +546,20 @@ class ScriptCalls:
         """[({index: value}, "file:line")] of a call: its arguments, or,
         when they are built from parameters of one function around the call,
         the arguments each call of that function gives them."""
+        needed = _NEEDED.get()
         folder.parameters_seen = {}
+        folder.indexes_seen = {}
         call = _call(folder, node, caller)
         if call is None:
             return []
         values, site = call
-        if depth >= _CALL_DEPTH or not _has_unknown(values):
+        if needed is not None and not values.spread:
+            # Only the arguments the value folded needs: others left
+            # unknown do not send it further out.
+            values_needed = {i: values.get(i) for i in needed}
+            if depth >= _CALL_DEPTH or not _has_unknown(values_needed):
+                return [call]
+        elif depth >= _CALL_DEPTH or not _has_unknown(values):
             return [call]
         if len(folder.parameters_seen) != 1:
             return [call]
@@ -558,7 +568,16 @@ class ScriptCalls:
         if outer is None:
             return [call]
         name, method = outer
-        found = self.calls(caller, name, method, depth + 1)
+        further = None
+        if needed is not None and not values.spread:
+            further = set()
+            for i in needed:
+                further |= values.reads.get(i, {}).get(function.id, set())
+        token = _NEEDED.set(frozenset(further) if further else None)
+        try:
+            found = self.calls(caller, name, method, depth + 1)
+        finally:
+            _NEEDED.reset(token)
         if not found:
             return [call]
         passed = []
@@ -726,6 +745,12 @@ class ScriptCalls:
 # How many levels of calling functions an argument is followed through.
 _CALL_DEPTH = 5
 
+# The parameter indexes of the function whose calls ``ScriptCalls.calls``
+# is finding that the value being folded reads: a call whose arguments at
+# those indexes are known gives the value itself, whatever its other
+# arguments hold. None: every argument counts.
+_NEEDED = contextvars.ContextVar("needed_arguments", default=None)
+
 
 def _has_unknown(value):
     """A value (text, ``Fields`` or {index: value}) holds unknown text, or
@@ -855,14 +880,23 @@ def _call(folder, node, caller):
     positional = [c for c in arguments.named_children if c.type != "comment"]
     values = Arguments()
     undefined = set()
+    reads = {}
     for index, argument in enumerate(positional):
         if argument.type == "spread_element":
             values.spread = True
             break
+        before = folder.indexes_seen
+        folder.indexes_seen = {}
         values[index] = folder.argument(argument)
+        reads[index] = folder.indexes_seen
+        for function, indexes in reads[index].items():
+            before.setdefault(function, set()).update(indexes)
+        folder.indexes_seen = before
         if folder._omitted(argument):
             undefined.add(index)
     values.undefined = frozenset(undefined)
+    # {argument index: {function id: parameter indexes}} each argument read.
+    values.reads = reads
     return values, f"{caller}:{node.start_point.row + 1}"
 
 
@@ -906,6 +940,7 @@ def fold_through_calls(folder, compute, calls_of, unknown=None):
             return PLACEHOLDER in value
 
     folder.parameters_seen = {}
+    folder.indexes_seen = {}
     value = compute(folder)
     if not unknown(value) or calls_of is None:
         return [(value, ())]
@@ -919,12 +954,17 @@ def fold_through_calls(folder, compute, calls_of, unknown=None):
         if folder.language in ("python", "go")
         else _callable_name(function, folder.content)
     )
-    if outer is None:
-        found = None
-    elif len(outer) == 1 or outer[1] is None:
-        found = calls_of(outer[0])
-    else:
-        found = calls_of(*outer)
+    needed = folder.indexes_seen.get(function.id)
+    token = _NEEDED.set(frozenset(needed) if needed else None)
+    try:
+        if outer is None:
+            found = None
+        elif len(outer) == 1 or outer[1] is None:
+            found = calls_of(outer[0])
+        else:
+            found = calls_of(*outer)
+    finally:
+        _NEEDED.reset(token)
     if not found:
         return [(value, ())]
     values = {}
