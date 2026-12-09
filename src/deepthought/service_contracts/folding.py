@@ -2634,6 +2634,17 @@ class Folder:
                 if value is not None:
                     return value
                 function = node.child_by_field_name("function")
+                if function.type == "attribute":
+                    converted = _CASE_CONVERSIONS[self.language].get(
+                        text(function.child_by_field_name("attribute"), content)
+                    )
+                    arguments = node.child_by_field_name("arguments")
+                    if converted is not None and not (
+                        arguments is not None and arguments.named_children
+                    ):
+                        return converted(
+                            self.evaluate(function.child_by_field_name("object"), depth)
+                        )
                 if (
                     function.type == "attribute"
                     and text(function.child_by_field_name("attribute"), content)
@@ -2724,6 +2735,17 @@ class Folder:
                 if value is not None:
                     return value
                 function = node.child_by_field_name("function")
+                if function is not None and function.type == "member_expression":
+                    converted = _CASE_CONVERSIONS[self.language].get(
+                        text(function.child_by_field_name("property"), content)
+                    )
+                    arguments = node.child_by_field_name("arguments")
+                    if converted is not None and not (
+                        arguments is not None and arguments.named_children
+                    ):
+                        return converted(
+                            self.evaluate(function.child_by_field_name("object"), depth)
+                        )
                 if (
                     function is not None
                     and function.type == "member_expression"
@@ -2793,6 +2815,18 @@ class Folder:
                 value = self._parameter_method(node, function)
                 if value is not None:
                     return value
+                converted = _CASE_CONVERSIONS[self.language].get(
+                    text(function, content)
+                )
+                if converted is not None:
+                    arguments = [
+                        c
+                        for c in node.child_by_field_name("arguments").named_children
+                        if c.type != "comment"
+                    ]
+                    if len(arguments) == 1:
+                        return converted(self.evaluate(arguments[0], depth))
+                    return PLACEHOLDER
                 if text(function, content) == "strings.Split":
                     arguments = [
                         c
@@ -2813,6 +2847,19 @@ class Folder:
                         return self._sprintf(template, arguments[1:], depth)
             return PLACEHOLDER
         return PLACEHOLDER
+
+
+# The standard library's case conversions of a string, by language:
+# JavaScript's String.prototype methods and Python's str methods (called on
+# the string, without arguments), Go's strings functions (given it). The
+# markers for unknown text, items and alternatives have no case, so a
+# value's known text is converted and the rest stays as it is.
+_CASE_CONVERSIONS = {
+    "javascript": {"toLowerCase": str.lower, "toUpperCase": str.upper},
+    "python": {"lower": str.lower, "upper": str.upper},
+    "go": {"strings.ToLower": str.lower, "strings.ToUpper": str.upper},
+}
+_CASE_CONVERSIONS["typescript"] = _CASE_CONVERSIONS["javascript"]
 
 
 def _identifiers(node):
