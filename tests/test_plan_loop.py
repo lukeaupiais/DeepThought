@@ -1123,6 +1123,59 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verdicts.get("other"), "not_affected", exported)
         self.assertNotEqual(verdicts.get("run"), "not_affected", exported)
 
+    async def test_several_places_with_one_reason_leave_the_only_way_in_open(self):
+        repo, snapshot, names = await self.write(
+            {
+                "lib.py": "def check(x):\n    return bool(x)\n",
+                "svc/h.py": "from lib import check\n\n"
+                "class Handler:\n    def run(self, x):\n        return check(x)\n",
+                "svc/g.py": "from lib import check\n\n"
+                "def other(x):\n    return check(x)\n\n"
+                "def entry(x):\n    return other(x)\n",
+                "reg.py": "from svc.h import Handler\n\n"
+                "def register():\n    return [Handler()]\n",
+                "main.py": "from reg import register\nfrom svc.g import entry\n\n"
+                "def start():\n    entry(1)\n    return register()\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Change check", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "change_behaviour", "target": names["check"]},
+                {"op": "change_behaviour", "target": names["register"]},
+            ],
+        )
+        # Exact places given together with one reason are still one bulk
+        # note: Handler.run, whose only way in a step changes, stays open.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[{"places": ["svc/h.py:5", "svc/g.py:4"], "reason": "inherit it"}],
+            verdict="not_affected",
+        )
+        kept = " ".join(answer.get("kept_open") or [])
+        self.assertIn("only way in", kept, answer)
+        self.assertIn("run", kept, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
+        self.assertEqual(verdicts.get("other"), "not_affected", exported)
+        self.assertNotEqual(verdicts.get("Handler.run"), "not_affected", exported)
+        # Given on its own, the exact place is decided.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[{"places": ["svc/h.py:5"], "reason": "reads only x"}],
+            verdict="not_affected",
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
+        self.assertEqual(verdicts.get("Handler.run"), "not_affected", exported)
+
     async def test_an_area_note_leaves_code_that_gets_the_data_elsewhere(self):
         repo, snapshot, names = await self.write(
             {
@@ -1335,6 +1388,7 @@ class OneCallTests(unittest.TestCase):
             covered_by,
             author,
             _with_calls=False,
+            _bulk=False,
         ):
             calls.append((tuple(decide), verdict, reason, _with_calls))
             out = {
