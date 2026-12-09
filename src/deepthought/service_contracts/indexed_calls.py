@@ -285,6 +285,7 @@ class IndexedCalls:
         self._by_name = None
         self._renamed = None
         self._computed = None
+        self._assigned_values = {}
         self._extending = None
         self._folders = {}
         self._found = {}
@@ -495,6 +496,8 @@ class IndexedCalls:
             )
             if resolved and self.language not in ("python", "go"):
                 resolved = self._through_properties(resolved)
+                if site not in resolved:
+                    resolved = resolved + self._property_values(resolved)
             if resolved and site in resolved:
                 seen.add((caller, call.id))
                 yield caller, call, True
@@ -607,6 +610,80 @@ class IndexedCalls:
                     or ()
                 )
         return found
+
+    def _property_values(self, sites):
+        """The sites of the functions object literals give the properties
+        defined at ``sites`` (a member of an interface or object type): a
+        call of the property (``const { send } = useContext(Api);
+        send(...)``, ``api.send(...)``) may run each value an object of the
+        type holds (``const api: Api = { send }``, ``{ send: sendIt }``).
+        A value that is a name (shorthand or not) is followed to its
+        definition; a function written in the object is the member's own
+        site."""
+        key = tuple(sites)
+        if key in self._assigned_values:
+            return self._assigned_values[key]
+        found = []
+        for file, line, column, _ in self.indexed.references_to(sites):
+            source = self.sources.get(file)
+            if source is None:
+                continue
+            tree, content = source
+            node = tree.root_node.named_descendant_for_point_range(
+                (line - 1, column), (line - 1, column)
+            )
+            if node is None:
+                continue
+            holder = node.parent
+            if (
+                node.type == "property_identifier"
+                and holder is not None
+                and (
+                    (
+                        holder.type == "method_definition"
+                        and holder.child_by_field_name("name") == node
+                    )
+                    or (
+                        holder.type == "pair"
+                        and holder.child_by_field_name("key") == node
+                        and holder.child_by_field_name("value") is not None
+                        and holder.child_by_field_name("value").type
+                        in ("arrow_function", "function_expression")
+                    )
+                )
+            ):
+                # A function written in the object (``{ get(path) {...} }``,
+                # ``{ get: (path) => ... }``): the member's own site.
+                if (file, line, column) not in sites and (
+                    file,
+                    line,
+                    column,
+                ) not in found:
+                    found.append((file, line, column))
+                continue
+            if node.type == "shorthand_property_identifier":
+                named = node
+            elif (
+                node.type == "property_identifier"
+                and holder is not None
+                and holder.type == "pair"
+                and holder.child_by_field_name("key") == node
+            ):
+                named = holder.child_by_field_name("value")
+                if named is None or named.type != "identifier":
+                    continue
+            else:
+                continue
+            for value in (
+                self.indexed.definition_sites(
+                    file, named.start_point.row + 1, named.start_point.column
+                )
+                or ()
+            ):
+                if value not in sites and value not in found:
+                    found.append(value)
+        self._assigned_values[key] = tuple(found)
+        return self._assigned_values[key]
 
     def _through_properties(self, sites, hops=4):
         """``sites`` and, for a site that names an object property (a
