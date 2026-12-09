@@ -206,21 +206,35 @@ def _value(content, expression, lists=False):
 @unittest.skipUnless(READY, "tree-sitter TypeScript grammar is not installed")
 class FoldingTest(unittest.TestCase):
     def test_string_replacements(self):
-        self.assertEqual(_value("'//a//b'.replace('//', '/')", "'//a//b'.replace('//', '/')"), "/a//b")
+        self.assertEqual(
+            _value("'//a//b'.replace('//', '/')", "'//a//b'.replace('//', '/')"),
+            "/a//b",
+        )
         self.assertEqual(
             _value("'//a//b'.replaceAll('//', '/')", "'//a//b'.replaceAll('//', '/')"),
             "/a/b",
         )
         # Unknown text may hold the pattern.
-        self.assertEqual(_value("`/${p}`.replace('//', '/')", "`/${p}`.replace('//', '/')"), PLACEHOLDER)
+        self.assertEqual(
+            _value("`/${p}`.replace('//', '/')", "`/${p}`.replace('//', '/')"),
+            PLACEHOLDER,
+        )
 
     def test_object_keys(self):
         self.assertEqual(
-            _value("const o = { get: 1, 'post': 2 }\nObject.keys(o)", "Object.keys(o)", True),
+            _value(
+                "const o = { get: 1, 'post': 2 }\nObject.keys(o)",
+                "Object.keys(o)",
+                True,
+            ),
             ITEMS.join(["get", "post"]),
         )
         self.assertEqual(
-            _value("const k = 'put'\nconst o = { [k]: 1 }\nObject.keys(o)", "Object.keys(o)", True),
+            _value(
+                "const k = 'put'\nconst o = { [k]: 1 }\nObject.keys(o)",
+                "Object.keys(o)",
+                True,
+            ),
             "put",
         )
         # A key not known: the object may hold any key.
