@@ -366,9 +366,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             steps=[{"op": "remove", "target": names["Service.read"]}],
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
+        # A later report gives the lines added since the last one.
         self.assertIn(
             "Service.store [must change: Service.store is read by nothing",
-            report["open"],
+            json.dumps(report["open"]),
             report,
         )
         self.assertTrue(answer)
@@ -1002,6 +1003,52 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("email_server.py", reached, exported["places"])
         self.assertNotIn("other.py", reached)
 
+    async def test_several_areas_are_noted_in_one_call_each_with_its_reason(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        files = ["app.py", "tests/test_base.py"]
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {"place": files[0], "reason": "reads the result only"},
+                {"place": files[1], "reason": "a test; re-run it"},
+            ],
+            verdict="not_affected",
+        )
+        self.assertEqual(len(answer["commits"]), 2, answer)
+        self.assertIn("decided not affected", answer["says"])
+        exported = await plan_loop.export_plan(self.service, plan)
+        reasons = {
+            p["file"]: p.get("reason")
+            for p in exported["places"]
+            if p["verdict"] == "not_affected"
+        }
+        self.assertEqual(reasons.get(files[0]), "reads the result only", exported)
+        self.assertEqual(reasons.get(files[1]), "a test; re-run it", exported)
+
+    async def test_a_second_report_gives_only_what_changed(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        first = await plan_loop.check_plan(self.service, plan, report=True)
+        again = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("steps", first)
+        self.assertNotIn("steps", again)
+        self.assertIn("steps", again["since_last_report"])
+        # The list a report is pasted from is always whole.
+        self.assertEqual(again["plan_places"], first["plan_places"])
+        self.assertEqual(again["summary"], first["summary"])
+        full = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertEqual(full["steps"], first["steps"])
+
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1015,6 +1062,115 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("use [re-test: returns the result as is]", line, lines)
         tests = report["open_tests_and_generated"]
         self.assertIn("test_helper [re-test: uses the result]", tests)
+
+
+class OneCallTests(unittest.TestCase):
+    """Fewer, shorter answers: several decisions per call, reports that do
+    not repeat what an earlier report gave."""
+
+    def test_a_later_report_lists_only_what_changed(self):
+        MANY = "".join(f"\npkg/f{i}.go: F{i}" for i in range(20))
+        record = {}
+        first = {
+            "plan": "p",
+            "summary": "s1",
+            "steps": ["e1: a", "e2: b"],
+            "open": "2 places in 2 files.\na.go: A\nb.go: B" + MANY,
+            "noted_not_affected": ["x: why"],
+        }
+        self.assertEqual(
+            plan_loop._since_last_report(record, dict(first), False), first
+        )
+        second = {
+            "plan": "p",
+            "summary": "s2",
+            "steps": ["e1: a", "e2: b"],
+            "open": "3 places in 3 files.\na.go: A\nb.go: B\nc.go: C" + MANY,
+        }
+        shown = plan_loop._since_last_report(record, dict(second), False)
+        self.assertEqual(shown["summary"], "s2")
+        self.assertNotIn("steps", shown)
+        self.assertIn("steps (2 line(s))", shown["since_last_report"])
+        self.assertIn(
+            "No longer in the report: noted_not_affected", shown["since_last_report"]
+        )
+        places = shown["open"]
+        # plan_places, the list a report is pasted from, is always given whole.
+        self.assertEqual(
+            plan_loop._since_last_report(
+                {"last_report": {"plan_places": ["x"]}}, {"plan_places": "x"}, False
+            )["plan_places"],
+            "x",
+        )
+        self.assertIn("2 line(s) added, 1 gone, 24 in all", places[0])
+        self.assertIn("+ c.go: C", places)
+        self.assertIn("+ 3 places in 3 files.", places)
+        self.assertIn("- 2 places in 2 files.", places)
+        self.assertNotIn("+ a.go: A", places)
+        self.assertEqual(
+            plan_loop._since_last_report(record, dict(second), True), second
+        )
+
+    def test_decisions_in_one_call_are_grouped_by_reason(self):
+        import asyncio
+        from unittest import mock
+
+        calls = []
+        shared = (
+            "These areas make library calls the planned code makes; note "
+            "each with its own reason:"
+        )
+
+        async def one(service, *, plan, decide, verdict, reason, covered_by, author):
+            calls.append((tuple(decide), verdict, reason))
+            out = {
+                "plan": plan,
+                "says": f"{len(decide)} place(s) decided",
+                "commit": f"c{len(calls)}",
+            }
+            if len(decide) > 1:
+                out["not_noted"] = [shared] + [f"{d}: grpc" for d in decide]
+            return out
+
+        with mock.patch.object(plan_loop, "edit_plan", one):
+            answer = asyncio.run(
+                plan_loop._decide_each(
+                    None,
+                    "p",
+                    [
+                        {"place": "a", "reason": "same"},
+                        {"place": "b", "reason": "same"},
+                        {"place": "c", "reason": "own"},
+                        "d",
+                    ],
+                    verdict="not_affected",
+                    reason="call reason",
+                    covered_by=None,
+                    author="agent",
+                )
+            )
+        self.assertEqual(
+            calls,
+            [
+                (("a", "b"), "not_affected", "same"),
+                (("c",), "not_affected", "own"),
+                (("d",), "not_affected", "call reason"),
+            ],
+        )
+        self.assertEqual(answer["commits"], ["c1", "c2", "c3"])
+        self.assertEqual(answer["not_noted"], [shared, "a: grpc", "b: grpc"])
+        with self.assertRaises(ValueError):
+            asyncio.run(
+                plan_loop._decide_each(
+                    None,
+                    "p",
+                    [{"place": "a"}],
+                    verdict="not_affected",
+                    reason=None,
+                    covered_by=None,
+                    author="agent",
+                )
+            )
 
 
 class PackageEvidenceTests(unittest.TestCase):
