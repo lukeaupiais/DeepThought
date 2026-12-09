@@ -74,16 +74,31 @@ OCCURRENCES = {
 }
 
 
-def scip_index(directory):
+# The same object with the function written inside it: the index resolves
+# the method's name to the type's member.
+INLINE = {
+    "client/provider.ts": """import { ServerContext, type ServerContextValue } from '../contexts/server'
+export const value: ServerContextValue = {
+  async callEndpoint({ method, path, params }) {
+    const response = await fetch(`/api${path}`, { method, body: JSON.stringify(params) })
+    return response.json()
+  },
+}
+""",
+}
+INLINE_OCCURRENCES = {"client/provider.ts": [(2, "callEndpoint", 0, MEMBER, 0)]}
+
+
+def scip_index(directory, files=FILES, occurrences=OCCURRENCES):
     import deepthought
     from deepthought._scip import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-typescript"
     index.metadata.tool_info.version = "0.6.2"
-    for path, found in OCCURRENCES.items():
+    for path, found in occurrences.items():
         document = index.documents.add(relative_path=path)
-        lines = FILES[path].split("\n")
+        lines = files[path].split("\n")
         for line, name, nth, symbol, roles in found:
             column = -1
             for _ in range(nth + 1):
@@ -93,8 +108,8 @@ def scip_index(directory):
                 range=[line, column, column + len(name)],
                 symbol_roles=roles,
             )
-    for path in FILES:
-        if path not in OCCURRENCES:
+    for path in files:
+        if path not in occurrences:
             index.documents.add(relative_path=path)
     path = Path(directory) / "index.scip"
     path.write_bytes(index.SerializeToString())
@@ -103,18 +118,20 @@ def scip_index(directory):
     ), "sha256:test"
 
 
-def requests():
+def requests(files=FILES, occurrences=OCCURRENCES):
     with (
         tempfile.TemporaryDirectory() as directory,
         tempfile.TemporaryDirectory() as scratch,
     ):
-        for path, text in FILES.items():
+        for path, text in files.items():
             (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
             (Path(directory) / path).write_text(text)
         tool = ServiceContractTool(Path(directory))
         asyncio.run(
             tool.analyze(
-                "r", languages={"typescript"}, scip_indexes=[scip_index(scratch)]
+                "r",
+                languages={"typescript"},
+                scip_indexes=[scip_index(scratch, files, occurrences)],
             )
         )
         _, _, found, _, _ = tool.last_facts
@@ -132,6 +149,17 @@ class PropertyAssignedCallTest(unittest.TestCase):
             [
                 ("client/provider.ts", 3, "GET", "/api/v1/channels.list"),
                 ("client/provider.ts", 3, "POST", "/api/v1/channels.create"),
+            ],
+        )
+
+    def test_function_written_in_the_object(self):
+        files = {**FILES, **INLINE}
+        occurrences = {**OCCURRENCES, **INLINE_OCCURRENCES}
+        self.assertEqual(
+            requests(files, occurrences),
+            [
+                ("client/provider.ts", 4, "GET", "/api/v1/channels.list"),
+                ("client/provider.ts", 4, "POST", "/api/v1/channels.create"),
             ],
         )
 

@@ -617,8 +617,9 @@ class IndexedCalls:
         call of the property (``const { send } = useContext(Api);
         send(...)``, ``api.send(...)``) may run each value an object of the
         type holds (``const api: Api = { send }``, ``{ send: sendIt }``).
-        Only values that are names (shorthand or not) are followed: their
-        definitions."""
+        A value that is a name (shorthand or not) is followed to its
+        definition; a function written in the object is the member's own
+        site."""
         key = tuple(sites)
         if key in self._assigned_values:
             return self._assigned_values[key]
@@ -633,15 +634,42 @@ class IndexedCalls:
             )
             if node is None:
                 continue
+            holder = node.parent
+            if (
+                node.type == "property_identifier"
+                and holder is not None
+                and (
+                    (
+                        holder.type == "method_definition"
+                        and holder.child_by_field_name("name") == node
+                    )
+                    or (
+                        holder.type == "pair"
+                        and holder.child_by_field_name("key") == node
+                        and holder.child_by_field_name("value") is not None
+                        and holder.child_by_field_name("value").type
+                        in ("arrow_function", "function_expression")
+                    )
+                )
+            ):
+                # A function written in the object (``{ get(path) {...} }``,
+                # ``{ get: (path) => ... }``): the member's own site.
+                if (file, line, column) not in sites and (
+                    file,
+                    line,
+                    column,
+                ) not in found:
+                    found.append((file, line, column))
+                continue
             if node.type == "shorthand_property_identifier":
                 named = node
             elif (
                 node.type == "property_identifier"
-                and node.parent is not None
-                and node.parent.type == "pair"
-                and node.parent.child_by_field_name("key") == node
+                and holder is not None
+                and holder.type == "pair"
+                and holder.child_by_field_name("key") == node
             ):
-                named = node.parent.child_by_field_name("value")
+                named = holder.child_by_field_name("value")
                 if named is None or named.type != "identifier":
                     continue
             else:

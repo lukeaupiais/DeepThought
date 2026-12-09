@@ -185,6 +185,32 @@ def object_member_name(function):
     return f"{holder.text.decode()}.{key.text.decode()}"
 
 
+def _object_key(holder, key, content):
+    """The ``key`` name node of the object literal a declared ``holder``
+    name is given (``const holder = { key(...) {...} }``, ``{ key: (...) =>
+    ... }``), or None."""
+    declarator = holder.parent
+    literal = (
+        declarator.child_by_field_name("value") if declarator is not None else None
+    )
+    while literal is not None and literal.type in (
+        "as_expression",
+        "satisfies_expression",
+        "parenthesized_expression",
+    ):
+        literal = literal.named_children[0] if literal.named_children else None
+    if literal is None or literal.type != "object":
+        return None
+    for member in literal.named_children:
+        named = member.child_by_field_name(
+            "name" if member.type == "method_definition" else "key"
+        )
+        if member.type in ("method_definition", "pair") and named is not None:
+            if named.type == "property_identifier" and text(named, content) == key:
+                return named
+    return None
+
+
 _FIELD_FUNCTIONS = ("arrow_function", "function_expression", "function")
 _CLASS_FIELDS = ("public_field_definition", "field_definition")
 
@@ -596,20 +622,22 @@ class ScriptCalls:
                     continue  # shadowed by a local name
                 seen.add((caller, node.id))
                 found.extend(self._call(folder, node, caller, depth))
-        if "." not in name:
-            found.extend(self._indexed_function_calls(file, name, depth, seen))
+        found.extend(self._indexed_function_calls(file, name, depth, seen))
         return found
 
     def _indexed_function_calls(self, file, name, depth, seen):
         """Calls of the module-level function ``name`` of ``file`` that its
         name in the caller does not show: those the index resolves to it
         through what holds it (an object's property it is given as,
-        ``const api: Api = { send }`` called as ``api.send(...)``); none
-        without an index."""
+        ``const api: Api = { send }`` called as ``api.send(...)``). A
+        ``holder.key`` name is the function written as the ``key`` member of
+        the module-level object ``holder``: calls the index resolves to the
+        member. None without an index."""
         if self.indexed is None:
             return []
         tree, content, _ = self.constants.sources[file]
         named = None
+        name, _, key = name.partition(".")
         for statement in tree.root_node.named_children:
             if statement.type == "export_statement":
                 statement = statement.child_by_field_name("declaration") or next(
@@ -631,6 +659,9 @@ class ScriptCalls:
                         and text(candidate, content) == name
                     ):
                         named = candidate
+        if named is not None and key:
+            named = _object_key(named, key, content)
+            name = key
         if named is None:
             return []
         site = (file, named.start_point.row + 1, named.start_point.column)

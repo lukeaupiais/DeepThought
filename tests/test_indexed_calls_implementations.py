@@ -58,6 +58,9 @@ class _Index:
             return tuple(sorted(self.implementations))
         return ()
 
+    def references_to(self, sites):
+        return ()
+
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ImplementationCallTests(unittest.TestCase):
