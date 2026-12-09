@@ -119,8 +119,7 @@ def requests():
         )
         _, _, found, _, _ = tool.last_facts
         return sorted(
-            (q.file, q.line, q.method, q.url.replace(PLACEHOLDER, "{?}"))
-            for q in found
+            (q.file, q.line, q.method, q.url.replace(PLACEHOLDER, "{?}")) for q in found
         )
 
 

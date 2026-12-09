@@ -612,10 +612,13 @@ class ScriptCalls:
         named = None
         for statement in tree.root_node.named_children:
             if statement.type == "export_statement":
-                statement = statement.child_by_field_name(
-                    "declaration"
-                ) or next(iter(statement.named_children), statement)
-            if statement.type in ("function_declaration", "generator_function_declaration"):
+                statement = statement.child_by_field_name("declaration") or next(
+                    iter(statement.named_children), statement
+                )
+            if statement.type in (
+                "function_declaration",
+                "generator_function_declaration",
+            ):
                 candidate = statement.child_by_field_name("name")
                 if candidate is not None and text(candidate, content) == name:
                     named = candidate

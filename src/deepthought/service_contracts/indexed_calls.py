@@ -646,9 +646,12 @@ class IndexedCalls:
                     continue
             else:
                 continue
-            for value in self.indexed.definition_sites(
-                file, named.start_point.row + 1, named.start_point.column
-            ) or ():
+            for value in (
+                self.indexed.definition_sites(
+                    file, named.start_point.row + 1, named.start_point.column
+                )
+                or ()
+            ):
                 if value not in sites and value not in found:
                     found.append(value)
         self._assigned_values[key] = tuple(found)
