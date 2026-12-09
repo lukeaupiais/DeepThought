@@ -233,12 +233,20 @@ class FoldingTest(unittest.TestCase):
         self.assertEqual(
             _value("'/A/b'.replace(/a/i, 'c')", "'/A/b'.replace(/a/i, 'c')"), "/c/b"
         )
+        # \d is ASCII in JavaScript: a non-ASCII digit stays.
+        self.assertEqual(
+            _value(
+                "'\u0663/1'.replace(/\\d/g, 'n')", "'\u0663/1'.replace(/\\d/g, 'n')"
+            ),
+            "\u0663/n",
+        )
         # replaceAll without g throws; $ patterns and named groups are not
         # read.
         for written in (
             "'//a'.replaceAll(/\\/+/, '/')",
             "'//a'.replace(/(\\/+)/, '$1')",
             "'//a'.replace(/(?<s>\\/+)/, '/')",
+            "'a b'.replace(/\\s/, '-')",
         ):
             self.assertIn(_value(written, written), (None, PLACEHOLDER))
 

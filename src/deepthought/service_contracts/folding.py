@@ -3324,8 +3324,10 @@ _REPLACEMENTS["typescript"] = _REPLACEMENTS["javascript"]
 # The JavaScript regular expression syntax that Python's ``re`` reads the
 # same way: escapes, classes, groups (no named or lookbehind groups),
 # quantifiers and anchors; flags i, m, s and u map, g says every match.
+# JavaScript's \d, \w and \b are ASCII (Python's re.ASCII reads them so);
+# its \s takes Unicode spaces Python's sets differ on, so it is refused.
 _SCRIPT_REGEX_FLAGS = {"i": re.IGNORECASE, "m": re.MULTILINE, "s": re.DOTALL, "u": 0}
-_SCRIPT_ONLY_SYNTAX = re.compile(r"\(\?<|\\[cku]|\$\{|\\0\d|\[\^?\]")
+_SCRIPT_ONLY_SYNTAX = re.compile(r"\(\?<|\\[ckuSs]|\$\{|\\0\d|\[\^?\]")
 
 
 def _script_regex(node, content):
@@ -3339,7 +3341,7 @@ def _script_regex(node, content):
     letters = text(flags, content) if flags is not None else ""
     if _SCRIPT_ONLY_SYNTAX.search(written):
         return None
-    bits = 0
+    bits = re.ASCII
     for letter in letters:
         if letter == "g":
             continue
