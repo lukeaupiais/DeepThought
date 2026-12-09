@@ -1943,6 +1943,7 @@ async def check_plan(
         record["snapshot_id"] = snapshot_id
         await _rebuild(record)
         record.pop("last_check", None)
+        record.pop("last_report", None)
     await _refresh_holds(record)
     reached = _reached(record)
     await _uses(record, reached)
@@ -2107,7 +2108,7 @@ async def check_plan(
     out["next"] = _next(open_rows, contradicted, uncovered)
     out = json.loads(json.dumps(out, default=str))
     if report:
-        out = _report_parts(out, full, parts)
+        out = _report_parts(out, full, parts, record)
     return out
 
 
@@ -2137,6 +2138,12 @@ _REPORT_ON_REQUEST = (
 
 
 def _report_lines(value):
+    if isinstance(value, dict):
+        return [
+            f"{k}: {x}"
+            for k, v in value.items()
+            for x in (v if isinstance(v, list) else [v])
+        ]
     if isinstance(value, list):
         return [str(x) for x in value]
     if isinstance(value, str):
@@ -2144,21 +2151,43 @@ def _report_lines(value):
     return [json.dumps(value, sort_keys=True)]
 
 
-def _report_parts(out, full, parts):
+# Parts of a report too short to be worth naming instead of repeating.
+_REPORT_SMALL = ("plan", "summary", "intent", "proposed_code")
+
+
+def _report_parts(out, full, parts, record=None):
     """A report gives what the answer is written from and every short part
     whole, and names the long parts (steps, open places, notes, proposed
     code) with how many lines each has; ``parts`` lists the ones named in
-    full, ``full`` lists every part."""
-    if full:
-        return out
+    full, ``full`` lists every part. A part given whole in this plan's last
+    report and the same now is named as unchanged instead of repeated."""
+    last = record.get("last_report", {}) if record is not None else {}
+    given = dict(last)
     asked = set(parts or ())
     unknown = sorted(asked - set(out))
-    shown, named = {}, []
+    shown, named, same = {}, [], []
     for key, value in out.items():
-        if key in _REPORT_ON_REQUEST and key not in asked:
+        digest = json.dumps(value, sort_keys=True)
+        if full or key in asked:
+            shown[key] = value
+            given[key] = digest
+        elif key in _REPORT_ON_REQUEST:
             named.append(f"{key} ({len(_report_lines(value))} line(s))")
+        elif key not in _REPORT_SMALL and last.get(key) == digest:
+            same.append(f"{key} ({len(_report_lines(value))} line(s))")
         else:
             shown[key] = value
+            given[key] = digest
+    if record is not None:
+        record["last_report"] = given
+    if full:
+        return shown
+    if same:
+        shown["same_as_last_report"] = (
+            "Unchanged since your last report, which gave them whole: "
+            + ", ".join(same)
+            + '. checkPlan(report=true, parts=["changes"]) gives a part again.'
+        )
     if named:
         shown["more_parts"] = (
             "Also in this report, listed when asked for: "
