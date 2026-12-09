@@ -14,6 +14,7 @@ from deepthought.go_interfaces import GO_INTERFACE_METHOD_SET
 from deepthought.go_types_implements import GO_TYPES_IMPLEMENTATION
 from deepthought.scip_implements import (
     SCIP_GO_IMPLEMENTATION,
+    SCIP_PYTHON_IMPLEMENTATION,
     SCIP_TYPESCRIPT_IMPLEMENTATION,
 )
 
@@ -254,6 +255,90 @@ class ScipTypeScriptDispatchTest(unittest.TestCase):
         self.assertEqual(
             self.output.metadata.custom_metrics["typescript_dispatches"],
             {SCIP_TYPESCRIPT_IMPLEMENTATION: 5},
+        )
+
+
+PYTHON_FILES = {
+    "pyproject.toml": '[project]\nname = "app"\nversion = "1.0.0"\n',
+    "app/__init__.py": "",
+    "app/job.py": (
+        "from abc import ABC, abstractmethod\n"
+        "\n"
+        "\n"
+        "class Base(ABC):\n"
+        "    @abstractmethod\n"
+        "    def go(self) -> None: ...\n"
+        "\n"
+        "    def shared(self) -> None:\n"
+        "        pass\n"
+        "\n"
+        "    def only(self) -> None:\n"
+        "        pass\n"
+    ),
+    "app/impl.py": (
+        "from app.job import Base\n"
+        "\n"
+        "\n"
+        "class Impl(Base):\n"
+        "    def __init__(self) -> None:\n"
+        "        self.name = 'impl'\n"
+        "\n"
+        "    def go(self) -> None:\n"
+        "        pass\n"
+        "\n"
+        "    def shared(self) -> None:\n"
+        "        pass\n"
+        "\n"
+        "\n"
+        "def run(base: Base) -> None:\n"
+        "    base.go()\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-python"])
+    and importlib.util.find_spec("tree_sitter_python"),
+    "Install scip-python and the languages extra",
+)
+class ScipPythonDispatchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+
+        with tempfile.TemporaryDirectory() as scratch:
+            for path, text in PYTHON_FILES.items():
+                target = Path(scratch) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            cls.output = asyncio.run(
+                TreeSitterTool(scratch).analyze("repo", languages={"python"})
+            )
+        cls.names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in cls.output.nodes
+        }
+
+    def test_base_methods_dispatch_to_overrides(self):
+        rule = SCIP_PYTHON_IMPLEMENTATION
+        self.assertEqual(
+            sorted(
+                (
+                    self.names[r.source_match["qualified_name"]],
+                    self.names[r.target_match["qualified_name"]],
+                    r.properties["rule_id"],
+                )
+                for r in self.output.relationships
+                if r.type == "DISPATCHES_TO"
+            ),
+            [("Base.go", "Impl.go", rule), ("Base.shared", "Impl.shared", rule)],
+        )
+        edge = next(
+            r for r in self.output.relationships if r.properties.get("rule_id") == rule
+        )
+        self.assertTrue(edge.properties["producer"].startswith("scip-python@"))
+        self.assertEqual(
+            self.output.metadata.custom_metrics["python_dispatches"], {rule: 2}
         )
 
 
