@@ -1,5 +1,5 @@
 """Requests sent through a repository's own client wrapper: a fetch made by
-a function given fetch (``fetchRetry(fetch)``), URL objects
+a function given fetch (``withRetries(fetch)``), URL objects
 (``new URL(path, base)``), helpers with several returns, and request
 configs passed on through object spreads and rest patterns."""
 
@@ -58,9 +58,9 @@ class UrlObjectTests(unittest.TestCase):
 
 FILES = {
     "web/src/http.ts": (
-        "import fetchRetry from 'fetch-retry';\n"
+        "import withRetries from './retry';\n"
         "async function send({ url, method = 'GET' }) {\n"
-        "  const retrying = fetchRetry(fetch, { retries: 3 });\n"
+        "  const retrying = withRetries(fetch, { retries: 3 });\n"
         "  return retrying(url, { method });\n"
         "}\n"
         "async function timed({ timeout, ...rest }) {\n"
@@ -129,6 +129,8 @@ class ClientWrapperTests(unittest.TestCase):
                 ("GET", "/api/items", "/api/items"),
             ],
         )
+        # Calls through a wrapper of fetch carry their own client name.
+        self.assertEqual({q.client for q in requests}, {"fetch-wrapper"})
 
 
 if __name__ == "__main__":
