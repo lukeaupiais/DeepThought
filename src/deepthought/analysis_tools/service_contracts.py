@@ -7572,6 +7572,9 @@ class ServiceContractTool(AnalysisTool):
                         indexed.symbols,
                         repo_url,
                         result.definitions,
+                        calls_of=functools.partial(
+                            indexed_calls["python"].calls, c.file
+                        ),
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

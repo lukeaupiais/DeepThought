@@ -231,6 +231,33 @@ def _assigns_attribute(cls, name, content):
     return False
 
 
+def _method_class(function):
+    """The class definition a Python method ``function`` is written in
+    (directly in its body, decorated or not), else None."""
+    holder = function.parent
+    if holder is not None and holder.type == "decorated_definition":
+        holder = holder.parent
+    if holder is None or holder.type != "block":
+        return None
+    cls = holder.parent
+    return cls if cls is not None and cls.type == "class_definition" else None
+
+
+def _defines(cls, name, content):
+    """Whether the Python class ``cls`` defines a method ``name`` in its
+    own body."""
+    body = cls.child_by_field_name("body")
+    for each in body.named_children if body is not None else ():
+        if each.type == "decorated_definition":
+            each = each.child_by_field_name("definition")
+        if each is None or each.type != "function_definition":
+            continue
+        written = each.child_by_field_name("name")
+        if written is not None and text(written, content) == name:
+            return True
+    return False
+
+
 def _constructor_class(function, content):
     """The name node of the class whose ``__init__`` ``function`` is
     (undecorated, in the class body), else None."""
@@ -284,6 +311,7 @@ class IndexedCalls:
         self._by_name = None
         self._renamed = None
         self._extending = None
+        self._assigned = {}
         self._folders = {}
         self._found = {}
 
@@ -387,8 +415,15 @@ class IndexedCalls:
             # arguments after self.
             name = constructed
         site = (file, name.start_point.row + 1, name.start_point.column)
+        owner = (
+            _method_class(function)
+            if self.language == "python" and offset == 1 and constructed is None
+            else None
+        )
         found = []
-        for caller, call, resolved in self._callers(text(name, content), site):
+        for caller, call, resolved in self._callers(
+            text(name, content), site, (file, owner) if owner is not None else None
+        ):
             if caller in self.tests and file not in self.tests:
                 continue
             if not resolved:
@@ -474,10 +509,13 @@ class IndexedCalls:
             values.append((given, f"{each}:{node.start_point.row + 1}"))
         return values
 
-    def _callers(self, name, site):
+    def _callers(self, name, site, owner=None):
         """(file, call node, whether it reaches ``site``) of each call named
         ``name`` the index resolves, then of each dynamic call the call
-        graph gives for ``site``."""
+        graph gives for ``site``. ``owner`` is (file, class node) of the
+        Python class whose method ``site`` is: a call the index leaves
+        unresolved reaches it when its receiver is assigned an instance of
+        that class (``_assigned_reaches``)."""
         seen = set()
         names = [name]
         if self.indexed is not None and self.language not in ("python", "go"):
@@ -503,6 +541,14 @@ class IndexedCalls:
             ):
                 seen.add((caller, call.id))
                 yield caller, call, True
+            elif (
+                resolved is not None
+                and not resolved
+                and owner is not None
+                and self._assigned_reaches(caller, callee, owner, name)
+            ):
+                seen.add((caller, call.id))
+                yield caller, call, True
         if self.language != "go" or self.dynamic is None:
             return
         if self._dynamic is None:
@@ -512,6 +558,138 @@ class IndexedCalls:
             if call is not None and (caller, call.id) not in seen:
                 seen.add((caller, call.id))
                 yield caller, call, True
+
+    def _assigned_reaches(self, caller, callee, owner, name):
+        """Whether a Python call ``recv.name(...)`` the index leaves
+        unresolved runs the method ``name`` of the class ``owner`` ((file,
+        class node)): its receiver is a variable or attribute that some
+        assignment gives an instance of that class, or of a subclass that
+        inherits the method. Python runs a call on the value's class, so a
+        receiver declared with a base type that lacks the method
+        (``self.store: Base = make()``, ``make() -> Concrete``) still
+        reaches the concrete method; the type checker reports the call and
+        resolves nothing."""
+        written = callee.parent
+        if written is None or written.type != "attribute":
+            return False
+        receiver = written.child_by_field_name("object")
+        if receiver is not None and receiver.type == "attribute":
+            receiver = receiver.child_by_field_name("attribute")
+        if receiver is None or receiver.type != "identifier":
+            return False
+        classes = self._assigned_classes(caller, receiver)
+        if not classes:
+            return False
+        file, cls = owner
+        written_name = cls.child_by_field_name("name")
+        if (
+            file,
+            written_name.start_point.row + 1,
+            written_name.start_point.column,
+        ) in (classes):
+            return True
+        for each, node, _ in self._subclasses(file, cls):
+            if _defines(node, name, self.sources[each][1]):
+                continue
+            named = node.child_by_field_name("name")
+            if (each, named.start_point.row + 1, named.start_point.column) in classes:
+                return True
+        return False
+
+    def _node_at(self, file, line, column):
+        if file not in self.sources:
+            return None
+        point = (line - 1, column)
+        return self.sources[file][0].root_node.descendant_for_point_range(point, point)
+
+    def _assigned_classes(self, file, receiver):
+        """The class name sites (file, line, column) of the instances that
+        assignments to the variable or attribute ``receiver`` (an identifier
+        of ``file``) are given: a class called directly
+        (``self.x = Concrete(...)``) or the classes the return annotation of
+        a called function names (``self.x = make()``, ``def make() -> A |
+        B``)."""
+        sites = self.indexed.definition_sites(
+            file, receiver.start_point.row + 1, receiver.start_point.column
+        )
+        if not sites:
+            return frozenset()
+        if sites in self._assigned:
+            return self._assigned[sites]
+        self._assigned[sites] = frozenset()
+        places = set(sites) | {
+            (f, line, column)
+            for f, line, column, _ in self.indexed.references_to(sites)
+        }
+        classes = set()
+        for place in sorted(places):
+            node = self._node_at(*place)
+            if node is None or node.type != "identifier":
+                continue
+            target = node
+            if (
+                node.parent is not None
+                and node.parent.type == "attribute"
+                and node.parent.child_by_field_name("attribute") == node
+            ):
+                target = node.parent
+            assignment = target.parent
+            if (
+                assignment is None
+                or assignment.type != "assignment"
+                or assignment.child_by_field_name("left") != target
+            ):
+                continue
+            value = assignment.child_by_field_name("right")
+            if value is None or value.type != "call":
+                continue
+            called = value.child_by_field_name("function")
+            if called is not None and called.type == "attribute":
+                called = called.child_by_field_name("attribute")
+            if called is None or called.type != "identifier":
+                continue
+            classes |= self._instance_classes(place[0], called)
+        self._assigned[sites] = frozenset(classes)
+        return self._assigned[sites]
+
+    def _instance_classes(self, file, called):
+        """The class name sites of what calling the name ``called`` (an
+        identifier of ``file``) gives: the class it names, or the classes
+        the return annotation of the function it names names."""
+        found = set()
+        for site in (
+            self.indexed.definition_sites(
+                file, called.start_point.row + 1, called.start_point.column
+            )
+            or ()
+        ):
+            node = self._node_at(*site)
+            holder = node.parent if node is not None else None
+            if holder is None:
+                continue
+            if holder.type == "class_definition":
+                found.add(site)
+                continue
+            if holder.type != "function_definition":
+                continue
+            annotation = holder.child_by_field_name("return_type")
+            for each in _walk(annotation) if annotation is not None else ():
+                if each.type != "identifier":
+                    continue
+                for named in (
+                    self.indexed.definition_sites(
+                        site[0], each.start_point.row + 1, each.start_point.column
+                    )
+                    or ()
+                ):
+                    declared = self._node_at(*named)
+                    if (
+                        declared is not None
+                        and declared.parent is not None
+                        and declared.parent.type == "class_definition"
+                    ):
+                        found.add(named)
+        return found
 
     def _through_properties(self, sites, hops=4):
         """``sites`` and, for a site that names an object property (a

@@ -89,6 +89,31 @@ class RedisListTests(unittest.TestCase):
             [(15, "publish", "destination_not_literal")],
         )
 
+    @unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
+    def test_a_key_parameter_takes_what_callers_pass(self):
+        from deepthought.syntax import make_parser, parse_source
+
+        tree = parse_source(make_parser("python", ".py"), "python", ".py", SOURCE)
+        lines = {15: (CLIENT.format("rpush"),)}
+
+        def calls_of(function):
+            return [({0: "jobs:dead"}, "app.py:3"), ({0: "jobs:dead"}, "app.py:9")]
+
+        endpoints, unread = redis_lists.python_endpoints(
+            "worker.py",
+            tree,
+            SOURCE,
+            _symbols(lines),
+            "repo",
+            [],
+            calls_of=calls_of,
+        )
+        self.assertEqual(
+            [(e.role, e.destination, e.line, e.argument_from) for e in endpoints],
+            [("publish", "jobs:dead", 15, ("app.py:3", "app.py:9"))],
+        )
+        self.assertEqual(unread, [])
+
 
 if __name__ == "__main__":
     unittest.main()

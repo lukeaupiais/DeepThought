@@ -79,15 +79,20 @@ _PYTHON_METHOD = re.compile(
 )
 
 
-def python_endpoints(file, tree, content, symbols, repository_id, definitions):
+def python_endpoints(
+    file, tree, content, symbols, repository_id, definitions, calls_of=None
+):
     """(MessageEndpoints, MessageUnreads) of one Python file's list and
     stream commands (``redis_streams``): each ``x.m(...)`` the scip-python
     index (``symbols(file, line, column)``) names as a Redis client's
     method, keyed by the constant (or list or tuple of constants) its key
-    argument folds to, or by the keys of a streams dict."""
+    argument folds to, or by the keys of a streams dict. A key built from
+    parameters of the function around the call takes each value the
+    function's callers pass (``calls_of``, ``fold_through_calls``)."""
     from . import redis_streams
-    from .folding import PLACEHOLDER, Folder
+    from .folding import ITEMS, PLACEHOLDER, Folder, lists_fold
     from .messaging import MessageUnread, _Sites, _walk
+    from .script_constants import fold_through_calls
 
     sites = _Sites(tree, content, repository_id, file, definitions)
     folder = Folder("python", tree.root_node, content)
@@ -104,6 +109,30 @@ def python_endpoints(file, tree, content, symbols, repository_id, definitions):
         if isinstance(value, str) and value and PLACEHOLDER not in value:
             return [value]
         return None
+
+    def folded_keys(node):
+        """[(keys or None, calls)] of a key argument: as ``keys`` gives it,
+        or, when that is unknown, each value callers of the function
+        around it give."""
+        found = keys(node)
+        if found is not None or node is None or calls_of is None:
+            return [(found, ())]
+
+        def compute(f):
+            value = f.evaluate(node)
+            return value if isinstance(value, str) else PLACEHOLDER
+
+        with lists_fold():
+            values = fold_through_calls(folder, compute, calls_of)
+        return [
+            (
+                [v for v in value.split(ITEMS) if v]
+                if value and PLACEHOLDER not in value
+                else None,
+                calls,
+            )
+            for value, calls in values
+        ]
 
     def mapping_keys(node):
         if node is None or node.type != "dictionary":
@@ -146,21 +175,28 @@ def python_endpoints(file, tree, content, symbols, repository_id, definitions):
             elif a.type != "comment":
                 positional.append(a)
         wanted = [
-            (
-                role,
-                BROKER,
-                CLIENT,
-                keys(positional[index]) if index < len(positional) else None,
-            )
+            (role, BROKER, CLIENT, found, calls)
             for role, index in listed
+            for found, calls in folded_keys(
+                positional[index] if index < len(positional) else None
+            )
         ]
         for role, kind, target in redis_streams.python_targets(
             method, positional, keywords
         ):
-            found = keys(target) if kind == "key" else mapping_keys(target)
-            wanted.append((role, redis_streams.BROKER, redis_streams.CLIENT, found))
-        for role, broker, client, found in wanted:
+            for found, calls in (
+                folded_keys(target) if kind == "key" else [(mapping_keys(target), ())]
+            ):
+                wanted.append(
+                    (role, redis_streams.BROKER, redis_streams.CLIENT, found, calls)
+                )
+        missing = set()
+        for role, broker, client, found, calls in wanted:
             if not found:
+                # One unread per role, however many callers leave it unknown.
+                if role in missing:
+                    continue
+                missing.add(role)
                 sites.unread.append(
                     MessageUnread(
                         file, node.start_point[0] + 1, role, "destination_not_literal"
@@ -168,5 +204,5 @@ def python_endpoints(file, tree, content, symbols, repository_id, definitions):
                 )
                 continue
             for key in dict.fromkeys(found):
-                sites.add(node, role, broker, key, client)
+                sites.add(node, role, broker, key, client, argument_from=calls)
     return sites.endpoints, sites.unread
