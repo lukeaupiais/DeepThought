@@ -67,7 +67,9 @@ PLAN_IN_ROUNDS = (
     "3. Read what it reaches (newly_reached): every must-change place with "
     "the link that ties it to the change, and re-test places folded into "
     "areas, each with the library calls it shares with the planned code "
-    "(an area making them is noted on its own). A place inside the "
+    "(an area making them is noted with a reason of its own; "
+    'decide=[{{"place": area, "reason": ...}}, ...] notes several areas in '
+    "one call). A place inside the "
     "code a step targets is part of that step; held lists the declarations "
     "a step names and those in its target that use them, with the library "
     "names each uses. "
@@ -717,7 +719,7 @@ def create_server(instructions=None):
             parts: list[str] | None = None,
             note: str | None = None,
             remove_step: str | None = None,
-            decide: list[str] | None = None,
+            decide: list[str | dict] | None = None,
             verdict: Literal["change", "covered", "not_affected"] | None = None,
             reason: str | None = None,
             covered_by: str | None = None,
@@ -758,6 +760,9 @@ def create_server(instructions=None):
               an area that uses changed code but does not change; its places
               stay in the plan's impact. A place a step makes a must change
               stays open instead, and the answer names the step to narrow.
+              Several decisions go in one call as ``{"place", "reason"}``
+              items (``verdict`` and ``covered_by`` too, else the call's):
+              each place keeps its own reason.
             - a decision document: ``document`` with ``title``,
               ``rationale``, ``context``, ``constraints`` and ``acceptance``
               (lists), ``about`` (the code it concerns, named as for
@@ -773,7 +778,7 @@ def create_server(instructions=None):
             reaches with no step or decision: each must-change place with
             the link that ties it to the change, then re-test places one
             line per area, with the library calls each shares with the
-            planned code; such an area is noted on its own),
+            planned code; such an area is noted with a reason of its own),
             ``held`` (the declarations each new step holds, a file's or a
             class's, with the outside packages and library names each uses:
             the step's own code; say in the plan which of them change),
@@ -833,6 +838,7 @@ def create_server(instructions=None):
             snapshot_id: str | None = None,
             report: bool = False,
             diff: str = "",
+            full: bool = False,
         ) -> dict:
             """What changed in a plan since the last check: places newly
             reached with no step or decision (``open``: each must-change
@@ -843,7 +849,10 @@ def create_server(instructions=None):
             final report: every step, everything open, ``plan_places``
             (every place the plan changes, one line per file, to report as
             is) and ``noted_not_affected`` (areas noted as not affected,
-            with their reasons). A newer ``snapshot_id`` re-reads the plan on that snapshot
+            with their reasons). A later report gives each part again only
+            where it changed (lines added and gone) and names the parts
+            that did not; ``full=true`` lists every part again. A newer
+            ``snapshot_id`` re-reads the plan on that snapshot
             first. ``stale_documents`` lists decision documents whose code
             changed or went since they were written. ``diff`` (a unified
             diff of proposed .proto or OpenAPI files, against the snapshot's
@@ -864,6 +873,7 @@ def create_server(instructions=None):
                     snapshot_id=snapshot_id,
                     report=report,
                     diff=diff or None,
+                    full=full,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
