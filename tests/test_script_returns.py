@@ -21,12 +21,21 @@ export function twice(path: string) {
   if (path) return path;
   return path + path;
 }
+export function withQuery(path: string, params?: object) {
+  if (params) {
+    const url = new URL(path, window.location.href);
+    url.search = new URLSearchParams(params).toString();
+    return url.pathname + url.search;
+  }
+  return path;
+}
 """
-CALLER = """import { apiUrl, twice } from "./helper";
+CALLER = """import { apiUrl, twice, withQuery } from "./helper";
 const a = apiUrl("/users");
 const b = apiUrl("orders");
 const c = twice("/x");
 const d = apiUrl(...parts);
+const e = withQuery(`/items/${id}`, query);
 """
 
 
@@ -76,9 +85,12 @@ class ScriptReturnTests(unittest.TestCase):
         # The leading "/" is added only where the path lacks one.
         self.assertEqual(found["a"], PLACEHOLDER + "/users")
         self.assertEqual(found["b"], PLACEHOLDER + "/orders")
-        # Several returns, or a spread argument: not followed.
+        # Several returns of different resources, or a spread argument:
+        # not known.
         self.assertEqual(found["c"], PLACEHOLDER)
         self.assertEqual(found["d"], PLACEHOLDER)
+        # Several returns of one resource, with or without a query.
+        self.assertEqual(found["e"], "/items/" + PLACEHOLDER)
 
 
 if __name__ == "__main__":

@@ -698,13 +698,16 @@ class ScriptCalls:
 
 
 # How many levels of calling functions an argument is followed through.
-_CALL_DEPTH = 3
+_CALL_DEPTH = 5
 
 
 def _has_unknown(value):
-    """A value (text, ``Fields`` or {index: value}) holds unknown text."""
+    """A value (text, ``Fields`` or {index: value}) holds unknown text, or
+    is an object that may hold keys not known (``Fields.open``)."""
     if isinstance(value, dict):
-        return any(_has_unknown(v) for v in value.values())
+        return getattr(value, "open", False) or any(
+            _has_unknown(v) for v in value.values()
+        )
     return value is None or PLACEHOLDER in value
 
 
@@ -825,11 +828,15 @@ def _call(folder, node, caller):
         return None
     positional = [c for c in arguments.named_children if c.type != "comment"]
     values = Arguments()
+    undefined = set()
     for index, argument in enumerate(positional):
         if argument.type == "spread_element":
             values.spread = True
             break
         values[index] = folder.argument(argument)
+        if folder._omitted(argument):
+            undefined.add(index)
+    values.undefined = frozenset(undefined)
     return values, f"{caller}:{node.start_point.row + 1}"
 
 

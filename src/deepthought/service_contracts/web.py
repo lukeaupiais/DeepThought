@@ -2888,6 +2888,24 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 )
         return True
 
+    def fetch_wrapper(function):
+        """Whether ``function`` names a function made by a call given the
+        global ``fetch`` (``const f = withRetries(fetch, options)``): a
+        wrapper that adds behaviour (retries, defaults) to fetch and is
+        called as fetch."""
+        if function.type != "identifier" or b"fetch" not in content:
+            return False
+        found = context.folder.binding(function)
+        if found is None or found[1].type != "call_expression":
+            return False
+        arguments = found[1].child_by_field_name("arguments")
+        return any(
+            c.type == "identifier"
+            and text(c, content) == "fetch"
+            and context.folder.binding(c) is None
+            for c in (arguments.named_children if arguments is not None else ())
+        )
+
     stomp = stomp_names(root, content, modules) if b"tomp" in content else {}
     for node in _walk(root):
         _stomp_handshake(context, node, modules, stomp)
@@ -3092,9 +3110,11 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 "angularjs-http",
             )
             continue
+        wrapped = False
         if (
             written == "fetch"
             or (written in modules and modules[written] == _FETCH_EVENT_SOURCE)
+            or (wrapped := fetch_wrapper(function))
         ) and positional:
             init = positional[1] if len(positional) > 1 else None
             if init is not None and init.type == "identifier":
@@ -3111,7 +3131,10 @@ def extract_javascript(context, nest=None, axios_imports=None):
                     _fetch_method(f, m, d, i),
                     f.evaluate(u),
                 ),
-                "fetch",
+                # Read as fetch on the assumption that the wrapper keeps
+                # fetch's call shape: its own client name lets a reader
+                # weigh that.
+                "fetch-wrapper" if wrapped else "fetch",
             )
         elif positional and (
             (written in _OFETCH_GLOBALS and written.split(".")[0] not in modules)
