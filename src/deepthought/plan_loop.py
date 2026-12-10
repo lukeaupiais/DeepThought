@@ -2340,7 +2340,7 @@ async def check_plan(
 
 
 # Parts of a report always given in full: counts and pointers, and
-# plan_places and changes, the lists an answer is written from.
+# plan_places, the list an answer is written from.
 _REPORT_ALWAYS = (
     "plan",
     "summary",
@@ -2348,13 +2348,13 @@ _REPORT_ALWAYS = (
     "proposed_code",
     "next",
     "plan_places",
-    "changes",
 )
 
 # Parts a report names with their size and lists when asked for them: the
 # steps, open places, notes and proposed code the agent made or saw
 # answer by answer while planning.
 _REPORT_ON_REQUEST = (
+    "changes",
     "steps",
     "open",
     "open_tests_and_generated",
@@ -2384,20 +2384,25 @@ _REPORT_SMALL = ("plan", "summary", "intent", "proposed_code")
 
 def _report_parts(out, full, parts, record=None):
     """A report gives what the answer is written from and every short part
-    whole, and names the long parts (steps, open places, notes, proposed
-    code) with how many lines each has; ``parts`` lists the ones named in
-    full, ``full`` lists every part. A part given whole in this plan's last
-    report and the same now is named as unchanged instead of repeated."""
+    whole, and names the long parts (the changes by reason, steps, open
+    places, notes, proposed code) with how many lines each has; ``parts``
+    lists the ones named in full, ``full`` lists every part. A part given
+    whole in this plan's last report and the same now is named as unchanged
+    instead of repeated; a part asked for again gives only its lines that
+    are new since it was last given."""
     last = record.get("last_report", {}) if record is not None else {}
-    given = dict(last)
+    seen = record.get("last_lines", {}) if record is not None else {}
+    given, lines_given = dict(last), dict(seen)
     asked = set(parts or ())
     unknown = sorted(asked - set(out))
     shown, named, same = {}, [], []
     for key, value in out.items():
         digest = json.dumps(value, sort_keys=True)
         if full or key in asked:
-            shown[key] = value
+            lines = _report_lines(value)
+            shown[key] = value if full else _since(value, lines, seen.get(key))
             given[key] = digest
+            lines_given[key] = lines
         elif key in _REPORT_ON_REQUEST:
             named.append(f"{key} ({len(_report_lines(value))} line(s))")
         elif key not in _REPORT_SMALL and last.get(key) == digest:
@@ -2407,13 +2412,15 @@ def _report_parts(out, full, parts, record=None):
             given[key] = digest
     if record is not None:
         record["last_report"] = given
+        record["last_lines"] = lines_given
     if full:
         return shown
     if same:
         shown["same_as_last_report"] = (
             "Unchanged since your last report, which gave them whole: "
             + ", ".join(same)
-            + '. checkPlan(report=true, parts=["changes"]) gives a part again.'
+            + '. checkPlan(report=true, parts=["plan_places"]) gives a part '
+            "again."
         )
     if named:
         shown["more_parts"] = (
@@ -2422,9 +2429,34 @@ def _report_parts(out, full, parts, record=None):
             + '. checkPlan(report=true, parts=["open"]) lists a part, '
             "full=true every part."
         )
+        if "changes" in out and "changes" not in asked:
+            shown["more_parts"] += (
+                ' Before writing the answer, ask for parts=["changes"]: the '
+                "places the plan changes with the reason each one changes."
+            )
     if unknown:
         shown["parts_not_in_report"] = unknown
     return shown
+
+
+def _since(value, lines, before):
+    """A part asked for again: its lines new since it was last given, with
+    how many of those earlier lines are gone, or the part whole when that is
+    no longer than its new lines."""
+    if not before or not isinstance(value, (str, list)):
+        return value
+    head = lines[:1] if isinstance(value, str) else []
+    old = set(before[len(head) :])
+    new = [x for x in lines[len(head) :] if x not in old]
+    gone = len(old - set(lines[len(head) :]))
+    if sum(len(x) for x in new) >= sum(len(x) for x in lines) * 0.8:
+        return value
+    note = (
+        f"Since this part was last given: {gone} line(s) gone, {len(new)} "
+        "new (below); the lines still there are as given then. full=true "
+        "gives every line."
+    )
+    return "\n".join(head + [note] + new) if isinstance(value, str) else [note] + new
 
 
 def _noted(reached, decided):

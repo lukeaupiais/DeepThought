@@ -949,7 +949,25 @@ the chat model. The port answers from stored edges only:
   a keyword or spread argument), the lines of its declaration whose values
   reach it (its own lines, and the right sides of the assignments to the
   names it reads, transitively, in any order) and `pN` when the
-  declaration's own parameter N does (a Go `context.Context` is no value).
+  declaration's own parameter N does (a Go `context.Context` is no value;
+  a destructured parameter, `function f({ user })`, is its position).
+  Besides assignments, a name takes what a loop or comprehension runs over,
+  what `with ... as` and `except ... as` give, what is sent on a Go channel
+  (to the channel) and what a Go type switch switches on. A function
+  literal handed to a call (`xs.map(u => ...)`, `load().then(v => ...)`,
+  `map(lambda u: ..., xs)`) takes, in its parameters, the call's other
+  arguments and what the call is made on, and as an argument it gives its
+  first line and what it reads from around it, not every line of its body
+  (the calls in it are the declaration's own); one called where it is
+  written (`func(x T) {...}(u)`) takes its arguments by position. A method call on
+  a local whose result is dropped (`out.append(u)`, `out.push(u)`,
+  `buf.WriteString(u)`) may store its arguments in the local, which then
+  holds them. A store into a field of a name (`self.secret = v`,
+  `req.Status = s`) is kept by field: `self.name` does not take it, `req`
+  read whole does. A name a nested function, comprehension or catch clause
+  declares for itself is not the outer name. Every line is followed to the
+  end of a chain, and an argument lists at most 200 lines but every
+  parameter.
   A call of a reader with an argument from a line where it reads the value
   passes the value on (PASSES_VALUE): the callee receives it in that
   argument, and passes it on through the calls whose arguments come from
@@ -1340,9 +1358,9 @@ the chat model. The port answers from stored edges only:
   without the check first, at most 40. A Go call given a local's address
   (`Find(&rows)`, `json.Unmarshal(data, &cfg)`, `Scan(&id)`) is an
   assignment to it for `value_from` and `return_sources`, so a store
-  method filling its result through a pointer returns what it read;
-  Python, JavaScript and TypeScript objects a call mutates are not
-  followed. On untuned gotify (guard `GetUserID`), the applications
+  method filling its result through a pointer returns what it read; a
+  method call on a local that drops its result may store its arguments in
+  it (see `value_from` above). On untuned gotify (guard `GetUserID`), the applications
   table goes out without the check only through a migration helper,
   and after it only by deleting the application's messages; the users
   table goes out without it through the user listing route, which an

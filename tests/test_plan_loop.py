@@ -1328,11 +1328,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         full = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         short = await plan_loop.check_plan(self.service, plan, report=True)
         # What the answer is written from was given whole by the last
-        # report and has not changed, so it is named, not repeated.
+        # report and has not changed, so it is named, not repeated; the
+        # changes by reason are listed on request, asked for before the
+        # answer.
         self.assertNotIn("plan_places", short)
         self.assertNotIn("changes", short)
         self.assertIn("plan_places (", short["same_as_last_report"])
-        self.assertIn("changes (", short["same_as_last_report"])
+        self.assertIn("changes (", short["more_parts"])
+        self.assertIn('parts=["changes"]', short["more_parts"])
         self.assertEqual(short["summary"], full["summary"])
         again = await plan_loop.check_plan(
             self.service, plan, report=True, parts=["changes"]
@@ -1344,8 +1347,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         asked = await plan_loop.check_plan(
             self.service, plan, report=True, parts=["open", "steps", "nothing"]
         )
-        self.assertEqual(asked["open"], full["open"])
-        self.assertEqual(asked["steps"], full["steps"])
+        # The full report gave open whole and nothing changed since: asked
+        # for again, it says so instead of repeating its lines.
+        self.assertIn("0 line(s) gone, 0 new", asked["open"])
+        self.assertNotIn("app.py", asked["open"])
         self.assertEqual(asked["parts_not_in_report"], ["nothing"])
 
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
@@ -1400,11 +1405,15 @@ class OneCallTests(unittest.TestCase):
             "contradicted": ["x"],
         }
         shown = plan_loop._report_parts(dict(out), False, None)
-        for key in ("plan", "summary", "plan_places", "changes", "contradicted"):
+        for key in ("plan", "summary", "plan_places", "contradicted"):
             self.assertEqual(shown[key], out[key])
         self.assertNotIn("steps", shown)
         self.assertNotIn("open", shown)
-        self.assertIn("steps (2 line(s)), open (2 line(s))", shown["more_parts"])
+        self.assertNotIn("changes", shown)
+        self.assertIn(
+            "steps (2 line(s)), open (2 line(s)), changes (1 line(s))",
+            shown["more_parts"],
+        )
         asked = plan_loop._report_parts(dict(out), False, ["open"])
         self.assertEqual(asked["open"], out["open"])
         self.assertIn("steps (2 line(s))", asked["more_parts"])
@@ -1425,6 +1434,25 @@ class OneCallTests(unittest.TestCase):
         third = plan_loop._report_parts(moved, False, None, record)
         self.assertEqual(third["plan_places"], moved["plan_places"])
         self.assertIn("next (1 line(s))", third["same_as_last_report"])
+
+    def test_a_part_asked_for_again_gives_its_new_lines(self):
+        record = {}
+        many = [f"f{i}.go: Name{i} [re-test] ({i})" for i in range(10)]
+        out = {"plan": "p", "open": "10 places\n" + "\n".join(many)}
+        first = plan_loop._report_parts(dict(out), False, ["open"], record)
+        self.assertEqual(first["open"], out["open"])
+        # Two places closed and one opened since: only the new line, and how
+        # many earlier lines are gone.
+        later = many[2:] + ["g.go: New [re-test] (3)"]
+        moved = {"plan": "p", "open": "9 places\n" + "\n".join(later)}
+        second = plan_loop._report_parts(dict(moved), False, ["open"], record)
+        lines = second["open"].split("\n")
+        self.assertEqual(lines[0], "9 places")
+        self.assertIn("2 line(s) gone, 1 new", lines[1])
+        self.assertEqual(lines[2:], ["g.go: New [re-test] (3)"])
+        # full=true gives the part whole.
+        whole = plan_loop._report_parts(dict(moved), True, None, record)
+        self.assertEqual(whole["open"], moved["open"])
 
     def test_several_steps_go_in_one_call(self):
         from deepthought.graph_mcp import plan_steps
