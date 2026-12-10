@@ -978,7 +978,18 @@ the chat model. The port answers from stored edges only:
   by value hops and into what it writes, publishes or sets (whose readers
   then change); not to its other callers, nor to the contract's other
   clients. A handler that holds the value (it reads it, or takes it from
-  what it calls) answers its contract with it (RESPONDS_VALUE), and the
+  what it calls) answers its contract with it (RESPONDS_VALUE) when it
+  returns it (one of its `return_sources` takes it) or writes it to the
+  response it was handed: a call holding the value made on one of its
+  parameters (`res.json(rows)`, `c.JSON(200, rows)`,
+  `json.NewEncoder(w).Encode(rows)`; each call records `receiver_from`,
+  the `pN` of the parameters what it is called on comes from) or given
+  one of them beside the value (`render(request, ..., rows)`). A handler
+  that only posts the value elsewhere and returns something else does not
+  answer with it. A function literal registered anywhere in the call that
+  registers a route (`router.get(path, check, (req, res) => ...)` over
+  several lines; HANDLES keeps the call's `end_line`) serves the route as
+  its handler. The
   contract's clients get it back on the line of their request
   (RECEIVES_RESPONSE) and pass it on from there: a CLI that lists what a
   server's route returns. A handler that stores the value in a field
@@ -1332,10 +1343,14 @@ the chat model. The port answers from stored edges only:
   WRITES_COLUMN), or passes it to a library the graph records as an
   ExternalPackage and keeps nothing of the result (the call's
   `result_use` is not returned, passed or stored, and no later argument
-  or return of the declaration takes a value from its line). The call
-  that reads the value, logging, metrics and tracing libraries
-  (`observability`), standard-library and built-in calls (the graph does
-  not say which, and most compute or print) and the library calls of
+  or return of the declaration takes a value from its line). A call
+  into a logging, metrics, tracing or error-reporting library
+  (`observability`) is a way out too (`writes it to logging through
+  <package>`): logs and traces leave the process and are read by other
+  people, and the answer says how many of the listed ways are such
+  writes. The call that reads the value, standard-library and built-in
+  calls (the graph does not say which, and most compute or print; so
+  standard-library logging is not seen) and the library calls of
   data-access code (code that reads or writes a table: its datastore
   client's, listed as its writes) are not ways out; nor is a write back to
   the subject or its columns. A library call of a route handler, or of
@@ -1371,7 +1386,15 @@ the chat model. The port answers from stored edges only:
   project check instead, and the alert command and ping recorder writing
   the check to the flips and pings tables. Not seen: values held in an
   in-memory channel or hub that another goroutine or task drains, and
-  emails or webhooks sent through the standard library.
+  emails or webhooks sent through the standard library. (Those counts
+  predate the reply rule above, which counts a handler only where it
+  returns the value or writes it to its response.) On the untuned
+  Express RealWorld app, 16 of its 20 routes answer with the article,
+  comment, user and tag tables, 10 of them registered over several lines
+  with middleware before the handler (6 before `end_line`); the other 4
+  answer with a status only (two deletes), read none of them (the root
+  page) or only create the row (sign-up). On the gin RealWorld app the 15 answering
+  routes are unchanged.
 
   Production code that only tests call is an entry point too (beside the
   tests): a job or framework callback that a test drives is still run from

@@ -263,6 +263,7 @@ class _Context:
                 file=self.file,
                 line=line,
                 column=node.start_point.column,
+                end_line=node.end_point.row + 1,
                 handler_id=handler_id,
                 methods=tuple(sorted(set(methods))),
                 path=full,

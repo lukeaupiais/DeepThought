@@ -64,6 +64,10 @@ class HttpRoute:
     # wrap(async (req, res) => ...)``): HANDLES then comes from that file.
     handler_file: str | None = None
     middleware_written: tuple = ()
+    # The last line of the registration call, when the route is registered
+    # by a call whose arguments may hold the handler as a function literal
+    # (``router.get(path, check, (req, res) => ...)`` over several lines).
+    end_line: int | None = None
 
 
 @dataclass(frozen=True)

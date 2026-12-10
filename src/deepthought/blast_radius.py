@@ -282,6 +282,15 @@ _VALUE_OUT = (
     "MATCH (d)-[r:HANDLES]->(t) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
     "MATCH (t)-[r:HANDLES]->(d) RETURN d, r, 'SERVES' AS kind "
+    # A function registered for a route within the registering call (a
+    # function literal handed to ``router.get``, ``http.HandleFunc``, on
+    # any line of the call): the module registering it HANDLES the route,
+    # the function serves it.
+    "UNION WITH t "
+    "MATCH (m)-[f:REFERENCES_FUNCTION]->(t) "
+    "MATCH (m)-[r:HANDLES]->(d) "
+    "WHERE r.line <= f.line <= coalesce(r.end_line, r.line) "
+    "RETURN d, r, 'SERVES' AS kind "
     "UNION WITH t "
     "MATCH (d)-[r:REQUESTS]->(t) RETURN d, r, 'REQUESTED_BY' AS kind "
     # The same protobuf message field in other generated code: the Go
@@ -306,6 +315,7 @@ _VALUE_OUT = (
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind, "
     "r.line AS line, r.value_from AS value_from, r.evidence_type AS evidence, "
+    "r.receiver_from AS receiver_from, t.return_sources AS returns, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -1293,6 +1303,38 @@ _MUTATOR = re.compile(r"(set|clear|has|add)[A-Z]")
 _WHOLE_HOPS = ("CALLS", PASSES_VALUE, RECEIVES_VALUE, "DISPATCHES_TO")
 
 
+def _answers_with(rows, carrying, read, received):
+    """Whether a handler holding the value (on the ``carrying`` lines)
+    answers with it: a return statement takes it, or a call that carries
+    it is made on one of the handler's parameters (``res.json(rows)``,
+    ``json.NewEncoder(w).Encode(x)``, ``c.JSON(200, x)``) or is given one
+    beside it (``writeJSON(w, x)``): the response the handler was handed.
+    A handler indexed without return facts (``return_sources``) answers
+    with what it holds, as before."""
+    returns = next((row.get("returns") for row in rows), None)
+    if returns is None:
+        return True
+    for entry in returns:
+        tokens = entry.split(":", 1)[1].split(",")
+        if any(t.isdigit() and int(t) in carrying for t in tokens):
+            return True
+    for row in rows:
+        if row["kind"] not in ("CALLS", "HAS_UNRESOLVED_CALL"):
+            continue
+        entries = row.get("value_from") or ()
+        if not any(_carries(e, read, received) for e in entries):
+            continue
+        if row.get("receiver_from"):
+            return True
+        if any(
+            not _carries(e, read, received)
+            and any(t.startswith("p") for t in e.split(":", 1)[1].split(","))
+            for e in entries
+        ):
+            return True
+    return False
+
+
 def _carries(entry, lines, received):
     """Whether a call argument's sources (``"i:tokens"``) carry the value:
     one of the value's read ``lines``, or a parameter in ``received``
@@ -1642,10 +1684,13 @@ async def _value_rows(
             # message) answers with it there: the field's readers get it,
             # not everything a client does with the whole response.
             continue
+        if not read or not _answers_with(rows, carrying, read, got):
+            continue
         for row in rows:
-            if row["kind"] == "SERVES" and read and row["node"].get("contract"):
+            if row["kind"] == "SERVES" and row["node"].get("contract"):
                 # A handler that reads the value, or takes it from what it
-                # calls, answers with it.
+                # calls, and returns it or writes it to its response,
+                # answers with it.
                 found.append((row, RESPONDS_VALUE, ()))
     return [
         {
@@ -2202,18 +2247,18 @@ _KEPT_RESULT = ("returned", "passed", "stored")
 
 
 async def _library_outlets(tx, sinks, exclude, nodes, holding):
-    """(holder, where, line, handler) for each line on which a declaration
-    holding the value passes it to code outside the repository and keeps
-    nothing of it: the value leaves through a library there. A call into a
+    """(holder, where, line, handler, observed) for each line on which a
+    declaration holding the value passes it to code outside the repository
+    and keeps nothing of it: the value leaves through a library there. A call into a
     package the graph records (an ExternalPackage) counts when its result
     is not used again (``_used_later``, ``_KEPT_RESULT``); a call with no
     package (a standard library or built-in function) is left out: the graph
     does not say which it is, and most compute or print. Nor are the calls of
     data-access code (code that reads or writes a table): they are its
-    datastore client's, and its writes are listed as such. Libraries that
-    only log, count or trace (``observability``) are left out. ``where``:
-    the packages; ``handler``: the holder handles a contract (a route), so
-    a call it makes with the value is how it answers."""
+    datastore client's, and its writes are listed as such. ``where``: the
+    packages; ``handler``: the holder handles a contract (a route);
+    ``observed``: what the packages keep when they only log, count, trace
+    or report errors (``observability``), else None."""
     found = []
     ids = sorted(
         node
@@ -2252,11 +2297,17 @@ async def _library_outlets(tx, sinks, exclude, nodes, holding):
                         if p.get("name") and line in (p.get("lines") or ())
                     }
                 )
-                if packages and all(
-                    observability.purpose(ecosystem, name)
-                    for ecosystem, name in packages
-                ):
-                    continue
+                # Logs, metrics, traces and error reports keep what they are
+                # given outside the code too: listed as such.
+                purposes = sorted(
+                    {
+                        observability.purpose(ecosystem, name)
+                        for ecosystem, name in packages
+                    }
+                )
+                observed = (
+                    ", ".join(purposes) if packages and None not in purposes else None
+                )
                 if not packages:
                     # A standard library or built-in call: the graph does not
                     # say which, and most only compute or print.
@@ -2267,6 +2318,7 @@ async def _library_outlets(tx, sinks, exclude, nodes, holding):
                         tuple(name for _, name in packages),
                         line,
                         row["handler"],
+                        observed,
                     )
                 )
     return found
@@ -2359,7 +2411,8 @@ def _data_chain(node, parent):
 
 # The packages a route is served through: those its own place (where the
 # route is declared or registered) uses, for its handler (the declaration
-# that HANDLES it, or a function registered for it on that line). A handler's call into one of them
+# that HANDLES it, or a function literal registered for it in the
+# registering call). A handler's call into one of them
 # answers the route (``res.json(x)``, ``c.JSON(200, x)``); a call into any
 # other package sends the value somewhere else.
 _SERVING = (
@@ -2371,7 +2424,7 @@ _SERVING = (
     "UNWIND holders AS r "
     "MATCH (r)-[h:HANDLES]->(c) "
     "WHERE r = n OR EXISTS { (r)-[f:REFERENCES_FUNCTION]->(n) "
-    "WHERE f.line = h.line } "
+    "WHERE h.line <= f.line <= coalesce(h.end_line, h.line) } "
     "MATCH (x)-[u:USES_PACKAGE]->(p:ExternalPackage) "
     "WHERE x.repo_url = $repo_url AND x.snapshot_id = $snapshot_id "
     "AND coalesce(x.file_path, x.path) = c.file_path "
@@ -2534,8 +2587,20 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
         repo_url,
         snapshot_id,
     )
-    for holder, packages, line, _ in handed:
+    for holder, packages, line, _, observed in handed:
         where = ", ".join(packages)
+        if observed:
+            # A log line, a metric, a trace or an error report: it leaves
+            # the code for whoever reads those, checked or not.
+            _way(
+                ways,
+                holder,
+                "observability",
+                f"writes it to {observed} through {{t}}",
+                where,
+                line,
+            )
+            continue
         # A route handler, or a helper it hands the value to, that hands it
         # to the package the route is served through answers the route; a
         # call into any other package (an HTTP client, a mailer) sends it
@@ -2572,6 +2637,7 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
         listed.append(
             (
                 check is not None,
+                kind == "observability",
                 info.get("file") or "",
                 at or 0,
                 f"{info.get('file')}:{at} {info.get('name')}: {said}"
@@ -2580,6 +2646,7 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
         )
     listed.sort()
     skipping = sum(1 for after, *_ in listed if not after)
+    observed = sum(1 for _, logged, *_ in listed if logged)
     answer = {
         "says": (
             f"Where the data goes once read: {len(ways):,} ways out of the "
@@ -2589,10 +2656,13 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
             "(a message, a request, another table, a library), and "
             f"{replies:,} replies after the check answer the caller it "
             "asked about (counted, not listed). A way out is where code "
-            "holding the value answers a request with it, sends it, publishes "
+            "holding the value answers a request with it (returns it or "
+            "writes it to the response it was handed), sends it, publishes "
             "it, writes it to another table, or passes it to a library whose "
-            "result it does not use again; logging, metrics and tracing "
-            "libraries are left out."
+            f"result it does not use again. {observed:,} of the listed ways "
+            "write it to logs, metrics, traces or error reports through "
+            "such a library, listed after the others of their kind; "
+            "standard-library logging is not seen."
         ),
         "ways_out": [text for *_, text in listed[:_OUT_SHOWN]],
     }

@@ -2018,9 +2018,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         out = radius["goes_out"]
         # The digest job mails the account without the check; share checks
         # it, then mails it to someone the check did not ask about. The
-        # handlers' own answers (show, share) go to the caller the check
-        # asked about, so they are only counted, and the mail handler holds
-        # what share sent: its way out is share's request.
+        # handler answering with it (show returns it; share returns nothing)
+        # answers the caller the check asked about, so it is only counted,
+        # and the mail handler holds what share sent: its way out is share's
+        # request.
         self.assertEqual(
             out["ways_out"],
             [
@@ -2030,7 +2031,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "(after can_view)",
             ],
         )
-        self.assertIn("2 replies after the check", out["says"])
+        self.assertIn("1 replies after the check", out["says"])
 
     async def test_ways_out_are_checked_on_every_path_and_by_the_routes_package(
         self,
@@ -2168,6 +2169,142 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "app/api.py:39 post_hook: passes it to requests (after can_view)",
             ],
         )
+
+    async def test_a_handler_answers_with_what_it_returns_and_logs_are_ways_out(
+        self,
+    ):
+        # share checks the account and posts it to a webhook but returns
+        # something else: no reply with it, the post is listed. show returns
+        # it: a counted reply. audit logs it through a logging library
+        # without the check: listed as written to logging.
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
+            "app/api.py": (
+                "import sqlite3\n"
+                "import requests\n"
+                "import structlog\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "log = structlog.get_logger()\n"
+                "\n"
+                "def load(conn, key):\n"
+                '    return conn.execute("SELECT email FROM accounts WHERE id = ?", (key,))\n'
+                "\n"
+                "def can_view(user, key):\n"
+                "    return user == key\n"
+                "\n"
+                '@app.post("/share")\n'
+                "def share(user: int, key: int):\n"
+                "    can_view(user, key)\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    account = load(conn, key)\n"
+                '    requests.post("https://hooks.example.com/notify", json={"to": account})\n'
+                '    return {"ok": True}\n'
+                "\n"
+                '@app.get("/show")\n'
+                "def show(user: int, key: int):\n"
+                "    can_view(user, key)\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    return load(conn, key)\n"
+                "\n"
+                "def audit(key):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    account = load(conn, key)\n"
+                '    structlog.get_logger().info("account", email=account)\n'
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        names = {
+            n.properties.get("name"): n
+            for n in trees.nodes
+            if n.properties.get("file_path") == "app/api.py"
+            or n.properties.get("path") == "app/api.py"
+        }
+
+        def package(name):
+            return f"{repo}::python-package::{name}::1"
+
+        used = StandardizedOutput(
+            [
+                NodeData(
+                    ["ExternalPackage"],
+                    {
+                        "qualified_name": package(name),
+                        "repo_url": repo,
+                        "name": name,
+                        "version": "1",
+                        "ecosystem": "python",
+                    },
+                )
+                for name in ("requests", "fastapi", "structlog")
+            ],
+            [
+                RelationshipData(
+                    "USES_PACKAGE",
+                    [names[source].labels[0]],
+                    {
+                        "qualified_name": names[source].properties["qualified_name"],
+                        "repo_url": repo,
+                    },
+                    ["ExternalPackage"],
+                    {"qualified_name": package(name), "repo_url": repo},
+                    {**FIXTURE_EVIDENCE, "line": line, "lines": [line], "sites": 1},
+                )
+                for source, name, line in (
+                    ("share", "requests", 20),
+                    ("audit", "structlog", 32),
+                    ("app/api.py", "fastapi", 15),
+                    ("app/api.py", "fastapi", 23),
+                )
+            ],
+            ToolExecutionMetadata(
+                "fixture",
+                "1",
+                0,
+                custom_metrics={
+                    "snapshot_id": snapshot,
+                    "analysis_status": "succeeded",
+                },
+            ),
+        )
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, tables, contracts, used], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        out = (
+            await self.service.get_blast_radius(
+                "accounts",
+                repo,
+                guard="can_view",
+                snapshot_id=snapshot,
+                exclude_tests=True,
+            )
+        )["goes_out"]
+        self.assertEqual(
+            out["ways_out"],
+            [
+                "app/api.py:32 audit: writes it to logging through structlog "
+                "(no check on the way)",
+                "app/api.py:20 share: passes it to requests (after can_view)",
+            ],
+        )
+        self.assertIn("1 replies after the check", out["says"])
 
     async def test_blast_radius_follows_a_changed_value_downstream(self):
         from deepthought.analysis_tools.data_contracts import DataContractTool
