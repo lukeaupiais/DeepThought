@@ -66,6 +66,7 @@ class ExpressMiddlewareTests(unittest.TestCase):
             ],
         )
 
+    @needs_typescript
     def test_registration_span_on_handles(self):
         # A handler written as a function literal after middleware on later
         # lines: HANDLES keeps the registering call's last line, so the
