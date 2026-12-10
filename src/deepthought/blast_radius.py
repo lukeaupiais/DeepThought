@@ -2376,7 +2376,9 @@ async def _answering_packages(tx, ids):
     return found
 
 
-async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
+async def _goes_out(
+    tx, stops, trace, guarded, exclude, repo_url, snapshot_id, found=None
+):
     """Where the data the subject holds goes after it is read: the ways out
     of the code (``_OUTLETS``: replies, requests, messages, other tables;
     and values handed to a library, ``_library_outlets``) of every
@@ -2386,7 +2388,11 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
     walk (``guarded``) met calls the guard, or runs only from code that
     does (``_open``). A reply after the check answers the caller the check
     asked about, so it is counted; every other way out reaches someone the
-    check did not ask about, or skips the check, so it is listed."""
+    check did not ask about, or skips the check, so it is listed. Each
+    listed way is also appended to ``found`` (when given) as a dict: the
+    holding declaration's ``node`` id, ``file``, ``line``, ``name``, what it
+    does with the value (``said``) and the check it runs after (``after``,
+    None when it skips it)."""
     parent, nodes = trace.get("parent") or {}, trace.get("nodes") or {}
     holding = trace.get("holding") or {}
     reached = {
@@ -2480,6 +2486,15 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
             # Its route's answer is listed already.
             del ways[(holder, kind, verb)]
     listed, replies = [], 0
+    ends = {
+        row["id"]: row["end"]
+        for row in await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+            "RETURN id, n.end_line AS end",
+            ids=sorted({holder for holder, *_ in ways}),
+        )
+    }
     for (holder, kind, verb), (names, line) in ways.items():
         said = verb.format(t=_names(names))
         check = checked(holder)
@@ -2487,7 +2502,27 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
             replies += 1
             continue
         info = nodes[holder]
-        at = line if isinstance(line, int) else info.get("start_line")
+        start, end = info.get("start_line"), ends.get(holder)
+        # A way out on a line of another file (a route's reply, written where
+        # the route is registered) is placed at the declaration.
+        inside = (
+            isinstance(line, int)
+            and isinstance(start, int)
+            and isinstance(end, int)
+            and start <= line <= end
+        )
+        at = line if inside else start
+        if found is not None:
+            found.append(
+                {
+                    "node": holder,
+                    "file": info.get("file"),
+                    "line": at,
+                    "name": info.get("name"),
+                    "said": said,
+                    "after": check,
+                }
+            )
         listed.append(
             (
                 check is not None,
@@ -4197,7 +4232,19 @@ _CHECKED_DATA = (
 
 
 async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
-    """The data the subject checks (``_CHECKED_DATA``: its model's table,
+    """``_checked_data`` as the answer's ``same_data`` lines."""
+    short = _short_subject(subject)
+    return [
+        f"{name}: {why}; code reading it without {short}, and where it goes once read: "
+        f"getBlastRadius(subject={table!r}, guard={subject!r})"
+        for table, name, why in await _checked_data(
+            tx, subject, seeds, repo_url, snapshot_id
+        )
+    ]
+
+
+async def _checked_data(tx, subject, seeds, repo_url, snapshot_id):
+    """``[(table, name, why)]``, at most ``_SAME_DATA_SHOWN``: the data the subject checks (``_CHECKED_DATA``: its model's table,
     what it reads itself) that its callers read too, and the data most of
     its callers go on to read (``_SAME_DATA``), most callers first, and how
     to list the code reaching the same data without the subject: a guarded walk from each table. When the subject
@@ -4266,10 +4313,108 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
     for _, name, table, count in found:
         said.setdefault(table, (name, f"read by {count} of the {len(callers)} callers"))
     return [
-        f"{name}: {why}; code reading it without {short}, and where it goes once read: "
-        f"getBlastRadius(subject={table!r}, guard={subject!r})"
+        (table, name, why)
         for table, (name, why) in list(said.items())[:_SAME_DATA_SHOWN]
     ]
+
+
+async def check_exits(
+    service,
+    check,
+    repo_url,
+    *,
+    snapshot_id,
+    max_depth=30,
+    max_nodes=20000,
+    timeout=30,
+    exclude_tests=True,
+):
+    """Where the data a check guards leaves the code without it.
+
+    ``check`` names a declaration. The data it guards is what ``same_data``
+    names for it (its model's table, the tables it reads that its callers
+    read too). For each, the guarded walk from the data that stops at the
+    check, and the unguarded walk that follows the value read from it, give
+    the ways out of the code holding it (``_goes_out``). Answers
+    ``{"data": [names], "exits": [...], "after": n}``: ``exits`` are the
+    ways out that skip the check (each a dict as ``_goes_out`` fills
+    ``found``, with ``data``, the name of the data it holds), ``after`` the
+    count of ways out that run after it. Empty when the check guards no
+    data. The same in every language: it reads only the graph's calls,
+    reads, writes, replies and value hops."""
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction(timeout=timeout)
+        try:
+            await service._marker(tx, repo_url, snapshot_id)
+            root, seeds = await _seeds(tx, check, repo_url, snapshot_id)
+            if root.get("contract") or root.get("file_node"):
+                return {"data": [], "exits": [], "after": 0}
+            qualified = root.get("qualified_name") or check
+            tables = await _checked_data(tx, qualified, seeds, repo_url, snapshot_id)
+            exits, seen, after, names = [], set(), 0, []
+            for table, name, _ in tables:
+                stops = await _guard_stops(
+                    tx,
+                    [qualified],
+                    table,
+                    repo_url,
+                    snapshot_id,
+                    max_depth,
+                    max_nodes,
+                    exclude_tests,
+                    None,
+                )
+                guarded, out = {}, {}
+                for trace, walk_stops, failure in (
+                    (guarded, stops, None),
+                    (out, None, False),
+                ):
+                    await _walk(
+                        tx,
+                        table,
+                        repo_url,
+                        snapshot_id,
+                        max_depth,
+                        max_nodes,
+                        0,
+                        exclude_tests,
+                        1,
+                        None,
+                        0,
+                        "entry_points",
+                        failure,
+                        walk_stops,
+                        reached_only=True,
+                        trace=trace,
+                    )
+                found = []
+                await _goes_out(
+                    tx,
+                    stops,
+                    out,
+                    guarded,
+                    exclude_tests,
+                    repo_url,
+                    snapshot_id,
+                    found=found,
+                )
+                names.append(name)
+                for way in found:
+                    if way["after"] is not None:
+                        after += 1
+                        continue
+                    key = (way["node"], way["said"])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    exits.append({**way, "data": name})
+            return {"data": names, "exits": exits, "after": after}
+        finally:
+            await tx.rollback()
 
 
 def _short_subject(subject):
