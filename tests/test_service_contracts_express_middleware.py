@@ -66,6 +66,34 @@ class ExpressMiddlewareTests(unittest.TestCase):
             ],
         )
 
+    @needs_typescript
+    def test_registration_span_on_handles(self):
+        # A handler written as a function literal after middleware on later
+        # lines: HANDLES keeps the registering call's last line, so the
+        # literal (on line 4) is known to be this route's handler.
+        source = (
+            "const router = require('express').Router();\n"
+            "router.get(\n"
+            "  '/feed', check,\n"
+            "  (req, res) => {\n"
+            "    res.json([]);\n"
+            "  });\n"
+            "router.get('/one', (req, res) => res.json({}));\n"
+            "module.exports = router;\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "package.json").write_text("{}")
+            (root / "app.js").write_text(source)
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        found = sorted(
+            (r.properties["line"], r.properties.get("end_line"))
+            for r in output.relationships
+            if r.type == "HANDLES"
+        )
+        # One line: no span kept.
+        self.assertEqual(found, [(2, 6), (7, None)])
+
 
 if __name__ == "__main__":
     unittest.main()
