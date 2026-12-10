@@ -2032,6 +2032,143 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("2 replies after the check", out["says"])
 
+    async def test_ways_out_are_checked_on_every_path_and_by_the_routes_package(
+        self,
+    ):
+        # notify mails the account through a client library. share checks
+        # the account and hands it to notify; the digest job reads it through
+        # two helpers and hands it to notify too, without the check, on a
+        # longer path. post_hook checks it and sends it to a webhook through
+        # the same client: the route is served through the web framework,
+        # so that is no answer to the caller the check asked about.
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
+            "app/api.py": "import sqlite3\n"
+            "import requests\n"
+            "from fastapi import FastAPI\n"
+            "\n"
+            "app = FastAPI()\n"
+            "\n"
+            "def load(conn, key):\n"
+            '    return conn.execute("SELECT email FROM accounts WHERE id = ?", (key,))\n'
+            "\n"
+            "def can_view(user, key):\n"
+            "    return user == key\n"
+            "\n"
+            "def notify(account):\n"
+            '    requests.post("https://mail.example/send", json={"to": account})\n'
+            "\n"
+            '@app.post("/share")\n'
+            "def share(user: int, key: int):\n"
+            "    can_view(user, key)\n"
+            '    conn = sqlite3.connect("shop.db")\n'
+            "    account = load(conn, key)\n"
+            "    notify(account)\n"
+            "\n"
+            "def fetch_one(conn):\n"
+            "    return load(conn, 1)\n"
+            "\n"
+            "def relay(account):\n"
+            "    notify(account)\n"
+            "\n"
+            "def digest():\n"
+            '    conn = sqlite3.connect("shop.db")\n'
+            "    account = fetch_one(conn)\n"
+            "    relay(account)\n"
+            "\n"
+            '@app.post("/hook")\n'
+            "def post_hook(user: int, key: int):\n"
+            "    can_view(user, key)\n"
+            '    conn = sqlite3.connect("shop.db")\n'
+            "    account = load(conn, key)\n"
+            '    requests.post("https://hooks.example/in", json={"to": account})\n',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        # The packages each place uses, as SCIP gives them.
+        names = {
+            n.properties.get("name"): n
+            for n in trees.nodes
+            if n.properties.get("file_path") == "app/api.py"
+            or n.properties.get("path") == "app/api.py"
+        }
+        packages = [
+            NodeData(
+                ["ExternalPackage"],
+                {
+                    "qualified_name": f"{repo}::pip-package::{name}::1",
+                    "repo_url": repo,
+                    "name": name,
+                    "version": "1",
+                    "ecosystem": "pip",
+                },
+            )
+            for name in ("requests", "fastapi")
+        ]
+        uses = [
+            RelationshipData(
+                "USES_PACKAGE",
+                [names[source].labels[0]],
+                {
+                    "qualified_name": names[source].properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                ["ExternalPackage"],
+                {
+                    "qualified_name": f"{repo}::pip-package::{package}::1",
+                    "repo_url": repo,
+                },
+                {**FIXTURE_EVIDENCE, "line": line, "lines": [line], "sites": 1},
+            )
+            for source, package, line in (
+                ("notify", "requests", 14),
+                ("post_hook", "requests", 39),
+                ("app/api.py", "fastapi", 16),
+                ("app/api.py", "fastapi", 34),
+            )
+        ]
+        used = StandardizedOutput(
+            packages,
+            uses,
+            ToolExecutionMetadata(
+                "fixture",
+                "1",
+                0,
+                custom_metrics={
+                    "snapshot_id": snapshot,
+                    "analysis_status": "succeeded",
+                },
+            ),
+        )
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, tables, contracts, used], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "accounts", repo, guard="can_view", snapshot_id=snapshot, exclude_tests=True
+        )
+        self.assertEqual(
+            radius["goes_out"]["ways_out"],
+            [
+                "app/api.py:14 notify: passes it to requests (no check on the way)",
+                "app/api.py:39 post_hook: passes it to requests (after can_view)",
+            ],
+        )
+
     async def test_blast_radius_follows_a_changed_value_downstream(self):
         from deepthought.analysis_tools.data_contracts import DataContractTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
