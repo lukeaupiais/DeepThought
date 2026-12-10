@@ -899,15 +899,18 @@ def create_server(instructions=None):
             once with the files and names it changes:
             ``{why: ["path: A, B", ...]}``) and
             ``noted_not_affected`` (areas noted as not affected,
-            with their reasons). A report gives ``plan_places``,
-            ``changes`` and every short part whole, and names the long
-            parts (``steps``, ``open``, ``open_tests_and_generated``,
-            ``overlay``, ``noted_not_affected``, ``documents``) with their
-            line counts in ``more_parts``: ``parts=["open", ...]`` lists
-            those, ``full=true`` every part. A part the plan's last
-            report gave whole and that has not changed since is named in
-            ``same_as_last_report`` instead of repeated; ``parts=[...]``
-            gives it again. A newer
+            with their reasons). A report gives ``plan_places`` and
+            every short part whole, and names the long parts
+            (``changes``, ``steps``, ``open``,
+            ``open_tests_and_generated``, ``overlay``,
+            ``noted_not_affected``, ``documents``) with their line counts
+            in ``more_parts``: ``parts=["open", ...]`` lists those,
+            ``full=true`` every part; ask for ``changes`` before writing
+            the answer. A part the plan's last report gave whole and that
+            has not changed since is named in ``same_as_last_report``
+            instead of repeated; a part asked for again gives only its
+            lines new since it was last given, with how many are gone. A
+            newer
             ``snapshot_id`` re-reads the plan on that snapshot
             first. ``stale_documents`` lists decision documents whose code
             changed or went since they were written. ``diff`` (a unified
