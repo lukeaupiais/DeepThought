@@ -8434,6 +8434,11 @@ class ServiceContractTool(AnalysisTool):
                         "line": route.line,
                         "column": route.column,
                         **(
+                            {"end_line": route.end_line}
+                            if route.end_line and route.end_line > route.line
+                            else {}
+                        ),
+                        **(
                             {"middleware": [symbol_node(m)[1] for m in run_before]}
                             if (
                                 run_before := route.middleware

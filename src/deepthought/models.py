@@ -530,6 +530,11 @@ class CallSite:
     # ``pN`` when the declaration's own parameter N does (not a Go
     # ``context.Context``). None when the call has no arguments.
     value_from: tuple[str, ...] | None = None
+    # A method call made on (something built from) the declaration's own
+    # parameters: ``pN`` for each parameter the receiver takes its value
+    # from (``res.json(x)``, ``json.NewEncoder(w).Encode(x)``). None when
+    # the receiver takes none, or the call has no receiver.
+    receiver_from: tuple[str, ...] | None = None
     # What the handler does with the failure (``_catch_handling``):
     # ``rethrows as X``, ``returns nothing (silent)``, ``falls back to v``,
     # ``calls log.Printf and carries on`` and the like. None where not caught.
@@ -566,6 +571,12 @@ class CallSite:
             or not all(isinstance(v, str) and ":" in v for v in self.value_from)
         ):
             raise ValueError("value_from must be argument sources or None")
+        if self.receiver_from is not None and (
+            type(self.receiver_from) is not tuple
+            or not self.receiver_from
+            or not all(isinstance(v, str) and v[:1] == "p" for v in self.receiver_from)
+        ):
+            raise ValueError("receiver_from must be parameter tokens or None")
         if self.receiver_call is not None and (
             type(self.receiver_call) is not tuple
             or len(self.receiver_call) != 4
@@ -1045,6 +1056,8 @@ class AnalysisResult:
                 del item["caught"]
             if item["value_from"] is None:
                 del item["value_from"]
+            if item["receiver_from"] is None:
+                del item["receiver_from"]
             if item["catch_handling"] is None:
                 del item["catch_handling"]
             if item["type_qualified"] is None:
@@ -1189,6 +1202,11 @@ class AnalysisResult:
                         **(
                             {"value_from": tuple(item["value_from"])}
                             if isinstance(item.get("value_from"), list)
+                            else {}
+                        ),
+                        **(
+                            {"receiver_from": tuple(item["receiver_from"])}
+                            if isinstance(item.get("receiver_from"), list)
                             else {}
                         ),
                         **(

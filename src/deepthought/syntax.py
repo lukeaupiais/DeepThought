@@ -3973,6 +3973,26 @@ def _value_from(node, content, caller_line, cache):
     return tuple(found)
 
 
+def _receiver_from(node, content, caller_line, cache):
+    """``CallSite.receiver_from`` of the call ``node``: the parameters of
+    the caller's declaration that what the call is made on takes its value
+    from (``res`` in ``res.status(200).json(x)``, ``w`` in
+    ``json.NewEncoder(w).Encode(x)``)."""
+    receiver = _call_receiver(node)
+    if caller_line is None or receiver is None:
+        return None
+    function = _declaration_around(node, caller_line)
+    if function is None:
+        return None
+    if function.id not in cache:
+        cache[function.id] = _value_sources(function, content)
+    sources = cache[function.id]
+    found = set()
+    for name in _value_names(receiver, content, sources.scope):
+        found |= {t for t in sources.of(name) if isinstance(t, str)}
+    return tuple(sorted(found, key=lambda t: int(t[1:]))) or None
+
+
 def _catch_site(node):
     """(kind, handler) of the call ``node``: ``("try", catch clause)`` when
     it sits in the body of a try statement with a catch (``except``) clause,
@@ -7529,6 +7549,11 @@ def extract_call_sites(
                         else None,
                         caught=_caught(node) if script or python or go else None,
                         value_from=_value_from(
+                            node, content, lines.get(caller), value_sources
+                        )
+                        if script or python or go
+                        else None,
+                        receiver_from=_receiver_from(
                             node, content, lines.get(caller), value_sources
                         )
                         if script or python or go
