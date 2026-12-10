@@ -1952,6 +1952,86 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(any("check" in c for c in chains), chains)
 
+    async def test_a_guarded_walk_says_where_the_data_goes_once_read(self):
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
+            "app/api.py": "import sqlite3\n"
+            "import requests\n"
+            "from fastapi import FastAPI\n"
+            "\n"
+            "app = FastAPI()\n"
+            "\n"
+            "def load(conn, key):\n"
+            '    return conn.execute("SELECT email FROM accounts WHERE id = ?", (key,))\n'
+            "\n"
+            "def can_view(user, key):\n"
+            "    return user == key\n"
+            "\n"
+            '@app.get("/account")\n'
+            "def show(user: int, key: int):\n"
+            "    can_view(user, key)\n"
+            '    conn = sqlite3.connect("shop.db")\n'
+            "    return load(conn, key)\n"
+            "\n"
+            '@app.post("/mail")\n'
+            "def mail(payload: dict):\n"
+            "    return payload\n"
+            "\n"
+            '@app.post("/share")\n'
+            "def share(user: int, key: int):\n"
+            "    can_view(user, key)\n"
+            '    conn = sqlite3.connect("shop.db")\n'
+            "    account = load(conn, key)\n"
+            '    requests.post("http://shop/mail", json={"to": account})\n'
+            "\n"
+            "def digest():\n"
+            '    conn = sqlite3.connect("shop.db")\n'
+            "    account = load(conn, 1)\n"
+            '    requests.post("http://shop/mail", json={"to": account})\n',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, tables, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        options = dict(snapshot_id=snapshot, exclude_tests=True)
+        plain = await self.service.get_blast_radius("accounts", repo, **options)
+        self.assertNotIn("goes_out", plain)
+        radius = await self.service.get_blast_radius(
+            "accounts", repo, guard="can_view", **options
+        )
+        out = radius["goes_out"]
+        # The digest job mails the account without the check; share checks
+        # it, then mails it to someone the check did not ask about. The
+        # handlers' own answers (show, share) go to the caller the check
+        # asked about, so they are only counted, and the mail handler holds
+        # what share sent: its way out is share's request.
+        self.assertEqual(
+            out["ways_out"],
+            [
+                "app/api.py:33 digest: sends it in a request to POST /mail "
+                "(no check on the way)",
+                "app/api.py:28 share: sends it in a request to POST /mail "
+                "(after can_view)",
+            ],
+        )
+        self.assertIn("2 replies after the check", out["says"])
+
     async def test_blast_radius_follows_a_changed_value_downstream(self):
         from deepthought.analysis_tools.data_contracts import DataContractTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

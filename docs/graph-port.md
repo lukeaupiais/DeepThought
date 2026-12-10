@@ -1299,6 +1299,56 @@ the chat model. The port answers from stored edges only:
   lookup is reached unguarded only by the album invite and update
   notification handlers.
 
+  A guarded walk also says where the data goes once it is read
+  (`goes_out`): the walk that only reaches the subject stops at code that
+  checks, so a value read behind the check and then sent on (an email, a
+  message to other users, a request to another service) is invisible to
+  it. A second walk from the subject, not stopped at the guard, follows
+  the value forward as an ordinary walk does (`value_from`, returns,
+  received parameters; see below), and every declaration holding the
+  value read from the subject itself (not through another table it was
+  written to, or a request it was sent in) is asked where it hands the
+  value out of the code: it answers its route with it (RESPONDS_VALUE),
+  sends it in a request (SENDS_VALUE), publishes it or writes it to another
+  table on a line it holds the value on (PUBLISHES, WRITES,
+  WRITES_COLUMN), or passes it to a library the graph records as an
+  ExternalPackage and keeps nothing of the result (the call's
+  `result_use` is not returned, passed or stored, and no later argument
+  or return of the declaration takes a value from its line). The call
+  that reads the value, logging, metrics and tracing libraries
+  (`observability`), standard-library and built-in calls (the graph does
+  not say which, and most compute or print) and the library calls of
+  data-access code (code that reads or writes a table: its datastore
+  client's, listed as its writes) are not ways out; nor is a write back to
+  the subject or its columns. A library call of a route handler, or of
+  code a route handler handed the value to, into a package that handler
+  calls is how it answers its request. Each way out is checked when the
+  nearest code on the way from the read that the guarded walk met calls
+  the guard, or runs only from code that does (every caller, in the
+  graph, either calls the guard or runs only from such callers; code
+  nothing calls, a route handler or a consumer runs on its own). A reply
+  after the check answers the caller the check asked about, so it is only
+  counted; every other way out is listed, one line per declaration and
+  kind (`file:line name: answers ... / sends it in a request to ... /
+  publishes it on ... / writes it to ... / passes it to <package>`), those
+  without the check first, at most 40. A Go call given a local's address
+  (`Find(&rows)`, `json.Unmarshal(data, &cfg)`, `Scan(&id)`) is an
+  assignment to it for `value_from` and `return_sources`, so a store
+  method filling its result through a pointer returns what it read;
+  Python, JavaScript and TypeScript objects a call mutates are not
+  followed. On untuned gotify (guard `GetUserID`), the applications
+  table goes out without the check only through a migration helper,
+  and after it only by deleting the application's messages; the users
+  table goes out without it through the user listing route, which an
+  admin middleware guards instead. On healthchecks (guard
+  `_get_check_for_user`, subject `api_check`) the 24 ways out are 12
+  counted replies and 12 lines: the alert email builder, the public ping,
+  badge and Prometheus metrics endpoints, the project pages using the
+  project check instead, and the alert command and ping recorder writing
+  the check to the flips and pings tables. Not seen: values held in an
+  in-memory channel or hub that another goroutine or task drains, and
+  emails or webhooks sent through the standard library.
+
   Production code that only tests call is an entry point too (beside the
   tests): a job or framework callback that a test drives is still run from
   outside the graph.

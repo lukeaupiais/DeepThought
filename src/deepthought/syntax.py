@@ -3344,6 +3344,26 @@ def _value_pairs(left, right, content):
     return [([name], element) for name, element in zip(names, elements)]
 
 
+def _address_arguments(call, content):
+    """The local names a Go call takes the address of as an argument
+    (``&rows``)."""
+    arguments = call.child_by_field_name("arguments")
+    found = []
+    for argument in [] if arguments is None else arguments.named_children:
+        if argument.type != "unary_expression":
+            continue
+        operator = argument.child_by_field_name("operator")
+        operand = argument.child_by_field_name("operand")
+        if (
+            operator is not None
+            and _text(operator, content) == "&"
+            and operand is not None
+            and operand.type == "identifier"
+        ):
+            found.append(_text(operand, content))
+    return found
+
+
 def _value_sources(function, content):
     """{local name: where its value comes from}: the lines whose values
     reach it, and ``pN`` when the function's own parameter N does, from its
@@ -3374,6 +3394,18 @@ def _value_sources(function, content):
                         assignments.append(
                             (targets, _value_lines(value), _value_names(value, content))
                         )
+        elif current.type == "call_expression":
+            # Go: a call given a variable's address (``Find(&rows)``,
+            # ``json.Unmarshal(data, &cfg)``, ``row.Scan(&id)``) may fill it
+            # in: the variable takes the call's value.
+            for target in _address_arguments(current, content):
+                assignments.append(
+                    (
+                        [target],
+                        _value_lines(current),
+                        _value_names(current, content) - {target},
+                    )
+                )
         stack.extend(current.named_children)
     for _ in range(20):
         changed = False

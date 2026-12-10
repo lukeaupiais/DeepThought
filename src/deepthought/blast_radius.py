@@ -214,6 +214,10 @@ _RECEIVED = (PASSES_VALUE, RECEIVES_VALUE, RECEIVES_RESPONSE)
 # What a declaration that receives the value still leads to: what it writes,
 # publishes or sets (and the fields it stores the value in).
 _VALUE_ONWARD = ("WRITES", "WRITES_COLUMN", "PUBLISHES", "SETS_ENV")
+# Hops by which code holding the value hands it out of the process: a reply
+# to its contract's clients, a request to another contract, a message, a
+# row of another table.
+_OUTLETS = (RESPONDS_VALUE, SENDS_VALUE, "PUBLISHES", "WRITES", "WRITES_COLUMN")
 _VALUE_READ_LINES = (
     "UNWIND $pairs AS x "
     "MATCH (t) WHERE elementId(t) = x.id "
@@ -734,7 +738,9 @@ async def blast_radius(
     What is still reached reaches the subject without the check; the
     answer's ``guard`` counts the guarded declarations met. The order of
     calls inside a declaration is not read: one that calls the guard
-    anywhere guards everything it calls.
+    anywhere guards everything it calls. A guarded answer's ``goes_out``
+    says where the data goes once read (``_goes_out``): the ways the code
+    holding it hands it out, whether the check is on the way or not.
     """
     if view not in ("places", "entry_points"):
         raise ValueError("view must be places or entry_points")
@@ -814,6 +820,31 @@ async def blast_radius(
             if group is None:
                 await _text_search(
                     service, tx, answer, trace, exclude_tests, repo_url, snapshot_id
+                )
+            if stops is not None and group is None:
+                # Where the data goes once read, checked or not: the walk
+                # from the subject that does not stop at the guard.
+                out = {}
+                await _walk(
+                    tx,
+                    subject,
+                    repo_url,
+                    snapshot_id,
+                    max_depth,
+                    max_nodes,
+                    0,
+                    exclude_tests,
+                    1,
+                    None,
+                    0,
+                    "entry_points",
+                    False,
+                    None,
+                    reached_only=True,
+                    trace=out,
+                )
+                answer["goes_out"] = await _goes_out(
+                    tx, stops, out, trace, exclude_tests, repo_url, snapshot_id
                 )
             return answer
         finally:
@@ -1442,6 +1473,7 @@ async def _value_rows(
     fielded,
     scope,
     whole=frozenset(),
+    holding=None,
 ):
     """The value hops from ``frontier``: rows as the walk step gives them,
     with ``received``, the parameter positions each callee gets the value
@@ -1451,7 +1483,9 @@ async def _value_rows(
     value to code outside the repository on}; the frontier's are added.
     ``responding``: the contracts whose handlers answer with the value; the
     frontier's are added. ``fielded``: the declarations that store the
-    value in a field; the frontier's are added."""
+    value in a field; the frontier's are added. ``holding``: {node: (the
+    lines it holds the value on, the lines it reads it on)}; the
+    frontier's are added."""
     reads, receivers, contracts, answering, fields = [], set(), set(), set(), set()
     lines = defaultdict(set)
     returning = await _returning(
@@ -1573,6 +1607,9 @@ async def _value_rows(
                     found.append((row, STORES_VALUE, ()))
                     fielded.add(target)
         carrying = set(read)
+        if holding is not None:
+            kept = holding.setdefault(target, (set(), set()))
+            kept[1].update(r for r in read if isinstance(r, int))
         for row in rows:
             if row["kind"] not in ("CALLS", "HAS_UNRESOLVED_CALL"):
                 continue
@@ -1590,6 +1627,8 @@ async def _value_rows(
                 sinks.setdefault(target, set()).add(row["line"])
             if row["kind"] == "CALLS" and not row["node"].get("contract"):
                 found.append((row, PASSES_VALUE, tuple(positions)))
+        if holding is not None:
+            holding[target][0].update(c for c in carrying if isinstance(c, int))
         for row in rows:
             if row["kind"] == "REQUESTS" and row["line"] in carrying:
                 found.append((row, SENDS_VALUE, ()))
@@ -2116,6 +2155,371 @@ async def _guard_stops(
     return stops
 
 
+_SINK_LINES = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "OPTIONAL MATCH (n)-[c:CALLS|HAS_UNRESOLVED_CALL]->(d) "
+    "WITH n, id, collect({line: c.line, value_from: c.value_from, "
+    "name: d.name, unresolved: d:UnresolvedCall, use: c.result_use}) AS calls "
+    "OPTIONAL MATCH (n)-[u:USES_PACKAGE]->(p:ExternalPackage) "
+    "RETURN id, n.return_sources AS returns, calls, "
+    "(EXISTS { (n)-[:HANDLES]->() }) AS handler, "
+    "(EXISTS { (n)-[:READS|WRITES|READS_COLUMN|WRITES_COLUMN]->() }) AS data, "
+    "collect({ecosystem: p.ecosystem, name: p.name, "
+    "lines: coalesce(u.lines, [u.line])}) AS packages"
+)
+# How each way out is said: {hop: (verb, kind)}.
+_OUT_VERBS = {
+    RESPONDS_VALUE: ("answers {t} with it", "reply"),
+    SENDS_VALUE: ("sends it in a request to {t}", "request"),
+    "PUBLISHES": ("publishes it on {t}", "message"),
+    "WRITES": ("writes it to {t}", "stored"),
+    "WRITES_COLUMN": ("writes it to {t}", "stored"),
+}
+# Ways out listed in the answer, at most.
+_OUT_SHOWN = 40
+
+
+def _used_later(line, calls, returns):
+    """Whether what the call on ``line`` gives is used again in the same
+    declaration: another call's argument, or what it returns, takes a value
+    from that line."""
+    token = str(line)
+    for call in calls:
+        if call.get("line") == line:
+            continue
+        for entry in call.get("value_from") or ():
+            if token in entry.split(":", 1)[-1].split(","):
+                return True
+    for entry in returns or ():
+        if token in entry.split(":", 1)[-1].split(","):
+            return True
+    return False
+
+
+# What a call's result does that keeps the value in the code: the caller
+# returns it, passes it to another call or stores it in a field.
+_KEPT_RESULT = ("returned", "passed", "stored")
+
+
+async def _library_outlets(tx, sinks, exclude, nodes, holding):
+    """(holder, where, line, handler) for each line on which a declaration
+    holding the value passes it to code outside the repository and keeps
+    nothing of it: the value leaves through a library there. A call into a
+    package the graph records (an ExternalPackage) counts when its result
+    is not used again (``_used_later``, ``_KEPT_RESULT``); a call with no
+    package (a standard library or built-in function) is left out: the graph
+    does not say which it is, and most compute or print. Nor are the calls of
+    data-access code (code that reads or writes a table): they are its
+    datastore client's, and its writes are listed as such. Libraries that
+    only log, count or trace (``observability``) are left out. ``where``:
+    the packages; ``handler``: the holder handles a contract (a route), so
+    a call it makes with the value is how it answers."""
+    found = []
+    ids = sorted(
+        node
+        for node, lines in sinks.items()
+        if lines
+        and node in nodes
+        and not (exclude and _is_test(nodes[node].get("file")))
+    )
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(tx, _SINK_LINES, ids=ids[start : start + 2000]):
+            if row["data"]:
+                # Data-access code: the library it hands values to is its
+                # datastore's client, and what it writes there is a way out
+                # of its own (WRITES).
+                continue
+            calls = [c for c in row["calls"] if c.get("line") is not None]
+            reads = holding.get(row["id"], ((), ()))[1]
+            for line in sorted(sinks[row["id"]]):
+                uses = {
+                    c.get("use")
+                    for c in calls
+                    if c.get("line") == line and c.get("unresolved")
+                }
+                if (
+                    line in reads
+                    or uses & set(_KEPT_RESULT)
+                    or _used_later(line, calls, row["returns"])
+                ):
+                    # The call that reads the value, or one whose result
+                    # carries it on.
+                    continue
+                packages = sorted(
+                    {
+                        (p["ecosystem"], p["name"])
+                        for p in row["packages"]
+                        if p.get("name") and line in (p.get("lines") or ())
+                    }
+                )
+                if packages and all(
+                    observability.purpose(ecosystem, name)
+                    for ecosystem, name in packages
+                ):
+                    continue
+                if not packages:
+                    # A standard library or built-in call: the graph does not
+                    # say which, and most only compute or print.
+                    continue
+                found.append(
+                    (
+                        row["id"],
+                        tuple(name for _, name in packages),
+                        line,
+                        row["handler"],
+                    )
+                )
+    return found
+
+
+_CALLERS_OF = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "OPTIONAL MATCH (c)-[:CALLS|DISPATCHES_TO|REFERENCES_FUNCTION|USES_DEPENDENCY]->(n) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id AND c <> n "
+    "WITH n, id, collect(DISTINCT [elementId(c), coalesce(c.file_path, c.path)]) "
+    "AS callers "
+    "RETURN id, callers, (EXISTS { (n)-[:HANDLES|CONSUMES]->() }) AS entry"
+)
+
+
+async def _open(tx, reached, stops, exclude, repo_url, snapshot_id):
+    """The declarations of a guarded walk (``reached``) that run without the
+    guard: an entry point (code nothing calls, a handler, a consumer), code
+    a caller outside the walk and the guard runs, or code an open one
+    calls. Code every caller of which calls the guard runs only after it."""
+    callers, entry = {}, set()
+    ids = sorted(reached)
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(
+            tx,
+            _CALLERS_OF,
+            ids=ids[start : start + 2000],
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        ):
+            callers[row["id"]] = [
+                c
+                for c, path in row["callers"]
+                if c and not (exclude and _is_test(path))
+            ]
+            if row["entry"]:
+                entry.add(row["id"])
+    open_ = {
+        node
+        for node, found in callers.items()
+        if node in entry
+        or not found
+        or any(c not in reached and c not in stops for c in found)
+    }
+    calls = defaultdict(set)
+    for node, found in callers.items():
+        for c in found:
+            if c in reached:
+                calls[c].add(node)
+    work = list(open_)
+    while work:
+        for node in calls.get(work.pop(), ()):
+            if node not in open_:
+                open_.add(node)
+                work.append(node)
+    return open_
+
+
+def _way(ways, holder, kind, verb, name, line):
+    """Adds where ``holder`` hands the value out (``name``, on ``line``) to
+    its way of that ``kind``: one line per declaration and kind."""
+    names, first = ways.get((holder, kind, verb), ([], None))
+    if name not in names:
+        names.append(name)
+    if isinstance(line, int) and (first is None or line < first):
+        first = line
+    ways[(holder, kind, verb)] = (names, first)
+
+
+def _names(names, shown=3):
+    """``a, b, c and 2 more``."""
+    names = sorted(names)
+    if len(names) <= shown:
+        return " and ".join(
+            [", ".join(names[:-1]), names[-1]] if len(names) > 1 else names
+        )
+    return ", ".join(names[:shown]) + f" and {len(names) - shown} more"
+
+
+def _data_chain(node, parent):
+    """``node`` and the code it got the value from, back to the read."""
+    chain, seen = [], set()
+    while node is not None and node not in seen:
+        chain.append(node)
+        seen.add(node)
+        hop = parent.get(node)
+        node = hop[0] if hop else None
+    return chain
+
+
+_ANSWERING = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "AND EXISTS { (n)-[:HANDLES]->() } "
+    "MATCH (n)-[:USES_PACKAGE]->(p:ExternalPackage) "
+    "RETURN id, collect(DISTINCT p.name) AS packages"
+)
+
+
+async def _answering_packages(tx, ids):
+    """{route handler: the packages it calls}, for the ``ids`` that handle a
+    contract."""
+    found = {}
+    ids = sorted(ids)
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(tx, _ANSWERING, ids=ids[start : start + 2000]):
+            found[row["id"]] = set(row["packages"])
+    return found
+
+
+async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
+    """Where the data the subject holds goes after it is read: the ways out
+    of the code (``_OUTLETS``: replies, requests, messages, other tables;
+    and values handed to a library, ``_library_outlets``) of every
+    declaration the unguarded walk from the subject (``trace``) finds
+    holding it, and for each whether it runs only after the guard
+    (``stops``): the nearest code on the way from the read that the guarded
+    walk (``guarded``) met calls the guard, or runs only from code that
+    does (``_open``). A reply after the check answers the caller the check
+    asked about, so it is counted; every other way out reaches someone the
+    check did not ask about, or skips the check, so it is listed."""
+    parent, nodes = trace.get("parent") or {}, trace.get("nodes") or {}
+    holding = trace.get("holding") or {}
+    reached = {
+        node
+        for node, info in (guarded.get("nodes") or {}).items()
+        if not info.get("contract") and not info.get("file_node")
+    }
+    open_ = await _open(tx, reached, stops, exclude, repo_url, snapshot_id)
+
+    def checked(node):
+        seen = set()
+        while node is not None and node not in seen:
+            if node in stops:
+                return stops.get(node) or "the guard"
+            if node in reached:
+                return None if node in open_ else "callers that check"
+            seen.add(node)
+            hop = parent.get(node)
+            node = hop[0] if hop else None
+        return None
+
+    ways = {}
+    taken = set()
+    own = set(trace.get("seeds") or ())
+
+    def first_hand(node):
+        # Code holding the value read from the subject itself: not through
+        # another table it was written to or a request it was sent in, whose
+        # ways out are where it left.
+        return not any(
+            (nodes.get(n) or {}).get("contract") and n not in own
+            for n in _data_chain(node, parent)
+        )
+
+    named = {
+        info.get("qualified_name") + "::"
+        for info in (trace.get("seeds") or {}).values()
+        if info.get("qualified_name")
+    }
+    for hop, holder, where, line in trace.get("outlets") or ():
+        info = nodes.get(holder) or {}
+        if (
+            not info
+            or (exclude and _is_test(info.get("file")))
+            or not first_hand(holder)
+        ):
+            continue
+        if where in own or any(
+            ((nodes.get(where) or {}).get("qualified_name") or "").startswith(prefix)
+            for prefix in named
+        ):
+            # Written back where it was read: it does not leave.
+            continue
+        verb, kind = _OUT_VERBS[hop]
+        target = nodes.get(where) or {}
+        name = target.get("name") or target.get("qualified_name") or "?"
+        _way(ways, holder, kind, verb, name, line)
+        taken.add((holder, line))
+    handed = [
+        found
+        for found in await _library_outlets(
+            tx, trace.get("sinks") or {}, exclude, nodes, holding
+        )
+        if (found[0], found[2]) not in taken and first_hand(found[0])
+    ]
+    answering = await _answering_packages(
+        tx, {n for holder, *_ in handed for n in _data_chain(holder, parent)}
+    )
+    for holder, packages, line, handler in handed:
+        where = ", ".join(packages)
+        # A helper of a route handler that hands the value to the library
+        # the handler answers through answers for it.
+        reply = handler or any(
+            set(packages) <= answering.get(n, set())
+            for n in _data_chain(holder, parent)
+        )
+        _way(
+            ways,
+            holder,
+            "reply" if reply else "library",
+            "answers a request with it through {t}" if reply else "passes it to {t}",
+            where,
+            line,
+        )
+    for holder, kind, verb in list(ways):
+        if (
+            kind == "reply"
+            and verb.startswith("answers a request")
+            and any(h == holder and k == "reply" and v != verb for h, k, v in ways)
+        ):
+            # Its route's answer is listed already.
+            del ways[(holder, kind, verb)]
+    listed, replies = [], 0
+    for (holder, kind, verb), (names, line) in ways.items():
+        said = verb.format(t=_names(names))
+        check = checked(holder)
+        if check is not None and kind == "reply":
+            replies += 1
+            continue
+        info = nodes[holder]
+        at = line if isinstance(line, int) else info.get("start_line")
+        listed.append(
+            (
+                check is not None,
+                info.get("file") or "",
+                at or 0,
+                f"{info.get('file')}:{at} {info.get('name')}: {said}"
+                + (f" (after {check})" if check else " (no check on the way)"),
+            )
+        )
+    listed.sort()
+    skipping = sum(1 for after, *_ in listed if not after)
+    answer = {
+        "says": (
+            f"Where the data goes once read: {len(ways):,} ways out of the "
+            f"code holding it, one line per declaration and kind. "
+            f"{skipping:,} skip the check, "
+            f"{len(listed) - skipping:,} reach someone after the check "
+            "(a message, a request, another table, a library), and "
+            f"{replies:,} replies after the check answer the caller it "
+            "asked about (counted, not listed). A way out is where code "
+            "holding the value answers a request with it, sends it, publishes "
+            "it, writes it to another table, or passes it to a library whose "
+            "result it does not use again; logging, metrics and tracing "
+            "libraries are left out."
+        ),
+        "ways_out": [text for *_, text in listed[:_OUT_SHOWN]],
+    }
+    if len(listed) > _OUT_SHOWN:
+        answer["more"] = f"{len(listed) - _OUT_SHOWN:,} more ways out not shown"
+    return answer
+
+
 def _guard_answer(stops, stopped, subject):
     """What a guarded walk left out: the guarded declarations it met."""
     met = sorted(
@@ -2235,6 +2639,13 @@ async def _walk(
     carriers = {}
     sinks = {}
     responding, fielded = set(), set()
+    # Where the value leaves the code the walk holds it in (``_OUTLETS``):
+    # (kind, holder, where it goes, line).
+    outlets = []
+    # {node: (the lines it holds the value on, the lines it reads it on)}.
+    holding = {}
+    if trace is not None:
+        trace.update(parent=parent, sinks=sinks, outlets=outlets, holding=holding)
     # The component whose process holds the changed value in memory, for
     # the declarations and fields it reached in process (``_IN_PROCESS``):
     # code that cannot run in that process (a component it does not
@@ -2307,6 +2718,7 @@ async def _walk(
                 contract_kinds=_CONTRACT_KINDS,
             ),
             whole,
+            holding,
         )
         if stops is None:
             rows += await _kept_rows(
@@ -2453,6 +2865,11 @@ async def _walk(
                     # outside the graph (a job, a framework callback): an entry
                     # point beside the tests.
                     called.add(target)
+                if row["type"] in _OUTLETS and (
+                    row["type"] in VALUE_HOPS
+                    or row["line"] in holding.get(target, ((),))[0]
+                ):
+                    outlets.append((row["type"], target, dependent, row["line"]))
                 if (
                     stops is not None
                     and target not in seeds
@@ -3849,7 +4266,7 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
     for _, name, table, count in found:
         said.setdefault(table, (name, f"read by {count} of the {len(callers)} callers"))
     return [
-        f"{name}: {why}; code reading it without {short}: "
+        f"{name}: {why}; code reading it without {short}, and where it goes once read: "
         f"getBlastRadius(subject={table!r}, guard={subject!r})"
         for table, (name, why) in list(said.items())[:_SAME_DATA_SHOWN]
     ]
