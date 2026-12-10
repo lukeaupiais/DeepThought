@@ -2357,22 +2357,75 @@ def _data_chain(node, parent):
     return chain
 
 
-_ANSWERING = (
+# The packages a route is served through: those its own place (where the
+# route is declared or registered) uses, for its handler (the declaration
+# that HANDLES it, or a function registered for it on that line). A handler's call into one of them
+# answers the route (``res.json(x)``, ``c.JSON(200, x)``); a call into any
+# other package sends the value somewhere else.
+_SERVING = (
     "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
-    "AND EXISTS { (n)-[:HANDLES]->() } "
-    "MATCH (n)-[:USES_PACKAGE]->(p:ExternalPackage) "
+    # The handler, or what registers it on the route's line (a module
+    # passing a function literal to ``app.get``).
+    "OPTIONAL MATCH (r)-[:REFERENCES_FUNCTION]->(n) "
+    "WITH id, n, collect(DISTINCT r) + [n] AS holders "
+    "UNWIND holders AS r "
+    "MATCH (r)-[h:HANDLES]->(c) "
+    "WHERE r = n OR EXISTS { (r)-[f:REFERENCES_FUNCTION]->(n) "
+    "WHERE f.line = h.line } "
+    "MATCH (x)-[u:USES_PACKAGE]->(p:ExternalPackage) "
+    "WHERE x.repo_url = $repo_url AND x.snapshot_id = $snapshot_id "
+    "AND coalesce(x.file_path, x.path) = c.file_path "
+    "AND any(l IN coalesce(u.lines, [u.line]) WHERE l IN [c.line, h.line]) "
     "RETURN id, collect(DISTINCT p.name) AS packages"
 )
 
 
-async def _answering_packages(tx, ids):
-    """{route handler: the packages it calls}, for the ``ids`` that handle a
-    contract."""
+async def _answering_packages(tx, ids, repo_url, snapshot_id):
+    """{route handler: the packages its routes are served through}, for the
+    ``ids`` that handle a contract."""
     found = {}
     ids = sorted(ids)
     for start in range(0, len(ids), 2000):
-        for row in await _rows(tx, _ANSWERING, ids=ids[start : start + 2000]):
+        for row in await _rows(
+            tx,
+            _SERVING,
+            ids=ids[start : start + 2000],
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        ):
             found[row["id"]] = set(row["packages"])
+    return found
+
+
+# Calls between declarations of a walk, to tell which carry the value.
+_CALLS_AMONG = (
+    "UNWIND $ids AS id MATCH (a) WHERE elementId(a) = id "
+    "MATCH (a)-[c:CALLS]->(b) WHERE elementId(b) IN $all AND a <> b "
+    "RETURN id AS caller, elementId(b) AS callee, c.line AS line"
+)
+
+
+async def _value_sources_among(tx, ids, parent, holding):
+    """{declaration: the declarations of the walk it takes the value from}:
+    the one the walk reached it from, a caller that passes it the value (on
+    a line the caller holds it on) and a callee whose return it reads (on a
+    line it reads the value on). A declaration reached by several paths
+    takes it from each."""
+    found = defaultdict(set)
+    for node, hop in parent.items():
+        if hop and hop[0] is not None:
+            found[node].add(hop[0])
+    ids = sorted(ids)
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(
+            tx, _CALLS_AMONG, ids=ids[start : start + 2000], all=ids
+        ):
+            caller, callee, line = row["caller"], row["callee"], row["line"]
+            carries, reads = holding.get(caller, ((), ()))
+            if line in carries:
+                found[callee].add(caller)
+            if line in reads:
+                found[caller].add(callee)
     return found
 
 
@@ -2395,22 +2448,45 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
         if not info.get("contract") and not info.get("file_node")
     }
     open_ = await _open(tx, reached, stops, exclude, repo_url, snapshot_id)
+    # Code that holds the value without the check on some way from the
+    # read: every way counts, not only the one the walk took first, so a
+    # helper a checked handler and an unchecked job both hand the value to
+    # holds it unchecked.
+    own = set(trace.get("seeds") or ())
+    sources = await _value_sources_among(tx, set(nodes), parent, holding)
+    unchecked = set()
+    changed = True
+    while changed:
+        changed = False
+        for node in nodes:
+            if node in unchecked or node in stops:
+                continue
+            if node in reached:
+                free = node in open_
+            else:
+                free = node in own or any(s in unchecked for s in sources[node])
+            if free:
+                unchecked.add(node)
+                changed = True
 
     def checked(node):
+        """None when ``node`` may hold the value without the check; else
+        what checks it on the way the walk reached it."""
+        if node in unchecked:
+            return None
         seen = set()
         while node is not None and node not in seen:
             if node in stops:
                 return stops.get(node) or "the guard"
-            if node in reached:
-                return None if node in open_ else "callers that check"
+            if node in reached and node not in open_:
+                return "callers that check"
             seen.add(node)
             hop = parent.get(node)
             node = hop[0] if hop else None
-        return None
+        return "the guard"
 
     ways = {}
     taken = set()
-    own = set(trace.get("seeds") or ())
 
     def first_hand(node):
         # Code holding the value read from the subject itself: not through
@@ -2453,13 +2529,18 @@ async def _goes_out(tx, stops, trace, guarded, exclude, repo_url, snapshot_id):
         if (found[0], found[2]) not in taken and first_hand(found[0])
     ]
     answering = await _answering_packages(
-        tx, {n for holder, *_ in handed for n in _data_chain(holder, parent)}
+        tx,
+        {n for holder, *_ in handed for n in _data_chain(holder, parent)},
+        repo_url,
+        snapshot_id,
     )
-    for holder, packages, line, handler in handed:
+    for holder, packages, line, _ in handed:
         where = ", ".join(packages)
-        # A helper of a route handler that hands the value to the library
-        # the handler answers through answers for it.
-        reply = handler or any(
+        # A route handler, or a helper it hands the value to, that hands it
+        # to the package the route is served through answers the route; a
+        # call into any other package (an HTTP client, a mailer) sends it
+        # elsewhere.
+        reply = any(
             set(packages) <= answering.get(n, set())
             for n in _data_chain(holder, parent)
         )
