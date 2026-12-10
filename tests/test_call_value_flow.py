@@ -238,6 +238,125 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ValueFollowingTests(unittest.TestCase):
+    """What a local takes its value from beyond plain assignments, and names
+    a nested scope declares for itself, in each language."""
+
+    def assertTakes(self, found, key, line, takes=True):
+        tokens = {t for entry in found[key] for t in entry.split(":", 1)[1].split(",")}
+        (self.assertIn if takes else self.assertNotIn)(str(line), tokens)
+
+    def test_python(self):
+        found = value_from(
+            "python",
+            ".py",
+            """def f(self, keys):
+    users = load()
+    [send(u) for u in users]
+    list(map(lambda u: mail(u), users))
+    with open_it() as h:
+        use(h)
+    out = []
+    out.append(users[0])
+    post(out)
+    self.secret = load()
+    show(self.name)
+    u = other()
+    note(u)
+    def g(u):
+        keep(u)
+""",
+        )
+        # A comprehension's and a lambda's names take what they loop over.
+        self.assertTakes(found, (3, "send"), 2)
+        self.assertTakes(found, (4, "mail"), 2)
+        self.assertTakes(found, (6, "use"), 5)
+        # A list a call stores into holds what it is given.
+        self.assertTakes(found, (9, "post"), 2)
+        # A field is not the whole object: self.name is not self.secret.
+        self.assertTakes(found, (11, "show"), 10, takes=False)
+        # The comprehension's and the lambda's u are not this u.
+        self.assertTakes(found, (13, "note"), 2, takes=False)
+        self.assertTakes(found, (13, "note"), 12)
+        # Nor is a nested function's parameter.
+        self.assertTakes(found, (15, "keep"), 12, takes=False)
+
+    def test_script(self):
+        found = value_from(
+            "typescript",
+            ".ts",
+            """async function f({ user }: P, other: Q) {
+  send(user);
+  const users = await load();
+  users.forEach((u) => {
+    mail(u);
+  });
+  load().then((v) => post(v));
+  const out = [];
+  out.push(users[0]);
+  keep(out);
+  let e = users;
+  try { x(); } catch (e) {
+    report(e);
+  }
+}
+""",
+        )
+        # A destructured parameter is the parameter.
+        self.assertTakes(found, (2, "send"), "p0")
+        # A callback's parameters take what the call is made on.
+        self.assertTakes(found, (5, "mail"), 3)
+        self.assertTakes(found, (7, "post"), 7)
+        self.assertTakes(found, (10, "keep"), 3)
+        # The catch clause's e is its own.
+        self.assertTakes(found, (13, "report"), 11, takes=False)
+
+    def test_go(self):
+        found = value_from(
+            "go",
+            ".go",
+            """package p
+func f(in chan U) {
+	ch := make(chan U)
+	u := load()
+	ch <- u
+	v := <-ch
+	send(v)
+	switch t := u.(type) {
+	case T:
+		mail(t)
+	}
+	go func(x U) {
+		post(x)
+	}(u)
+	h := func(u int) {
+		keep(u)
+	}
+	h(1)
+	note(Msg{To: 1})
+}
+""",
+        )
+        # A channel holds what is sent on it; a type switch's name what it
+        # switches on; a literal called where it is written its arguments.
+        self.assertTakes(found, (7, "send"), 4)
+        self.assertTakes(found, (10, "mail"), 4)
+        self.assertTakes(found, (13, "post"), 4)
+        # A literal's own parameter is not the outer name.
+        self.assertTakes(found, (16, "keep"), 4, takes=False)
+
+    def test_long_chains_and_many_lines_keep_parameters(self):
+        source = "def f(a):\n    x0 = a\n" + "".join(
+            f"    x{i} = x{i - 1}\n" for i in range(1, 30)
+        )
+        source += "    send(x29)\n"
+        found = value_from("python", ".py", source)
+        # Every step of a long chain is followed, and a parameter is kept
+        # however many lines reach the argument.
+        self.assertTakes(found, (32, "send"), 2)
+        self.assertTakes(found, (32, "send"), "p0")
+
+
 class RunsInTests(unittest.TestCase):
     """``CallSite.runs_in``: the calls a function literal around a call is
     passed to, innermost first."""

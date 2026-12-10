@@ -3193,6 +3193,11 @@ _VALUE_ASSIGNMENTS = {
     "for_statement": ("left", "right"),
     "named_expression": ("name", "value"),
     "receive_statement": ("left", "right"),
+    # Python comprehension loops; Go sends (the channel takes the value)
+    # and type switches (the name takes what is switched on).
+    "for_in_clause": ("left", "right"),
+    "send_statement": ("channel", "value"),
+    "type_switch_statement": ("alias", "value"),
 }
 # Targets that store into a value (a field, an element, a pointee): the
 # value they are part of takes it. The field holding that value.
@@ -3209,14 +3214,198 @@ _VALUE_NAMES = {"identifier", "shorthand_property_identifier_pattern"}
 _VALUE_LINES = 200
 
 
-def _value_targets(node, content):
-    """The local names an assignment's left side ``node`` gives a value."""
+# Field accesses: (node type, object field, field-name field). A store
+# into ``x.f`` gives the field its value; a read of ``x.f`` takes the
+# field's value and what ``x`` holds as a whole; a read of ``x`` takes
+# all of it.
+_VALUE_FIELDS = {
+    "selector_expression": ("operand", "field"),
+    "member_expression": ("object", "property"),
+    "attribute": ("object", "attribute"),
+}
+# Nodes that declare names for their own part of a function: comprehensions
+# (their loop names) and catch clauses (their parameter); a nested function
+# declares its parameters (``_scope_names``).
+_COMPREHENSIONS = frozenset(
+    {
+        "list_comprehension",
+        "set_comprehension",
+        "dictionary_comprehension",
+        "generator_expression",
+    }
+)
+
+
+def _pattern_names(node, content):
+    """The plain names a binding pattern ``node`` declares (``{a, b: c}``,
+    ``[d, ...e]``, ``x, y``), not its keys, types or default values."""
     found, stack = [], [node]
     while stack:
         current = stack.pop()
         if current.type in _VALUE_NAMES:
             found.append(_text(current, content))
+        elif current.type == "pair_pattern":
+            stack.extend(c for c in (current.child_by_field_name("value"),) if c)
+        elif current.type in {"assignment_pattern", "object_assignment_pattern"}:
+            stack.extend(c for c in (current.child_by_field_name("left"),) if c)
+        elif current.type not in {
+            "type_annotation",
+            "property_identifier",
+            "default_value",
+        }:
+            stack.extend(current.named_children)
+    return found
+
+
+def _parameter_patterns(function, content):
+    """[(position, names)] for the parameters of a JavaScript or TypeScript
+    ``function`` that destructure their argument (``function f({ user })``):
+    the names take what the argument at that position gives."""
+    parameters = function.child_by_field_name("parameters")
+    if parameters is None or parameters.type != "formal_parameters":
+        return []
+    found, position = [], 0
+    for item in parameters.named_children:
+        if item.type == "comment":
+            continue
+        pattern = item
+        if item.type in {"required_parameter", "optional_parameter"}:
+            pattern = item.child_by_field_name("pattern")
+        elif item.type == "assignment_pattern":
+            pattern = item.child_by_field_name("left")
+        if pattern is not None and pattern.type in {"object_pattern", "array_pattern"}:
+            found.append((position, _pattern_names(pattern, content)))
+        position += 1
+    return found
+
+
+def _scope_names(node, content):
+    """The names ``node`` declares for its own part of a function: a
+    function's parameters, a comprehension's loop names, a catch clause's
+    parameter. None when it declares none."""
+    if node.type in _FUNCTION_NODES:
+        names = {n for n in _parameter_list(node, content) if n is not None}
+        names |= _context_parameters(node, content)
+        for _, more in _parameter_patterns(node, content):
+            names.update(more)
+        parameters = node.child_by_field_name("parameters")
+        if parameters is not None and node.type == "function_definition":
+            # Python's ``self`` and ``cls`` are the nested function's own.
+            names.update(
+                _text(c, content)
+                for c in parameters.named_children[:1]
+                if c.type == "identifier"
+            )
+        return names or None
+    if node.type in _COMPREHENSIONS:
+        names = set()
+        for clause in node.named_children:
+            if clause.type == "for_in_clause":
+                left = clause.child_by_field_name("left")
+                if left is not None:
+                    names.update(_pattern_names(left, content))
+        return names or None
+    if node.type == "catch_clause":
+        parameter = node.child_by_field_name("parameter")
+        return set(_pattern_names(parameter, content)) if parameter else None
+    return None
+
+
+class _Scope:
+    """Names in ``function``'s body, told apart by where they are declared:
+    a name a function nested in it, a comprehension or a catch clause
+    declares for itself is not the outer name (``name@start``)."""
+
+    def __init__(self, function, content):
+        self.root = function
+        self.content = content
+        self.names = {}
+        # Every name a part of the function declares for itself: any other
+        # name is the function's own, with no walk up from where it is read.
+        self.declared = set()
+        body = function.child_by_field_name("body")
+        stack = [] if body is None else [body]
+        while stack:
+            current = stack.pop()
+            if current.type in _FUNCTION_NODES or current.type in (
+                _COMPREHENSIONS | {"catch_clause"}
+            ):
+                names = _scope_names(current, content)
+                self.names[current.id] = names
+                self.declared |= names or set()
+            stack.extend(current.named_children)
+
+    def key(self, identifier):
+        name = _text(identifier, self.content)
+        if name not in self.declared:
+            return name
+        child, node = identifier, identifier.parent
+        while node is not None and node.id != self.root.id:
+            if node.id not in self.names:
+                self.names[node.id] = _scope_names(node, self.content)
+            declared = self.names[node.id]
+            if (
+                declared
+                and name in declared
+                and not _outer_part(node, child, identifier)
+            ):
+                return f"{name}@{node.start_byte}"
+            child, node = node, node.parent
+        return name
+
+    def literal_key(self, literal, name):
+        return f"{name}@{literal.start_byte}"
+
+
+def _outer_part(scope, child, identifier):
+    """Whether ``identifier`` (in ``child`` of a comprehension ``scope``) is
+    in the iterable of its first loop, which the enclosing code evaluates."""
+    if scope.type not in _COMPREHENSIONS or child.type != "for_in_clause":
+        return False
+    first = next((c for c in scope.named_children if c.type == "for_in_clause"), None)
+    right = child.child_by_field_name("right")
+    return (
+        first is not None
+        and first.id == child.id
+        and right is not None
+        and right.start_byte <= identifier.start_byte < right.end_byte
+    )
+
+
+def _key(node, content, scope):
+    return scope.key(node) if scope is not None else _text(node, content)
+
+
+def _field_key(node, content, scope):
+    """``x.f`` for a field access whose object is a plain name (or
+    ``this``); None otherwise."""
+    fields = _VALUE_FIELDS.get(node.type)
+    if fields is None:
+        return None
+    owner = node.child_by_field_name(fields[0])
+    field = node.child_by_field_name(fields[1])
+    if owner is None or field is None:
+        return None
+    if owner.type == "identifier":
+        return _key(owner, content, scope) + "." + _text(field, content)
+    if owner.type == "this":
+        return "this." + _text(field, content)
+    return None
+
+
+def _value_targets(node, content, scope=None):
+    """The local names an assignment's left side ``node`` gives a value: a
+    store into a field of a plain name (``x.f = v``) gives ``x.f``."""
+    found, stack = [], [node]
+    while stack:
+        current = stack.pop()
+        if current.type in _VALUE_NAMES:
+            found.append(_key(current, content, scope))
         elif current.type in _VALUE_PARTS:
+            field = _field_key(current, content, scope)
+            if field is not None:
+                found.append(field)
+                continue
             part = current.child_by_field_name(_VALUE_PARTS[current.type])
             if part is not None:
                 stack.append(part)
@@ -3227,26 +3416,54 @@ def _value_targets(node, content):
     return found
 
 
-def _value_names(node, content):
+def _value_names(node, content, scope=None):
     """The names an expression ``node`` reads (not a field's or a keyword
-    argument's own name)."""
+    argument's own name, nor a Go composite literal's keys): ``x`` for a
+    name read whole, ``x.f`` for a field of it."""
     found, stack = set(), [node]
     while stack:
         current = stack.pop()
         # ``{team}`` reads the name ``team`` too.
         if current.type in ("identifier", "shorthand_property_identifier"):
-            found.add(_text(current, content))
-        elif current.type == "attribute":
-            stack.extend(
-                c for c in (current.child_by_field_name("object"),) if c is not None
-            )
+            found.add(_key(current, content, scope))
+        elif current.type in _VALUE_FIELDS:
+            field = _field_key(current, content, scope)
+            if field is not None:
+                found.add(field)
+            else:
+                owner = current.child_by_field_name(_VALUE_FIELDS[current.type][0])
+                if owner is not None:
+                    stack.append(owner)
         elif current.type == "keyword_argument":
+            stack.extend(
+                c for c in (current.child_by_field_name("value"),) if c is not None
+            )
+        elif current.type == "keyed_element":
             stack.extend(
                 c for c in (current.child_by_field_name("value"),) if c is not None
             )
         else:
             stack.extend(current.named_children)
     return found
+
+
+class _Held(dict):
+    """{name: where its value comes from}, as ``_value_sources`` finds it.
+    ``of(name)`` is what a read of it takes: a name read whole takes its
+    fields' values too, a field (``x.f``) what ``x`` holds whole."""
+
+    def __init__(self, *args, fields=None):
+        super().__init__(*args)
+        self.fields = fields if fields is not None else defaultdict(set)
+
+    def of(self, name):
+        found = set(self.get(name, ()))
+        if "." in name:
+            found |= self.get(name.split(".", 1)[0], set())
+        else:
+            for field in self.fields.get(name, ()):
+                found |= self.get(field, set())
+        return found
 
 
 def _value_lines(node):
@@ -3345,7 +3562,7 @@ def _value_pairs(left, right, content):
 
 
 def _address_arguments(call, content):
-    """The local names a Go call takes the address of as an argument
+    """The local name nodes a Go call takes the address of as an argument
     (``&rows``)."""
     arguments = call.child_by_field_name("arguments")
     found = []
@@ -3360,20 +3577,66 @@ def _address_arguments(call, content):
             and operand is not None
             and operand.type == "identifier"
         ):
-            found.append(_text(operand, content))
+            found.append(operand)
+    return found
+
+
+def _unwrapped(node):
+    while node is not None and node.type in _FLOW_WRAPPERS:
+        inner = [c for c in node.named_children if c.type != "comment"]
+        node = inner[0] if len(inner) == 1 else None
+    return node
+
+
+def _call_receiver(call):
+    """What a method call is called on (``xs`` in ``xs.map(f)``), or None."""
+    target = _call_function(call)
+    fields = _VALUE_FIELDS.get(target.type) if target is not None else None
+    return None if fields is None else target.child_by_field_name(fields[0])
+
+
+def _literal_parameters(literal, content, scope):
+    """[(position, keys)] of a function literal's parameters, by position."""
+    found = [
+        (index, [scope.literal_key(literal, name)])
+        for index, name in enumerate(_parameter_list(literal, content))
+        if name is not None
+    ]
+    found += [
+        (index, [scope.literal_key(literal, n) for n in names])
+        for index, names in _parameter_patterns(literal, content)
+    ]
     return found
 
 
 def _value_sources(function, content):
-    """{local name: where its value comes from}: the lines whose values
-    reach it, and ``pN`` when the function's own parameter N does, from its
-    assignments (in closures in it too), regardless of order."""
+    """{local name: where its value comes from} (``_Held``): the lines whose
+    values reach it, and ``pN`` when the function's own parameter N does,
+    from its assignments (in closures in it too), regardless of order.
+
+    Besides assignments: a loop or comprehension name takes what it loops
+    over; ``with x() as y`` and ``except E as y`` give ``y``; a Go channel
+    takes what is sent on it and a type switch's name what it switches on;
+    a function literal passed to a call (``xs.map(u => ...)``,
+    ``map(lambda u: ..., xs)``) takes, in its parameters, the call's other
+    arguments and what it is called on, and one called where it is written
+    (``func(x T) {...}(u)``) its arguments by position; a call on a local
+    whose result is dropped (``out.append(u)``, ``buf.WriteString(u)``)
+    may store its arguments in it; a Go call given a local's address
+    (``Find(&rows)``) may fill it. Names a nested function, comprehension
+    or catch clause declares for itself are told apart from the outer ones
+    (``_Scope``), and a store into a field (``x.f = v``) is kept by field
+    (``_Held.of``)."""
+    scope = _Scope(function, content)
     sources = {
         name: {f"p{index}"}
         for index, name in enumerate(_parameter_list(function, content))
         if name is not None
     }
-    assignments = []
+    for index, names in _parameter_patterns(function, content):
+        for name in names:
+            sources.setdefault(name, set()).add(f"p{index}")
+    assignments, mutated = [], []
     body = function.child_by_field_name("body")
     stack = [] if body is None else [body]
     while stack:
@@ -3388,39 +3651,146 @@ def _value_sources(function, content):
                     pairs = [(left, right)]
                 for items, value in pairs:
                     targets = [
-                        n for item in items for n in _value_targets(item, content)
+                        n
+                        for item in items
+                        for n in _value_targets(item, content, scope)
                     ]
                     if targets:
                         assignments.append(
-                            (targets, _value_lines(value), _value_names(value, content))
+                            (
+                                targets,
+                                _value_lines(value),
+                                _value_names(value, content, scope),
+                            )
                         )
-        elif current.type == "call_expression":
+        elif current.type == "as_pattern":
+            # ``with open_it() as y``, ``except E as y``.
+            alias = current.child_by_field_name("alias")
+            value = next(
+                (c for c in current.named_children if c.type != "as_pattern_target"),
+                None,
+            )
+            if alias is not None and value is not None:
+                assignments.append(
+                    (
+                        _value_targets(alias, content, scope),
+                        _value_lines(value),
+                        _value_names(value, content, scope),
+                    )
+                )
+        elif current.type in _CALL_NODES:
             # Go: a call given a variable's address (``Find(&rows)``,
             # ``json.Unmarshal(data, &cfg)``, ``row.Scan(&id)``) may fill it
             # in: the variable takes the call's value.
-            for target in _address_arguments(current, content):
+            for operand in _address_arguments(current, content):
+                target = _key(operand, content, scope)
                 assignments.append(
                     (
                         [target],
                         _value_lines(current),
-                        _value_names(current, content) - {target},
+                        _value_names(current, content, scope) - {target},
                     )
                 )
+            arguments = current.child_by_field_name("arguments")
+            items = (
+                []
+                if arguments is None
+                else [
+                    a
+                    for a in arguments.named_children
+                    if a.type not in {"comment", "type_arguments"}
+                ]
+            )
+            receiver = _call_receiver(current)
+            called = _unwrapped(_call_function(current))
+            if called is not None and called.type in _LITERALS:
+                # Called where it is written: its parameters take the
+                # arguments by position.
+                for index, keys in _literal_parameters(called, content, scope):
+                    if index < len(items):
+                        assignments.append(
+                            (
+                                keys,
+                                _value_lines(items[index]),
+                                _value_names(items[index], content, scope),
+                            )
+                        )
+            for item in items:
+                literal = _unwrapped(item)
+                if literal is None or literal.type not in _LITERALS:
+                    continue
+                # A function literal handed to a call: it is called with
+                # what the call has, its other arguments and its receiver.
+                given = [i for i in items if i.id != item.id]
+                if receiver is not None:
+                    given.append(receiver)
+                if not given:
+                    continue
+                lines = set().union(*(_value_lines(g) for g in given))
+                names = set().union(*(_value_names(g, content, scope) for g in given))
+                for _, keys in _literal_parameters(literal, content, scope):
+                    assignments.append((keys, lines, names))
+            if (
+                receiver is not None
+                and receiver.type == "identifier"
+                and items
+                and _result_use(current) == "dropped"
+            ):
+                # A method call on a local whose result is dropped stores
+                # what it is given in the local, or does nothing with it. A
+                # function literal it is given is run, not stored.
+                stored = [
+                    i
+                    for i in items
+                    if _unwrapped(i) is None or _unwrapped(i).type not in _LITERALS
+                ]
+                if stored:
+                    mutated.append(
+                        (
+                            _key(receiver, content, scope),
+                            set().union(*(_value_lines(i) for i in stored)),
+                            set().union(
+                                *(_value_names(i, content, scope) for i in stored)
+                            ),
+                        )
+                    )
         stack.extend(current.named_children)
-    for _ in range(20):
+    # Only locals: a name the function assigns (a parameter or a field it
+    # is handed may be the caller's, which it does not hold).
+    local = {t for targets, _, _ in assignments for t in targets if "." not in t}
+    assignments += [
+        ([target], lines, names - {target})
+        for target, lines, names in mutated
+        if target in local and target not in sources
+    ]
+    fields = defaultdict(set)
+    for targets, _, _ in assignments:
+        for target in targets:
+            if "." in target:
+                fields[target.split(".", 1)[0]].add(target)
+    held = _Held(sources, fields=fields)
+    held.scope = scope
+    changed = True
+    while changed:
+        # Every set only grows, within the function's lines and parameters.
         changed = False
         for targets, lines, names in assignments:
             value = set(lines)
             for name in names:
-                value |= sources.get(name, set())
+                value |= held.of(name)
             for target in targets:
-                held = sources.setdefault(target, set())
-                if not value <= held:
-                    held |= value
+                kept = held.setdefault(target, set())
+                if not value <= kept:
+                    kept |= value
                     changed = True
-        if not changed:
-            break
-    return sources
+    return held
+
+
+def _listed(tokens):
+    """``tokens`` in order as a ``value_from`` entry gives them: at most
+    ``_VALUE_LINES`` lines, and every parameter."""
+    lines = sorted(t for t in tokens if type(t) is int)[:_VALUE_LINES]
+    return lines + sorted(t for t in tokens if type(t) is not int)
 
 
 def _return_sources(function, content, sources):
@@ -3432,6 +3802,7 @@ def _return_sources(function, content, sources):
     body = function.child_by_field_name("body")
     if body is None:
         return None
+    scope = getattr(sources, "scope", None)
     results = function.child_by_field_name("result")
     # A Go result declared ``error``: what a return statement gives there is
     # the error, not the value.
@@ -3478,17 +3849,21 @@ def _return_sources(function, content, sources):
         if len(values) == len(errors):
             values = [v for v, error in zip(values, errors) if not error]
         tokens = set().union(*(_value_lines(v) for v in values))
-        names = set().union(*(_value_names(v, content) for v in values))
+        names = set().union(*(_value_names(v, content, scope) for v in values))
         if bare:
             # A bare Go return returns its named results.
             names = named
         for name in names:
-            tokens |= sources.get(name, set())
-        listed = sorted(tokens, key=_value_token_order)[:_VALUE_LINES]
+            tokens |= _held_of(sources, name)
         found.append(
-            f"{statement.start_point.row + 1}:" + ",".join(str(t) for t in listed)
+            f"{statement.start_point.row + 1}:"
+            + ",".join(str(t) for t in _listed(tokens))
         )
     return found or ["0:"]
+
+
+def _held_of(sources, name):
+    return sources.of(name) if isinstance(sources, _Held) else sources.get(name, set())
 
 
 def _parameter_lines(function, content, sources=None, parts=False):
@@ -3503,10 +3878,19 @@ def _parameter_lines(function, content, sources=None, parts=False):
         return None
     if sources is None:
         sources = _value_sources(function, content)
-    held = {
-        name: {t[1:] for t in tokens if isinstance(t, str) and t.startswith("p")}
-        for name, tokens in sources.items()
-    }
+    scope = getattr(sources, "scope", None) or _Scope(function, content)
+
+    known = {}
+
+    def positions(name):
+        if name not in known:
+            known[name] = {
+                t[1:]
+                for t in _held_of(sources, name)
+                if isinstance(t, str) and t.startswith("p")
+            }
+        return known[name]
+
     found = defaultdict(set)
     stack = [body]
     while stack:
@@ -3515,16 +3899,16 @@ def _parameter_lines(function, content, sources=None, parts=False):
             "shorthand_property_identifier"
         ):
             outer = current.parent
-            positions = held.get(_text(current, content))
+            held = positions(scope.key(current))
             part = (
                 outer is not None
                 and outer.type in _VALUE_PARTS
                 and outer.child_by_field_name(_VALUE_PARTS[outer.type]) == current
             )
-            if positions and part == parts:
+            if held and part == parts:
                 # Only the parameter itself: a field or element of it
                 # (``o.Title``) is another value.
-                found[current.start_point.row + 1] |= positions
+                found[current.start_point.row + 1] |= held
         fields = _VALUE_ASSIGNMENTS.get(current.type)
         right = None if fields is None else current.child_by_field_name(fields[1])
         # What an assignment stores into is no read of it.
@@ -3569,12 +3953,20 @@ def _value_from(node, content, caller_line, cache):
             "list_splat",
             "dictionary_splat",
         } or (item.type == "variadic_argument")
-        tokens = _value_lines(item)
-        for name in _value_names(item, content):
-            tokens |= sources.get(name, set())
-        listed = sorted(tokens, key=_value_token_order)[:_VALUE_LINES]
+        literal = _unwrapped(item)
+        if literal is not None and literal.type in _LITERALS:
+            # A function handed over is a function: what it holds is what
+            # it reads from around it, not every line of its body (the
+            # calls in it are the declaration's own).
+            tokens = {item.start_point.row + 1}
+        else:
+            tokens = _value_lines(item)
+        for name in _value_names(item, content, sources.scope):
+            tokens |= sources.of(name)
         found.append(
-            ("*" if keyword else str(position)) + ":" + ",".join(str(t) for t in listed)
+            ("*" if keyword else str(position))
+            + ":"
+            + ",".join(str(t) for t in _listed(tokens))
         )
         if not keyword:
             position += 1
