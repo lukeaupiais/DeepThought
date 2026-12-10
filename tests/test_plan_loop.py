@@ -374,6 +374,94 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(answer)
 
+    async def test_changing_a_check_lists_where_its_data_leaves_without_it(self):
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
+                "app/api.py": "import sqlite3\n"
+                "import requests\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def load(conn, key):\n"
+                '    return conn.execute("SELECT email FROM accounts WHERE id = ?", (key,))\n'
+                "\n"
+                "def can_view(user, key):\n"
+                "    return user == key\n"
+                "\n"
+                '@app.get("/account")\n'
+                "def show(user: int, key: int):\n"
+                "    can_view(user, key)\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    return load(conn, key)\n"
+                "\n"
+                '@app.post("/mail")\n'
+                "def mail(payload: dict):\n"
+                "    return payload\n"
+                "\n"
+                '@app.post("/share")\n'
+                "def share(user: int, key: int):\n"
+                "    can_view(user, key)\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    account = load(conn, key)\n"
+                '    requests.post("http://shop/mail", json={"to": account})\n'
+                "\n"
+                "def digest():\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    account = load(conn, 1)\n"
+                '    requests.post("http://shop/mail", json={"to": account})\n',
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Tighten who may view an account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["can_view"]}],
+        )
+        # The digest job mails the account without the check: changing who
+        # may view an account leaves that way out uncovered. Share mails it
+        # after the check, so it is not one of them.
+        reached = "\n".join(answer["newly_reached"])
+        self.assertIn(
+            "app/api.py:33 digest [skips the changed check]: reads accounts "
+            "without can_view and sends it in a request to POST /mail",
+            reached,
+        )
+        self.assertNotIn("share [skips", reached)
+        self.assertIn("read the data a changed check guards", answer["next"])
+        # A note over the whole file does not settle it: each is decided by
+        # its own place.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app/api.py"],
+            verdict="not_affected",
+            reason="the check change is local",
+        )
+        self.assertIn("skip the changed check stay open", answer["kept_open"][0])
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app/api.py:33"],
+            verdict="change",
+        )
+        self.assertNotIn("skips the changed check", answer.get("next", ""))
+
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(
@@ -1562,6 +1650,23 @@ class PackageEvidenceTests(unittest.TestCase):
                 "e1 holds 1 declaration(s): svc/a.go: A:3 (uses "
                 "google.golang.org/grpc (status.Errorf, codes.Internal))"
             ],
+        )
+
+    def test_a_place_shows_the_line_where_it_uses_the_change(self):
+        code = "def total(order):\n    price   = compute(order)\n    return price\n"
+        self.assertEqual(
+            plan_loop._code_line(code, 10, [11]), "L11: price = compute(order)"
+        )
+        # Lines outside the declaration or blank give nothing.
+        self.assertIsNone(plan_loop._code_line(code, 10, [40]))
+        self.assertIsNone(plan_loop._code_line(None, 10, [11]))
+        long = "x = " + "a" * 300
+        self.assertEqual(len(plan_loop._code_line(long, 1, [1])), 4 + 120)
+        row = self.row("svc/a.py", "total", {})
+        row["code_line"] = "L11: price = compute(order)"
+        self.assertEqual(
+            plan_loop._evidence(row),
+            "svc/a.py:3 total [re-test]: calls f | L11: price = compute(order)",
         )
 
     def test_places_show_only_packages_the_planned_code_uses(self):

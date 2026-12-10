@@ -1395,6 +1395,19 @@ the chat model. The port answers from stored edges only:
   answer with a status only (two deletes), read none of them (the root
   page) or only create the row (sign-up). On the gin RealWorld app the 15 answering
   routes are unchanged.
+- **A plan step that changes a check opens its ways out** (`plan_session._check_exits`,
+  `blast_radius.check_exits`): when a step changes existing code (any op but
+  add, on a declaration, not a file or a contract), the data it guards is what
+  `same_data` names for it, and the guarded and unguarded walks from each give
+  the ways out of the code holding it. The ways out that skip the check become
+  places of the plan, kind `exit`, tagged "skips the changed check" with what
+  each reads and where the value goes. They are listed one by one in the
+  step's answer (not folded into areas), `next` asks for them before re-test
+  areas, and a note over a file or area does not settle them: each is decided
+  by its own `file:line`. Ways out after the check are counted, not listed. A
+  way out written on another file's line (a route's reply where the route is
+  registered) is placed at the declaration. Validated on an untuned Django app
+  (a lookup scoped to the user: 27 places, 3 s).
 
   Production code that only tests call is an entry point too (beside the
   tests): a job or framework callback that a test drives is still run from

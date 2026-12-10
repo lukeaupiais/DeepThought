@@ -145,6 +145,32 @@ def _reached(plan):
         for users in (state.get("retest_parts") or {}).values():
             for node, site in users.items():
                 put(node, ps._place(site), "retest", [ident], site=site)
+    for ident, state in session["edits"].items():
+        for node, site in ((state.get("exits") or {}).get("sites") or {}).items():
+            put(
+                node,
+                fmt.Place(
+                    file=site["file"],
+                    line=site.get("line"),
+                    name=site.get("name") or site["file"],
+                    mechanism="",
+                    test=ps._is_test(site["file"] or ""),
+                ),
+                "exit",
+                [ident],
+            )
+            row = out.get(
+                _anchor(
+                    fmt.Place(
+                        file=site["file"],
+                        line=site.get("line"),
+                        name=site.get("name") or site["file"],
+                        mechanism="",
+                    )
+                )
+            )
+            if row is not None and row["kind"] == "exit":
+                row["why"] = site["why"]
     for node, site in forced.items():
         put(
             node,
@@ -372,8 +398,29 @@ async def _uses(plan, reached):
         lines = sorted({line for line, _ in r["calls"]})
         names = sorted({name for _, name in r["calls"]})
         r["use"] = result_use(r["place"].file, code, start, lines, names)
+        r["code_line"] = _code_line(code, start, lines)
     await _packages(plan, reached)
     await _only(plan, reached)
+
+
+_CODE_LINE = 120
+
+
+def _code_line(code, start, lines):
+    """``L42: total = compute(order)``: the first line where the place uses
+    what changes, as the graph stored it, so the verdict can be written
+    without opening the file. Trimmed to one line."""
+    if not code or start is None:
+        return None
+    text = code.split("\n")
+    for line in lines:
+        row = line - start
+        if 0 <= row < len(text) and text[row].strip():
+            words = " ".join(text[row].split())
+            if len(words) > _CODE_LINE:
+                words = words[: _CODE_LINE - 3] + "..."
+            return f"L{line}: {words}"
+    return None
 
 
 _USERS = (
@@ -719,7 +766,11 @@ def _retest_kept():
 _MUST_KEPT = "\0must"
 _ONLY_KEPT = "\0only"
 _ELSEWHERE_KEPT = "\0elsewhere"
-_STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
+_STRENGTH = {"step": 0, "forced": 1, "member": 2, "exit": 3, "retest": 4}
+# Places that read the data a changed check guards without it and send it
+# out (``plan_session._check_exits``): each is decided by its own place, as
+# a note over an area would hide the one way out that needs the check.
+_EXIT_KEPT = "\0exit"
 
 
 def _one_each(rows):
@@ -841,6 +892,7 @@ def _tag(row):
         "forced": "must change",
         "member": "must change",
         "retest": "re-test",
+        "exit": "skips the changed check",
     }.get(row["kind"], row["kind"])
     if row.get("inside"):
         tag = "inside step " + ", ".join(row["inside"])
@@ -862,6 +914,8 @@ def _evidence(row):
     if row.get("only"):
         only = "only used by code " + ", ".join(row["only"]) + " changes"
         why = f"{why}; {only}" if why else only
+    if row.get("code_line"):
+        why = f"{why} | {row['code_line']}" if why else row["code_line"]
     return f"{where} {p.name} [{_tag(row)}]" + (f": {why}" if why else "")
 
 
@@ -985,7 +1039,17 @@ def _reach(rows):
             f"... {len(must) - _SHOWN} more must-change place(s) "
             "(checkPlan(report=true) lists all)"
         )
-    out += _areas([r for r in hand if r["kind"] not in _MUST])
+    exits = sorted(
+        (r for r in hand if r["kind"] == "exit"),
+        key=lambda r: (r["place"].file or "", r["place"].line or 0),
+    )
+    out += [_evidence(r) for r in exits[:_SHOWN]]
+    if len(exits) > _SHOWN:
+        out.append(
+            f"... {len(exits) - _SHOWN} more place(s) skipping the changed "
+            "check (checkPlan(report=true) lists all)"
+        )
+    out += _areas([r for r in hand if r["kind"] not in _MUST + ("exit",)])
     return out
 
 
@@ -1412,6 +1476,16 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
             "the link that ties it to the change). Add steps for them, or "
             "narrow the step that forces them if they really stay as they "
             "are; a must-change place is never marked not affected."
+        )
+    exits = [r for r in rows if r["kind"] == "exit"]
+    if exits:
+        return (
+            f"{len(exits)} place(s) read the data a changed check guards "
+            "without it and send it out of the code (each listed with the way "
+            "out). Decide each by its own file:line: add a step where it "
+            "needs the check, or note why it may skip it (editPlan "
+            f'decide=["{_anchor(exits[0]["place"])}"], verdict="not_affected", '
+            "reason=...)."
         )
     counts = Counter(_area(r["place"]) for r in rows)
     areas = sorted(counts)
@@ -1853,6 +1927,8 @@ async def edit_plan(
                         kept.setdefault(_ONLY_KEPT, set()).add(a)
                     elif (not one or _bulk) and before[a].get("elsewhere"):
                         kept.setdefault(_ELSEWHERE_KEPT, set()).add(a)
+                    elif not one and before[a]["kind"] == "exit":
+                        kept.setdefault(_EXIT_KEPT, set()).add(a)
                     elif not one and before[a]["kind"] == "retest" and _retest_kept():
                         kept.setdefault(_RETEST_KEPT, set()).add(a)
             if kept:
@@ -1957,6 +2033,17 @@ async def edit_plan(
                 'covered by that step (verdict="covered", covered_by=the '
                 "step). If the step drops the link, the place is left unused: "
                 "remove or rewrite it with a step, or decide it change.",
+            ]
+        exits = kept.pop(_EXIT_KEPT, set())
+        if exits:
+            out.setdefault("kept_open", [])
+            out["kept_open"] += [
+                f"{len(exits)} place(s) that skip the changed check stay open: "
+                + ", ".join(f"{a} {before[a]['place'].name}" for a in sorted(exits)[:6])
+                + (" ..." if len(exits) > 6 else ""),
+                "Each reads the data the check guards without it and sends it "
+                "out. Decide each by its own file:line: a step where it needs "
+                "the check, or why it may skip it.",
             ]
         retest = kept.pop(_RETEST_KEPT, set())
         if retest:
