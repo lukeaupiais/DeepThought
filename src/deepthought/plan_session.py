@@ -34,6 +34,7 @@ from .blast_radius import (
     _rows,
     _seeds,
     blast_radius,
+    check_exits,
 )
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
@@ -835,6 +836,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 )
         finally:
             await tx.rollback()
+    exits = await _check_exits(service, edit, root, repo_url, snapshot_id, timeout)
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
     sources = {r["changed"]: r["source"] for r in copies}
@@ -872,6 +874,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "retest_parts": retest_parts,
         # Readers of a value the target holds a copy of (a hint).
         "copy_readers": copy_readers,
+        # Where the data the target checks leaves the code without it.
+        "exits": exits,
         "replacement": replacement,
         "alike": [dict(r) for r in alike],
         "members": [(r["name"] or "").rsplit(".", 1)[-1] for r in members if r["name"]],
@@ -880,6 +884,76 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
             "unlinked_calls_by_name": {r["name"]: r["n"] for r in unresolved[:8]},
         },
     }
+
+
+async def _check_exits(service, edit, root, repo_url, snapshot_id, timeout):
+    """When the step changes existing code that guards data (a check whose
+    callers read the data it checks; see ``blast_radius.check_exits``), the
+    places that read that data without it and send it out of the code:
+    ``{"data": [...], "after": n, "sites": {node: {...}}}``, or None. A
+    change to a check is a change to who may see the data, and these are
+    the ways out it does not cover. Code a step adds guards nothing yet; a
+    file names no one check."""
+    if edit["op"] == "add" or root.get("contract") or root.get("file_node"):
+        return None
+    if not root.get("qualified_name"):
+        return None
+    cache = _EXITS_SEEN.setdefault((id(service), repo_url, snapshot_id), {})
+    key = root["qualified_name"]
+    if key not in cache:
+        try:
+            cache[key] = await check_exits(
+                service,
+                key,
+                repo_url,
+                snapshot_id=snapshot_id,
+                timeout=timeout,
+            )
+        except Exception as error:  # an answer without exits, never a failed edit
+            cache[key] = {
+                "data": [],
+                "exits": [],
+                "after": 0,
+                "error": str(error)[:200],
+            }
+    found = cache[key]
+    if not found["exits"]:
+        return None
+    check = root.get("name") or key
+    sites = {}
+    for way in found["exits"]:
+        site = sites.setdefault(
+            way["node"],
+            {
+                "file": way["file"],
+                "line": way["line"],
+                "name": way["name"],
+                "ways": [],
+                "data": set(),
+            },
+        )
+        site["ways"].append(way["said"])
+        site["data"].add(way["data"])
+        if isinstance(way["line"], int) and (
+            not isinstance(site["line"], int) or way["line"] < site["line"]
+        ):
+            site["line"] = way["line"]
+    for site in sites.values():
+        site["why"] = (
+            f"reads {', '.join(sorted(site.pop('data')))} without {check} and "
+            + "; ".join(site.pop("ways"))
+        )
+    return {
+        "check": check,
+        "data": found["data"],
+        "after": found["after"],
+        "sites": sites,
+    }
+
+
+# check_exits answers by (service, repository, snapshot) and check: a plan
+# replays its steps after every revert or removed step.
+_EXITS_SEEN = {}
 
 
 def _state(session):
