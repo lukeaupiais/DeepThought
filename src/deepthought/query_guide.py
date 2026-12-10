@@ -130,8 +130,8 @@ What the graph is for. It answers relationship questions that text search \
 answers badly: who uses this declaration, in every way (calls, \
 function values, type names, field reads and writes, calls through \
 interfaces); what lies on the call chains between two places; everything up \
-the callers to an entry point. Find code with the graph; open a file only \
-to read a body it points to. Do not fetch source text through \
+the callers to an entry point. Find code with the graph (outline=file, \
+uses=file:line); read only bodies it names. Do not fetch source text through \
 the graph (s.source_code): it fills the reply.
 
 Working out what a change touches:

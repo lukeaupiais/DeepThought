@@ -1531,13 +1531,36 @@ def create_server(instructions=None):
 
         @server.tool(description=GUIDE)
         async def queryGraph(
-            query: str,
-            parameters: dict,
             repository_id: str,
             snapshot_id: str,
             ctx: Context,
+            query: str = "",
+            parameters: dict | None = None,
             max_elements: Annotated[int, Field(ge=1, le=100)] = 20,
             format: Literal["json", "text"] | None = None,
+            outline: Annotated[
+                str | None,
+                Field(
+                    description=(
+                        "A file path: what the file declares, one line each "
+                        "with its lines, header and how many places in other "
+                        "files use it. Instead of listing a file with the "
+                        "shell. No query needed."
+                    )
+                ),
+            ] = None,
+            uses: Annotated[
+                str | None,
+                Field(
+                    description=(
+                        "file:line of a declaration, or a name it declares: "
+                        "every place that uses it (for a type, any of its "
+                        "members), each with the line of code where the use "
+                        "is. Instead of searching the code for the name. No "
+                        "query needed."
+                    )
+                ),
+            ] = None,
         ):  # No return annotation: FastMCP would wrap a dict-or-text union;
             # JSON rows are returned with their structured content below.
             """Run bounded read-only Cypher in an explicitly dedicated snapshot database.
@@ -1545,9 +1568,31 @@ def create_server(instructions=None):
             The tool's description is ``query_guide.GUIDE``: when to ask the
             graph instead of the shell, and worked queries. format "text"
             writes the rows as short sentences with a closing coverage line;
-            "json" returns status, items, returned and truncated.
+            "json" returns status, items, returned and truncated. ``outline``
+            and ``uses`` answer the two navigation questions as text
+            (``navigation``), without a query.
             """
             service = ctx.request_context.lifespan_context
+            if outline or uses:
+                from . import navigation
+
+                parts = []
+                if outline:
+                    parts.append(
+                        await navigation.outline(
+                            service, repository_id, snapshot_id, outline
+                        )
+                    )
+                if uses:
+                    parts.append(
+                        await navigation.users(
+                            service, repository_id, snapshot_id, uses
+                        )
+                    )
+                return "\n\n".join(parts)
+            if not query:
+                raise ValueError("Give a query, or outline=file, or uses=file:line")
+            parameters = parameters or {}
             if (format or default_format) == "text":
                 text = await service.query_cypher_text(
                     query,
