@@ -126,17 +126,16 @@ Run one bounded, read-only Cypher query on the DeepThought graph of this \
 repository at its analyzed commit. Pass values as $parameters; at most \
 max_elements (up to 100) results come back.
 
-What a change or outage affects: call getBlastRadius(subject) first.
-
 What the graph is for. It answers relationship questions that text search \
 answers badly: who uses this declaration, in every way (calls, \
 function values, type names, field reads and writes, calls through \
 interfaces); what lies on the call chains between two places; everything up \
-the callers to an entry point. Read code with the shell (rg, sed). \
-Do not fetch source text through the graph (s.source_code): it fills the reply.
+the callers to an entry point. Find code with the graph; open a file only \
+to read a body it points to. Do not fetch source text through \
+the graph (s.source_code): it fills the reply.
 
 Working out what a change touches:
-1. Find where the change starts with the shell.
+1. Find where the change starts: getBlastRadius(subject) first, or a name query.
 2. For each declaration whose shape or behaviour changes, ask the graph who \
 depends on it, with the query for its kind below. Go more than one step: a \
 caller that must pass a new argument or handle a new result has callers too.

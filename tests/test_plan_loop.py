@@ -1536,6 +1536,23 @@ class PackageEvidenceTests(unittest.TestCase):
             ],
         )
 
+    def test_a_place_shows_the_line_where_it_uses_the_change(self):
+        code = "def total(order):\n    price   = compute(order)\n    return price\n"
+        self.assertEqual(
+            plan_loop._code_line(code, 10, [11]), "L11: price = compute(order)"
+        )
+        # Lines outside the declaration or blank give nothing.
+        self.assertIsNone(plan_loop._code_line(code, 10, [40]))
+        self.assertIsNone(plan_loop._code_line(None, 10, [11]))
+        long = "x = " + "a" * 300
+        self.assertEqual(len(plan_loop._code_line(long, 1, [1])), 4 + 120)
+        row = self.row("svc/a.py", "total", {})
+        row["code_line"] = "L11: price = compute(order)"
+        self.assertEqual(
+            plan_loop._evidence(row),
+            "svc/a.py:3 total [re-test]: calls f | L11: price = compute(order)",
+        )
+
     def test_places_show_only_packages_the_planned_code_uses(self):
         grpc = {"google.golang.org/grpc": ["status.Errorf"]}
         jest = {"@types/jest": ["jest.describe"]}

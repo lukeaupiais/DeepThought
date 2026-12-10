@@ -372,8 +372,29 @@ async def _uses(plan, reached):
         lines = sorted({line for line, _ in r["calls"]})
         names = sorted({name for _, name in r["calls"]})
         r["use"] = result_use(r["place"].file, code, start, lines, names)
+        r["code_line"] = _code_line(code, start, lines)
     await _packages(plan, reached)
     await _only(plan, reached)
+
+
+_CODE_LINE = 120
+
+
+def _code_line(code, start, lines):
+    """``L42: total = compute(order)``: the first line where the place uses
+    what changes, as the graph stored it, so the verdict can be written
+    without opening the file. Trimmed to one line."""
+    if not code or start is None:
+        return None
+    text = code.split("\n")
+    for line in lines:
+        row = line - start
+        if 0 <= row < len(text) and text[row].strip():
+            words = " ".join(text[row].split())
+            if len(words) > _CODE_LINE:
+                words = words[: _CODE_LINE - 3] + "..."
+            return f"L{line}: {words}"
+    return None
 
 
 _USERS = (
@@ -862,6 +883,8 @@ def _evidence(row):
     if row.get("only"):
         only = "only used by code " + ", ".join(row["only"]) + " changes"
         why = f"{why}; {only}" if why else only
+    if row.get("code_line"):
+        why = f"{why} | {row['code_line']}" if why else row["code_line"]
     return f"{where} {p.name} [{_tag(row)}]" + (f": {why}" if why else "")
 
 
