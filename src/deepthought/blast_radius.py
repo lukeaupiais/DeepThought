@@ -4470,6 +4470,52 @@ async def _checked_data(tx, subject, seeds, repo_url, snapshot_id):
     ]
 
 
+_CHECK_CODE = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "RETURN coalesce(s.file_path, s.path) AS file, s.source_code AS code"
+)
+_CHECK_CALLERS = (
+    "UNWIND $ids AS id MATCH (c)-[r:CALLS]->(s) WHERE elementId(s) = id "
+    "AND c.source_code IS NOT NULL AND r.line IS NOT NULL "
+    "RETURN coalesce(c.file_path, c.path) AS file, c.source_code AS code, "
+    "c.start_line AS start, collect(DISTINCT r.line) AS lines, "
+    "collect(DISTINCT s.name) AS names LIMIT $limit"
+)
+# Callers read for whether they branch on the declaration's answer.
+_CHECK_CALLERS_READ = 300
+
+
+async def _is_check(tx, seeds, exclude, repo_url, snapshot_id):
+    """Why the declarations ``seeds`` are a check, or None: they can stop
+    the code that runs them, or that code decides on their answer. Applied
+    as a decorator or middleware (``_guard_applied``); their own code
+    raises, throws, asserts, panics or returns the language's error type
+    (``result_use.stops_its_caller``); or a caller branches on what a call
+    to them returns (``result_use.tests_result``). Code that only reads or
+    shapes data (a formatter, a loader) is none of these, so changing it
+    changes no one's access to the data."""
+    from .result_use import stops_its_caller, tests_result
+
+    ids = sorted(seeds)
+    if await _guard_applied(tx, ids, repo_url, snapshot_id):
+        return "applied before the code it guards"
+    for row in await _rows(tx, _CHECK_CODE, ids=ids):
+        if stops_its_caller(row["file"] or "", row["code"] or ""):
+            return "can stop its caller"
+    for row in await _rows(tx, _CHECK_CALLERS, ids=ids, limit=_CHECK_CALLERS_READ):
+        if exclude and _is_test(row["file"]):
+            continue
+        if tests_result(
+            row["file"] or "",
+            row["code"] or "",
+            row["start"],
+            row["lines"],
+            [n for n in row["names"] if n],
+        ):
+            return "its callers branch on its answer"
+    return None
+
+
 async def check_exits(
     service,
     check,
@@ -4493,8 +4539,9 @@ async def check_exits(
     ``found``, with ``data``, the name of the data it holds), ``after`` the
     count of ways out that run after it, ``logged`` the count of those
     skipping it only into logs, metrics or traces (a check decides who may
-    see the data, not what the code records of it). Empty when the check guards no
-    data. The same in every language: it reads only the graph's calls,
+    see the data, not what the code records of it), ``check`` why the
+    declaration is a check (``_is_check``). Empty when it is not one or
+    guards no data. The same in every language: it reads only the graph's calls,
     reads, writes, replies and value hops."""
     async with service.driver.session(
         database=service.database,
@@ -4508,6 +4555,9 @@ async def check_exits(
             if root.get("contract") or root.get("file_node"):
                 return {"data": [], "exits": [], "after": 0, "logged": 0}
             qualified = root.get("qualified_name") or check
+            why = await _is_check(tx, seeds, exclude_tests, repo_url, snapshot_id)
+            if why is None:
+                return {"data": [], "exits": [], "after": 0, "logged": 0, "check": None}
             tables = await _checked_data(tx, qualified, seeds, repo_url, snapshot_id)
             exits, seen, after, logged, names = [], set(), 0, 0, []
             for table, name, _ in tables:
@@ -4571,7 +4621,13 @@ async def check_exits(
                         continue
                     seen.add(key)
                     exits.append({**way, "data": name})
-            return {"data": names, "exits": exits, "after": after, "logged": logged}
+            return {
+                "data": names,
+                "exits": exits,
+                "after": after,
+                "logged": logged,
+                "check": why,
+            }
         finally:
             await tx.rollback()
 

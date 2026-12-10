@@ -23,6 +23,7 @@ import asyncio
 from collections import OrderedDict
 import json
 import re
+import weakref
 from uuid import uuid4
 
 from . import answer_format as fmt
@@ -898,7 +899,7 @@ async def _check_exits(service, edit, root, repo_url, snapshot_id, timeout):
         return None
     if not root.get("qualified_name"):
         return None
-    cache = _EXITS_SEEN.setdefault((id(service), repo_url, snapshot_id), {})
+    cache = _EXITS_SEEN.setdefault(service, {}).setdefault((repo_url, snapshot_id), {})
     key = root["qualified_name"]
     if key not in cache:
         try:
@@ -953,7 +954,7 @@ async def _check_exits(service, edit, root, repo_url, snapshot_id, timeout):
 
 # check_exits answers by (service, repository, snapshot) and check: a plan
 # replays its steps after every revert or removed step.
-_EXITS_SEEN = {}
+_EXITS_SEEN = weakref.WeakKeyDictionary()
 
 
 def _state(session):

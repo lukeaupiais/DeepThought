@@ -1410,6 +1410,15 @@ the chat model. The port answers from stored edges only:
   way out written on another file's line (a route's reply where the route is
   registered) is placed at the declaration. Validated on an untuned Django app
   (a lookup scoped to the user: 27 places, 3 s).
+  Only a check opens them (`blast_radius._is_check`): code applied as a
+  decorator or middleware, code that can stop its caller (it raises, throws,
+  asserts, panics, or one of its results is the language's error type:
+  `result_use.stops_its_caller`), or code whose answer a caller branches on
+  (the call, or the names it is assigned to, in an if, loop, conditional or
+  assertion condition: `result_use.tests_result`). A formatter or loader the
+  checked code also runs is none of these: on the same app a model's
+  `to_dict` went from 22 false ways out to none, the user-scoped lookup kept
+  its 27.
 
   Production code that only tests call is an entry point too (beside the
   tests): a job or framework callback that a test drives is still run from
