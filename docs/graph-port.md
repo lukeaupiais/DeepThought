@@ -1339,12 +1339,18 @@ the chat model. The port answers from stored edges only:
   data-access code (code that reads or writes a table: its datastore
   client's, listed as its writes) are not ways out; nor is a write back to
   the subject or its columns. A library call of a route handler, or of
-  code a route handler handed the value to, into a package that handler
-  calls is how it answers its request. Each way out is checked when the
-  nearest code on the way from the read that the guarded walk met calls
-  the guard, or runs only from code that does (every caller, in the
-  graph, either calls the guard or runs only from such callers; code
-  nothing calls, a route handler or a consumer runs on its own). A reply
+  code a route handler handed the value to, into a package the route is served through (one the
+  route's own place uses: where it is declared or registered) is how it
+  answers its request; a call into any other package (an HTTP client, a
+  mailer) sends the value elsewhere. A way out skips the check when some
+  way the value takes to it does: code reached from the read through code
+  that neither calls the guard nor runs only from code that does (every
+  caller, in the graph, either calls the guard or runs only from such
+  callers; code nothing calls, a route handler or a consumer runs on its
+  own). Every way counts, not only the one the walk took first: a caller
+  handing it the value on a line it holds the value on, or a callee whose
+  result it reads it from. A helper a checked handler and an unchecked job
+  both hand the value to holds it unchecked. A reply
   after the check answers the caller the check asked about, so it is only
   counted; every other way out is listed, one line per declaration and
   kind (`file:line name: answers ... / sends it in a request to ... /
