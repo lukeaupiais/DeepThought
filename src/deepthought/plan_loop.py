@@ -1502,6 +1502,10 @@ def _answer(plan, reached, decided, before=None, says=""):
     return out
 
 
+# Items with their own reason that repeat it word for word, from which an
+# answer says the reason can be given once for all of them.
+_SAME_REASON = 3
+
 _DECIDE_LISTS = ("not_noted", "noted_with_shared_calls", "kept_open", "not_found")
 
 
@@ -1519,7 +1523,7 @@ async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, au
     still one bulk note: code a note on a whole area leaves open (its only
     way in changes, or it gets the changed data from code no step changes)
     stays open. The answer is the last decision's, with what each said."""
-    groups, bulk = {}, {}
+    groups, bulk, repeated = {}, {}, {}
     for item in decide:
         one = item if isinstance(item, dict) else {"place": item}
         several = one.get("places")
@@ -1545,6 +1549,8 @@ async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, au
             )
         if several is None:
             groups.setdefault(key + (None,), []).append(str(places[0]))
+            if one.get("reason"):
+                repeated[key[1]] = repeated.get(key[1], 0) + 1
             continue
         for p in places:
             # Each place of a "places" item is its own decision; with more
@@ -1576,6 +1582,13 @@ async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, au
     commits = [a["commit"] for a in answers if a.get("commit")]
     if len(commits) > 1:
         out["commits"] = commits
+    same = sorted(n for n in repeated.values() if n >= _SAME_REASON)
+    if same:
+        out["same_reason"] = (
+            f"{sum(same)} items repeated {len(same)} reason(s) word for word. "
+            '{"places": [...], "reason": ...} gives a reason once for '
+            "several places, each still noted on its own."
+        )
     for key in _DECIDE_LISTS:
         # Each list is headed lines ("...:") with their items under them; one
         # heading each, with every group's items under it.
