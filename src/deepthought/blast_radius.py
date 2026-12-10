@@ -2667,6 +2667,7 @@ async def _goes_out(
                     "name": info.get("name"),
                     "said": said,
                     "after": check,
+                    "kind": kind,
                 }
             )
         listed.append(
@@ -4487,10 +4488,12 @@ async def check_exits(
     read too). For each, the guarded walk from the data that stops at the
     check, and the unguarded walk that follows the value read from it, give
     the ways out of the code holding it (``_goes_out``). Answers
-    ``{"data": [names], "exits": [...], "after": n}``: ``exits`` are the
+    ``{"data": [names], "exits": [...], "after": n, "logged": n}``: ``exits`` are the
     ways out that skip the check (each a dict as ``_goes_out`` fills
     ``found``, with ``data``, the name of the data it holds), ``after`` the
-    count of ways out that run after it. Empty when the check guards no
+    count of ways out that run after it, ``logged`` the count of those
+    skipping it only into logs, metrics or traces (a check decides who may
+    see the data, not what the code records of it). Empty when the check guards no
     data. The same in every language: it reads only the graph's calls,
     reads, writes, replies and value hops."""
     async with service.driver.session(
@@ -4503,10 +4506,10 @@ async def check_exits(
             await service._marker(tx, repo_url, snapshot_id)
             root, seeds = await _seeds(tx, check, repo_url, snapshot_id)
             if root.get("contract") or root.get("file_node"):
-                return {"data": [], "exits": [], "after": 0}
+                return {"data": [], "exits": [], "after": 0, "logged": 0}
             qualified = root.get("qualified_name") or check
             tables = await _checked_data(tx, qualified, seeds, repo_url, snapshot_id)
-            exits, seen, after, names = [], set(), 0, []
+            exits, seen, after, logged, names = [], set(), 0, 0, []
             for table, name, _ in tables:
                 stops = await _guard_stops(
                     tx,
@@ -4558,12 +4561,17 @@ async def check_exits(
                     if way["after"] is not None:
                         after += 1
                         continue
+                    if way["kind"] == "observability":
+                        # A log line, metric or trace: the check decides who
+                        # may see the data, not what the code records of it.
+                        logged += 1
+                        continue
                     key = (way["node"], way["said"])
                     if key in seen:
                         continue
                     seen.add(key)
                     exits.append({**way, "data": name})
-            return {"data": names, "exits": exits, "after": after}
+            return {"data": names, "exits": exits, "after": after, "logged": logged}
         finally:
             await tx.rollback()
 

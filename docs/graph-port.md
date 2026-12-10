@@ -1401,7 +1401,9 @@ the chat model. The port answers from stored edges only:
   `same_data` names for it, and the guarded and unguarded walks from each give
   the ways out of the code holding it. The ways out that skip the check become
   places of the plan, kind `exit`, tagged "skips the changed check" with what
-  each reads and where the value goes. They are listed one by one in the
+  each reads and where the value goes; writes to logs, metrics or traces
+  are counted, not made places (the check decides who may see the data, not
+  what the code records of it). They are listed one by one in the
   step's answer (not folded into areas), `next` asks for them before re-test
   areas, and a note over a file or area does not settle them: each is decided
   by its own `file:line`. Ways out after the check are counted, not listed. A
