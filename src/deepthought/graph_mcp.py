@@ -474,9 +474,14 @@ def create_server(instructions=None):
         is not walked past. With the subject the protected data (a table,
         a model, a store method), it answers "what reads this without the
         check": jobs, notifications, search, commands and handlers that
-        skip it. ``same_data`` names the tables the subject checks (its
-        model's, what it reads itself) and those most of its callers go on
-        to read, each with that call ready to make.
+        skip it. Its ``goes_out`` says where the data goes once read,
+        checked or not: one line per declaration that hands it out of the
+        code (a reply, a request, a message, another table, a library),
+        those without the check first; a reply after the check goes to the
+        caller it asked about and is only counted. ``same_data`` names the
+        tables the subject checks (its model's, what it reads itself) and
+        those most of its callers go on to read, each with that call ready
+        to make.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,

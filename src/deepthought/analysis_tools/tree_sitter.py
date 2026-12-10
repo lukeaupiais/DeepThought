@@ -1873,6 +1873,11 @@ class TreeSitterTool(AnalysisTool):
                                 if site.value_from
                                 else {}
                             ),
+                            **(
+                                {"result_use": site.result_use}
+                                if site.result_use
+                                else {}
+                            ),
                             **_evidence(UNLINKED_CALL_RULE),
                         },
                     )

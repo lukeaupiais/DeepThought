@@ -138,6 +138,23 @@ func (r *R) Report(ctx context.Context, other int) error {
         self.assertEqual(found[(8, "send")], ("0:8", "1:3,4,5,6,8"))
         self.assertEqual(found[(9, "r.client.Update")], ("0:9", "1:3,4,5,6,9"))
 
+    def test_go_address_arguments_fill_the_variable(self):
+        # A call given a variable's address may fill it in (``Find(&rows)``,
+        # ``json.Unmarshal(data, &cfg)``): the variable takes its value.
+        found = value_from(
+            "go",
+            ".go",
+            """package p
+func (s *S) List(id int) []Row {
+	var rows []Row
+	s.db.Where(id).Find(&rows)
+	send(rows)
+	return rows
+}
+""",
+        )
+        self.assertEqual(found[(5, "send")], ("0:4,5,p0",))
+
     def test_go_unnamed_parameters(self):
         found = value_from("go", ".go", "package p\nfunc f(int, string) { g(1) }\n")
         self.assertEqual(found[(2, "g")], ("0:2",))
