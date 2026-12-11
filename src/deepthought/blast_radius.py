@@ -2287,6 +2287,37 @@ def _own_package(name, own):
     return any(key == o or key.startswith(o + "/") for o in own)
 
 
+_PACKAGE_FILES = (
+    "MATCH (p:ExternalPackage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE p.name IN $names "
+    "MATCH (s)-[:USES_PACKAGE]->(p) "
+    "RETURN p.name AS name, "
+    "collect(DISTINCT coalesce(s.file_path, s.path)) AS files"
+)
+# The share of the files using a library that are tests, from which it is a
+# test library.
+_TEST_LIBRARY_SHARE = 0.9
+
+
+async def _test_libraries(tx, names, repo_url, snapshot_id):
+    """The packages of ``names`` that the repository uses almost only from
+    test files (``_TEST_LIBRARY_SHARE``): an assertion, mocking or test
+    runner library, told by where the code uses it, not by its name."""
+    found = set()
+    for row in await _rows(
+        tx,
+        _PACKAGE_FILES,
+        names=sorted(names),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    ):
+        files = [f for f in row["files"] or () if f]
+        tests = sum(1 for f in files if _test_support(f))
+        if files and tests >= _TEST_LIBRARY_SHARE * len(files):
+            found.add(row["name"])
+    return found
+
+
 async def _library_outlets(tx, sinks, exclude, nodes, holding, own=()):
     """(holder, where, line, handler, observed) for each line on which a
     declaration holding the value passes it to code outside the repository
@@ -2675,6 +2706,22 @@ async def _goes_out(
         and first_hand(found[0])
         and not (exclude and found[0] in tested)
     ]
+    if exclude and handed:
+        # A library almost only tests use (an assertion or mocking library)
+        # is no way out: code handing it the value is test support, whatever
+        # file it sits in.
+        testing = await _test_libraries(
+            tx,
+            {p for _, packages, *_ in handed for p in packages},
+            repo_url,
+            snapshot_id,
+        )
+        handed = [
+            (holder, kept, line, handler, observed)
+            for holder, packages, line, handler, observed in handed
+            for kept in [tuple(p for p in packages if p not in testing)]
+            if kept
+        ]
     answering = await _answering_packages(
         tx,
         {n for holder, *_ in handed for n in _data_chain(holder, parent)},

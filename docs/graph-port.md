@@ -1356,7 +1356,10 @@ the chat model. The port answers from stored edges only:
   the subject or its columns. Nor are the calls of test support: code in
   test or mock files, and code only tests run (every caller is test code or
   itself only run by tests, such as shared test helpers outside test
-  files), which is also no entry point that opens the code it calls. A
+  files), which is also no entry point that opens the code it calls. Nor
+  is a call into a library the repository uses almost only from test files
+  (nine in ten of the files using it are tests: an assertion or mocking
+  library, told by where it is used, not by its name). A
   call into a package the repository builds itself (a `go.mod` module path,
   a `package.json` or `pyproject.toml` name, or a package inside one) is
   its own code, not a library the value leaves through. A Go call's

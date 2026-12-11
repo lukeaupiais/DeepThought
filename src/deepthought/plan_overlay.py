@@ -158,9 +158,32 @@ def _short(node):
     }
 
 
+# The limit a read is tried again under after the first limit ran out: a
+# large repository's lookups of wide names take longer than one, and the
+# first reads after a start run on a cold page cache.
+_SLOW_READ_TIMEOUT = 300
+
+
+def _timed_out(error):
+    return "TransactionTimedOut" in str(getattr(error, "code", "") or "")
+
+
 async def lookup(service, spec, repo_url, snapshot_id, timeout=30):
     """The node a name, qualified name, file, contract or ``file:line``
-    names in the snapshot (with its member ids), or ``(None, [])``."""
+    names in the snapshot (with its member ids), or ``(None, [])``. Read
+    again under a longer limit when the database timed the first read
+    out."""
+    try:
+        return await _lookup(service, spec, repo_url, snapshot_id, timeout)
+    except Exception as error:
+        if not _timed_out(error):
+            raise
+    return await _lookup(
+        service, spec, repo_url, snapshot_id, max(timeout, _SLOW_READ_TIMEOUT)
+    )
+
+
+async def _lookup(service, spec, repo_url, snapshot_id, timeout):
     try:
         if _is_place(spec):
             spec = await service._anchor(spec, repo_url, snapshot_id, timeout)
@@ -468,6 +491,17 @@ RETURN DISTINCT f.name AS field, w.name AS name,
 
 
 async def _read(service, query, timeout=30, **params):
+    """The rows of a read, tried again under a longer limit when the
+    database timed the first one out."""
+    try:
+        return await _read_once(service, query, timeout, **params)
+    except Exception as error:
+        if not _timed_out(error):
+            raise
+    return await _read_once(service, query, max(timeout, _SLOW_READ_TIMEOUT), **params)
+
+
+async def _read_once(service, query, timeout, **params):
     async with service.driver.session(
         database=service.database,
         default_access_mode="READ",
