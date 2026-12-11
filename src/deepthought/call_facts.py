@@ -35,30 +35,9 @@ WHERE f.language IN $languages
 RETURN f.path AS path, f.file_sha256 AS digest, f.language AS language
 """
 
-# The CALLS links leaving declarations in a file and the file itself.
-_WRITE = """
-UNWIND $rows AS row
-CALL (row) {
-  MATCH (:Symbol {repo_url: $repo, snapshot_id: $snapshot,
-                  file_path: row.file})-[r:CALLS]->()
-  RETURN r
-  UNION
-  MATCH (:File {repo_url: $repo, snapshot_id: $snapshot,
-                path: row.file})-[r:CALLS]->()
-  RETURN r
-}
-WITH r, row.facts[r.call_id] AS facts
-WHERE r.call_id IS NOT NULL AND facts IS NOT NULL
-SET {assign},
-    r._dt_json_fields = CASE
-      WHEN size([k IN coalesce(r._dt_json_fields, []) WHERE NOT k IN $keys]
-                + facts.json) = 0 THEN null
-      ELSE [k IN coalesce(r._dt_json_fields, []) WHERE NOT k IN $keys]
-           + facts.json END
-RETURN count(r) AS written
-"""
-
-_UNMATCHED = """
+# The CALLS links leaving declarations in the files and the files
+# themselves, with the JSON-encoded keys each one stores now.
+_LINKS = """
 UNWIND $files AS file
 CALL (file) {
   MATCH (:Symbol {repo_url: $repo, snapshot_id: $snapshot,
@@ -69,19 +48,24 @@ CALL (file) {
                 path: file})-[r:CALLS]->()
   RETURN r
 }
-WITH r WHERE r.call_id IS NOT NULL
-RETURN count(r) AS links
+WITH file, r WHERE r.call_id IS NOT NULL
+RETURN file, elementId(r) AS id, r.call_id AS call_id,
+       r._dt_json_fields AS json
+"""
+
+# One small write per link, found by its id: no join, so a transaction
+# holds only the properties it sets.
+_WRITE = """
+UNWIND $rows AS row
+MATCH ()-[r]->() WHERE elementId(r) = row.id
+SET r += row.props
+RETURN count(r) AS written
 """
 
 _MARK = """
 MATCH (s:AnalysisSnapshot {repo_url: $repo, snapshot_id: $snapshot})
 SET s.call_facts_engine = $engine
 """
-
-
-def _write_query():
-    assign = ", ".join(f"r.{key} = facts.values.{key}" for key in FLOW_KEYS)
-    return _WRITE.replace("{assign}", assign)
 
 
 def _encoded(site):
@@ -114,7 +98,14 @@ def read_facts(workspace, repository_id, files):
 
 
 async def add_call_facts(
-    driver, repository_id, snapshot_id, workspace, *, database="neo4j", batch=200
+    driver,
+    repository_id,
+    snapshot_id,
+    workspace,
+    *,
+    database="neo4j",
+    batch=200,
+    links_per_write=2000,
 ):
     """Write the call facts this engine reads onto the ``CALLS`` links of
     the stored snapshot, from its source in ``workspace``. Returns counts:
@@ -143,22 +134,35 @@ async def add_call_facts(
             continue
         same[record["path"]] = record["language"]
     facts = read_facts(workspace, repository_id, same) if same else {}
-    query = _write_query()
-    written = 0
-    rows = [{"file": file, "facts": calls} for file, calls in sorted(facts.items())]
+    files = sorted(facts)
+    rows, links = [], 0
     async with driver.session(database=database) as session:
-        for start in range(0, len(rows), batch):
+        for start in range(0, len(files), batch):
             result = await session.run(
-                query,
-                {
-                    **params,
-                    "rows": rows[start : start + batch],
-                    "keys": list(FLOW_KEYS),
-                },
+                _LINKS, {**params, "files": files[start : start + batch]}
+            )
+            async for record in result:
+                links += 1
+                found = facts[record["file"]].get(record["call_id"])
+                if found is None:
+                    continue
+                kept = [k for k in record["json"] or () if k not in FLOW_KEYS]
+                json_fields = kept + found["json"]
+                rows.append(
+                    {
+                        "id": record["id"],
+                        "props": {
+                            **found["values"],
+                            "_dt_json_fields": json_fields or None,
+                        },
+                    }
+                )
+        written = 0
+        for start in range(0, len(rows), links_per_write):
+            result = await session.run(
+                _WRITE, {"rows": rows[start : start + links_per_write]}
             )
             written += (await result.single())["written"]
-        result = await session.run(_UNMATCHED, {**params, "files": sorted(facts)})
-        links = (await result.single())["links"]
         await (await session.run(_MARK, {**params, "engine": __version__})).consume()
     return {
         "snapshot_id": snapshot_id,
