@@ -518,10 +518,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 "def can_view(user, key):\n"
                 "    return user == key\n"
                 "\n"
+                "def register(conn, key):\n"
+                "    if key < 0:\n"
+                "        raise ValueError(key)\n"
+                '    conn.execute("INSERT INTO accounts (id) VALUES (?)", (key,))\n'
+                "\n"
                 '@app.get("/account")\n'
                 "def show(user: int, key: int):\n"
                 "    can_view(user, key)\n"
                 '    conn = sqlite3.connect("shop.db")\n'
+                "    register(conn, key)\n"
                 "    return shape(load(conn, key))\n"
                 "\n"
                 '@app.post("/mail")\n'
@@ -532,6 +538,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 "def share(user: int, key: int):\n"
                 "    can_view(user, key)\n"
                 '    conn = sqlite3.connect("shop.db")\n'
+                "    register(conn, key)\n"
                 "    account = shape(load(conn, key))\n"
                 '    requests.post("http://shop/mail", json={"to": account})\n'
                 "\n"
@@ -555,7 +562,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             plan,
             "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
-        for target in ("shape", "can_view"):
+        # A writer that raises on bad input is not a check either.
+        for target in ("shape", "can_view", "register"):
             answer = await plan_loop.edit_plan(
                 self.service,
                 plan=plan,

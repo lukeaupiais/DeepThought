@@ -1411,11 +1411,14 @@ the chat model. The port answers from stored edges only:
   registered) is placed at the declaration. Validated on an untuned Django app
   (a lookup scoped to the user: 27 places, 3 s).
   Only a check opens them (`blast_radius._is_check`): code applied as a
-  decorator or middleware, code that can stop its caller (it raises, throws,
-  asserts, panics, or one of its results is the language's error type:
-  `result_use.stops_its_caller`), or code whose answer a caller branches on
-  (the call, or the names it is assigned to, in an if, loop, conditional or
-  assertion condition: `result_use.tests_result`). A formatter or loader the
+  decorator or middleware; or code that writes no data and either stops its
+  caller on a decision of its own (it raises, throws, panics or asserts under
+  a condition, not when passing on a caught failure, not unconditionally,
+  and not because a value it looked up itself is missing:
+  `result_use.stops_its_caller`), or whose answer a caller branches on (the
+  call, or the names it is assigned to, in an if, loop, conditional or
+  assertion condition; in Go the last of several results is the failure,
+  so testing it is not branching on the answer: `result_use.tests_result`). A formatter or loader the
   checked code also runs is none of these: on the same app a model's
   `to_dict` went from 22 false ways out to none, the user-scoped lookup kept
   its 27. A step on a file or a type that names the declarations it changes
