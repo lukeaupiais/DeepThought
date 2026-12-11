@@ -2106,6 +2106,19 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "\n"
             "def test_sent():\n"
             "    check_sent(None)\n",
+            # A shared case nothing calls by name (a table of cases runs it),
+            # handing the account to a library almost only tests use.
+            "app/cases.py": "from app.api import load\n"
+            "import mocklib\n"
+            "\n"
+            "def shared_case(conn):\n"
+            "    account = load(conn, 1)\n"
+            "    mocklib.check(account)\n",
+            **{
+                f"tests/test_m{i}.py": f"import mocklib\n\ndef test_m{i}():\n"
+                "    mocklib.check(1)\n"
+                for i in range(9)
+            },
         }
         with tempfile.TemporaryDirectory() as directory:
             for path, content in files.items():
@@ -2123,6 +2136,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             n.properties.get("name"): n
             for n in trees.nodes
             if n.properties.get("file_path") in ("app/api.py", "app/testkit.py")
+            or str(n.properties.get("file_path")).startswith(
+                ("app/cases", "tests/test_m")
+            )
             or n.properties.get("path") == "app/api.py"
         }
         packages = [
@@ -2137,7 +2153,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
             # shop: the repository's own package (pyproject name).
-            for name in ("requests", "fastapi", "shop", "assertlib")
+            for name in ("requests", "fastapi", "shop", "assertlib", "mocklib")
         ]
         uses = [
             RelationshipData(
@@ -2161,6 +2177,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 ("app/api.py", "fastapi", 34),
                 ("export", "shop", 44),
                 ("check_sent", "assertlib", 6),
+                ("shared_case", "mocklib", 6),
+                *((f"test_m{i}", "mocklib", 4) for i in range(9)),
             )
         ]
         used = StandardizedOutput(
