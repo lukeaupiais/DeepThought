@@ -498,3 +498,160 @@ def _nothing_test(node, content):
         return False
     other = next(c for c in parent.named_children if c.id != node.id)
     return content[other.start_byte : other.end_byte] in _NOTHING
+
+
+# What a declaration does with a call's answer, read once while the file is
+# parsed and kept on the call link (``CALLS.decides``): the call, or a name
+# its value is assigned to, is the condition of a branch. "answer" when the
+# branch tests what the call answered, "failure" when it only tests whether
+# the call failed or found anything (compared with nothing, Go's trailing
+# error); ":stops" when a branch it decides leaves the declaration (a
+# return, raise, throw or panic), as a check does when its answer is no.
+_BODIES = _FUNCTIONS | {"method_declaration", "function_item", "method"}
+_LEAVES = frozenset({"return_statement", "raise_statement", "throw_statement"})
+
+
+def _leaves(block, content):
+    """Whether ``block`` (a branch) leaves its declaration: it returns,
+    raises, throws or panics, outside any function written inside it."""
+    stack = [block]
+    while stack:
+        node = stack.pop()
+        if node is not block and node.type in _BODIES:
+            continue
+        if node.type in _LEAVES or _stops(node, content):
+            return True
+        stack.extend(node.named_children)
+    return False
+
+
+def _branch_leaves(node, content):
+    """Whether a branch that ``node`` (in a condition) decides leaves the
+    declaration; an assertion always does."""
+    child, parent = node, node.parent
+    while parent is not None:
+        if parent.type in _CONDITION_OWNERS:
+            return True
+        if parent.child_by_field_name("condition") == child:
+            return any(
+                branch is not None and _leaves(branch, content)
+                for branch in (
+                    parent.child_by_field_name("consequence"),
+                    parent.child_by_field_name("alternative"),
+                    parent.child_by_field_name("body"),
+                )
+                if branch is not child
+            ) or any(
+                c.type in ("else_clause", "elif_clause") and _leaves(c, content)
+                for c in parent.named_children
+            )
+        if parent.type not in _TESTS_THROUGH:
+            return False
+        child, parent = parent, parent.parent
+    return False
+
+
+def _within_condition(node):
+    """The condition of an if, a loop, a conditional expression or an
+    assertion that holds ``node`` anywhere in it (``x.length > 0``,
+    ``isArray(x)``, ``len(x) == 0``), or None; not past a statement or a
+    function written inside it."""
+    child, parent = node, node.parent
+    while parent is not None and parent.type not in _BODIES:
+        if parent.child_by_field_name("condition") == child:
+            return child
+        if parent.type in _CONDITION_OWNERS:
+            return child
+        if parent.type == "conditional_expression" and (
+            len(parent.named_children) > 1 and parent.named_children[1] == child
+        ):
+            return child
+        if parent.type.endswith(("statement", "_clause", "block")):
+            return None
+        child, parent = parent, parent.parent
+    return None
+
+
+def _body_of(node):
+    up = node.parent
+    while up is not None and up.type not in _BODIES:
+        up = up.parent
+    return up
+
+
+def _conditions(body, content):
+    """Name -> the identifier nodes of that name in a condition of
+    ``body``, functions written inside it included."""
+    out = {}
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node.type == "identifier" and _within_condition(node):
+            out.setdefault(content[node.start_byte : node.end_byte], []).append(node)
+        stack.extend(node.children)
+    return out
+
+
+def decides(call, content, go=False, cache=None):
+    """``CALLS.decides`` of the call node ``call`` in ``content`` (bytes):
+    "answer", "answer:stops", "failure", "failure:stops", or None when no
+    branch tests its value. ``cache`` (a dict) keeps each declaration's
+    conditions between calls of one file."""
+    found = []  # (tests a failure, leaves)
+    held_in = _within_condition(call)
+    if held_in is not None:
+        found.append((_nothing_test(call, content), _branch_leaves(held_in, content)))
+    up = call.parent
+    while up is not None and up.type in _TESTS_THROUGH | {"expression_list"}:
+        up = up.parent
+    field = _HOLDS.get(up.type) if up is not None else None
+    left = up.child_by_field_name(field) if field else None
+    if left is not None:
+        names = [
+            n
+            for n in _walk_nodes(left)
+            if n.type == "identifier" and content[n.start_byte : n.end_byte] != b"_"
+        ]
+        error = (
+            left.named_children[-1].id
+            if go and left.named_child_count > 1
+            else None
+        )
+        body = _body_of(call)
+        if body is not None and names:
+            if cache is None:
+                cache = {}
+            conds = cache.get(body.id)
+            if conds is None:
+                conds = cache[body.id] = _conditions(body, content)
+            for name in names:
+                text = content[name.start_byte : name.end_byte]
+                for use in conds.get(text, ()):
+                    if use.start_byte < call.end_byte:
+                        continue
+                    failure = name.id == error or (
+                        _nothing_test(use, content)
+                    )
+                    # A return in a function written inside the body ends
+                    # that function, not this one.
+                    leaves = _body_of(use) is not None and (
+                        _body_of(use).id == body.id
+                    )
+                    condition = _within_condition(use)
+                    found.append(
+                        (
+                            failure,
+                            leaves
+                            and condition is not None
+                            and _branch_leaves(condition, content),
+                        )
+                    )
+    if not found:
+        return None
+    answers = [stops for failure, stops in found if not failure]
+    kind, stops = (
+        ("answer", any(answers))
+        if answers
+        else ("failure", any(stops for _, stops in found))
+    )
+    return kind + (":stops" if stops else "")
