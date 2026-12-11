@@ -183,31 +183,87 @@ def _walk_nodes(node):
         stack.extend(node.children)
 
 
+_CATCHES = frozenset({"except_clause", "catch_clause"})
+_IFS = frozenset({"if_statement", "elif_clause"})
+_NOTHING = frozenset({b"None", b"nil", b"null", b"undefined"})
+_NEGATIONS = frozenset({"not_operator", "unary_expression", "parenthesized_expression"})
+_COMPARISONS = frozenset({"comparison_operator", "binary_expression"})
+
+
+def _locals(tree, content):
+    """Names a declaration assigns itself: what it looked up or built."""
+    found = set()
+    for node in _walk_nodes(tree.root_node):
+        field = _HOLDS.get(node.type)
+        left = node.child_by_field_name(field) if field else None
+        if left is not None:
+            found |= {
+                content[n.start_byte : n.end_byte]
+                for n in _walk_nodes(left)
+                if n.type == "identifier"
+            }
+    return found
+
+
+def _presence_test(condition, content, own):
+    """Whether a condition only asks if a value the declaration got itself
+    is there (``if not x``, ``if x is None``, ``if (!x)``, ``if x == nil``):
+    a lookup that fails when nothing is found, not a decision about who
+    may go on."""
+    node = condition
+    while node is not None and node.type in _NEGATIONS and node.named_child_count == 1:
+        node = node.named_children[0]
+    if node is not None and node.type in _COMPARISONS and node.named_child_count == 2:
+        a, b = node.named_children
+        if content[b.start_byte : b.end_byte] in _NOTHING:
+            node = a
+        elif content[a.start_byte : a.end_byte] in _NOTHING:
+            node = b
+    return (
+        node is not None
+        and node.type == "identifier"
+        and content[node.start_byte : node.end_byte] in own
+    )
+
+
+def _stops(node, content):
+    if node.type in _STOPS:
+        return True
+    if node.type == "call_expression":
+        callee = node.child_by_field_name("function")
+        return callee is not None and content[callee.start_byte : callee.end_byte] == (
+            b"panic"
+        )
+    return False
+
+
 def stops_its_caller(path, source_code):
-    """Whether a declaration's own code can end the call with a failure:
-    it raises, throws, asserts or panics, or (where the language returns
-    failures as values) one of its results is the language's error type.
-    ``None`` when the language has no grammar."""
+    """Whether a declaration's own code decides that its caller may not go
+    on: it raises, throws, panics or asserts on a condition, other than
+    passing on a failure it caught or failing because a value it got
+    itself is missing (``_presence_test``). An unconditional stop (not
+    implemented) decides nothing. ``None`` when the language has no
+    grammar."""
     tree, content = _tree(path, source_code)
     if tree is None:
         return None
+    own = _locals(tree, content)
     for node in _walk_nodes(tree.root_node):
-        if node.type in _STOPS:
+        if not _stops(node, content):
+            continue
+        if node.type == "assert_statement":
+            test = node.named_children[0] if node.named_children else None
+            if test is not None and not _presence_test(test, content, own):
+                return True
+            continue
+        up = node.parent
+        while up is not None and up.type not in _IFS | _CATCHES:
+            up = up.parent
+        if up is None or up.type in _CATCHES:
+            continue
+        condition = up.child_by_field_name("condition")
+        if condition is not None and not _presence_test(condition, content, own):
             return True
-        if node.type == "call_expression":
-            callee = node.child_by_field_name("function")
-            if callee is not None and content[callee.start_byte : callee.end_byte] == (
-                b"panic"
-            ):
-                return True
-        if node.type in ("function_declaration", "method_declaration"):
-            result = node.child_by_field_name("result")
-            if result is not None and any(
-                n.type == "type_identifier"
-                and content[n.start_byte : n.end_byte] == b"error"
-                for n in _walk_nodes(result)
-            ):
-                return True
     return False
 
 
@@ -280,12 +336,18 @@ def tests_result(path, source_code, start_line, lines, names):
                 field = _HOLDS.get(up.type) if up is not None else None
                 left = up.child_by_field_name(field) if field else None
                 if left is not None:
-                    held |= {
-                        content[n.start_byte : n.end_byte]
+                    names = [
+                        n
                         for n in _walk_nodes(left)
                         if n.type == "identifier"
                         and content[n.start_byte : n.end_byte] != b"_"
-                    }
+                    ]
+                    if path.endswith(".go") and left.named_child_count > 1:
+                        # Go returns a failure as the last result: testing it
+                        # asks whether the call failed, not what it answered.
+                        last = left.named_children[-1]
+                        names = [n for n in names if n.id != last.id]
+                    held |= {content[n.start_byte : n.end_byte] for n in names}
     if not held:
         return False
     return any(

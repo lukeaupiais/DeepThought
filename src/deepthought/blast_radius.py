@@ -4481,6 +4481,10 @@ _CHECK_CALLERS = (
     "c.start_line AS start, collect(DISTINCT r.line) AS lines, "
     "collect(DISTINCT s.name) AS names LIMIT $limit"
 )
+_WRITES_DATA = (
+    "UNWIND $ids AS id MATCH (s)-[:WRITES|WRITES_COLUMN]->() "
+    "WHERE elementId(s) = id RETURN id LIMIT 1"
+)
 # Callers read for whether they branch on the declaration's answer.
 _CHECK_CALLERS_READ = 300
 
@@ -4488,10 +4492,11 @@ _CHECK_CALLERS_READ = 300
 async def _is_check(tx, seeds, exclude, repo_url, snapshot_id):
     """Why the declarations ``seeds`` are a check, or None: they can stop
     the code that runs them, or that code decides on their answer. Applied
-    as a decorator or middleware (``_guard_applied``); their own code
-    raises, throws, asserts, panics or returns the language's error type
-    (``result_use.stops_its_caller``); or a caller branches on what a call
-    to them returns (``result_use.tests_result``). Code that only reads or
+    as a decorator or middleware (``_guard_applied``); or, for code that
+    writes no data, their own code raises, throws, panics or asserts on a
+    condition other than a missing value it looked up itself
+    (``result_use.stops_its_caller``), or a caller branches on what a call
+    to them answers, not on whether it failed (``result_use.tests_result``). Code that only reads or
     shapes data (a formatter, a loader) is none of these, so changing it
     changes no one's access to the data."""
     from .result_use import stops_its_caller, tests_result
@@ -4499,6 +4504,10 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id):
     ids = sorted(seeds)
     if await _guard_applied(tx, ids, repo_url, snapshot_id):
         return "applied before the code it guards"
+    # A check decides whether its caller goes on; code that writes data
+    # (seeds, creates, updates) does work of its own, whatever it raises.
+    if await _rows(tx, _WRITES_DATA, ids=ids):
+        return None
     for row in await _rows(tx, _CHECK_CODE, ids=ids):
         if stops_its_caller(row["file"] or "", row["code"] or ""):
             return "can stop its caller"
