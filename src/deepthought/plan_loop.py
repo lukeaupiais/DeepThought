@@ -1808,7 +1808,11 @@ async def edit_plan(
             session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
             if session_edit:
                 answer = await ps.add_edit(service, session_id, session_edit)
-                if answer.get("status") in ("unknown_target", "unknown_part"):
+                if answer.get("status") in (
+                    "unknown_target",
+                    "unknown_part",
+                    "too_slow",
+                ):
                     refused.append(
                         {
                             k: _retool(answer[k])
