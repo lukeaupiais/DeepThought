@@ -837,7 +837,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 )
         finally:
             await tx.rollback()
-    exits = await _check_exits(service, edit, root, repo_url, snapshot_id, timeout)
+    exits = await _check_exits(
+        service, edit, root, seeds, repo_url, snapshot_id, timeout
+    )
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
     sources = {r["changed"]: r["source"] for r in copies}
@@ -887,40 +889,66 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     }
 
 
-async def _check_exits(service, edit, root, repo_url, snapshot_id, timeout):
+async def _check_exits(service, edit, root, seeds, repo_url, snapshot_id, timeout):
     """When the step changes existing code that guards data (a check whose
     callers read the data it checks; see ``blast_radius.check_exits``), the
     places that read that data without it and send it out of the code:
     ``{"data": [...], "after": n, "sites": {node: {...}}}``, or None. A
     change to a check is a change to who may see the data, and these are
-    the ways out it does not cover. Code a step adds guards nothing yet; a
-    file names no one check."""
-    if edit["op"] == "add" or root.get("contract") or root.get("file_node"):
+    the ways out it does not cover. Code a step adds guards nothing yet. A
+    step on a file or a type changes the declarations it names
+    (``parts``), checked together; one naming none names no one check.
+    An answer that could not be read (a timeout) is ``{"error": ...}``,
+    said on the step's line, never a failed edit."""
+    if edit["op"] == "add" or root.get("contract"):
         return None
-    if not root.get("qualified_name"):
+    if root.get("file_node") or edit.get("parts"):
+        named = sorted(
+            {
+                node["qualified_name"]: node.get("name")
+                for node in seeds.values()
+                if node.get("qualified_name")
+                and not node.get("contract")
+                and not node.get("file_node")
+            }.items()
+        )[:_EXIT_CHECKS]
+        if not edit.get("parts"):
+            named = []
+    else:
+        named = [(root.get("qualified_name"), root.get("name"))]
+    named = [(q, n) for q, n in named if q]
+    if not named:
         return None
     cache = _EXITS_SEEN.setdefault(service, {}).setdefault((repo_url, snapshot_id), {})
-    key = root["qualified_name"]
+    key = tuple(q for q, _ in named)
     if key not in cache:
         try:
             cache[key] = await check_exits(
                 service,
-                key,
+                list(key),
                 repo_url,
                 snapshot_id=snapshot_id,
-                timeout=timeout,
+                timeout=max(timeout or 0, _EXITS_TIMEOUT),
             )
         except Exception as error:  # an answer without exits, never a failed edit
             cache[key] = {
                 "data": [],
                 "exits": [],
                 "after": 0,
-                "error": str(error)[:200],
+                "error": f"{type(error).__name__}: {str(error)[:160]}",
             }
     found = cache[key]
+    if found.get("error"):
+        return {"error": found["error"], "sites": {}}
     if not found["exits"]:
         return None
-    check = root.get("name") or key
+    checks = set(found.get("checks") or key)
+    names = [n or fmt.short_name(q) for q, n in named if q in checks]
+    check = (
+        " or ".join(names)
+        if len(names) <= 2
+        else ", ".join(names[:2]) + f" or {len(names) - 2} more of the changed checks"
+    )
     sites = {}
     for way in found["exits"]:
         site = sites.setdefault(
@@ -951,6 +979,12 @@ async def _check_exits(service, edit, root, repo_url, snapshot_id, timeout):
         "sites": sites,
     }
 
+
+# The declarations of one step read as its checks, and how long reading
+# where their data goes may take: a large repository's data walks take
+# longer than one lookup.
+_EXIT_CHECKS = 40
+_EXITS_TIMEOUT = 300
 
 # check_exits answers by (service, repository, snapshot) and check: a plan
 # replays its steps after every revert or removed step.
@@ -1223,6 +1257,14 @@ def _edit_line(ident, state):
         )
     elif state["retest"]:
         text += f": {fmt.counted(_places(state['retest'].values()))} to re-test"
+    exits = state.get("exits") or {}
+    if exits.get("error"):
+        text += f"; where the data it checks goes could not be read ({exits['error']})"
+    elif exits.get("sites"):
+        text += (
+            f"; {len(exits['sites'])} places read the data it checks without it "
+            "and send it out (listed as skipping the changed check)"
+        )
     return text
 
 

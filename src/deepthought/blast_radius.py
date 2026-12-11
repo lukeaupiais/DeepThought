@@ -4529,7 +4529,8 @@ async def check_exits(
 ):
     """Where the data a check guards leaves the code without it.
 
-    ``check`` names a declaration. The data it guards is what ``same_data``
+    ``check`` names a declaration, or is a list of them changed together
+    (the checks one step changes): guarded together, any of them counts. The data it guards is what ``same_data``
     names for it (its model's table, the tables it reads that its callers
     read too). For each, the guarded walk from the data that stops at the
     check, and the unguarded walk that follows the value read from it, give
@@ -4551,19 +4552,30 @@ async def check_exits(
         tx = await session.begin_transaction(timeout=timeout)
         try:
             await service._marker(tx, repo_url, snapshot_id)
-            root, seeds = await _seeds(tx, check, repo_url, snapshot_id)
-            if root.get("contract") or root.get("file_node"):
-                return {"data": [], "exits": [], "after": 0, "logged": 0}
-            qualified = root.get("qualified_name") or check
-            why = await _is_check(tx, seeds, exclude_tests, repo_url, snapshot_id)
-            if why is None:
+            # Each named declaration that is a check (``_is_check``) guards;
+            # the rest of a step's code (a loader beside the check) does not.
+            seeds, guards, why = {}, [], None
+            for name in [check] if isinstance(check, str) else list(check):
+                root, found = await _seeds(tx, name, repo_url, snapshot_id)
+                if root.get("contract") or root.get("file_node"):
+                    continue
+                reason = await _is_check(
+                    tx, found, exclude_tests, repo_url, snapshot_id
+                )
+                if reason is None:
+                    continue
+                why = why or reason
+                seeds.update(found)
+                guards.append(root.get("qualified_name") or name)
+            if not guards:
                 return {"data": [], "exits": [], "after": 0, "logged": 0, "check": None}
+            qualified = guards[0]
             tables = await _checked_data(tx, qualified, seeds, repo_url, snapshot_id)
             exits, seen, after, logged, names = [], set(), 0, 0, []
             for table, name, _ in tables:
                 stops = await _guard_stops(
                     tx,
-                    [qualified],
+                    guards,
                     table,
                     repo_url,
                     snapshot_id,
@@ -4627,6 +4639,7 @@ async def check_exits(
                 "after": after,
                 "logged": logged,
                 "check": why,
+                "checks": guards,
             }
         finally:
             await tx.rollback()
