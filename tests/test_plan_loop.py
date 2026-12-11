@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import test_plan_check
 from test_plan_check import READY, SOURCES
@@ -1076,6 +1077,43 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         exported = await plan_loop.export_plan(self.service, plan)
         text = plan_loop.places_text(exported)
         self.assertIn("Areas noted not affected (1)", text)
+
+    async def test_a_step_too_slow_to_read_is_refused_alone(self):
+        plan, names = await self.open()
+        real = plan_session._read_edit
+        tries = []
+
+        class TimedOut(Exception):
+            code = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
+
+        async def slow(service, edit, repo_url, snapshot_id, timeout):
+            tries.append((edit["target"], timeout))
+            if "top" in (edit.get("parts") or ()):
+                raise TimedOut()
+            if edit["target"] == names["helper"] and timeout != 300:
+                raise TimedOut()  # read again under the longer limit
+            return await real(service, edit, repo_url, snapshot_id, timeout)
+
+        with mock.patch.object(plan_session, "_read_edit", slow):
+            answer = await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                steps=[
+                    {
+                        "op": "modify",
+                        "aspect": "behaviour",
+                        "target": "app.py",
+                        "parts": ["top"],
+                    },
+                    {"op": "change_signature", "target": names["helper"]},
+                ],
+            )
+        refused = answer["not_added"][0]
+        self.assertIn("could not be read within 300 s", refused["error"])
+        self.assertEqual(refused["target"], "app.py")
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertEqual(len(exported["steps"]), 1, exported["steps"])
+        self.assertIn((names["helper"], 300), tries)
 
     async def test_a_file_step_reaches_from_the_declarations_it_names(self):
         plan, names = await self.open()

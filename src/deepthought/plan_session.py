@@ -624,6 +624,44 @@ async def _held(tx, root, seeds, named, repo_url, snapshot_id):
     return {i: n for i, n in held.items() if i in named or i in linked}
 
 
+class SlowStep(Exception):
+    """A step whose reach the database could not read in time, even given
+    the longer limit of a second try."""
+
+
+# The limit a step's reach is read again under after the session's own
+# limit ran out: a large repository's wide steps take longer than one
+# lookup, and the first reads after a start run on a cold page cache.
+_SLOW_STEP_TIMEOUT = 300
+
+
+def _timed_out(error):
+    return "TransactionTimedOut" in str(getattr(error, "code", "") or "")
+
+
+async def _read_step(service, edit, repo_url, snapshot_id, timeout):
+    """``_read_edit``, read a second time under a longer limit when the
+    database timed the first read out; ``SlowStep`` when that runs out
+    too, so the step is refused on its own and the call's other steps
+    stay."""
+    try:
+        return await _read_edit(service, edit, repo_url, snapshot_id, timeout)
+    except Exception as error:
+        if not _timed_out(error):
+            raise
+    longer = max(timeout or 0, _SLOW_STEP_TIMEOUT)
+    try:
+        return await _read_edit(service, edit, repo_url, snapshot_id, longer)
+    except Exception as error:
+        if not _timed_out(error):
+            raise
+        raise SlowStep(
+            f"what this step reaches could not be read within {longer} s; "
+            "split it into smaller steps (fewer parts, or a part instead of "
+            "the whole file) or name a narrower target"
+        ) from error
+
+
 async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     """Resolve one edit and read what it forces and what hides from it."""
     target = copied_target(edit["target"])
@@ -1589,13 +1627,20 @@ async def add_edit(service, session_id, edit):
     if parsed["id"] in session["edits"]:
         raise ValueError(f"the plan already has an edit {parsed['id']}")
     try:
-        state = session.get("read_ahead", {}).get(parsed["id"]) or await _read_edit(
+        state = session.get("read_ahead", {}).get(parsed["id"]) or await _read_step(
             service,
             parsed,
             session["repo_url"],
             session["snapshot_id"],
             session["timeout"],
         )
+    except SlowStep as error:
+        return {
+            "session_id": session["id"],
+            "edit": parsed["id"],
+            "status": "too_slow",
+            "error": str(error),
+        }
     except UnknownParts as error:
         return {
             "session_id": session["id"],
@@ -1770,6 +1815,11 @@ async def add_edits(service, session_id, edits, *, brief=False):
                 )
             except ValueError:
                 return None
+            except Exception as error:
+                # Read again, alone and under a longer limit, when added.
+                if _timed_out(error):
+                    return None
+                raise
 
     states = await asyncio.gather(*(read(e) for e in parsed))
     session["read_ahead"] = {e["id"]: st for e, st in zip(parsed, states) if st}
@@ -1786,11 +1836,15 @@ async def add_edits(service, session_id, edits, *, brief=False):
     reminder = [a["next"] for a in answers if a.get("next", "").startswith(_START_LEFT)]
     if reminder and not answer.get("next", "").startswith(_START_LEFT):
         answer["next"] = reminder[0]
-    answer["added"] = [a.get("says") for a in answers if "did_you_mean" not in a]
-    refused = [
-        {k: a[k] for k in ("edit", "says", "did_you_mean") if k in a}
+    answer["added"] = [
+        a.get("says")
         for a in answers
-        if "did_you_mean" in a or a.get("status") == "unknown_target"
+        if "did_you_mean" not in a and a.get("status") != "too_slow"
+    ]
+    refused = [
+        {k: a[k] for k in ("edit", "says", "did_you_mean", "error") if k in a}
+        for a in answers
+        if "did_you_mean" in a or a.get("status") in ("unknown_target", "too_slow")
     ]
     if refused:
         answer["not_added"] = refused
