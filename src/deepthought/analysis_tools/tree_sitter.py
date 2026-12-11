@@ -1210,6 +1210,19 @@ def _evidence(rule):
     return {"evidence_type": rule.evidence_type, "rule_id": rule.rule_id}
 
 
+# Every key ``_flow`` writes: ``call_facts`` sets these on stored links.
+FLOW_KEYS = (
+    "result_use",
+    "decides",
+    "forwards",
+    "runs_in",
+    "caught",
+    "value_from",
+    "receiver_from",
+    "catch_handling",
+)
+
+
 def _flow(site):
     """Where a call's value goes, which of the caller's parameters it
     passes on and which calls run it through a function literal, from the
