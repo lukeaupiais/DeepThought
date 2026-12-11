@@ -92,6 +92,25 @@ class ResultUseTests(unittest.TestCase):
         code = "def f(u):\n    if not can_view(u):\n        raise Denied()\n"
         self.assertTrue(ru.tests_result("m.py", code, 1, [2], ["can_view"]))
 
+    def test_a_failure_test_counts_when_asked_for(self):
+        # A caller of code that passes on a check's denial as its failure
+        # decides on that failure: asked with ``failures``, it counts.
+        code = (
+            "func f() error {\n"
+            "\tpost, err := getIfAuthorized(ctx, id)\n"
+            "\tif err != nil {\n"
+            "\t\treturn err\n"
+            "\t}\n"
+            "\treturn send(post)\n"
+            "}\n"
+        )
+        self.assertFalse(ru.tests_result("m.go", code, 1, [2], ["getIfAuthorized"]))
+        self.assertTrue(
+            ru.tests_result("m.go", code, 1, [2], ["getIfAuthorized"], failures=True)
+        )
+        code = "function f(id) {\n  if (load(id) === null) return;\n}\n"
+        self.assertTrue(ru.tests_result("m.js", code, 1, [2], ["load"], failures=True))
+
 
 if __name__ == "__main__":
     unittest.main()
