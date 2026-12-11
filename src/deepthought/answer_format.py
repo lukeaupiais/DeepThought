@@ -197,7 +197,7 @@ def grouped(places, *, ask, per_group=PER_GROUP, group=None):
     tests = [p for p in places if p.test and not p.generated]
     by_group = groups(places, per_group)
     if group is not None:
-        by_group = {k: v for k, v in by_group.items() if k == group}
+        by_group = pick_group(by_group, group)
     out = []
     for name, members in sorted(by_group.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         members.sort(key=lambda p: (p.rank, p.file or "", p.line or 0, p.name))
@@ -235,6 +235,32 @@ def grouped(places, *, ask, per_group=PER_GROUP, group=None):
             "files": files,
         }
     return answer
+
+
+def pick_group(by_group, group):
+    """The groups ``group`` names: the group itself; every part of a
+    component split by directory (``component › dir``) when it names the
+    component; else, when it names a directory (with or without its
+    trailing slash), the places under it, in their groups."""
+    if group in by_group:
+        return {group: by_group[group]}
+    want = str(group).strip()
+    if " › " in want:
+        # A part named as an answer split it, from an answer split finer.
+        component, _, want = want.partition(" › ")
+        by_group = {
+            k: v for k, v in by_group.items() if k.partition(" › ")[0] == component
+        }
+    want = want.rstrip("/")
+    parts = {k: v for k, v in by_group.items() if k.partition(" › ")[0] == want}
+    if parts:
+        return parts
+    under = {}
+    for key, members in by_group.items():
+        inside = [p for p in members if (p.file or "").startswith(want + "/")]
+        if inside:
+            under[key] = inside
+    return under
 
 
 def _split(by_group, per_group):

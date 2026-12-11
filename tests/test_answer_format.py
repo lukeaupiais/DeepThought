@@ -80,6 +80,33 @@ class AnswerFormatTests(unittest.TestCase):
             first["more"], "2 more in mod › pkg/client/: ask mod › pkg/client/"
         )
 
+    def test_a_split_component_is_asked_for_by_its_name_or_a_directory(self):
+        places = [
+            place(f"pkg/client/f{i}.go", i + 1, f"F{i}", component="mod")
+            for i in range(5)
+        ]
+        places.append(place("internal/svc/s.go", 1, "S", component="mod"))
+
+        def asked(group):
+            answer = fmt.grouped(places, ask=str, per_group=3, group=group)
+            return {e["component"]: len(e["places"]) for e in answer["by_component"]}
+
+        # The component names every part it was split into; a directory
+        # names the places under it.
+        self.assertEqual(
+            asked("mod"), {"mod › pkg/client/": 5, "mod › internal/svc/": 1}
+        )
+        self.assertEqual(asked("pkg/client"), {"mod › pkg/client/": 5})
+        self.assertEqual(asked("internal/svc/"), {"mod › internal/svc/": 1})
+        self.assertEqual(asked("mod › pkg/client/"), {"mod › pkg/client/": 5})
+        self.assertEqual(asked("elsewhere"), {})
+        # A part an answer split finer is found when the group is not split.
+        answer = fmt.grouped(places, ask=str, per_group=10, group="mod › pkg/client/")
+        self.assertEqual(
+            [(e["component"], len(e["places"])) for e in answer["by_component"]],
+            [("mod", 5)],
+        )
+
     def test_completeness_and_suggestions_read_as_sentences(self):
         self.assertTrue(fmt.completeness().startswith("Complete:"))
         text = fmt.completeness(unlinked={"helper": 2}, ambiguous=1)
