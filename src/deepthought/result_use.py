@@ -287,13 +287,15 @@ def _in_condition(node):
     return False
 
 
-def tests_result(path, source_code, start_line, lines, names):
+def tests_result(path, source_code, start_line, lines, names, *, failures=False):
     """Whether the calls to any of ``names`` on ``lines`` (1-based file
     lines) of a declaration whose text is ``source_code`` starting at
     ``start_line`` decide a branch with their result: the call is in a
     condition (an if, a loop, a conditional expression, an assertion,
     through negation, comparison or boolean operators), or the names it
-    is assigned to are. ``None`` when the language has no grammar."""
+    is assigned to are. A test of whether the call failed (its result
+    compared with nothing, Go's trailing error) counts only with
+    ``failures``. ``None`` when the language has no grammar."""
     if start_line is None or not lines or not names:
         return None
     tree, content = _tree(path, source_code)
@@ -302,9 +304,14 @@ def tests_result(path, source_code, start_line, lines, names):
     offsets = [0]
     for text in content.split(b"\n"):
         offsets.append(offsets[-1] + len(text) + 1)
-    held = set()
+    # A declaration's text can begin with its decorators while its line is
+    # that of the definition under them: a call's row is read both ways.
+    lead = _decorator_rows(tree.root_node)
+    rows = set()
     for line in lines:
-        row = line - start_line
+        rows |= {line - start_line, line - start_line + lead}
+    held = set()
+    for row in sorted(rows):
         if row < 0 or row >= len(offsets) - 1:
             continue
         text = content[offsets[row] : offsets[row + 1]]
@@ -324,7 +331,9 @@ def tests_result(path, source_code, start_line, lines, names):
                 callee = node.child_by_field_name("function")
                 if callee is None or not (callee.start_byte <= start < callee.end_byte):
                     continue
-                if _in_condition(node) and not _nothing_test(node, content):
+                if _in_condition(node) and (
+                    failures or not _nothing_test(node, content)
+                ):
                     return True
                 # Held in names: a condition on any of them later decides
                 # on the result (``ok = check(...)``, ``err := check(...)``).
@@ -342,7 +351,11 @@ def tests_result(path, source_code, start_line, lines, names):
                         if n.type == "identifier"
                         and content[n.start_byte : n.end_byte] != b"_"
                     ]
-                    if path.endswith(".go") and left.named_child_count > 1:
+                    if (
+                        not failures
+                        and path.endswith(".go")
+                        and left.named_child_count > 1
+                    ):
                         # Go returns a failure as the last result: testing it
                         # asks whether the call failed, not what it answered.
                         last = left.named_children[-1]
@@ -354,9 +367,33 @@ def tests_result(path, source_code, start_line, lines, names):
         n.type == "identifier"
         and content[n.start_byte : n.end_byte] in held
         and _in_condition(n)
-        and not _nothing_test(n, content)
+        and (failures or not _nothing_test(n, content))
         for n in _walk_nodes(tree.root_node)
     )
+
+
+def _decorator_rows(root):
+    """How many rows the decorators the text begins with take before the
+    definition they decorate (0 when it begins with none)."""
+    node = root.named_children[0] if root.named_children else None
+    while node is not None:
+        children = node.named_children
+        if not children or children[0].type != "decorator":
+            if node.type == "decorated_definition":
+                inner = node.child_by_field_name("definition")
+                return inner.start_point[0] if inner is not None else 0
+            node = children[0] if children and node.type in _WRAPPERS else None
+            continue
+        rest = next((c for c in children if c.type != "decorator"), None)
+        return rest.start_point[0] if rest is not None else 0
+    return 0
+
+
+# Nodes a declaration's text may be wrapped in (a module, a class body, an
+# export) before its decorators.
+_WRAPPERS = frozenset(
+    {"program", "module", "export_statement", "class_body", "source_file"}
+)
 
 
 def _nothing_test(node, content):

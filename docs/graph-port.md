@@ -1429,7 +1429,14 @@ the chat model. The port answers from stored edges only:
   `result_use.stops_its_caller`), or whose answer a caller branches on (the
   call, or the names it is assigned to, in an if, loop, conditional or
   assertion condition; in Go the last of several results is the failure,
-  so testing it is not branching on the answer: `result_use.tests_result`). A formatter or loader the
+  so testing it is not branching on the answer, and neither is comparing
+  it with nil, None, null or undefined: `result_use.tests_result`), or that
+  passes another check's answer on: its own code branches on what a call to
+  a check answers, and its callers test its result, a failure test
+  included, since its failure is that check's "no" (a loader that returns
+  an error when the user may not see the record). A call is found on its
+  line in the caller's text whether or not that text begins with the
+  definition's decorators. A formatter or loader the
   checked code also runs is none of these: on the same app a model's
   `to_dict` went from 22 false ways out to none, the user-scoped lookup kept
   its 27. A step on a file or a type that names the declarations it changes

@@ -54,6 +54,55 @@ SHOP = {
 }
 
 
+# The check answers yes or no; the code that loads the account passes a
+# "no" on as a missing result, which its callers test.
+PASSED_ON = {
+    **SHOP,
+    "app/api.py": "import sqlite3\n"
+    "import requests\n"
+    "from fastapi import FastAPI, HTTPException\n"
+    "\n"
+    "app = FastAPI()\n"
+    "\n"
+    "def load(conn, key):\n"
+    '    return conn.execute("SELECT email FROM accounts WHERE id = ?", (key,))\n'
+    "\n"
+    "def can_view(user, key):\n"
+    "    return user == key\n"
+    "\n"
+    "def load_if_allowed(user, key):\n"
+    "    if not can_view(user, key):\n"
+    "        return None\n"
+    '    conn = sqlite3.connect("shop.db")\n'
+    "    return load(conn, key)\n"
+    "\n"
+    '@app.get("/account")\n'
+    "def show(user: int, key: int):\n"
+    "    account = load_if_allowed(user, key)\n"
+    "    if account is None:\n"
+    "        raise HTTPException(403)\n"
+    '    conn = sqlite3.connect("shop.db")\n'
+    "    return load(conn, key)\n"
+    "\n"
+    '@app.post("/share")\n'
+    "def share(user: int, key: int):\n"
+    "    if load_if_allowed(user, key) is None:\n"
+    "        raise HTTPException(403)\n"
+    '    conn = sqlite3.connect("shop.db")\n'
+    "    account = load(conn, key)\n"
+    '    requests.post("http://shop/mail", json={"to": account})\n'
+    "\n"
+    '@app.post("/mail")\n'
+    "def mail(payload: dict):\n"
+    "    return payload\n"
+    "\n"
+    "def digest():\n"
+    '    conn = sqlite3.connect("shop.db")\n'
+    "    account = load(conn, 1)\n"
+    '    requests.post("http://shop/mail", json={"to": account})\n',
+}
+
+
 @unittest.skipUnless(
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
@@ -466,6 +515,28 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             verdict="change",
         )
         self.assertNotIn("skips the changed check", answer.get("next", ""))
+
+    async def test_code_passing_on_a_checks_denial_is_a_check_too(self):
+        repo, snapshot, names = await self.write(PASSED_ON, contracts=True, data=True)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Tighten who may load an account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["load_if_allowed"]}],
+        )
+        reached = "\n".join(answer["newly_reached"])
+        self.assertIn("digest [skips the changed check]", reached)
 
     async def test_data_too_slow_to_follow_is_said_on_the_step_not_failed(self):
         repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)

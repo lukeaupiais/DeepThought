@@ -4655,18 +4655,33 @@ _WRITES_DATA = (
 )
 # Callers read for whether they branch on the declaration's answer.
 _CHECK_CALLERS_READ = 300
+# The calls a declaration's own code makes, by callee: read for whether it
+# branches on another check's answer and passes it on.
+_CHECK_CALLEES = (
+    "UNWIND $ids AS id MATCH (s)-[r:CALLS]->(t) WHERE elementId(s) = id "
+    "AND NOT elementId(t) IN $ids AND r.line IS NOT NULL "
+    "AND s.source_code IS NOT NULL "
+    "RETURN elementId(t) AS callee, t.name AS name, "
+    "coalesce(s.file_path, s.path) AS file, s.source_code AS code, "
+    "s.start_line AS start, collect(DISTINCT r.line) AS lines LIMIT $limit"
+)
+_CHECK_CALLEES_READ = 40
 
 
-async def _is_check(tx, seeds, exclude, repo_url, snapshot_id):
+async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
     """Why the declarations ``seeds`` are a check, or None: they can stop
     the code that runs them, or that code decides on their answer. Applied
     as a decorator or middleware (``_guard_applied``); or, for code that
     writes no data, their own code raises, throws, panics or asserts on a
     condition other than a missing value it looked up itself
     (``result_use.stops_its_caller``), or a caller branches on what a call
-    to them answers, not on whether it failed (``result_use.tests_result``). Code that only reads or
-    shapes data (a formatter, a loader) is none of these, so changing it
-    changes no one's access to the data."""
+    to them answers, not on whether it failed (``result_use.tests_result``).
+    Or it passes another check's answer on (``passed_on``): its own code
+    branches on what a call to a check answers, and its callers test its
+    result, if only for a failure (``err != nil``, ``is None``), since its
+    failure is that check's denial. Code that only reads or shapes data
+    (a formatter, a loader) is none of these, so changing it changes no
+    one's access to the data."""
     from .result_use import stops_its_caller, tests_result
 
     ids = sorted(seeds)
@@ -4690,6 +4705,41 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id):
             [n for n in row["names"] if n],
         ):
             return "its callers branch on its answer"
+    if not passed_on:
+        return None
+    callers = None
+    for row in await _rows(tx, _CHECK_CALLEES, ids=ids, limit=_CHECK_CALLEES_READ):
+        if not row["name"] or not tests_result(
+            row["file"] or "",
+            row["code"] or "",
+            row["start"],
+            row["lines"],
+            [row["name"]],
+        ):
+            continue
+        if callers is None:
+            callers = await _rows(
+                tx, _CHECK_CALLERS, ids=ids, limit=_CHECK_CALLERS_READ
+            )
+            callers = [
+                c
+                for c in callers
+                if not (exclude and _is_test(c["file"]))
+                and tests_result(
+                    c["file"] or "",
+                    c["code"] or "",
+                    c["start"],
+                    c["lines"],
+                    [n for n in c["names"] if n],
+                    failures=True,
+                )
+            ]
+        if not callers:
+            return None
+        if await _is_check(
+            tx, {row["callee"]: {}}, exclude, repo_url, snapshot_id, passed_on=False
+        ):
+            return f"passes on the answer of {row['name']}, a check"
     return None
 
 
