@@ -324,7 +324,7 @@ def tests_result(path, source_code, start_line, lines, names):
                 callee = node.child_by_field_name("function")
                 if callee is None or not (callee.start_byte <= start < callee.end_byte):
                     continue
-                if _in_condition(node):
+                if _in_condition(node) and not _nothing_test(node, content):
                     return True
                 # Held in names: a condition on any of them later decides
                 # on the result (``ok = check(...)``, ``err := check(...)``).
@@ -354,5 +354,23 @@ def tests_result(path, source_code, start_line, lines, names):
         n.type == "identifier"
         and content[n.start_byte : n.end_byte] in held
         and _in_condition(n)
+        and not _nothing_test(n, content)
         for n in _walk_nodes(tree.root_node)
     )
+
+
+def _nothing_test(node, content):
+    """Whether ``node`` is only compared with nothing (``err != nil``,
+    ``x is None``, ``x === null``): that asks whether the call failed or
+    found anything, not what it answered. A call whose callers only test
+    its error decides nothing for them by its answer; any call that can
+    fail is tested so."""
+    parent = node.parent
+    while parent is not None and parent.type == "parenthesized_expression":
+        node, parent = parent, parent.parent
+    if parent is None or parent.type not in _COMPARISONS:
+        return False
+    if parent.named_child_count != 2:
+        return False
+    other = next(c for c in parent.named_children if c.id != node.id)
+    return content[other.start_byte : other.end_byte] in _NOTHING
