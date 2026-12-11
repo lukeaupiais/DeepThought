@@ -74,6 +74,24 @@ class ResultUseTests(unittest.TestCase):
         )
         self.assertFalse(ru.tests_result("m.go", code, 1, [2, 6], names))
 
+    def test_a_tested_error_is_no_answer_but_a_failure_of_its_own_is(self):
+        # Callers that only test whether the call failed (err != nil, is
+        # None, === null) decide nothing on its answer: any call that can
+        # fail is tested so.
+        code = (
+            "func f() error {\n"
+            "\tif err := record(ctx, x); err != nil {\n"
+            "\t\treturn err\n"
+            "\t}\n"
+            "\treturn nil\n"
+            "}\n"
+        )
+        self.assertFalse(ru.tests_result("m.go", code, 1, [2], ["record"]))
+        code = "def f(u):\n    r = find(u)\n    if r is None:\n        return\n"
+        self.assertFalse(ru.tests_result("m.py", code, 1, [2], ["find"]))
+        code = "def f(u):\n    if not can_view(u):\n        raise Denied()\n"
+        self.assertTrue(ru.tests_result("m.py", code, 1, [2], ["can_view"]))
+
 
 if __name__ == "__main__":
     unittest.main()
