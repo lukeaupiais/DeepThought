@@ -4038,7 +4038,7 @@ def _places(
         }
     shown = _fit(places, ask, group)
     if group is not None and not shown["by_component"]:
-        names = sorted({p.component or "./" for p in places})
+        names = sorted(fmt.groups(places, fmt.PER_GROUP))
         raise ValueError(
             f"no group {group}; pass a component from by_component"
             + (f" ({', '.join(names[:8])})" if names else "")
