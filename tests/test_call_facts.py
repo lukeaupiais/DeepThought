@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
-from tests.test_incremental import run_module
+from test_incremental import run_module
 
 READY = all(
     importlib.util.find_spec(name)
