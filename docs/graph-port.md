@@ -1418,7 +1418,11 @@ the chat model. The port answers from stored edges only:
   assertion condition: `result_use.tests_result`). A formatter or loader the
   checked code also runs is none of these: on the same app a model's
   `to_dict` went from 22 false ways out to none, the user-scoped lookup kept
-  its 27.
+  its 27. A step on a file or a type that names the declarations it changes
+  (`parts`) checks each of them: those that are checks guard together (any
+  of them counts as the check), the rest of the step's code does not. A
+  step whose ways out could not be read (a timeout on a large repository)
+  says so on its line instead of listing none.
 
   Production code that only tests call is an entry point too (beside the
   tests): a job or framework callback that a test drives is still run from

@@ -13,6 +13,46 @@ from deepthought.analysis_tools import TreeSitterTool
 from deepthought.storage.graph import WriteCoordinator
 
 
+SHOP = {
+    "pyproject.toml": '[project]\nname = "shop"\n',
+    "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
+    "app/api.py": "import sqlite3\n"
+    "import requests\n"
+    "from fastapi import FastAPI\n"
+    "\n"
+    "app = FastAPI()\n"
+    "\n"
+    "def load(conn, key):\n"
+    '    return conn.execute("SELECT email FROM accounts WHERE id = ?", (key,))\n'
+    "\n"
+    "def can_view(user, key):\n"
+    "    if user != key:\n"
+    "        raise PermissionError(key)\n"
+    "\n"
+    '@app.get("/account")\n'
+    "def show(user: int, key: int):\n"
+    "    can_view(user, key)\n"
+    '    conn = sqlite3.connect("shop.db")\n'
+    "    return load(conn, key)\n"
+    "\n"
+    '@app.post("/mail")\n'
+    "def mail(payload: dict):\n"
+    "    return payload\n"
+    "\n"
+    '@app.post("/share")\n'
+    "def share(user: int, key: int):\n"
+    "    can_view(user, key)\n"
+    '    conn = sqlite3.connect("shop.db")\n'
+    "    account = load(conn, key)\n"
+    '    requests.post("http://shop/mail", json={"to": account})\n'
+    "\n"
+    "def digest():\n"
+    '    conn = sqlite3.connect("shop.db")\n'
+    "    account = load(conn, 1)\n"
+    '    requests.post("http://shop/mail", json={"to": account})\n',
+}
+
+
 @unittest.skipUnless(
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
@@ -376,44 +416,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_changing_a_check_lists_where_its_data_leaves_without_it(self):
         repo, snapshot, names = await self.write(
-            {
-                "pyproject.toml": '[project]\nname = "shop"\n',
-                "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
-                "app/api.py": "import sqlite3\n"
-                "import requests\n"
-                "from fastapi import FastAPI\n"
-                "\n"
-                "app = FastAPI()\n"
-                "\n"
-                "def load(conn, key):\n"
-                '    return conn.execute("SELECT email FROM accounts WHERE id = ?", (key,))\n'
-                "\n"
-                "def can_view(user, key):\n"
-                "    if user != key:\n"
-                "        raise PermissionError(key)\n"
-                "\n"
-                '@app.get("/account")\n'
-                "def show(user: int, key: int):\n"
-                "    can_view(user, key)\n"
-                '    conn = sqlite3.connect("shop.db")\n'
-                "    return load(conn, key)\n"
-                "\n"
-                '@app.post("/mail")\n'
-                "def mail(payload: dict):\n"
-                "    return payload\n"
-                "\n"
-                '@app.post("/share")\n'
-                "def share(user: int, key: int):\n"
-                "    can_view(user, key)\n"
-                '    conn = sqlite3.connect("shop.db")\n'
-                "    account = load(conn, key)\n"
-                '    requests.post("http://shop/mail", json={"to": account})\n'
-                "\n"
-                "def digest():\n"
-                '    conn = sqlite3.connect("shop.db")\n'
-                "    account = load(conn, 1)\n"
-                '    requests.post("http://shop/mail", json={"to": account})\n',
-            },
+            SHOP,
             contracts=True,
             data=True,
         )
@@ -462,6 +465,35 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             verdict="change",
         )
         self.assertNotIn("skips the changed check", answer.get("next", ""))
+
+    async def test_a_step_naming_a_check_among_a_files_parts_opens_its_exits(self):
+        repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Tighten who may view an account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": "app/api.py",
+                    "parts": ["can_view", "load"],
+                }
+            ],
+        )
+        reached = "\n".join(answer["newly_reached"])
+        self.assertIn("app/api.py:34 digest [skips the changed check]", reached)
+        self.assertIn("places read the data it checks without it", answer["says"])
 
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
