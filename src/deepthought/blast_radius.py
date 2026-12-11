@@ -2135,6 +2135,25 @@ async def _guard_applied(tx, ids, repo_url, snapshot_id):
     return found
 
 
+_HANDLERS_AMONG = (
+    "UNWIND $ids AS id MATCH (h) WHERE elementId(h) = id "
+    "AND EXISTS { (h)-[:HANDLES|CONSUMES]->() } RETURN id"
+)
+
+
+async def _applied_to_handlers(tx, ids, repo_url, snapshot_id):
+    """Whether the declarations ``ids`` are applied as a check: decorating
+    code, run as route middleware, or wrapping (or registered beside) a
+    route or message handler. A call on the line that only references
+    some other function (a callback, a sort key) applies nothing."""
+    if await _guard_decorated(tx, ids, repo_url, snapshot_id):
+        return True
+    if await _guard_middleware(tx, ids, repo_url, snapshot_id):
+        return True
+    wrapped = await _guard_wrapped(tx, ids, repo_url, snapshot_id)
+    return bool(wrapped) and bool(await _rows(tx, _HANDLERS_AMONG, ids=sorted(wrapped)))
+
+
 async def _guard_stops(
     tx,
     guard,
@@ -4571,7 +4590,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id):
     from .result_use import stops_its_caller, tests_result
 
     ids = sorted(seeds)
-    if await _guard_applied(tx, ids, repo_url, snapshot_id):
+    if await _applied_to_handlers(tx, ids, repo_url, snapshot_id):
         return "applied before the code it guards"
     # A check decides whether its caller goes on; code that writes data
     # (seeds, creates, updates) does work of its own, whatever it raises.
