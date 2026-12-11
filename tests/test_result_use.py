@@ -2,6 +2,7 @@
 
 import unittest
 
+from deepthought import result_use as ru
 from deepthought.result_use import result_use
 
 PY = """def a():
@@ -47,6 +48,31 @@ class ResultUseTests(unittest.TestCase):
     def test_an_argument_is_not_the_call(self):
         code = "def a():\n    return other(helper)\n"
         self.assertIsNone(result_use("m.py", code, 1, [2], {"helper"}))
+
+    def test_a_go_result_held_beside_an_error_decides_a_branch(self):
+        code = (
+            "func f() error {\n"
+            "\tok, err := check(id)\n"
+            "\tif !ok {\n"
+            "\t\treturn err\n"
+            "\t}\n"
+            "\treturn other()\n"
+            "}\n"
+        )
+        names = ["check", "other"]
+        self.assertTrue(ru.tests_result("m.go", code, 1, [2], names))
+        # Only the trailing error is tested: no branch on the answer, and
+        # the later line is still read.
+        code = (
+            "func f() {\n"
+            "\tv, err := check(id)\n"
+            "\tif err != nil {\n"
+            "\t\treturn\n"
+            "\t}\n"
+            "\tother(v)\n"
+            "}\n"
+        )
+        self.assertFalse(ru.tests_result("m.go", code, 1, [2, 6], names))
 
 
 if __name__ == "__main__":

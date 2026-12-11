@@ -336,7 +336,7 @@ def tests_result(path, source_code, start_line, lines, names):
                 field = _HOLDS.get(up.type) if up is not None else None
                 left = up.child_by_field_name(field) if field else None
                 if left is not None:
-                    names = [
+                    targets = [
                         n
                         for n in _walk_nodes(left)
                         if n.type == "identifier"
@@ -346,8 +346,8 @@ def tests_result(path, source_code, start_line, lines, names):
                         # Go returns a failure as the last result: testing it
                         # asks whether the call failed, not what it answered.
                         last = left.named_children[-1]
-                        names = [n for n in names if n.id != last.id]
-                    held |= {content[n.start_byte : n.end_byte] for n in names}
+                        targets = [n for n in targets if n.id != last.id]
+                    held |= {content[n.start_byte : n.end_byte] for n in targets}
     if not held:
         return False
     return any(
