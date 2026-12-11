@@ -1448,8 +1448,12 @@ the chat model. The port answers from stored edges only:
   the limit is named on the line ("where the data of X goes could not be
   read in time") while the others still list their ways out. A
   `getBlastRadius` walk the database times out is read once more under a
-  300 s limit; when a step's list of places across a contract still cannot
-  be read, the step stands and says so.
+  longer limit; when a step's list of places across a contract still cannot
+  be read, the step stands and says so. The reads of one tool call share a
+  deadline (`call_budget`, 240 s, under a client's usual 300 s tool limit):
+  a retry gets only the time left, and a read the call has no time left
+  for ends as a timeout the call answers around (a step refused alone,
+  data named as unread) instead of the client dropping the whole call.
 
   Production code that only tests call is an entry point too (beside the
   tests): a job or framework callback that a test drives is still run from

@@ -31,12 +31,14 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
+import functools
 import json
 import os
 import re
 from uuid import uuid4
 
 from . import answer_format as fmt
+from . import call_budget
 from . import code_identity as ci
 from . import plan_check as pc
 from . import plan_docs as docs_
@@ -1720,7 +1722,7 @@ async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, au
 # --------------------------------------------------------------- the calls
 
 
-async def edit_plan(
+async def _edit_plan(
     service,
     *,
     plan=None,
@@ -2197,7 +2199,7 @@ def _step_nodes(plan):
     return out
 
 
-async def check_plan(
+async def _check_plan(
     service,
     plan,
     *,
@@ -2959,3 +2961,16 @@ async def merge_plan(service, plan, person):
     await _materialize(merged, _reached(merged), _decisions(merged))
     await _documents(merged)
     return {"plan": plan, "main": head, "merged_by": person}
+
+
+@functools.wraps(_edit_plan)
+async def edit_plan(service, *args, **kwargs):
+    # A call's reads share one deadline under a client's tool time limit.
+    with call_budget.started():
+        return await _edit_plan(service, *args, **kwargs)
+
+
+@functools.wraps(_check_plan)
+async def check_plan(service, *args, **kwargs):
+    with call_budget.started():
+        return await _check_plan(service, *args, **kwargs)

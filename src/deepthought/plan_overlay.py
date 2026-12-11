@@ -28,6 +28,7 @@ components, tables, configuration keys) and links are its edges.
 
 from __future__ import annotations
 
+from . import call_budget
 from .blast_radius import _seeds
 from .plan_check import _is_place
 
@@ -179,7 +180,11 @@ async def lookup(service, spec, repo_url, snapshot_id, timeout=30):
         if not _timed_out(error):
             raise
     return await _lookup(
-        service, spec, repo_url, snapshot_id, max(timeout, _SLOW_READ_TIMEOUT)
+        service,
+        spec,
+        repo_url,
+        snapshot_id,
+        call_budget.limit(max(timeout, _SLOW_READ_TIMEOUT)),
     )
 
 
@@ -498,7 +503,9 @@ async def _read(service, query, timeout=30, **params):
     except Exception as error:
         if not _timed_out(error):
             raise
-    return await _read_once(service, query, max(timeout, _SLOW_READ_TIMEOUT), **params)
+    return await _read_once(
+        service, query, call_budget.limit(max(timeout, _SLOW_READ_TIMEOUT)), **params
+    )
 
 
 async def _read_once(service, query, timeout, **params):

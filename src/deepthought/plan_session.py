@@ -27,6 +27,7 @@ import weakref
 from uuid import uuid4
 
 from . import answer_format as fmt
+from . import call_budget
 from .blast_radius import (
     _CONTRACT_KINDS,
     _NODE,
@@ -645,18 +646,20 @@ async def _read_step(service, edit, repo_url, snapshot_id, timeout):
     too, so the step is refused on its own and the call's other steps
     stay."""
     try:
-        return await _read_edit(service, edit, repo_url, snapshot_id, timeout)
+        return await _read_edit(
+            service, edit, repo_url, snapshot_id, call_budget.limit(timeout)
+        )
     except Exception as error:
         if not _timed_out(error):
             raise
-    longer = max(timeout or 0, _SLOW_STEP_TIMEOUT)
     try:
+        longer = call_budget.limit(max(timeout or 0, _SLOW_STEP_TIMEOUT))
         return await _read_edit(service, edit, repo_url, snapshot_id, longer)
     except Exception as error:
         if not _timed_out(error):
             raise
         raise SlowStep(
-            f"what this step reaches could not be read within {longer} s; "
+            "what this step reaches could not be read in the time a call has; "
             "split it into smaller steps (fewer parts, or a part instead of "
             "the whole file) or name a narrower target"
         ) from error
@@ -1834,7 +1837,7 @@ async def add_edits(service, session_id, edits, *, brief=False):
                     edit,
                     session["repo_url"],
                     session["snapshot_id"],
-                    session["timeout"],
+                    call_budget.limit(session["timeout"]),
                 )
             except ValueError:
                 return None
