@@ -2557,9 +2557,9 @@ def _report_parts(out, full, parts, record=None):
     whole, and names the long parts (the changes by reason, steps, open
     places, notes, proposed code) with how many lines each has; ``parts``
     lists the ones named in full, ``full`` lists every part. A part given
-    whole in this plan's last report and the same now is named as unchanged
-    instead of repeated; a part asked for again gives only its lines that
-    are new since it was last given."""
+    in this plan's last report and the same now is named as unchanged
+    instead of repeated, with ``full`` too; a part asked for again gives
+    only its lines that are new since it was last given."""
     last = record.get("last_report", {}) if record is not None else {}
     seen = record.get("last_lines", {}) if record is not None else {}
     given, lines_given = dict(last), dict(seen)
@@ -2568,9 +2568,14 @@ def _report_parts(out, full, parts, record=None):
     shown, named, same = {}, [], []
     for key, value in out.items():
         digest = json.dumps(value, sort_keys=True)
-        if full or key in asked:
+        if full and key not in _REPORT_SMALL and last.get(key) == digest:
+            # A full report repeats nothing an earlier report gave whole:
+            # reports stay in the conversation, so a part given again is
+            # read again at every later step.
+            same.append(f"{key} ({len(_report_lines(value))} line(s))")
+        elif full or key in asked:
             lines = _report_lines(value)
-            shown[key] = value if full else _since(value, lines, seen.get(key))
+            shown[key] = _since(value, lines, seen.get(key))
             given[key] = digest
             lines_given[key] = lines
         elif key in _REPORT_ON_REQUEST:
@@ -2583,8 +2588,6 @@ def _report_parts(out, full, parts, record=None):
     if record is not None:
         record["last_report"] = given
         record["last_lines"] = lines_given
-    if full:
-        return shown
     if same:
         shown["same_as_last_report"] = (
             "Unchanged since your last report, which gave them whole: "
@@ -2592,7 +2595,7 @@ def _report_parts(out, full, parts, record=None):
             + '. checkPlan(report=true, parts=["plan_places"]) gives a part '
             "again."
         )
-    if named:
+    if named and not full:
         shown["more_parts"] = (
             "Also in this report, listed when asked for: "
             + ", ".join(named)
@@ -2623,8 +2626,7 @@ def _since(value, lines, before):
         return value
     note = (
         f"Since this part was last given: {gone} line(s) gone, {len(new)} "
-        "new (below); the lines still there are as given then. full=true "
-        "gives every line."
+        "new (below); the lines still there are as given then."
     )
     return "\n".join(head + [note] + new) if isinstance(value, str) else [note] + new
 
