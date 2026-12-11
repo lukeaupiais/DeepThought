@@ -1474,7 +1474,7 @@ def _same_file(a, b):
     return bool(a and b) and (a == b or a.endswith("/" + b) or b.endswith("/" + a))
 
 
-def _next(open_rows, contradicted, uncovered=(), before=None):
+def _next_step(open_rows, contradicted, uncovered=(), before=None):
     if contradicted:
         return (
             "Decide again on the contradicted places (editPlan with decide), "
@@ -1558,6 +1558,40 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
         + (f" and {len(areas) - _NEXT_AREAS} more" if len(areas) > _NEXT_AREAS else "")
         + ". "
         + how.format(first=areas[0])
+    )
+
+
+def _next(open_rows, contradicted, uncovered=(), before=None):
+    """What to do next, and, while places are open, the graph questions
+    that settle one without opening files: who uses it (each use with its
+    line of code) and what its file holds, named for one open place so
+    the agent can ask them as they are."""
+    text = _next_step(open_rows, contradicted, uncovered, before)
+    look = _look(open_rows)
+    return f"{text} {look}" if look else text
+
+
+def _look(open_rows):
+    if (
+        not open_rows
+        or os.environ.get("DEEPTHOUGHT_ALLOW_DATABASE_SCOPE_CYPHER") != "1"
+    ):
+        return ""
+    hand, _ = _tests_apart(open_rows)
+    rows = sorted(
+        hand or open_rows,
+        key=lambda r: (r["kind"] not in _MUST, r["place"].rank, r["place"].file or ""),
+    )
+    place = next(
+        (r["place"] for r in rows if r["place"].file and r["place"].line), None
+    )
+    if place is None:
+        return ""
+    return (
+        "To settle a place without opening files, ask the graph: "
+        f'queryGraph(uses="{place.file}:{place.line}") lists what uses it, each '
+        f'use with its line of code; queryGraph(outline="{place.file}") lists '
+        "what its file declares. Read a file only to inspect a body."
     )
 
 

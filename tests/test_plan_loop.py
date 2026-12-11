@@ -2035,6 +2035,20 @@ class PackageEvidenceTests(unittest.TestCase):
         self.assertIn("pkg/a11 (1)", hint)
         self.assertNotIn(" more", hint)
 
+    def test_the_next_hint_names_the_graph_questions_for_an_open_place(self):
+        import os
+        from unittest.mock import patch
+
+        rows = [self.row("pkg/a/f.go", "F", {}), self.row("pkg/b/g.go", "G", {})]
+        with patch.dict(os.environ, {"DEEPTHOUGHT_ALLOW_DATABASE_SCOPE_CYPHER": "1"}):
+            hint = plan_loop._next(rows, [])
+            done = plan_loop._next([], [])
+        self.assertIn('queryGraph(uses="pkg/a/f.go:3")', hint)
+        self.assertIn('queryGraph(outline="pkg/a/f.go")', hint)
+        self.assertNotIn("queryGraph", done)
+        with patch.dict(os.environ, {"DEEPTHOUGHT_ALLOW_DATABASE_SCOPE_CYPHER": ""}):
+            self.assertNotIn("queryGraph", plan_loop._next(rows, []))
+
     def test_after_an_edit_the_hint_names_only_the_areas_it_opened(self):
         before = [self.row(f"pkg/a{i:02}/f.go", "F", {}) for i in range(12)]
         rows = before + [
