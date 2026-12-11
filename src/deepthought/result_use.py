@@ -613,9 +613,7 @@ def decides(call, content, go=False, cache=None):
             if n.type == "identifier" and content[n.start_byte : n.end_byte] != b"_"
         ]
         error = (
-            left.named_children[-1].id
-            if go and left.named_child_count > 1
-            else None
+            left.named_children[-1].id if go and left.named_child_count > 1 else None
         )
         body = _body_of(call)
         if body is not None and names:
@@ -629,14 +627,10 @@ def decides(call, content, go=False, cache=None):
                 for use in conds.get(text, ()):
                     if use.start_byte < call.end_byte:
                         continue
-                    failure = name.id == error or (
-                        _nothing_test(use, content)
-                    )
+                    failure = name.id == error or (_nothing_test(use, content))
                     # A return in a function written inside the body ends
                     # that function, not this one.
-                    leaves = _body_of(use) is not None and (
-                        _body_of(use).id == body.id
-                    )
+                    leaves = _body_of(use) is not None and (_body_of(use).id == body.id)
                     condition = _within_condition(use)
                     found.append(
                         (
