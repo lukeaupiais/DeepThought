@@ -42,6 +42,7 @@ from . import answer_format as fmt
 from .edge_coverage import EXTERNAL_REASONS
 from . import observability
 from .source_roles import source_roles
+from .components import PACKAGE_KINDS
 
 # ``tree-sitter.function-literal-value``: code holding a named function
 # literal (``syntax.function_literal``) as a value.
@@ -2246,7 +2247,28 @@ def _used_later(line, calls, returns):
 _KEPT_RESULT = ("returned", "passed", "stored")
 
 
-async def _library_outlets(tx, sinks, exclude, nodes, holding):
+# The packages the repository builds itself (go.mod module paths,
+# package.json and pyproject names): a call into one is code of the
+# repository, not a library the value leaves through.
+_OWN_PACKAGES = (
+    "MATCH (c:Component {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE c.kind IN $kinds AND c.name IS NOT NULL "
+    "RETURN collect(DISTINCT c.name) AS names"
+)
+
+
+def _package_key(name):
+    return re.sub(r"[-_.]+", "-", name.lower())
+
+
+def _own_package(name, own):
+    """Whether package ``name`` is one the repository builds, or a package
+    inside one (a Go module's subpackage)."""
+    key = _package_key(name)
+    return any(key == o or key.startswith(o + "/") for o in own)
+
+
+async def _library_outlets(tx, sinks, exclude, nodes, holding, own=()):
     """(holder, where, line, handler, observed) for each line on which a
     declaration holding the value passes it to code outside the repository
     and keeps nothing of it: the value leaves through a library there. A call into a
@@ -2265,7 +2287,7 @@ async def _library_outlets(tx, sinks, exclude, nodes, holding):
         for node, lines in sinks.items()
         if lines
         and node in nodes
-        and not (exclude and _is_test(nodes[node].get("file")))
+        and not (exclude and _test_support(nodes[node].get("file")))
     )
     for start in range(0, len(ids), 2000):
         for row in await _rows(tx, _SINK_LINES, ids=ids[start : start + 2000]):
@@ -2294,7 +2316,9 @@ async def _library_outlets(tx, sinks, exclude, nodes, holding):
                     {
                         (p["ecosystem"], p["name"])
                         for p in row["packages"]
-                        if p.get("name") and line in (p.get("lines") or ())
+                        if p.get("name")
+                        and line in (p.get("lines") or ())
+                        and not _own_package(p["name"], own)
                     }
                 )
                 # Logs, metrics, traces and error reports keep what they are
@@ -2334,13 +2358,18 @@ _CALLERS_OF = (
 )
 
 
-async def _open(tx, reached, stops, exclude, repo_url, snapshot_id):
-    """The declarations of a guarded walk (``reached``) that run without the
-    guard: an entry point (code nothing calls, a handler, a consumer), code
-    a caller outside the walk and the guard runs, or code an open one
-    calls. Code every caller of which calls the guard runs only after it."""
-    callers, entry = {}, set()
-    ids = sorted(reached)
+async def _open(tx, reached, stops, exclude, repo_url, snapshot_id, holders=()):
+    """(open, tested) for a guarded walk (``reached``). ``open``: the
+    declarations that run without the guard: an entry point (code nothing
+    calls, a handler, a consumer), code a caller outside the walk and the
+    guard runs, or code an open one calls. Code every caller of which calls
+    the guard runs only after it. ``tested`` (when ``exclude``): the
+    declarations of ``reached`` and ``holders`` that only tests run: every
+    caller is test code or itself only run by tests (shared test helpers
+    outside test files). They are neither entry points nor callers that
+    open the code they call."""
+    callers, every, entry = {}, {}, set()
+    ids = sorted(set(reached) | set(holders))
     for start in range(0, len(ids), 2000):
         for row in await _rows(
             tx,
@@ -2349,24 +2378,43 @@ async def _open(tx, reached, stops, exclude, repo_url, snapshot_id):
             repo_url=repo_url,
             snapshot_id=snapshot_id,
         ):
+            every[row["id"]] = [(c, path) for c, path in row["callers"] if c]
             callers[row["id"]] = [
-                c
-                for c, path in row["callers"]
-                if c and not (exclude and _is_test(path))
+                c for c, path in every[row["id"]] if not (exclude and _is_test(path))
             ]
             if row["entry"]:
                 entry.add(row["id"])
+    tested = set()
+    if exclude:
+        changed = True
+        while changed:
+            changed = False
+            for node, found in every.items():
+                if (
+                    node not in tested
+                    and node not in entry
+                    and found
+                    and all(_is_test(path) or c in tested for c, path in found)
+                ):
+                    tested.add(node)
+                    changed = True
     open_ = {
         node
         for node, found in callers.items()
-        if node in entry
-        or not found
-        or any(c not in reached and c not in stops for c in found)
+        if node in reached
+        and node not in tested
+        and (
+            node in entry
+            or not found
+            or any(
+                c not in reached and c not in stops and c not in tested for c in found
+            )
+        )
     }
     calls = defaultdict(set)
     for node, found in callers.items():
         for c in found:
-            if c in reached:
+            if c in reached and node in reached:
                 calls[c].add(node)
     work = list(open_)
     while work:
@@ -2374,7 +2422,13 @@ async def _open(tx, reached, stops, exclude, repo_url, snapshot_id):
             if node not in open_:
                 open_.add(node)
                 work.append(node)
-    return open_
+    return open_, tested
+
+
+def _test_support(path):
+    """Test code, or a mock or fake standing in for real code in tests."""
+    roles = source_roles(path)
+    return "test" in roles or "mock" in roles
 
 
 def _way(ways, holder, kind, verb, name, line):
@@ -2506,7 +2560,9 @@ async def _goes_out(
         for node, info in (guarded.get("nodes") or {}).items()
         if not info.get("contract") and not info.get("file_node")
     }
-    open_ = await _open(tx, reached, stops, exclude, repo_url, snapshot_id)
+    open_, tested = await _open(
+        tx, reached, stops, exclude, repo_url, snapshot_id, holders=nodes
+    )
     # Code that holds the value without the check on some way from the
     # read: every way counts, not only the one the walk took first, so a
     # helper a checked handler and an unchecked job both hand the value to
@@ -2518,7 +2574,7 @@ async def _goes_out(
     while changed:
         changed = False
         for node in nodes:
-            if node in unchecked or node in stops:
+            if node in unchecked or node in stops or node in tested:
                 continue
             if node in reached:
                 free = node in open_
@@ -2565,7 +2621,7 @@ async def _goes_out(
         info = nodes.get(holder) or {}
         if (
             not info
-            or (exclude and _is_test(info.get("file")))
+            or (exclude and (_test_support(info.get("file")) or holder in tested))
             or not first_hand(holder)
         ):
             continue
@@ -2580,12 +2636,25 @@ async def _goes_out(
         name = target.get("name") or target.get("qualified_name") or "?"
         _way(ways, holder, kind, verb, name, line)
         taken.add((holder, line))
+    own_packages = {
+        _package_key(name)
+        for row in await _rows(
+            tx,
+            _OWN_PACKAGES,
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+            kinds=sorted(PACKAGE_KINDS),
+        )
+        for name in row["names"] or ()
+    }
     handed = [
         found
         for found in await _library_outlets(
-            tx, trace.get("sinks") or {}, exclude, nodes, holding
+            tx, trace.get("sinks") or {}, exclude, nodes, holding, own_packages
         )
-        if (found[0], found[2]) not in taken and first_hand(found[0])
+        if (found[0], found[2]) not in taken
+        and first_hand(found[0])
+        and not (exclude and found[0] in tested)
     ]
     answering = await _answering_packages(
         tx,

@@ -3648,7 +3648,7 @@ def _value_sources(function, content):
             if left and right is not None:
                 pairs = _value_pairs(left, right, content)
                 if pairs is None:
-                    pairs = [(left, right)]
+                    pairs = [(_go_results_held(current, left, right), right)]
                 for items, value in pairs:
                     targets = [
                         n
@@ -4044,6 +4044,30 @@ def _catch_site(node):
                 return "try", clauses[0]
         inner, outer = outer, outer.parent
     return None
+
+
+def _go_results_held(statement, left, right):
+    """The names on the left of an assignment that take what its one call
+    on the right gives: in Go, every name but the last when several take
+    the call's results (``user, err := load(id)``). A Go function returns
+    its error last, and an error says whether the call failed, not what it
+    read: deciding on it, wrapping it or comparing it hands none of the
+    data on."""
+    if statement.type not in {"short_var_declaration", "assignment_statement"}:
+        return left
+    names = (
+        [c for item in left for c in item.named_children if c.type != "comment"]
+        if len(left) == 1 and left[0].type == "expression_list"
+        else list(left)
+    )
+    values = (
+        [c for c in right.named_children if c.type != "comment"]
+        if right.type == "expression_list"
+        else [right]
+    )
+    if len(names) < 2 or len(values) != 1 or values[0].type != "call_expression":
+        return left
+    return names[:-1]
 
 
 def _go_error_check(node):

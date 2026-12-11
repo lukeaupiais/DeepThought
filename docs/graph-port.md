@@ -1353,7 +1353,15 @@ the chat model. The port answers from stored edges only:
   standard-library logging is not seen) and the library calls of
   data-access code (code that reads or writes a table: its datastore
   client's, listed as its writes) are not ways out; nor is a write back to
-  the subject or its columns. A library call of a route handler, or of
+  the subject or its columns. Nor are the calls of test support: code in
+  test or mock files, and code only tests run (every caller is test code or
+  itself only run by tests, such as shared test helpers outside test
+  files), which is also no entry point that opens the code it calls. A
+  call into a package the repository builds itself (a `go.mod` module path,
+  a `package.json` or `pyproject.toml` name, or a package inside one) is
+  its own code, not a library the value leaves through. A Go call's
+  trailing result (its error) holds none of the data the call read, so
+  checking, wrapping or comparing the error hands none of it on. A library call of a route handler, or of
   code a route handler handed the value to, into a package the route is served through (one the
   route's own place uses: where it is declared or registered) is how it
   answers its request; a call into any other package (an HTTP client, a
