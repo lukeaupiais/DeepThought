@@ -92,6 +92,49 @@ class ResultUseTests(unittest.TestCase):
         code = "def f(u):\n    if not can_view(u):\n        raise Denied()\n"
         self.assertTrue(ru.tests_result("m.py", code, 1, [2], ["can_view"]))
 
+    def test_a_method_is_found_by_its_member_name_at_the_call(self):
+        # A method is stored as Type.member; its callers call it through a
+        # value, so the member name is what the call site writes.
+        code = (
+            "func (a *App) f() error {\n"
+            "\tif !a.HasPermission(ctx, id) {\n"
+            "\t\treturn errDenied\n"
+            "\t}\n"
+            "\treturn nil\n"
+            "}\n"
+        )
+        self.assertTrue(ru.tests_result("m.go", code, 1, [2], ["App.HasPermission"]))
+        code = "def f(self, u):\n    if not self.bucket.allow(u):\n        raise Denied()\n"
+        self.assertTrue(ru.tests_result("m.py", code, 1, [2], ["Bucket.allow"]))
+
+    def test_with_stops_only_a_branch_that_fails_counts(self):
+        # A check's "no" stops the caller with a failure; a flag or a
+        # validity test that only picks what to do next does not.
+        denied = (
+            "func f() (*Post, error) {\n"
+            "\tif !a.CanRead(s, id) {\n"
+            "\t\treturn nil, errForbidden\n"
+            "\t}\n"
+            "\treturn load(id), nil\n"
+            "}\n"
+        )
+        self.assertTrue(
+            ru.tests_result("m.go", denied, 1, [2], ["CanRead"], stops=True)
+        )
+        picks = "def f(addr):\n    if not valid_ip(addr):\n        addr = addr.split(':')[0]\n    return addr\n"
+        self.assertTrue(ru.tests_result("m.py", picks, 1, [2], ["valid_ip"]))
+        self.assertFalse(
+            ru.tests_result("m.py", picks, 1, [2], ["valid_ip"], stops=True)
+        )
+        early = "function f(u) {\n  if (!enabled(u)) return;\n  send(u);\n}\n"
+        self.assertFalse(
+            ru.tests_result("m.js", early, 1, [2], ["enabled"], stops=True)
+        )
+        thrown = "function f(u) {\n  const ok = allowed(u);\n  if (!ok) throw new Denied();\n}\n"
+        self.assertTrue(
+            ru.tests_result("m.js", thrown, 1, [2], ["allowed"], stops=True)
+        )
+
     def test_a_failure_test_counts_when_asked_for(self):
         # A caller of code that passes on a check's denial as its failure
         # decides on that failure: asked with ``failures``, it counts.

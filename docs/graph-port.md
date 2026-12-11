@@ -1426,7 +1426,10 @@ the chat model. The port answers from stored edges only:
   caller on a decision of its own (it raises, throws, panics or asserts under
   a condition, not when passing on a caught failure, not unconditionally,
   and not because a value it looked up itself is missing:
-  `result_use.stops_its_caller`), or whose answer a caller branches on (the
+  `result_use.stops_its_caller`), or whose answer a caller branches on with
+  a branch that stops with a failure (it raises, throws, panics, asserts or
+  returns a value other than nothing; a flag or getter whose answer only
+  picks what to do next is no check) (the
   call, or the names it is assigned to, in an if, loop, conditional or
   assertion condition; in Go the last of several results is the failure,
   so testing it is not branching on the answer, and neither is comparing
@@ -1436,7 +1439,8 @@ the chat model. The port answers from stored edges only:
   included, since its failure is that check's "no" (a loader that returns
   an error when the user may not see the record). A call is found on its
   line in the caller's text whether or not that text begins with the
-  definition's decorators. A formatter or loader the
+  definition's decorators, and a method stored as `Type.member` is found
+  by its member name, as a call through a value writes it. A formatter or loader the
   checked code also runs is none of these: on the same app a model's
   `to_dict` went from 22 false ways out to none, the user-scoped lookup kept
   its 27. A step on a file or a type that names the declarations it changes

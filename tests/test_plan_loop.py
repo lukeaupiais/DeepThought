@@ -55,7 +55,7 @@ SHOP = {
 
 
 # The check answers yes or no; the code that loads the account passes a
-# "no" on as a missing result, which its callers test.
+# "no" on as a failure it returns, which its callers test.
 PASSED_ON = {
     **SHOP,
     "app/api.py": "import sqlite3\n"
@@ -72,22 +72,23 @@ PASSED_ON = {
     "\n"
     "def load_if_allowed(user, key):\n"
     "    if not can_view(user, key):\n"
-    "        return None\n"
+    '        return None, "forbidden"\n'
     '    conn = sqlite3.connect("shop.db")\n'
-    "    return load(conn, key)\n"
+    "    return load(conn, key), None\n"
     "\n"
     '@app.get("/account")\n'
     "def show(user: int, key: int):\n"
-    "    account = load_if_allowed(user, key)\n"
-    "    if account is None:\n"
+    "    account, error = load_if_allowed(user, key)\n"
+    "    if error is not None:\n"
     "        raise HTTPException(403)\n"
     '    conn = sqlite3.connect("shop.db")\n'
     "    return load(conn, key)\n"
     "\n"
     '@app.post("/share")\n'
     "def share(user: int, key: int):\n"
-    "    if load_if_allowed(user, key) is None:\n"
-    "        raise HTTPException(403)\n"
+    "    _, error = load_if_allowed(user, key)\n"
+    "    if error:\n"
+    "        raise HTTPException(403, error)\n"
     '    conn = sqlite3.connect("shop.db")\n'
     "    account = load(conn, key)\n"
     '    requests.post("http://shop/mail", json={"to": account})\n'

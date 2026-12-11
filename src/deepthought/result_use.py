@@ -85,6 +85,19 @@ def _use(call, content):
     return USES
 
 
+def _called_as(names):
+    """The words a call to each of ``names`` writes at its call site: a
+    method or member stored as ``Type.member`` is called through a value
+    (``a.member(...)``, ``self.member(...)``), so its last part is looked
+    for as well as the whole name."""
+    out = []
+    for name in names:
+        for word in (name, name.rsplit(".", 1)[-1]):
+            if word and word not in out:
+                out.append(word)
+    return out
+
+
 def result_use(path, source_code, start_line, lines, names):
     """``returns``, ``uses`` or ``ignores`` for the calls to any of
     ``names`` on ``lines`` (1-based file lines) of a declaration whose text
@@ -111,7 +124,7 @@ def result_use(path, source_code, start_line, lines, names):
         if row < 0 or row >= len(offsets) - 1:
             continue
         text = content[offsets[row] : offsets[row + 1]]
-        for name in names:
+        for name in _called_as(names):
             word = name.encode()
             for m in re.finditer(
                 rb"(?<![\w$])" + re.escape(word) + rb"(?![\w$])", text
@@ -287,7 +300,70 @@ def _in_condition(node):
     return False
 
 
-def tests_result(path, source_code, start_line, lines, names, *, failures=False):
+_FUNCTIONS = frozenset(
+    {
+        "function_definition",
+        "lambda",
+        "func_literal",
+        "function_declaration",
+        "function_expression",
+        "arrow_function",
+        "method_definition",
+    }
+)
+
+
+def _fails(block, content):
+    """Whether ``block`` (a branch) stops its code with a failure: it
+    raises, throws, panics or asserts, or returns a value other than
+    nothing (``return nil, err``, ``return Forbidden()``; a bare ``return``
+    or ``return None`` only ends early)."""
+    stack = [block]
+    while stack:
+        node = stack.pop()
+        if node is not block and node.type in _FUNCTIONS:
+            continue
+        if _stops(node, content):
+            return True
+        if node.type in _RETURNS:
+            values = node.named_children
+            while values and values[-1].type == "expression_list":
+                values = values[-1].named_children
+            if (
+                values
+                and content[values[-1].start_byte : values[-1].end_byte] not in _NOTHING
+            ):
+                return True
+            continue
+        stack.extend(node.named_children)
+    return False
+
+
+def _decides_failure(node, content):
+    """Whether ``node`` decides a branch that fails (``_fails``): it is in
+    an assertion, or in the condition of an if whose branches stop with a
+    failure on one side."""
+    child, parent = node, node.parent
+    while parent is not None:
+        if parent.type in _CONDITION_OWNERS:
+            return True
+        if parent.child_by_field_name("condition") == child:
+            return any(
+                branch is not None and _fails(branch, content)
+                for branch in (
+                    parent.child_by_field_name("consequence"),
+                    parent.child_by_field_name("alternative"),
+                )
+            )
+        if parent.type not in _TESTS_THROUGH:
+            return False
+        child, parent = parent, parent.parent
+    return False
+
+
+def tests_result(
+    path, source_code, start_line, lines, names, *, failures=False, stops=False
+):
     """Whether the calls to any of ``names`` on ``lines`` (1-based file
     lines) of a declaration whose text is ``source_code`` starting at
     ``start_line`` decide a branch with their result: the call is in a
@@ -295,7 +371,16 @@ def tests_result(path, source_code, start_line, lines, names, *, failures=False)
     through negation, comparison or boolean operators), or the names it
     is assigned to are. A test of whether the call failed (its result
     compared with nothing, Go's trailing error) counts only with
-    ``failures``. ``None`` when the language has no grammar."""
+    ``failures``. With ``stops``, only a branch that stops with a failure
+    counts (``_decides_failure``): the caller does not go on when the answer
+    says no, as a check decides; a flag or a getter whose answer only picks
+    what to do next is no check. ``None`` when the language has no
+    grammar."""
+    decides = (
+        (lambda n: _decides_failure(n, content))
+        if stops
+        else (lambda n: _in_condition(n))
+    )
     if start_line is None or not lines or not names:
         return None
     tree, content = _tree(path, source_code)
@@ -315,7 +400,7 @@ def tests_result(path, source_code, start_line, lines, names, *, failures=False)
         if row < 0 or row >= len(offsets) - 1:
             continue
         text = content[offsets[row] : offsets[row + 1]]
-        for name in names:
+        for name in _called_as(names):
             word = name.encode()
             for m in re.finditer(
                 rb"(?<![\w$])" + re.escape(word) + rb"(?![\w$])", text
@@ -334,7 +419,8 @@ def tests_result(path, source_code, start_line, lines, names, *, failures=False)
                 if _in_condition(node) and (
                     failures or not _nothing_test(node, content)
                 ):
-                    return True
+                    if decides(node):
+                        return True
                 # Held in names: a condition on any of them later decides
                 # on the result (``ok = check(...)``, ``err := check(...)``).
                 up = node.parent
@@ -368,6 +454,7 @@ def tests_result(path, source_code, start_line, lines, names, *, failures=False)
         and content[n.start_byte : n.end_byte] in held
         and _in_condition(n)
         and (failures or not _nothing_test(n, content))
+        and decides(n)
         for n in _walk_nodes(tree.root_node)
     )
 
