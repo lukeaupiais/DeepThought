@@ -695,7 +695,40 @@ def _is_test(path):
     return "test" in source_roles(path)
 
 
+# How long a read the database timed out may take on its second try: the
+# first reads after a start run on a cold page cache, and the widest walks
+# of a large repository take minutes.
+SLOW_READ_TIMEOUT = 300
+
+
 async def blast_radius(
+    service, subject, repo_url, *, snapshot_id, timeout=30, **options
+):
+    """``_blast_radius`` (what depends on ``subject``), read a second time
+    under ``SLOW_READ_TIMEOUT`` when the database timed the first read out."""
+    try:
+        return await _blast_radius(
+            service,
+            subject,
+            repo_url,
+            snapshot_id=snapshot_id,
+            timeout=timeout,
+            **options,
+        )
+    except Exception as error:
+        if not timed_out(error) or timeout >= SLOW_READ_TIMEOUT:
+            raise
+    return await _blast_radius(
+        service,
+        subject,
+        repo_url,
+        snapshot_id=snapshot_id,
+        timeout=SLOW_READ_TIMEOUT,
+        **options,
+    )
+
+
+async def _blast_radius(
     service,
     subject,
     repo_url,
@@ -4686,8 +4719,144 @@ async def check_exits(
     skipping it only into logs, metrics or traces (a check decides who may
     see the data, not what the code records of it), ``check`` why the
     declaration is a check (``_is_check``). Empty when it is not one or
-    guards no data. The same in every language: it reads only the graph's calls,
-    reads, writes, replies and value hops."""
+    guards no data. Each check and each piece of data is read on its own,
+    under ``timeout``: ``unread`` names those the database could not read in
+    time, and the rest still answer. The same in every language: it reads
+    only the graph's calls, reads, writes, replies and value hops."""
+    unread = []
+
+    async def each(read, what):
+        # Each check and each piece of data is read in a transaction of its
+        # own: one the database cannot read in time is named in ``unread``
+        # and the others still answer.
+        try:
+            return await _in_read(service, timeout, read)
+        except Exception as error:
+            if not timed_out(error):
+                raise
+            unread.append(what)
+            return None
+
+    # Each named declaration that is a check (``_is_check``) guards; the
+    # rest of a step's code (a loader beside the check) does not.
+    seeds, guards, why = {}, [], None
+    for name in [check] if isinstance(check, str) else list(check):
+
+        async def read_check(tx, name=name):
+            await service._marker(tx, repo_url, snapshot_id)
+            root, found = await _seeds(tx, name, repo_url, snapshot_id)
+            if root.get("contract") or root.get("file_node"):
+                return None
+            reason = await _is_check(tx, found, exclude_tests, repo_url, snapshot_id)
+            return None if reason is None else (root, found, reason)
+
+        got = await each(read_check, _short_subject(name))
+        if got is None:
+            continue
+        root, found, reason = got
+        why = why or reason
+        seeds.update(found)
+        guards.append(root.get("qualified_name") or name)
+    empty = {"data": [], "exits": [], "after": 0, "logged": 0, "check": None}
+    if not guards:
+        return {**empty, "unread": unread} if unread else empty
+    qualified = guards[0]
+
+    async def read_tables(tx):
+        return await _checked_data(tx, qualified, seeds, repo_url, snapshot_id)
+
+    tables = await each(read_tables, "the data it checks") or []
+    exits, seen, after, logged, names = [], set(), 0, 0, []
+    for table, name, _ in tables:
+
+        async def read_ways(tx, table=table):
+            stops = await _guard_stops(
+                tx,
+                guards,
+                table,
+                repo_url,
+                snapshot_id,
+                max_depth,
+                max_nodes,
+                exclude_tests,
+                None,
+            )
+            guarded, out = {}, {}
+            for trace, walk_stops, failure in (
+                (guarded, stops, None),
+                (out, None, False),
+            ):
+                await _walk(
+                    tx,
+                    table,
+                    repo_url,
+                    snapshot_id,
+                    max_depth,
+                    max_nodes,
+                    0,
+                    exclude_tests,
+                    1,
+                    None,
+                    0,
+                    "entry_points",
+                    failure,
+                    walk_stops,
+                    reached_only=True,
+                    trace=trace,
+                )
+            found = []
+            await _goes_out(
+                tx,
+                stops,
+                out,
+                guarded,
+                exclude_tests,
+                repo_url,
+                snapshot_id,
+                found=found,
+            )
+            return found
+
+        found = await each(read_ways, name)
+        if found is None:
+            continue
+        names.append(name)
+        for way in found:
+            if way["after"] is not None:
+                after += 1
+                continue
+            if way["kind"] == "observability":
+                # A log line, metric or trace: the check decides who may see
+                # the data, not what the code records of it.
+                logged += 1
+                continue
+            key = (way["node"], way["said"])
+            if key in seen:
+                continue
+            seen.add(key)
+            exits.append({**way, "data": name})
+    answer = {
+        "data": names,
+        "exits": exits,
+        "after": after,
+        "logged": logged,
+        "check": why,
+        "checks": guards,
+    }
+    if unread:
+        answer["unread"] = unread
+    return answer
+
+
+def timed_out(error):
+    """Whether the database ended a read for running past its time limit."""
+    return "TransactionTimedOut" in str(getattr(error, "code", "") or "")
+
+
+async def _in_read(service, timeout, read):
+    """``read(tx)`` in a read transaction of its own. Its rollback never
+    hides the read's own error: a transaction the database ended for its
+    time limit is closed already."""
     async with service.driver.session(
         database=service.database,
         default_access_mode="READ",
@@ -4695,98 +4864,12 @@ async def check_exits(
     ) as session:
         tx = await session.begin_transaction(timeout=timeout)
         try:
-            await service._marker(tx, repo_url, snapshot_id)
-            # Each named declaration that is a check (``_is_check``) guards;
-            # the rest of a step's code (a loader beside the check) does not.
-            seeds, guards, why = {}, [], None
-            for name in [check] if isinstance(check, str) else list(check):
-                root, found = await _seeds(tx, name, repo_url, snapshot_id)
-                if root.get("contract") or root.get("file_node"):
-                    continue
-                reason = await _is_check(
-                    tx, found, exclude_tests, repo_url, snapshot_id
-                )
-                if reason is None:
-                    continue
-                why = why or reason
-                seeds.update(found)
-                guards.append(root.get("qualified_name") or name)
-            if not guards:
-                return {"data": [], "exits": [], "after": 0, "logged": 0, "check": None}
-            qualified = guards[0]
-            tables = await _checked_data(tx, qualified, seeds, repo_url, snapshot_id)
-            exits, seen, after, logged, names = [], set(), 0, 0, []
-            for table, name, _ in tables:
-                stops = await _guard_stops(
-                    tx,
-                    guards,
-                    table,
-                    repo_url,
-                    snapshot_id,
-                    max_depth,
-                    max_nodes,
-                    exclude_tests,
-                    None,
-                )
-                guarded, out = {}, {}
-                for trace, walk_stops, failure in (
-                    (guarded, stops, None),
-                    (out, None, False),
-                ):
-                    await _walk(
-                        tx,
-                        table,
-                        repo_url,
-                        snapshot_id,
-                        max_depth,
-                        max_nodes,
-                        0,
-                        exclude_tests,
-                        1,
-                        None,
-                        0,
-                        "entry_points",
-                        failure,
-                        walk_stops,
-                        reached_only=True,
-                        trace=trace,
-                    )
-                found = []
-                await _goes_out(
-                    tx,
-                    stops,
-                    out,
-                    guarded,
-                    exclude_tests,
-                    repo_url,
-                    snapshot_id,
-                    found=found,
-                )
-                names.append(name)
-                for way in found:
-                    if way["after"] is not None:
-                        after += 1
-                        continue
-                    if way["kind"] == "observability":
-                        # A log line, metric or trace: the check decides who
-                        # may see the data, not what the code records of it.
-                        logged += 1
-                        continue
-                    key = (way["node"], way["said"])
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    exits.append({**way, "data": name})
-            return {
-                "data": names,
-                "exits": exits,
-                "after": after,
-                "logged": logged,
-                "check": why,
-                "checks": guards,
-            }
+            return await read(tx)
         finally:
-            await tx.rollback()
+            try:
+                await tx.rollback()
+            except Exception:  # noqa: BLE001 - already closed by the database
+                pass
 
 
 def _short_subject(subject):

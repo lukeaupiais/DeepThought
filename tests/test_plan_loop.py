@@ -9,7 +9,7 @@ from unittest import mock
 
 import test_plan_check
 from test_plan_check import READY, SOURCES
-from deepthought import plan_loop, plan_session
+from deepthought import blast_radius, plan_loop, plan_session
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.storage.graph import WriteCoordinator
 
@@ -466,6 +466,57 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             verdict="change",
         )
         self.assertNotIn("skips the changed check", answer.get("next", ""))
+
+    async def test_data_too_slow_to_follow_is_said_on_the_step_not_failed(self):
+        repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Tighten who may view an account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+
+        class TimedOut(Exception):
+            code = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
+
+        async def slow(*args, **kwargs):
+            raise TimedOut()
+
+        with mock.patch.object(blast_radius, "_goes_out", slow):
+            answer = await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                steps=[{"op": "change_behaviour", "target": names["can_view"]}],
+            )
+        self.assertNotIn("not_added", answer)
+        self.assertIn("accounts goes could not be read in time", answer["says"])
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertEqual(len(exported["steps"]), 1, exported["steps"])
+
+    async def test_a_walk_timed_out_is_read_again_under_the_longer_limit(self):
+        tries = []
+
+        class TimedOut(Exception):
+            code = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
+
+        async def walk(service, subject, repo_url, *, snapshot_id, timeout, **options):
+            tries.append(timeout)
+            if timeout < blast_radius.SLOW_READ_TIMEOUT:
+                raise TimedOut()
+            return {"says": "read"}
+
+        with mock.patch.object(blast_radius, "_blast_radius", walk):
+            answer = await blast_radius.blast_radius(
+                None, "x", "repo", snapshot_id="s", timeout=30
+            )
+        self.assertEqual(answer, {"says": "read"})
+        self.assertEqual(tries, [30, blast_radius.SLOW_READ_TIMEOUT])
 
     async def test_a_step_naming_a_check_among_a_files_parts_opens_its_exits(self):
         repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)

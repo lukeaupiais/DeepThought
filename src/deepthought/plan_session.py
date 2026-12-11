@@ -978,8 +978,9 @@ async def _check_exits(service, edit, root, seeds, repo_url, snapshot_id, timeou
     found = cache[key]
     if found.get("error"):
         return {"error": found["error"], "sites": {}}
+    unread = found.get("unread") or []
     if not found["exits"]:
-        return None
+        return {"unread": unread, "sites": {}} if unread else None
     checks = set(found.get("checks") or key)
     names = [n or fmt.short_name(q) for q, n in named if q in checks]
     check = (
@@ -1010,12 +1011,15 @@ async def _check_exits(service, edit, root, seeds, repo_url, snapshot_id, timeou
             f"reads {', '.join(sorted(site.pop('data')))} without {check} and "
             + "; ".join(site.pop("ways"))
         )
-    return {
+    answer = {
         "check": check,
         "data": found["data"],
         "after": found["after"],
         "sites": sites,
     }
+    if unread:
+        answer["unread"] = unread
+    return answer
 
 
 # The declarations of one step read as its checks, and how long reading
@@ -1302,6 +1306,12 @@ def _edit_line(ident, state):
         text += (
             f"; {len(exits['sites'])} places read the data it checks without it "
             "and send it out (listed as skipping the changed check)"
+        )
+    if exits.get("unread"):
+        text += (
+            "; where the data of "
+            + ", ".join(exits["unread"])
+            + " goes could not be read in time (name those on a step of their own)"
         )
     return text
 
@@ -1724,14 +1734,27 @@ async def add_edit(service, session_id, edit):
         s.get("via") for s in state["retest"].values()
     )
     if parsed["op"] not in BREAKING and crosses:
-        radius = await blast_radius(
-            service,
-            state["target"],
-            session["repo_url"],
-            snapshot_id=session["snapshot_id"],
-            timeout=session["timeout"],
-            failure=False,
-        )
+        try:
+            radius = await blast_radius(
+                service,
+                state["target"],
+                session["repo_url"],
+                snapshot_id=session["snapshot_id"],
+                timeout=session["timeout"],
+                failure=False,
+            )
+        except Exception as error:
+            # The step stands; only this list could not be read.
+            if not _timed_out(error):
+                raise
+            radius = {}
+            answer["retest_across_contract"] = {
+                "says": (
+                    "The change crosses a contract, but where its other side "
+                    "is used could not be read in time: getBlastRadius on the "
+                    "target lists it."
+                )
+            }
         if radius.get("paste"):
             answer["retest_across_contract"] = {
                 "says": (

@@ -1436,7 +1436,13 @@ the chat model. The port answers from stored edges only:
   (`parts`) checks each of them: those that are checks guard together (any
   of them counts as the check), the rest of the step's code does not. A
   step whose ways out could not be read (a timeout on a large repository)
-  says so on its line instead of listing none.
+  says so on its line instead of listing none. Each check and each piece of
+  data it guards is read in a transaction of its own, so one that runs past
+  the limit is named on the line ("where the data of X goes could not be
+  read in time") while the others still list their ways out. A
+  `getBlastRadius` walk the database times out is read once more under a
+  300 s limit; when a step's list of places across a contract still cannot
+  be read, the step stands and says so.
 
   Production code that only tests call is an entry point too (beside the
   tests): a job or framework callback that a test drives is still run from
