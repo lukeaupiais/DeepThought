@@ -9,7 +9,7 @@ from unittest import mock
 
 import test_plan_check
 from test_plan_check import READY, SOURCES
-from deepthought import blast_radius, plan_loop, plan_session
+from deepthought import blast_radius, call_budget, plan_loop, plan_session
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.storage.graph import WriteCoordinator
 
@@ -578,7 +578,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
 
         async def walk(service, subject, repo_url, *, snapshot_id, timeout, **options):
             tries.append(timeout)
-            if timeout < blast_radius.SLOW_READ_TIMEOUT:
+            if timeout < 100:
                 raise TimedOut()
             return {"says": "read"}
 
@@ -587,7 +587,23 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 None, "x", "repo", snapshot_id="s", timeout=30
             )
         self.assertEqual(answer, {"says": "read"})
-        self.assertEqual(tries, [30, blast_radius.SLOW_READ_TIMEOUT])
+        # The second try has what is left of the call's time.
+        self.assertEqual(tries[0], 30)
+        self.assertTrue(200 < tries[1] <= call_budget.BUDGET, tries)
+
+    async def test_a_calls_reads_share_one_deadline(self):
+        # Reads after the call's time ran out are not started: they end as
+        # a timeout the call answers around, before a client drops it.
+        with call_budget.started(budget=60):
+            self.assertLessEqual(call_budget.limit(300), 60)
+            self.assertEqual(call_budget.limit(30), 30)
+            with call_budget.started():  # an inner call keeps the outer deadline
+                self.assertLessEqual(call_budget.limit(300), 60)
+        self.assertEqual(call_budget.limit(300), 300)
+        with call_budget.started(budget=1):
+            with self.assertRaises(call_budget.OutOfTime) as raised:
+                call_budget.limit(30)
+            self.assertTrue(plan_session._timed_out(raised.exception))
 
     async def test_a_step_naming_a_check_among_a_files_parts_opens_its_exits(self):
         repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
@@ -1212,7 +1228,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             tries.append((edit["target"], timeout))
             if "top" in (edit.get("parts") or ()):
                 raise TimedOut()
-            if edit["target"] == names["helper"] and timeout != 300:
+            if edit["target"] == names["helper"] and timeout < 100:
                 raise TimedOut()  # read again under the longer limit
             return await real(service, edit, repo_url, snapshot_id, timeout)
 
@@ -1231,11 +1247,13 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 ],
             )
         refused = answer["not_added"][0]
-        self.assertIn("could not be read within 300 s", refused["error"])
+        self.assertIn("could not be read in the time a call has", refused["error"])
         self.assertEqual(refused["target"], "app.py")
         exported = await plan_loop.export_plan(self.service, plan)
         self.assertEqual(len(exported["steps"]), 1, exported["steps"])
-        self.assertIn((names["helper"], 300), tries)
+        # The second try has what is left of the call's time.
+        second = [t for target, t in tries if target == names["helper"]][-1]
+        self.assertTrue(100 < second <= call_budget.BUDGET, tries)
 
     async def test_a_file_step_reaches_from_the_declarations_it_names(self):
         plan, names = await self.open()

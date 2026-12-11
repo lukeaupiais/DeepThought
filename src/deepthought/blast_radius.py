@@ -39,6 +39,7 @@ import re
 from pathlib import PurePosixPath
 
 from . import answer_format as fmt
+from . import call_budget
 from .edge_coverage import EXTERNAL_REASONS
 from . import observability
 from .source_roles import source_roles
@@ -705,27 +706,29 @@ async def blast_radius(
     service, subject, repo_url, *, snapshot_id, timeout=30, **options
 ):
     """``_blast_radius`` (what depends on ``subject``), read a second time
-    under ``SLOW_READ_TIMEOUT`` when the database timed the first read out."""
-    try:
+    under ``SLOW_READ_TIMEOUT`` when the database timed the first read out,
+    both within the call's time (``call_budget``)."""
+    with call_budget.started():
+        try:
+            return await _blast_radius(
+                service,
+                subject,
+                repo_url,
+                snapshot_id=snapshot_id,
+                timeout=call_budget.limit(timeout),
+                **options,
+            )
+        except Exception as error:
+            if not timed_out(error) or timeout >= SLOW_READ_TIMEOUT:
+                raise
         return await _blast_radius(
             service,
             subject,
             repo_url,
             snapshot_id=snapshot_id,
-            timeout=timeout,
+            timeout=call_budget.limit(SLOW_READ_TIMEOUT),
             **options,
         )
-    except Exception as error:
-        if not timed_out(error) or timeout >= SLOW_READ_TIMEOUT:
-            raise
-    return await _blast_radius(
-        service,
-        subject,
-        repo_url,
-        snapshot_id=snapshot_id,
-        timeout=SLOW_READ_TIMEOUT,
-        **options,
-    )
 
 
 async def _blast_radius(
@@ -4780,7 +4783,7 @@ async def check_exits(
         # own: one the database cannot read in time is named in ``unread``
         # and the others still answer.
         try:
-            return await _in_read(service, timeout, read)
+            return await _in_read(service, call_budget.limit(timeout), read)
         except Exception as error:
             if not timed_out(error):
                 raise
