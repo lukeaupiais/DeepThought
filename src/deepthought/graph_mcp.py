@@ -911,10 +911,11 @@ def create_server(instructions=None):
             ``noted_not_affected``, ``documents``) with their line counts
             in ``more_parts``: ``parts=["open", ...]`` lists those,
             ``full=true`` every part; ask for ``changes`` before writing
-            the answer. A part the plan's last report gave whole and that
-            has not changed since is named in ``same_as_last_report``
-            instead of repeated; a part asked for again gives only its
-            lines new since it was last given, with how many are gone. A
+            the answer. A part an earlier report gave and that has not
+            changed since is named in ``same_as_last_report`` instead of
+            repeated, with ``full=true`` too; a part asked for again gives
+            only its lines new since it was last given, with how many are
+            gone. A
             newer
             ``snapshot_id`` re-reads the plan on that snapshot
             first. ``stale_documents`` lists decision documents whose code

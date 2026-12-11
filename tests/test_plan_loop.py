@@ -1801,9 +1801,17 @@ class OneCallTests(unittest.TestCase):
         self.assertEqual(lines[0], "9 places")
         self.assertIn("2 line(s) gone, 1 new", lines[1])
         self.assertEqual(lines[2:], ["g.go: New [re-test] (3)"])
-        # full=true gives the part whole.
-        whole = plan_loop._report_parts(dict(moved), True, None, record)
-        self.assertEqual(whole["open"], moved["open"])
+        # full=true repeats nothing an earlier report gave: the unchanged
+        # part is named, and a changed one gives only its new lines.
+        again = plan_loop._report_parts(dict(moved), True, None, record)
+        self.assertNotIn("open", again)
+        self.assertIn("open (10 line(s))", again["same_as_last_report"])
+        last = {"plan": "p", "open": "10 places\n" + "\n".join(later + ["h.go: H (4)"])}
+        grown = plan_loop._report_parts(dict(last), True, None, record)
+        self.assertIn("0 line(s) gone, 1 new", grown["open"])
+        self.assertTrue(grown["open"].endswith("h.go: H (4)"))
+        # With no earlier report, full=true gives every part whole.
+        self.assertEqual(plan_loop._report_parts(dict(last), True, None, {}), last)
 
     def test_several_steps_go_in_one_call(self):
         from deepthought.graph_mcp import plan_steps
