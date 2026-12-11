@@ -208,12 +208,35 @@ def _reached(plan):
     for ident, state in session["edits"].items():
         for node in state.get("seeds") or ():
             inside.setdefault(node, set()).add(ident)
+    # What a step itself names: the declarations it narrows to (its seeds
+    # when it names parts or targets one declaration), and all it holds when
+    # it takes the code away (remove, move, replace). The answer lists these
+    # by name; the rest a step holds is only the code around them.
+    named, names = set(), {}
+    for ident, state in session["edits"].items():
+        if state["edit"]["op"] in _TAKES_AWAY:
+            named |= set(state.get("held") or ())
+            named |= set(state.get("seeds") or ())
+            continue
+        said = [p.rsplit(".", 1)[-1] for p in state["edit"].get("parts") or ()]
+        if not said and not state["root"].get("file_node"):
+            said = [(state["root"].get("name") or "").rsplit(".", 1)[-1]]
+        names[ident] = {n for n in said if n}
+
+    def is_named(row, node, steps):
+        return node in named or any(
+            (row["place"].name or "").rsplit(".", 1)[-1] in names.get(i, ())
+            for i in steps
+        )
+
     for row in out.values():
         steps = inside.get(row["node"])
         if steps and not row["auto"]:
             row["auto"] = "covered"
             row["inside"] = sorted(steps)
             row["steps"] |= steps
+        if row.get("inside") and is_named(row, row["node"], row["inside"]):
+            row["named"] = True
     # Every declaration a step holds is a place of the plan, whether or not
     # another step reaches it: the step's own code, listed so the plan
     # says which of it the change touches.
@@ -241,6 +264,8 @@ def _reached(plan):
                 "inside": [ident],
                 "node": node,
             }
+            if is_named(out[key], node, [ident]):
+                out[key]["named"] = True
     return out
 
 
@@ -753,6 +778,8 @@ def _stale_line(anchor, d):
 
 
 _MUST = ("forced", "member")
+# Steps that take their target's code away: all it holds goes with it.
+_TAKES_AWAY = ("remove", "move", "replace")
 _RETEST_KEPT = "\0retest"
 
 
@@ -795,7 +822,7 @@ def _by_file(rows):
     places, inside = [], {}
     for row in rows:
         p = row["place"]
-        if row.get("inside") and not row.get("why"):
+        if row.get("inside") and not row.get("why") and not row.get("named"):
             steps = inside.setdefault(p.file, [])
             steps.extend(s for s in row["inside"] if s not in steps)
             places.append(
@@ -895,7 +922,9 @@ def _tag(row):
         "exit": "skips the changed check",
     }.get(row["kind"], row["kind"])
     if row.get("inside"):
-        tag = "inside step " + ", ".join(row["inside"])
+        tag = ("planned in " if row.get("named") else "inside step ") + ", ".join(
+            row["inside"]
+        )
     return tag
 
 
