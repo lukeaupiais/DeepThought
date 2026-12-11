@@ -4703,6 +4703,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
             row["start"],
             row["lines"],
             [n for n in row["names"] if n],
+            stops=True,
         ):
             return "its callers branch on its answer"
     if not passed_on:
@@ -4715,6 +4716,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
             row["start"],
             row["lines"],
             [row["name"]],
+            stops=True,
         ):
             continue
         if callers is None:
@@ -4732,6 +4734,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
                     c["lines"],
                     [n for n in c["names"] if n],
                     failures=True,
+                    stops=True,
                 )
             ]
         if not callers:
