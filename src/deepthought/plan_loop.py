@@ -865,6 +865,105 @@ def _by_file(rows):
     return fmt.paste_by_file(places, effects=effects) or ""
 
 
+# An answer's lines name code by a path and the names beside it. A name
+# counts when it is written as code: in backticks, called (``name(``), the
+# last part of a dotted chain, or shaped like an identifier (camelCase,
+# PascalCase with two capitals, snake_case, ``$``). Plain words do not.
+_PATH = re.compile(r"[\w.@\[\]()~$+-]+(?:/[\w.@\[\]()~$+-]+)*\.[A-Za-z]{1,5}\b")
+_ID = r"[A-Za-z_$][\w$]*"
+# A line that says its places do not change claims nothing.
+_NOT_A_CHANGE = re.compile(
+    r"not[ _]affected|no change|unchanged|re-?test|stays? the same|leave as is",
+    re.I,
+)
+
+
+def _code_names(line):
+    out = set()
+    for chunk in re.findall(r"`([^`]+)`", line):
+        for chain in re.findall(_ID + r"(?:\." + _ID + r")*", chunk):
+            out.add(chain.split(".")[-1])
+    for chain in re.findall(_ID + r"(?:\." + _ID + r")+", line):
+        out.add(chain.split(".")[-1])
+    out |= set(re.findall(r"(" + _ID + r")\s*\(", line))
+    for w in re.findall(_ID, line):
+        if (
+            "_" in w
+            or "$" in w
+            or re.search(r"[a-z][A-Z]", w)
+            or len(re.findall(r"[A-Z]", w)) >= 2
+        ):
+            out.add(w)
+    return out
+
+
+def _answer_claims(text):
+    """{path as written: names written as code on the lines naming it}."""
+    claims = {}
+    for line in (text or "").splitlines():
+        if _NOT_A_CHANGE.search(line):
+            continue
+        paths = [m.strip("`'\"()[],:;") for m in _PATH.findall(line)]
+        paths = [re.sub(r":\d+(?:[-,]\d+)*$", "", p) for p in paths if p]
+        if not paths:
+            continue
+        names = _code_names(line)
+        for path in paths:
+            claims.setdefault(path, set()).update(n for n in names if n not in path)
+    return claims
+
+
+# The declarations each claimed file holds by those names, outside the
+# plan's layer copies.
+_ANSWER_DECLS = (
+    "UNWIND $claims AS c "
+    "MATCH (s:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE (s.file_path = c.path OR s.file_path ENDS WITH '/' + c.path) "
+    "AND s.source_definition_id IS NULL AND s.layer_id IS NULL "
+    "AND last(split(s.name, '.')) IN c.names "
+    "RETURN c.path AS path, s.file_path AS file, "
+    "last(split(s.name, '.')) AS name, min(s.start_line) AS line"
+)
+
+
+async def _answer_not_in_plan(service, record, reached, text):
+    """Declarations a draft answer names that the plan does not hold: no
+    step targets them, no step reaches them and no decision is about them.
+    An answer lists what the plan changes; each of these is either a change
+    the plan is missing a step for, or not a change."""
+    claims = _answer_claims(text)
+    if not claims:
+        return []
+    held = {}
+    for row in reached.values():
+        p = row["place"]
+        held.setdefault(p.file, set()).add(re.split(r"[.:#]", p.name or "")[-1])
+    rows = await _read(
+        service,
+        _ANSWER_DECLS,
+        claims=[{"path": k, "names": sorted(v)} for k, v in claims.items() if v],
+        repo_url=record["repo_url"],
+        snapshot_id=record["snapshot_id"],
+    )
+    found = {}
+    for r in rows:
+        # A short path written in the answer may end several files: only one
+        # it names unambiguously counts.
+        found.setdefault((r["path"], r["name"]), set()).add((r["file"], r["line"]))
+    missing = {}
+    for (path, name), places in found.items():
+        if len({f for f, _ in places}) != 1:
+            continue
+        ((file, line),) = sorted(places)[:1]
+        if name in held.get(file, ()):
+            continue
+        missing.setdefault(file, set()).add((line or 0, name))
+    return [
+        f"{file}: " + ", ".join(f"{n} ({ln})" if ln else n for ln, n in sorted(v))
+        for file, v in sorted(missing.items())
+    ]
+
+
 def _change_list(reached, decided, steps):
     """The places the plan changes, grouped by reason: each reason once,
     with the files and names it changes (``{why: ["path: A, B", ...]}``).
@@ -2210,6 +2309,7 @@ async def _check_plan(
     own_edits=False,
     full=False,
     parts=None,
+    answer=None,
 ):
     """Where the plan stands since the last check: places newly open (coarse
     first: by component, then one line per file), decisions newly
@@ -2221,7 +2321,9 @@ async def _check_plan(
     those it no longer reaches are stale). With ``diff`` (a proposed change
     to contract files, against the service's workspace) or ``own_edits``
     (the workspace's edits since HEAD), buf breaking and oasdiff breaking
-    check the proposal and each break says which step covers it."""
+    check the proposal and each break says which step covers it. With
+    ``answer`` (a draft of the final answer), ``answer_not_in_plan`` lists
+    the declarations it names that the plan does not hold."""
     record = await _load(service, plan, branch)
     moved = bool(snapshot_id and snapshot_id != record["snapshot_id"])
     if moved:
@@ -2391,6 +2493,16 @@ async def _check_plan(
         if noted:
             out["noted_not_affected"] = noted
     out["next"] = _next(open_rows, contradicted, uncovered)
+    if (answer or "").strip():
+        extra = await _answer_not_in_plan(service, record, reached, answer)
+        out["answer_not_in_plan"] = extra or "none"
+        if extra:
+            out["answer_check"] = (
+                f"Your answer names {sum(len(x.split(', ')) for x in extra)} "
+                "declaration(s) the plan does not change: no step targets or "
+                "reaches them. For each, add a step if it really changes, or "
+                "leave it out of the answer."
+            )
     out = json.loads(json.dumps(out, default=str))
     if report:
         out = _report_parts(out, full, parts, record)

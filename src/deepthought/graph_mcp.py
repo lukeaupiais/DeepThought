@@ -890,6 +890,7 @@ def create_server(instructions=None):
             diff: str = "",
             full: bool = False,
             parts: list[str] | None = None,
+            answer: str = "",
         ) -> dict:
             """What changed in a plan since the last check: places newly
             reached with no step or decision (``open``: each must-change
@@ -926,7 +927,11 @@ def create_server(instructions=None):
             kept in the graph as a layer of proposed code beside the
             snapshot: a ``Layer`` (``layer_id`` = the plan id) with changed
             copies of the code it changes, ``CLEARS`` for places decided not
-            affected and ``Decision`` nodes ``ABOUT`` code."""
+            affected and ``Decision`` nodes ``ABOUT`` code. ``answer`` (your
+            draft final answer): ``answer_not_in_plan`` lists, per file, the
+            declarations it names that the plan does not change (no step
+            targets or reaches them); add a step for each that really
+            changes, or leave it out."""
             from . import plan_loop
 
             try:
@@ -938,6 +943,7 @@ def create_server(instructions=None):
                     diff=diff or None,
                     full=full,
                     parts=parts,
+                    answer=answer or None,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}

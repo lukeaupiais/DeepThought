@@ -255,6 +255,27 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("intent_not_covered", report)
 
+    async def test_a_draft_answer_is_checked_against_the_plan(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        draft = (
+            "- `base.py:5` `helper` takes a flag; `Base.run` passes it.\n"
+            "- app.py:3 `use()` passes the flag, and `top()` too.\n"
+            "- app.py: `top` not affected.\n"
+        )
+        checked = await plan_loop.check_plan(self.service, plan, answer=draft)
+        self.assertEqual(checked["answer_not_in_plan"], ["app.py: top (6)"])
+        self.assertIn("add a step", checked["answer_check"])
+        clean = await plan_loop.check_plan(
+            self.service, plan, answer="- app.py:3 `use()` passes the flag.\n"
+        )
+        self.assertEqual(clean["answer_not_in_plan"], "none")
+        self.assertNotIn("answer_check", clean)
+
     async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
