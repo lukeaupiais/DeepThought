@@ -1422,6 +1422,46 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
         self.assertEqual(verdicts.get("Handler.run"), "covered", exported)
 
+    async def test_plan_places_tag_the_declarations_a_step_names(self):
+        repo, snapshot, names = await self.write(
+            {
+                "client.py": "def is_error(e):\n    return bool(e)\n\n\n"
+                "def run_id(e):\n    return e.id if is_error(e) else None\n\n\n"
+                "def helper(x):\n    return run_id(x)\n\n\n"
+                "def other():\n    return 1\n",
+                "main.py": "from client import helper\n\n\n"
+                "def go(x):\n    return helper(x)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Change error helpers",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": "client.py",
+                    "parts": ["is_error", "run_id"],
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        line = next(
+            x for x in report["plan_places"].splitlines() if x.startswith("client.py")
+        )
+        # The two declarations the step names say so; the file's other code
+        # is not tagged as planned.
+        self.assertIn("is_error [planned in e1] (1)", line, line)
+        self.assertIn("run_id [planned in e1] (5)", line, line)
+        self.assertNotIn("helper [planned", line, line)
+        self.assertNotIn("other [planned", line, line)
+
     async def test_an_area_note_leaves_code_that_gets_the_data_elsewhere(self):
         repo, snapshot, names = await self.write(
             {
