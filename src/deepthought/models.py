@@ -505,6 +505,12 @@ class CallSite:
     # call), ``"dropped"`` (a statement of its own, ``go``, ``defer``) or
     # ``"used"`` (any other expression). None elsewhere.
     result_use: str | None = None
+    # The same calls: what the caller's branches do with the value
+    # (``result_use.decides``): ``"answer"`` (a branch tests what the call
+    # answered), ``"failure"`` (only whether it failed or found anything),
+    # either with ``":stops"`` when a branch it decides leaves the caller.
+    # None when no branch tests it, and elsewhere.
+    decides: str | None = None
     # The same calls: ``"i:name"`` for each argument at position ``i``
     # (from 0, or ``"name=name"`` for a keyword argument) that is the
     # caller's own parameter ``name`` passed on as it is. None when there is
@@ -1048,6 +1054,8 @@ class AnalysisResult:
                 del item["callee_at"]
             if item["result_use"] is None:
                 del item["result_use"]
+            if item.get("decides", 0) is None:
+                del item["decides"]
             if item["forwards"] is None:
                 del item["forwards"]
             if item["runs_in"] is None:

@@ -133,6 +133,14 @@ def parser():
         type=Path,
         help="Write this tree-sitter analysis here, for the next --previous-artifact",
     )
+    facts = commands.add_parser(
+        "add-call-facts",
+        help="Write the facts read around each call onto a stored snapshot's "
+        "call links, without indexing it again",
+    )
+    facts.add_argument("workspace", type=Path, help="The snapshot's source")
+    facts.add_argument("--repository-id", required=True)
+    facts.add_argument("--snapshot", required=True)
     snapshots = commands.add_parser(
         "snapshots", help="List complete snapshots and the commits they came from"
     )
@@ -830,6 +838,16 @@ async def _execute(args, scip_report, scip_indexes):
                     ),
                 }
             return report
+        if args.command == "add-call-facts":
+            from .call_facts import add_call_facts
+
+            return await add_call_facts(
+                driver,
+                args.repository_id,
+                args.snapshot,
+                args.workspace,
+                database=config["database"],
+            )
         from .graph_queries import GraphQueryService
 
         service = GraphQueryService(

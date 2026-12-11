@@ -2940,6 +2940,13 @@ _LOCAL_DECLARATIONS = {
 }
 
 
+def _decides(node, content, go, cache):
+    """``CallSite.decides`` of the call ``node`` (``result_use.decides``)."""
+    from .result_use import decides
+
+    return decides(node, content, go=go, cache=cache)
+
+
 def _result_use(node):
     """``CallSite.result_use`` of the call ``node``."""
     child, parent = node, node.parent
@@ -7456,7 +7463,7 @@ def extract_call_sites(
     )
     script = file.endswith((*LANGUAGES["javascript"][0], *LANGUAGES["typescript"][0]))
     sites, ordinals, bindings, receivers, scopes = [], {}, {}, {}, {}
-    value_sources = {}
+    value_sources, decisions = {}, {}
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
@@ -7563,6 +7570,9 @@ def extract_call_sites(
                         else None,
                         callee_at=_callee_at(node) if script or python or go else None,
                         result_use=_result_use(node)
+                        if script or python or go
+                        else None,
+                        decides=_decides(node, content, go, decisions)
                         if script or python or go
                         else None,
                         forwards=_forwards(node, content, lines.get(caller))

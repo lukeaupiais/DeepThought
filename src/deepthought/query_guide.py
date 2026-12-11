@@ -88,13 +88,6 @@ WITH collect({n: calls_away, t: t}) AS found
 UNWIND found[0..$top] AS x
 RETURN size(found) AS tests_in_total, x.n AS calls_away, x.t AS test"""
 
-USES = """\
-MATCH (s:Symbol {file_path: $file}) WHERE s.start_line <= $line <= s.end_line
-WITH s ORDER BY s.end_line - s.start_line LIMIT 1
-MATCH (s)-[r:CALLS|REFERENCES_FUNCTION|USES_TYPE|READS_FIELD|WRITES_FIELD|READS_VALUE|REQUESTS]->(x)
-WITH type(r) AS how, collect(DISTINCT x) AS found
-RETURN how, size(found) AS in_total, found[0..$top] AS what ORDER BY how"""
-
 FORCED_BY = """\
 MATCH (s:Symbol {file_path: $file}) WHERE s.start_line <= $line <= s.end_line
 WITH s ORDER BY s.end_line - s.start_line LIMIT 1
@@ -110,6 +103,12 @@ WITH collect({d: d, how: how}) AS found
 UNWIND found[0..$top] AS x
 RETURN size(found) AS forced_in_total, length(x.how) AS steps, x.how AS how"""
 
+STEPS = """\
+MATCH (s:Symbol {file_path: $file}) WHERE s.start_line <= $line <= s.end_line
+WITH s ORDER BY s.end_line - s.start_line LIMIT 1
+MATCH (s)-[r:CALLS|READS_FIELD|WRITES_FIELD|READS_VALUE]->(x)
+RETURN r.line, type(r) AS how, x, r.result_use, r.decides ORDER BY r.line LIMIT $top"""
+
 RECIPES = {
     "users_of_a_type": USERS_OF_A_TYPE,
     "callers": CALLERS,
@@ -117,8 +116,8 @@ RECIPES = {
     "shared_data": SHARED_DATA,
     "implementations": IMPLEMENTATIONS,
     "tests": TESTS,
-    "uses": USES,
     "forced_by": FORCED_BY,
+    "steps": STEPS,
 }
 
 GUIDE = f"""\
@@ -172,12 +171,13 @@ What the graph holds:
 - (:Symbol {{name, file_path, start_line, end_line, kind}}) is a declaration; \
 members are "Owner.member", fields too (kind "Field"). Pick one by file and a \
 line inside it, as the queries do: names repeat.
-- (caller)-[:CALLS {{line, result_use, forwards}}]->(callee). The caller is \
+- (caller)-[:CALLS {{line, result_use, forwards, decides}}]->(callee). The caller is \
 the declaration whose body holds the call, or the (:File {{path}}) for code \
 outside any. result_use is what the caller does with the call's value: \
 "returned", "stored" (in a field or element), "assigned" (to a local), \
 "passed" (to another call), "dropped" or "used"; forwards lists the caller's \
-own parameters passed on as arguments ("0:opts", "key=opts"). Replies say \
+own parameters passed on as arguments ("0:opts", "key=opts"). decides: a \
+branch tests its "answer" or "failure" (nil); ":stops": it returns. Replies say \
 them in words: "(returns its result, passes on its parameter opts)".
 - (interface method)-[:DISPATCHES_TO]->(implementation).
 - (test)-[:USES_FIXTURE]->(fixture): a pytest fixture request.
@@ -240,8 +240,8 @@ its siblings):
 6. Tests that reach a declaration, nearest first:
 {TESTS}
 
-7. What a declaration calls, names and reads or writes, by kind of use:
-{USES}
+7. What a declaration uses, in body order (decides: checks):
+{STEPS}
 
 8. What changing a function's parameters or result, or removing it, forces \
 ($change "parameters", "result" or "removed"), nearest first:

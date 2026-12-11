@@ -37,8 +37,8 @@ PARAMETERS = {
     },
     "implementations": {"file": "a.go", "line": 1},
     "tests": {"file": "a.go", "line": 1, "top": 30},
-    "uses": {"file": "a.go", "line": 1, "top": 30},
     "forced_by": {"file": "a.go", "line": 1, "change": "parameters", "top": 30},
+    "steps": {"file": "a.go", "line": 1, "top": 30},
 }
 
 
@@ -203,7 +203,14 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
             # carry passes its parameter on to produce and returns its
             # result; entry drops what carry returns.
             edge("entry", "carry", "CALLS", line=12, result_use="dropped"),
-            edge("entry", "consume", "CALLS", line=13),
+            edge(
+                "entry",
+                "consume",
+                "CALLS",
+                line=13,
+                result_use="assigned",
+                decides="answer:stops",
+            ),
             edge(
                 "carry",
                 "produce",
@@ -332,13 +339,10 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
                 [(1, "fixture"), (2, "TestFixture")],
             )
 
-            found = await rows("uses", file=app, line=2, top=10)
+            found = await rows("steps", file=app, line=2, top=10)
             self.assertEqual(
-                [
-                    (r["how"], r["in_total"], sorted(name(w) for w in r["what"]))
-                    for r in found
-                ],
-                [("CALLS", 2, ["Runner.Run", "produce"])],
+                [(r["r.line"], r["how"], name(r["x"])) for r in found],
+                [(2, "CALLS", "produce"), (3, "CALLS", "Runner.Run")],
             )
 
             # A new parameter reaches entry through carry, which passes its
@@ -357,6 +361,20 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
                     change,
                 )
                 self.assertEqual(found[0]["forced_in_total"], len(expected))
+
+            # entry's own steps in body order, with what it does with each
+            # call's value: consume's answer ends entry when it says no.
+            found = await rows("steps", file=app, line=12, top=10)
+            self.assertEqual(
+                [
+                    (r["r.line"], name(r["x"]), r["r.result_use"], r["r.decides"])
+                    for r in found
+                ],
+                [
+                    (12, "carry", "dropped", None),
+                    (13, "consume", "assigned", "answer:stops"),
+                ],
+            )
         finally:
             async with driver.session(database=database) as session:
                 result = await session.run(

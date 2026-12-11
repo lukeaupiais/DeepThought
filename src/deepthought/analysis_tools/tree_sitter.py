@@ -1210,6 +1210,19 @@ def _evidence(rule):
     return {"evidence_type": rule.evidence_type, "rule_id": rule.rule_id}
 
 
+# Every key ``_flow`` writes: ``call_facts`` sets these on stored links.
+FLOW_KEYS = (
+    "result_use",
+    "decides",
+    "forwards",
+    "runs_in",
+    "caught",
+    "value_from",
+    "receiver_from",
+    "catch_handling",
+)
+
+
 def _flow(site):
     """Where a call's value goes, which of the caller's parameters it
     passes on and which calls run it through a function literal, from the
@@ -1219,6 +1232,8 @@ def _flow(site):
     found = {}
     if site.result_use is not None:
         found["result_use"] = site.result_use
+    if site.decides is not None:
+        found["decides"] = site.decides
     if site.forwards:
         found["forwards"] = list(site.forwards)
     if site.runs_in:
