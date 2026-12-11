@@ -2042,6 +2042,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # longer path. post_hook checks it and sends it to a webhook through
         # the same client: the route is served through the web framework,
         # so that is no answer to the caller the check asked about.
+        from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.data_contracts import DataContractTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
@@ -2088,7 +2089,23 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "    can_view(user, key)\n"
             '    conn = sqlite3.connect("shop.db")\n'
             "    account = load(conn, key)\n"
-            '    requests.post("https://hooks.example/in", json={"to": account})\n',
+            '    requests.post("https://hooks.example/in", json={"to": account})\n'
+            "\n"
+            "def export():\n"
+            '    conn = sqlite3.connect("shop.db")\n'
+            "    account = load(conn, 1)\n"
+            "    shop.push(account)\n",
+            # A shared test helper outside the test files: only tests run it.
+            "app/testkit.py": "from app.api import load\n"
+            "import assertlib\n"
+            "\n"
+            "def check_sent(conn):\n"
+            "    account = load(conn, 1)\n"
+            "    assertlib.equal(account, 1)\n",
+            "tests/test_api.py": "from app.testkit import check_sent\n"
+            "\n"
+            "def test_sent():\n"
+            "    check_sent(None)\n",
         }
         with tempfile.TemporaryDirectory() as directory:
             for path, content in files.items():
@@ -2099,12 +2116,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 repo, languages=["python"]
             )
             contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            components = await ComponentsTool(Path(directory)).analyze(repo)
         snapshot = trees.metadata.custom_metrics["snapshot_id"]
         # The packages each place uses, as SCIP gives them.
         names = {
             n.properties.get("name"): n
             for n in trees.nodes
-            if n.properties.get("file_path") == "app/api.py"
+            if n.properties.get("file_path") in ("app/api.py", "app/testkit.py")
             or n.properties.get("path") == "app/api.py"
         }
         packages = [
@@ -2118,7 +2136,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                     "ecosystem": "pip",
                 },
             )
-            for name in ("requests", "fastapi")
+            # shop: the repository's own package (pyproject name).
+            for name in ("requests", "fastapi", "shop", "assertlib")
         ]
         uses = [
             RelationshipData(
@@ -2140,6 +2159,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 ("post_hook", "requests", 39),
                 ("app/api.py", "fastapi", 16),
                 ("app/api.py", "fastapi", 34),
+                ("export", "shop", 44),
+                ("check_sent", "assertlib", 6),
             )
         ]
         used = StandardizedOutput(
@@ -2157,7 +2178,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         written = await WriteCoordinator(
             self.manager.driver, database=self.manager.database
-        ).write_outputs([trees, tables, contracts, used], repo, snapshot_id=snapshot)
+        ).write_outputs(
+            [trees, tables, contracts, components, used], repo, snapshot_id=snapshot
+        )
         self.assertTrue(written.success, written.errors)
         radius = await self.service.get_blast_radius(
             "accounts", repo, guard="can_view", snapshot_id=snapshot, exclude_tests=True

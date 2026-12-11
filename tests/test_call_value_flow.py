@@ -138,6 +138,25 @@ func (r *R) Report(ctx context.Context, other int) error {
         self.assertEqual(found[(8, "send")], ("0:8", "1:3,4,5,6,8"))
         self.assertEqual(found[(9, "r.client.Update")], ("0:9", "1:3,4,5,6,9"))
 
+    def test_go_error_result_holds_none_of_the_data(self):
+        found = value_from(
+            "go",
+            ".go",
+            """package p
+func (a *App) Get(id string) (*Team, error) {
+	team, err := a.store.GetByName(id)
+	if errors.As(err, &nf) {
+		return nil, wrap(err)
+	}
+	send(team)
+	return team, nil
+}
+""",
+        )
+        # The error says whether the call failed, not what it read.
+        self.assertEqual(found[(4, "errors.As")], ("0:4", "1:4"))
+        self.assertEqual(found[(7, "send")], ("0:3,7,p0",))
+
     def test_go_address_arguments_fill_the_variable(self):
         # A call given a variable's address may fill it in (``Find(&rows)``,
         # ``json.Unmarshal(data, &cfg)``): the variable takes its value.
