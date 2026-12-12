@@ -4508,11 +4508,11 @@ def typeorm_target_parameters(tree, content, file, definitions):
 
 
 def typeorm_named_call(tree, content, line, column, positions):
-    """(entity name, type node) of the call whose callee is written at
-    ``line`` and UTF-8 byte ``column``: the text string literals give at
-    ``positions`` (one text) and the one type argument written on the call
-    (``f<WorkflowEntity>(id, 'workflow')``). None when the call has no such
-    literal or not exactly one type argument."""
+    """(entity name, type node, call node) of the call whose callee is
+    written at ``line`` and UTF-8 byte ``column``: the text string literals
+    give at ``positions`` (one text) and the one type argument written on
+    the call (``f<WorkflowEntity>(id, 'workflow')``), None when it has none.
+    None when the call has no such literal or several type arguments."""
     point = (line - 1, column)
     node = tree.root_node.descendant_for_point_range(point, point)
     while node is not None and node.type != "call_expression":
@@ -4538,12 +4538,15 @@ def typeorm_named_call(tree, content, line, column, positions):
     }
     if len(names) != 1:
         return None
+    name = next(iter(names))
     typed = node.child_by_field_name("type_arguments")
     types = (
         [t for t in typed.named_children if t.type != "comment"]
         if typed is not None
         else []
     )
+    if not types:
+        return name, None, node
     if len(types) != 1:
         return None
     written = types[0]
@@ -4551,7 +4554,7 @@ def typeorm_named_call(tree, content, line, column, positions):
         written = written.child_by_field_name("name")
     if written is None or written.type != "type_identifier":
         return None
-    return next(iter(names)), written
+    return name, written, node
 
 
 @dataclass(frozen=True)

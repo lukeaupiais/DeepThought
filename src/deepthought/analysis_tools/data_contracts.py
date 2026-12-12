@@ -117,6 +117,7 @@ from ..data_contracts import (
     extract_typeorm_calls,
     typeorm_builder,
     typeorm_call_entities,
+    _TYPEORM_READS,
     _TYPEORM_WRITES,
     extract_sequelize,
     extract_mongodb_collections,
@@ -1213,6 +1214,19 @@ TYPEORM_NAMED_RULE = register_rule(
         "own; the table is the name TypeORM's naming strategy gives that "
         "text, at the typeorm release the project pins. A class named by two "
         "texts gets none.",
+    )
+)
+TYPEORM_TEXT_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.typeorm-entity-text",
+        "resolved",
+        "The code fetches a repository by text where TypeORM takes an entity "
+        "target (TypeORM's getRepository, a parameter declared EntityTarget, "
+        "or a project parameter passing its value on to one, every call "
+        "resolved through a scip-typescript index), and the text is the name "
+        "(class name) or table of one TypeORM entity, as TypeORM looks it up: "
+        "the caller reads (READS) or writes (WRITES) that table, as the "
+        "method called on the result says (both when none is).",
     )
 )
 TYPEORM_CHILD_RULE = register_rule(
@@ -4531,10 +4545,10 @@ class DataContractTool(AnalysisTool):
             typeorm_uses.extend(found[1])
             typeorm_children.extend(found[2])
         # Entities a call names as text (getRepository<E>(id, 'e')).
-        typeorm_named, typeorm_named_counts = (
+        typeorm_named, typeorm_texts, typeorm_named_counts = (
             _typeorm_named_targets(result, references, script_trees)
             if any(b"typeorm" in content for _, content, _ in script_trees)
-            else ({}, {})
+            else ({}, [], {})
         )
         # An @Entity without a name: TypeORM's DefaultNamingStrategy at the
         # release the project pins.
@@ -4638,6 +4652,44 @@ class DataContractTool(AnalysisTool):
                 TYPEORM_NAMED_RULE,
                 {"entity_name": name, "file": file, "line": line, "column": column},
             )
+        # A repository fetched by text alone: TypeORM finds the entity whose
+        # name (its class name) or table is that text; the caller reads or
+        # writes that table as the method called on the result says.
+        typeorm_tables = defaultdict(set)
+        for mapping in typeorm_mappings:
+            typeorm_tables[mapping.table].add(
+                (scope(mapping.file), typeorm_by_model[mapping.model_id])
+            )
+        for file, caller, text, method, line, column in typeorm_texts:
+            targets = _nearest(
+                typeorm_targets.get(text, set())
+                | typeorm_tables.get(table_key(text), set()),
+                scope(file),
+            )
+            if len(targets) != 1:
+                typeorm_named_counts["text_not_an_entity"] = (
+                    typeorm_named_counts.get("text_not_an_entity", 0) + 1
+                )
+                continue
+            typeorm_named_counts["text_linked"] = (
+                typeorm_named_counts.get("text_linked", 0) + 1
+            )
+            kinds = ("READS",) * (method not in _TYPEORM_WRITES) + ("WRITES",) * (
+                method not in _TYPEORM_READS
+            )
+            for kind in kinds:
+                link(
+                    kind,
+                    code(file, caller),
+                    next(iter(targets)),
+                    TYPEORM_TEXT_RULE,
+                    {
+                        "entity_name": text,
+                        "line": line,
+                        "column": column,
+                        **({"method": method} if method else {}),
+                    },
+                )
         # The columns of each entity's properties, through the classes it
         # extends; a property a base class declares is shared by the
         # entities that extend it.
@@ -6490,9 +6542,12 @@ def _script_module_constants(result, script_trees):
 
 
 def _typeorm_named_targets(result, references, script_trees):
-    """({entity class id: (entity name, file, line, column)}, counts): the
-    classes a call names both as its one type argument and, as text, as
-    the entity TypeORM looks up by name (``getRepository<E>(id, 'e')``).
+    """({entity class id: (entity name, file, line, column)}, texts,
+    counts): the classes a call names both as its one type argument and, as
+    text, as the entity TypeORM looks up by name
+    (``getRepository<E>(id, 'e')``); ``texts`` are the calls that give the
+    text without a type argument, as (file, caller id, text, method called
+    on the result or None, line, column).
 
     The text counts where it reaches TypeORM's getRepository (and its tree
     and mongo forms) first argument, or a parameter declared with TypeORM's
@@ -6502,6 +6557,7 @@ def _typeorm_named_targets(result, references, script_trees):
     class named by more than one text gets none."""
     from ..data_contracts import (
         TYPEORM_TARGET_SYMBOL,
+        _chained_method,
         typeorm_named_call,
         typeorm_target_parameters,
     )
@@ -6578,7 +6634,7 @@ def _typeorm_named_targets(result, references, script_trees):
                         if int(token[1:]) not in targets[caller]:
                             targets[caller].add(int(token[1:]))
                             changed = True
-    named = defaultdict(set)
+    named, texts = defaultdict(set), []
     for site, library, callees in sites:
         found = positions(library, callees)
         if not found:
@@ -6587,7 +6643,22 @@ def _typeorm_named_targets(result, references, script_trees):
         call = typeorm_named_call(tree, content, *site.callee_at, found)
         if call is None:
             continue
-        name, written = call
+        name, written, node = call
+        if written is None:
+            # No type argument: TypeORM looks the text up among its
+            # entities' names and tables (texts, below).
+            method = _chained_method(node, content)
+            texts.append(
+                (
+                    site.file,
+                    site.caller_id,
+                    name,
+                    method,
+                    node.start_point.row + 1,
+                    node.start_point.column,
+                )
+            )
+            continue
         line, column = written.start_point.row + 1, written.start_point.column
         classes = {
             d.id
@@ -6605,7 +6676,8 @@ def _typeorm_named_targets(result, references, script_trees):
             continue
         found[entity] = min(uses)
     counts["classes"] = len(found)
-    return found, counts
+    counts["texts"] = len(texts)
+    return found, texts, counts
 
 
 def _checked_receivers(root, result, references, calls):

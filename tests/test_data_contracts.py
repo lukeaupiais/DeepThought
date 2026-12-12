@@ -8799,6 +8799,11 @@ TYPEORM_NAMED = {
     "src/user.entity.ts": (
         "import { Entity } from 'typeorm';\n@Entity('users')\nexport class User {}\n"
     ),
+    "src/account.entity.ts": (
+        "import { Entity } from 'typeorm';\n"
+        "@Entity('accounts')\n"
+        "export class Account {}\n"
+    ),
     "src/item.entity.ts": (
         "export class ItemEntity { id: string; }\n"
         "export class NoteEntity { id: string; }\n"
@@ -8844,6 +8849,9 @@ TYPEORM_NAMED = {
         "    return repo.save(item);\n"
         "  }\n"
         "  notes() { return this.ds.getRepository<NoteEntity>('noteRecord').find(); }\n"
+        "  accounts() { return this.ds.getRepository('Account').find(); }\n"
+        "  keep(a: any) { return this.ds.getRepository('accounts').save(a); }\n"
+        "  unknown() { return this.ds.getRepository('Nothing').find(); }\n"
         "  lone(scope: string) { return this.manager.label<LoneEntity>(scope, 'lone'); }\n"
         "}\n"
     ),
@@ -8862,8 +8870,10 @@ class TypeormNamedEntityTests(unittest.TestCase):
         # A class with no @Entity, named as text where TypeORM takes an
         # entity target: through a project wrapper whose parameter reaches
         # a subclass's getRepository(target: EntityTarget<E>), and directly
-        # at TypeORM's own getRepository. Text given to a parameter that
-        # reaches no target (label) names nothing.
+        # at TypeORM's own getRepository. Without a type argument the text
+        # is looked up as TypeORM does: an entity's class name or table.
+        # Text given to a parameter that reaches no target (label) names
+        # nothing.
         from deepthought.indexers import index_for_analysis
 
         with (
@@ -8892,17 +8902,23 @@ class TypeormNamedEntityTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                ("MAPS_TO", "Account", "accounts", "typeorm-entity-name"),
                 ("MAPS_TO", "ItemEntity", "item", "typeorm-named-entity"),
                 ("MAPS_TO", "NoteEntity", "note_record", "typeorm-named-entity"),
                 ("MAPS_TO", "User", "users", "typeorm-entity-name"),
+                ("READS", "ItemService.accounts", "accounts", "typeorm-entity-text"),
                 ("READS", "ItemService.list", "item", "typeorm-scip"),
                 ("READS", "ItemService.notes", "note_record", "typeorm-scip"),
                 ("WRITES", "ItemService.add", "item", "typeorm-scip"),
+                ("WRITES", "ItemService.keep", "accounts", "typeorm-entity-text"),
             ],
         )
         named = output.metadata.custom_metrics["typeorm_named_entities"]
         self.assertEqual(named["classes"], 2)
         self.assertEqual(named["linked"], 2)
+        # A text no entity has (Nothing) links nothing.
+        self.assertEqual(named["text_linked"], 2)
+        self.assertEqual(named["text_not_an_entity"], 1)
 
 
 class SqlFileQueryTests(unittest.TestCase):
