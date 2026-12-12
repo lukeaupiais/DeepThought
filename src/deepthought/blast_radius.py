@@ -2572,9 +2572,9 @@ async def _guard_callers(tx, ids, repo_url, snapshot_id):
 # guard is part of its decision core when someone else calls it too but
 # fewer declarations call it than call the guard (an inner check or the
 # read of the permission or member data it decides on, not a helper used
-# everywhere); another declaration outside tests that calls most of that
-# core, and at least two of it (one shared helper is not a decision),
-# makes the same decision on the same data, so it guards it as well. Read
+# everywhere); another declaration outside tests that calls two or more
+# of that core (one shared helper is not a decision) makes the same
+# decision on the same data, so it guards it as well. Read
 # from CALLS links only, in any language.
 _GUARD_FAMILY = (
     "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
@@ -2596,7 +2596,7 @@ _GUARD_FAMILY = (
     "AND s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
     "AND NOT s:File AND NOT (s)-[:CALLS]->(g) AND NOT (g)-[:CALLS]->(s) "
     "WITH g, core, s, collect(DISTINCT c.name) AS shared "
-    "WHERE size(shared) >= 2 AND size(shared) * 2 > size(core) "
+    "WHERE size(shared) >= 2 "
     "RETURN elementId(s) AS id, s.name AS name, s.file_path AS path, "
     "g.name AS guard, shared "
     "ORDER BY id, guard"
@@ -3475,7 +3475,7 @@ def _guard_answer(stops, stopped, subject):
             for name, (guard, shared) in sorted(stops.family.items())
         ]
         answer["says"] += (
-            " Checks that call most of what the guard decides with (the "
+            " Checks that call two or more of what the guard decides with (the "
             "callees fewer declarations use than use the guard) make the same "
             "decision: they are part of the check (same_check), and code "
             "calling them is guarded too."
