@@ -8977,6 +8977,23 @@ GO_TABLE_TEXTS = {
         '\treturn x.Table("audit_log").Count()\n'
         "}\n"
         "\n"
+        "// Held counts the rows through a held, reassigned session.\n"
+        "func Held(id int64) (int64, error) {\n"
+        '\tsess := x.Table("issue")\n'
+        "\tif id > 0 {\n"
+        '\t\tsess = sess.Where("id > ?", id)\n'
+        "\t}\n"
+        "\treturn sess.Count()\n"
+        "}\n"
+        "\n"
+        "// Passed hands its session on: unknown use.\n"
+        "func Passed() error {\n"
+        '\tsess := x.Table("label")\n'
+        "\treturn use(sess)\n"
+        "}\n"
+        "\n"
+        "func use(s *xorm.Session) error { return nil }\n"
+        "\n"
         "// Label names nothing stored.\n"
         'func Label(name string) string { return "label:" + name }\n'
     ),
@@ -9043,11 +9060,14 @@ class GoTableTextTests(unittest.TestCase):
             [
                 ("READS", "Count", "audit_log", "table-name-text"),
                 ("READS", "HasRepos", "repository", "table-name-text"),
+                ("READS", "Held", "issue", "table-name-text"),
+                ("READS", "Passed", "label", "table-name-text"),
                 ("READS", "Watched", "watch", "table-name-text"),
+                ("WRITES", "Passed", "label", "table-name-text"),
                 ("WRITES", "PurgeStars", "star", "table-name-text"),
             ],
         )
-        self.assertEqual(output.metadata.custom_metrics["name_texts"]["texts"], 4)
+        self.assertEqual(output.metadata.custom_metrics["name_texts"]["texts"], 6)
 
 
 class SqlFileQueryTests(unittest.TestCase):

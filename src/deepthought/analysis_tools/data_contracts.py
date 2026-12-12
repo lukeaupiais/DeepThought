@@ -6674,8 +6674,8 @@ def _typeorm_chain(language, content, call):
 
 
 def _go_chain(reads, writes):
-    def chain(language, content, call):
-        found, node = set(), call
+    def walk(node):
+        found = set()
         while (
             node.parent is not None
             and node.parent.type == "selector_expression"
@@ -6688,6 +6688,74 @@ def _go_chain(reads, writes):
             found |= {"READS"} if method in reads else set()
             found |= {"WRITES"} if method in writes else set()
             node = node.parent.parent
+        return found, node
+
+    def held(node):
+        """What later calls on the one variable ``node`` is assigned to
+        do (sess := x.Table("t"); sess.Count()), or None when the variable
+        is used any other way (passed on, returned) or there is none."""
+        parent = node.parent
+        if parent is None or parent.type != "expression_list":
+            return None
+        statement = parent.parent
+        if statement is None or statement.type not in (
+            "short_var_declaration",
+            "assignment_statement",
+            "var_spec",
+        ):
+            return None
+        left = statement.child_by_field_name("left") or statement.child_by_field_name(
+            "name"
+        )
+        if left is not None and left.type == "expression_list":
+            names = [c for c in left.named_children]
+        else:
+            names = [left] if left is not None else []
+        if len(names) != 1 or names[0].type != "identifier":
+            return None
+        name = names[0].text
+        body = statement
+        while body is not None and body.type not in (
+            "function_declaration",
+            "method_declaration",
+            "func_literal",
+        ):
+            body = body.parent
+        if body is None:
+            return None
+        found, pending = set(), [body]
+        while pending:
+            current = pending.pop()
+            pending.extend(current.named_children)
+            if (
+                current.type != "identifier"
+                or current.text != name
+                or current.start_byte <= names[0].start_byte
+            ):
+                continue
+            up = current.parent
+            if up is not None and up.type == "expression_list":
+                around = up.parent
+                if (
+                    around is not None
+                    and around.type == "assignment_statement"
+                    and around.child_by_field_name("left") == up
+                ):
+                    continue  # sess = sess.Where(...): reassigned, not used
+            uses, _ = walk(current)
+            if not uses and not (
+                up is not None
+                and up.type == "selector_expression"
+                and up.child_by_field_name("operand") == current
+            ):
+                return None
+            found |= uses
+        return found
+
+    def chain(language, content, call):
+        found, top = walk(call)
+        if not found:
+            found = held(top) or set()
         return tuple(sorted(found))
 
     return chain
