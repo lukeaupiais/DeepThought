@@ -984,7 +984,11 @@ the chat model. The port answers from stored edges only:
   parameters (`res.json(rows)`, `c.JSON(200, rows)`,
   `json.NewEncoder(w).Encode(rows)`; each call records `receiver_from`,
   the `pN` of the parameters what it is called on comes from) or given
-  one of them beside the value (`render(request, ..., rows)`). A handler
+  one of them beside the value (`render(request, ..., rows)`). Only a call
+  into code outside the repository counts that way: a call into the
+  repository's own code (`c.App.Save(c.AppContext, rows)`, made on a field
+  of the context parameter) hands the value to that code, which the walk
+  follows and judges itself. A handler
   that only posts the value elsewhere and returns something else does not
   answer with it. A function literal registered anywhere in the call that
   registers a route (`router.get(path, check, (req, res) => ...)` over
@@ -995,6 +999,12 @@ the chat model. The port answers from stored edges only:
   server's route returns. A handler that stores the value in a field
   (of its response message) answers with it there instead: the field's
   readers get it, not everything a client does with the whole response.
+  A value put into a field only as a new object is built (a literal's key,
+  `User{ID: id}`, `{ id: x }`, a constructor keyword `User(id=x)`) is held
+  by that object and goes where the code takes it; the field's readers
+  elsewhere read other objects, so they do not get it. A field of a message
+  generated from a protobuf message is the exception: its readers read the
+  message the contract carries.
   Chains show these hops as `(receives value from)`, and an end of
   them is the entry role `receives_value`.
 
