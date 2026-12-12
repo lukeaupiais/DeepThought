@@ -149,6 +149,15 @@ def parser():
     sends.add_argument("workspace", type=Path, help="The snapshot's source")
     sends.add_argument("--repository-id", required=True)
     sends.add_argument("--snapshot", required=True)
+    wire = commands.add_parser(
+        "add-wire-values",
+        help="Link a stored snapshot's code that puts a named value in a "
+        "message field to code in another language that branches on it, "
+        "without indexing it again",
+    )
+    wire.add_argument("workspace", type=Path, help="The snapshot's source")
+    wire.add_argument("--repository-id", required=True)
+    wire.add_argument("--snapshot", required=True)
     snapshots = commands.add_parser(
         "snapshots", help="List complete snapshots and the commits they came from"
     )
@@ -860,6 +869,16 @@ async def _execute(args, scip_report, scip_indexes):
             from .channel_sends import add_channel_sends
 
             return await add_channel_sends(
+                driver,
+                args.repository_id,
+                args.snapshot,
+                args.workspace,
+                database=config["database"],
+            )
+        if args.command == "add-wire-values":
+            from .wire_values import add_wire_values
+
+            return await add_wire_values(
                 driver,
                 args.repository_id,
                 args.snapshot,

@@ -1010,10 +1010,12 @@ async def _check_exits(service, edit, root, seeds, repo_url, snapshot_id, timeou
         ):
             site["line"] = way["line"]
     for site in sites.values():
-        site["why"] = (
-            f"reads {', '.join(sorted(site.pop('data')))} without {check} and "
-            + "; ".join(site.pop("ways"))
-        )
+        # ``lead`` is what places reading the same data without the same
+        # check share, ``way`` where this one sends it: a listing says the
+        # lead once for all of them.
+        site["lead"] = f"reads {', '.join(sorted(site.pop('data')))} without {check}"
+        site["way"] = "; ".join(site.pop("ways"))
+        site["why"] = f"{site['lead']} and {site['way']}"
     answer = {
         "check": check,
         "data": found["data"],

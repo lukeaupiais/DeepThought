@@ -173,6 +173,8 @@ def _reached(plan):
             )
             if row is not None and row["kind"] == "exit":
                 row["why"] = site["why"]
+                if site.get("lead") and site.get("way"):
+                    row["lead"], row["way"] = site["lead"], site["way"]
     for node, site in forced.items():
         put(
             node,
@@ -964,6 +966,40 @@ async def _answer_not_in_plan(service, record, reached, text):
     ]
 
 
+def _answer_members(reached, decided, text):
+    """Types a draft answer names whose members the plan changes, with the
+    members the answer leaves unnamed: ``["path: Type: a, b", ...]``. A
+    bullet that names only the type does not say which of its methods,
+    fields or constructor change, and the plan does: each member a step
+    targets, holds or forces, or a decision says changes."""
+    claims = _answer_claims(text)
+    if not claims:
+        return []
+    members = {}
+    for a, row in reached.items():
+        p = row["place"]
+        if p.test:
+            continue
+        verdict = decided.get(a, {}).get("verdict")
+        if verdict == "not_affected" or not (
+            row["auto"] or row["kind"] in _MUST or verdict in ("change", "covered")
+        ):
+            continue
+        name = fmt.short_name(p.name) or ""
+        owner, _, member = name.rpartition(".")
+        if owner and member:
+            members.setdefault((p.file, owner.split(".")[-1]), set()).add(member)
+    out = []
+    for path, names in sorted(claims.items()):
+        for (file, owner), changed in sorted(members.items()):
+            if not (file == path or file.endswith("/" + path)) or owner not in names:
+                continue
+            unnamed = sorted(changed - names)
+            if unnamed:
+                out.append(f"{file}: {owner}: " + ", ".join(unnamed))
+    return out
+
+
 def _change_list(reached, decided, steps):
     """The places the plan changes, grouped by reason: each reason once,
     with the files and names it changes (``{why: ["path: A, B", ...]}``).
@@ -1173,13 +1209,33 @@ def _reach(rows):
         (r for r in hand if r["kind"] == "exit"),
         key=lambda r: (r["place"].file or "", r["place"].line or 0),
     )
-    out += [_evidence(r) for r in exits[:_SHOWN]]
+    out += _exit_lines(exits[:_SHOWN])
     if len(exits) > _SHOWN:
         out.append(
             f"... {len(exits) - _SHOWN} more place(s) skipping the changed "
             "check (checkPlan(report=true) lists all)"
         )
     out += _areas([r for r in hand if r["kind"] not in _MUST + ("exit",)])
+    return out
+
+
+def _exit_lines(rows):
+    """Places that skip the changed check, each with where it sends the
+    data: places that read the same data without the same check are
+    listed under one line that says so, instead of each repeating it."""
+    groups = {}
+    for r in rows:
+        groups.setdefault(r.get("lead") if r.get("way") else None, []).append(r)
+    out = []
+    for lead, members in groups.items():
+        if lead is None or len(members) == 1:
+            out += [_evidence(r) for r in members]
+            continue
+        out.append(
+            f"{len(members)} place(s) below {lead} (they skip the changed "
+            "check) and send it out:"
+        )
+        out += [_evidence(dict(r, why=r["way"])) for r in members]
     return out
 
 
@@ -2496,13 +2552,24 @@ async def _check_plan(
     if (answer or "").strip():
         extra = await _answer_not_in_plan(service, record, reached, answer)
         out["answer_not_in_plan"] = extra or "none"
+        checks = []
         if extra:
-            out["answer_check"] = (
+            checks.append(
                 f"Your answer names {sum(len(x.split(', ')) for x in extra)} "
                 "declaration(s) the plan does not change: no step targets or "
                 "reaches them. For each, add a step if it really changes, or "
                 "leave it out of the answer."
             )
+        members = _answer_members(reached, decided, answer)
+        if members:
+            out["answer_members"] = members
+            checks.append(
+                f"Your answer names {len(members)} type(s) without the members "
+                "the plan changes in them (answer_members). Name each member "
+                "that changes, with why, instead of the type alone."
+            )
+        if checks:
+            out["answer_check"] = " ".join(checks)
     out = json.loads(json.dumps(out, default=str))
     if report:
         out = _report_parts(out, full, parts, record)
@@ -2550,6 +2617,9 @@ def _report_lines(value):
 
 # Parts of a report too short to be worth naming instead of repeating.
 _REPORT_SMALL = ("plan", "summary", "intent", "proposed_code")
+# Parts every report gives that list places: once given, a later report
+# gives only their new lines.
+_REPORT_LISTED = ("plan_places",)
 
 
 def _report_parts(out, full, parts, record=None):
@@ -2582,9 +2652,19 @@ def _report_parts(out, full, parts, record=None):
             named.append(f"{key} ({len(_report_lines(value))} line(s))")
         elif key not in _REPORT_SMALL and last.get(key) == digest:
             same.append(f"{key} ({len(_report_lines(value))} line(s))")
+        elif key in _REPORT_LISTED and key in seen:
+            # Changed since an earlier report gave it: only its new lines,
+            # as for a part asked for again. The earlier lines are still in
+            # the conversation.
+            lines = _report_lines(value)
+            shown[key] = _since(value, lines, seen.get(key))
+            given[key] = digest
+            lines_given[key] = lines
         else:
             shown[key] = value
             given[key] = digest
+            if key in _REPORT_LISTED:
+                lines_given[key] = _report_lines(value)
     if record is not None:
         record["last_report"] = given
         record["last_lines"] = lines_given
@@ -2616,19 +2696,45 @@ def _since(value, lines, before):
     """A part asked for again: its lines new since it was last given, with
     how many of those earlier lines are gone, or the part whole when that is
     no longer than its new lines."""
-    if not before or not isinstance(value, (str, list)):
+    if not before or not isinstance(value, (str, list, dict)):
         return value
+    if isinstance(value, dict):
+        return _since_by_key(value, lines, before)
     head = lines[:1] if isinstance(value, str) else []
     old = set(before[len(head) :])
     new = [x for x in lines[len(head) :] if x not in old]
     gone = len(old - set(lines[len(head) :]))
-    if sum(len(x) for x in new) >= sum(len(x) for x in lines) * 0.8:
+    if sum(len(x) for x in new) >= sum(len(x) for x in lines[len(head) :]) * 0.8:
         return value
     note = (
         f"Since this part was last given: {gone} line(s) gone, {len(new)} "
         "new (below); the lines still there are as given then."
     )
     return "\n".join(head + [note] + new) if isinstance(value, str) else [note] + new
+
+
+def _since_by_key(value, lines, before):
+    """``_since`` for a part grouped by key (the changes by reason): the
+    entries new since it was last given, under their keys, or the part
+    whole when that is no longer than its new entries."""
+    old = set(before)
+    new = [x for x in lines if x not in old]
+    gone = len(old - set(lines))
+    if sum(len(x) for x in new) >= sum(len(x) for x in lines) * 0.8:
+        return value
+    out = {
+        "since_last_given": (
+            f"{gone} entr(ies) gone, {len(new)} new (below, under their keys); "
+            "the entries still there are as given then."
+        )
+    }
+    fresh = set(new)
+    for k, v in value.items():
+        items = v if isinstance(v, list) else [v]
+        kept = [x for x in items if f"{k}: {x}" in fresh]
+        if kept:
+            out[k] = kept if isinstance(v, list) else kept[0]
+    return out
 
 
 def _noted(reached, decided):

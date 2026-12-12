@@ -275,6 +275,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(clean["answer_not_in_plan"], "none")
         self.assertNotIn("answer_check", clean)
+        # A type named without the members the plan changes in it.
+        typed = await plan_loop.check_plan(
+            self.service, plan, answer="- base.py:4 `Base` passes the flag.\n"
+        )
+        self.assertEqual(typed["answer_members"], ["base.py: Base: run"], typed)
+        self.assertIn("Name each member", typed["answer_check"])
+        named = await plan_loop.check_plan(
+            self.service, plan, answer="- base.py:4 `Base.run` passes the flag.\n"
+        )
+        self.assertNotIn("answer_members", named)
 
     async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
         plan, names = await self.open()
@@ -1691,7 +1701,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         again = await plan_loop.check_plan(
             self.service, plan, report=True, parts=["changes"]
         )
-        self.assertEqual(again["changes"], full["changes"])
+        # Given whole by the full report and unchanged since: asked for
+        # again, it says so instead of repeating its entries.
+        self.assertIn("0 entr(ies) gone, 0 new", again["changes"]["since_last_given"])
+        self.assertNotIn("modify behaviour", again["changes"])
         self.assertNotIn("steps", short)
         self.assertNotIn("open", short)
         self.assertIn("steps (1 line(s))", short["more_parts"])
@@ -1722,6 +1735,41 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
 class OneCallTests(unittest.TestCase):
     """Fewer, shorter answers: several decisions per call, reports that do
     not repeat what an earlier report gave."""
+
+    def test_places_skipping_a_check_say_what_they_share_once(self):
+        from deepthought import answer_format as fmt
+
+        def exit_row(file, line, name, lead, way):
+            return {
+                "place": fmt.Place(file=file, line=line, name=name, mechanism=""),
+                "kind": "exit",
+                "lead": lead,
+                "way": way,
+                "why": f"{lead} and {way}",
+            }
+
+        lead = "reads Orders without Store.authorize"
+        rows = [
+            exit_row("a.py", 3, "export", lead, "answers GET /export with it"),
+            exit_row("b.py", 9, "push", lead, "sends it to the queue"),
+            exit_row(
+                "c.py", 4, "dump", "reads Users without Store.authorize", "logs it"
+            ),
+        ]
+        lines = plan_loop._exit_lines(rows)
+        self.assertEqual(
+            lines[0],
+            "2 place(s) below reads Orders without Store.authorize (they skip "
+            "the changed check) and send it out:",
+        )
+        self.assertEqual(
+            lines[1],
+            "a.py:3 export [skips the changed check]: answers GET /export with it",
+        )
+        self.assertNotIn("Orders", lines[2])
+        # A place alone with what it reads keeps its whole reason.
+        self.assertIn("reads Users without Store.authorize and logs it", lines[3])
+        self.assertEqual(len(lines), 4)
 
     def test_changes_give_each_reason_once_with_what_it_changes(self):
         from types import SimpleNamespace as P
@@ -1780,11 +1828,19 @@ class OneCallTests(unittest.TestCase):
         self.assertNotIn("next", second)
         self.assertEqual(second["plan"], "p")
         self.assertIn("plan_places (2 line(s))", second["same_as_last_report"])
-        # A part that changed is given whole again.
+        # A part that changed gives its count line and only its new lines:
+        # the earlier ones are still in the conversation.
         moved = dict(out, plan_places="2 places\na.go: A\nb.go: B")
         third = plan_loop._report_parts(moved, False, None, record)
-        self.assertEqual(third["plan_places"], moved["plan_places"])
+        lines = third["plan_places"].split("\n")
+        self.assertEqual(lines[0], "2 places")
+        self.assertIn("0 line(s) gone, 1 new", lines[1])
+        self.assertEqual(lines[2:], ["b.go: B"])
         self.assertIn("next (1 line(s))", third["same_as_last_report"])
+        # Mostly new: given whole.
+        other = dict(out, plan_places="1 place\nc.go: C")
+        fourth = plan_loop._report_parts(other, False, None, record)
+        self.assertEqual(fourth["plan_places"], other["plan_places"])
 
     def test_a_part_asked_for_again_gives_its_new_lines(self):
         record = {}
@@ -1812,6 +1868,24 @@ class OneCallTests(unittest.TestCase):
         self.assertTrue(grown["open"].endswith("h.go: H (4)"))
         # With no earlier report, full=true gives every part whole.
         self.assertEqual(plan_loop._report_parts(dict(last), True, None, {}), last)
+
+    def test_a_part_by_key_asked_again_gives_its_new_entries(self):
+        record = {}
+        changes = {
+            f"reason {i}": [f"svc/f{i}.go: A{i}, B{i}", f"svc/g{i}.go: C{i}"]
+            for i in range(6)
+        }
+        out = {"plan": "p", "changes": changes}
+        first = plan_loop._report_parts(dict(out), False, ["changes"], record)
+        self.assertEqual(first["changes"], changes)
+        grown = {**changes, "reason 0": changes["reason 0"] + ["svc/h.go: H"]}
+        del grown["reason 5"]
+        second = plan_loop._report_parts(
+            {"plan": "p", "changes": grown}, False, ["changes"], record
+        )["changes"]
+        self.assertIn("2 entr(ies) gone, 1 new", second["since_last_given"])
+        self.assertEqual(second["reason 0"], ["svc/h.go: H"])
+        self.assertEqual(set(second), {"since_last_given", "reason 0"})
 
     def test_several_steps_go_in_one_call(self):
         from deepthought.graph_mcp import plan_steps
