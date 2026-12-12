@@ -1726,6 +1726,41 @@ class OneCallTests(unittest.TestCase):
     """Fewer, shorter answers: several decisions per call, reports that do
     not repeat what an earlier report gave."""
 
+    def test_places_skipping_a_check_say_what_they_share_once(self):
+        from deepthought import answer_format as fmt
+
+        def exit_row(file, line, name, lead, way):
+            return {
+                "place": fmt.Place(file=file, line=line, name=name, mechanism=""),
+                "kind": "exit",
+                "lead": lead,
+                "way": way,
+                "why": f"{lead} and {way}",
+            }
+
+        lead = "reads Orders without Store.authorize"
+        rows = [
+            exit_row("a.py", 3, "export", lead, "answers GET /export with it"),
+            exit_row("b.py", 9, "push", lead, "sends it to the queue"),
+            exit_row(
+                "c.py", 4, "dump", "reads Users without Store.authorize", "logs it"
+            ),
+        ]
+        lines = plan_loop._exit_lines(rows)
+        self.assertEqual(
+            lines[0],
+            "2 place(s) below reads Orders without Store.authorize (they skip "
+            "the changed check) and send it out:",
+        )
+        self.assertEqual(
+            lines[1],
+            "a.py:3 export [skips the changed check]: answers GET /export with it",
+        )
+        self.assertNotIn("Orders", lines[2])
+        # A place alone with what it reads keeps its whole reason.
+        self.assertIn("reads Users without Store.authorize and logs it", lines[3])
+        self.assertEqual(len(lines), 4)
+
     def test_changes_give_each_reason_once_with_what_it_changes(self):
         from types import SimpleNamespace as P
 
