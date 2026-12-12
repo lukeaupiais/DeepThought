@@ -10162,7 +10162,14 @@ same name, is linked with `POSSIBLY_SHARED` (both ways, rule
 `creator_unresolved` when nothing declares it) that also links those
 packages' tables and the repository's one declared table of the name, when
 exactly one package declares it (`tables_possibly_shared` counts the
-nodes). Each package keeps its own table node, so a datasource URL or
+nodes). A table of a datasource or Compose database joins the node only
+when the repository's one declared table of the name belongs to no named
+database (a schema file kept outside every service), never another named
+database's table. A SQL file or directory a Compose database service
+bind-mounts into `/docker-entrypoint-initdb.d` (the official PostgreSQL,
+MySQL and MariaDB images run it at first start) creates its tables in that
+service's one database, so it shares the namespace of the code that
+connects to it. Each package keeps its own table node, so a datasource URL or
 Compose database that tells two databases apart is not overridden;
 `get_impact` crosses the link both ways and shows the hop as `(possibly
 the same table as)`, so a change to one service's table reaches its

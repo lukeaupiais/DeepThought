@@ -155,7 +155,7 @@ from ..engine import DEFAULT_MAX_FILES, analyze_repository
 from ..prisma_schema import SchemaRead, read_schemas
 from ..scip_calls import ScipReferences
 from .. import deploy_facts
-from ..deployments import compose_databases
+from ..deployments import compose_databases, compose_init_scripts
 from ..service_contracts.spring import SpringConfig, _module_root, java_constants
 from ..syntax import make_parser, parse_source, script_source
 from .base import AnalysisTool, ToolCapability, ToolMetadata
@@ -1607,12 +1607,15 @@ def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
 
 
 def _possibly_shared_tables(tables, relationships, manifests, repo_url):
-    """For each table name that a package (or the repository's top level)
+    """For each table name that a package or the repository's top level
     uses without declaring it, while another table node of that name
     exists, a table node named ``<repo>::?::db-table::<name>`` linked with
     POSSIBLY_SHARED both ways to each such package's table and to the one
     table of that name the repository declares, when exactly one does (two
-    or more declared tables are kept apart: each creator owns its own). The
+    or more declared tables are kept apart: each creator owns its own). A
+    table of a database a deployment or datasource names joins only when
+    the repository declares exactly one table of that name and that table
+    belongs to no named database. The
     users may share one database's table (created in another repository,
     by operators, or by the one creator), and an impact walk crosses it
     with name_matched evidence. Returns (nodes, relationships)."""
@@ -1621,16 +1624,30 @@ def _possibly_shared_tables(tables, relationships, manifests, repo_url):
         for r in relationships
         if r.type == "DECLARES"
     }
-    users, creators = defaultdict(list), defaultdict(list)
+    users, creators, named = defaultdict(list), defaultdict(list), defaultdict(list)
+    placed = {}
     for (scope, name), node in tables.items():
         qualified = node.properties["qualified_name"]
         if qualified in declared:
             creators[name].append(qualified)
+            placed[name] = scope.startswith(("compose:", "datasource:"))
         elif scope == "" or scope in manifests:
             users[name].append(qualified)
+        elif scope.startswith(("compose:", "datasource:")):
+            # A database a deployment or datasource names: its table may be
+            # created by the one schema the repository keeps elsewhere, but
+            # it is not joined to other users of the name (their databases
+            # differ).
+            named[name].append(qualified)
     nodes, links = [], []
-    for name, found in sorted(users.items()):
-        linked = sorted(found) + (creators[name] if len(creators[name]) == 1 else [])
+    for name in sorted(set(users) | set(named)):
+        creator = creators[name] if len(creators[name]) == 1 else []
+        # Another named database's table never joins one that is itself a
+        # named database's table: those are different databases.
+        unplaced = creator and not placed[name]
+        linked = (
+            sorted(users[name]) + (sorted(named[name]) if unplaced else []) + creator
+        )
         if len(linked) < 2:
             continue
         shared = f"{repo_url}::?::db-table::{name}"
@@ -1775,6 +1792,7 @@ class DataContractTool(AnalysisTool):
             p for p in projects if p.file in selected
         ):
             compose_keys.setdefault(context, set()).add(key)
+        init_scripts = compose_init_scripts([p for p in projects if p.file in selected])
 
         def compose_database(path):
             """The one database that the services of the deepest Compose build
@@ -1807,6 +1825,11 @@ class DataContractTool(AnalysisTool):
             database = compose_database(path)
             if database is not None:
                 return database
+            # A script a database service mounts into its initialization
+            # directory creates its tables in that database.
+            for source, key in init_scripts:
+                if source == "" or path == source or path.startswith(source + "/"):
+                    return key
             nearest = _nearest_packages(path, packages, cache)
             return min((c.manifest for c in nearest), default="")
 
