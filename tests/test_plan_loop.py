@@ -1324,17 +1324,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         exported = await plan_loop.export_plan(self.service, plan)
         top = next(p for p in exported["places"] if p["name"].endswith("top"))
         self.assertNotEqual(top.get("inside"), ["e1"], top)
-        # The report lists what changes by reason, each reason once with
-        # the files and names it changes.
+        # The report lists what changes by reason, each reason once. A
+        # step's reason gives its files: plan_places names the places in
+        # them with the step's id.
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertTrue(
-            any(
-                line.startswith("app.py: use")
-                for lines in report["changes"].values()
-                for line in lines
-            ),
-            report["changes"],
-        )
+        self.assertIn(["app.py"], list(report["changes"].values()), report["changes"])
+        self.assertIn("use [planned in e1]", report["plan_places"], report)
 
     async def test_a_class_step_holds_the_members_that_use_what_it_names(self):
         repo, snapshot, names = await self.write(
@@ -1788,10 +1783,16 @@ class OneCallTests(unittest.TestCase):
             "a2": row("a.go", "B", {"e1", "e2"}),
             "b1": row("b.go", "C", {"e2"}),
         }
-        changes = plan_loop._change_list(reached, {}, {"e1": move, "e2": move})
+        reached["c1"] = {**row("c.go", "D", set()), "auto": False, "kind": "retest"}
+        decided = {"c1": {"verdict": "change", "reason": "D reads the new field"}}
+        changes = plan_loop._change_list(reached, decided, {"e1": move, "e2": move})
         why = "Move the transport to the new client (modify behaviour)"
-        # Two steps with the same words give one reason, written once.
-        self.assertEqual(changes, {why: ["a.go: A, B", "b.go: C"]})
+        # Two steps with the same words give one reason, written once, with
+        # the files only: plan_places names each place with its step's id.
+        # A decision's reason names its places.
+        self.assertEqual(
+            changes, {why: ["a.go, b.go"], "D reads the new field": ["c.go: D"]}
+        )
 
     def test_a_report_lists_long_parts_when_asked(self):
         out = {
