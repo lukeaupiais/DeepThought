@@ -997,6 +997,40 @@ def _count_names(lines):
     return sum(len(line.split(": ", 1)[1].split(", ")) for line in lines)
 
 
+def _answer_decisions(reached, decided, text):
+    """What a draft answer says about places the plan holds without a
+    decision of their own: ``[{"places": [anchor, ...], "reason": line,
+    "verdict": "change"}, ...]``, one item per answer line. A place counts
+    when the line names its file and its name; places a step names (its
+    target, its parts) and places already decided keep their own record,
+    test code is left out. Code a step holds (a declaration in a file or a
+    class the step changes) is marked changing only as a whole by the step:
+    the answer is where the agent says which of it really changes, and
+    this records that in the plan."""
+    items = {}
+    for line in (text or "").splitlines():
+        if _NOT_A_CHANGE.search(line):
+            continue
+        claims = _answer_claims(line)
+        if not claims:
+            continue
+        for anchor, row in reached.items():
+            p = row["place"]
+            if p.test or not p.file or anchor in decided or row["auto"] == "step":
+                continue
+            name = re.split(r"[.:#]", fmt.short_name(p.name) or p.name or "")[-1]
+            if name and any(
+                _same_file(p.file, path) and name in names
+                for path, names in claims.items()
+            ):
+                reason = line.strip().lstrip("-*0123456789. ").strip()[:300]
+                items.setdefault(reason, []).append(anchor)
+    return [
+        {"places": sorted(set(v)), "reason": k, "verdict": "change"}
+        for k, v in items.items()
+    ]
+
+
 def _answer_members(reached, decided, text):
     """Types a draft answer names whose members the plan changes, with the
     members the answer leaves unnamed: ``["path: Type: a, b", ...]``. A
@@ -1031,18 +1065,19 @@ def _answer_members(reached, decided, text):
     return out
 
 
-def _answer_omits(reached, decided, text):
+def _answer_omits(reached, decided, text, touched=()):
     """What a draft answer leaves out of the plan, per file:
     ``(changes, undecided)``, each ``["path: A, B", ...]``. ``changes``:
     places the plan reached through a link (a re-test place, a way out, a
     place a step forces) and decided change or covered, and must changes
     not decided yet, that the answer does not name; the plan says they change, so the answer names them or
     the decision is wrong. ``undecided``: places still open in files the
-    answer names, that it does not name: the answer speaks for the file
-    without a decision on them. Test code is left out, and so are places
+    answer names (or in ``touched``, the files the plan changes), that it
+    does not name: the answer speaks for the file without a decision on
+    them. Test code is left out, and so are places
     named by a route or topic rather than a declaration."""
     claims = _answer_claims(text)
-    if not claims:
+    if not claims and not touched:
         return [], []
 
     def named(file, name):
@@ -1071,7 +1106,9 @@ def _answer_omits(reached, decided, text):
             and row["kind"] in ("retest", "exit", "forced")
         ) or (verdict is None and row["kind"] in _MUST):
             changes.setdefault(p.file, set()).add(name)
-        elif verdict is None and any(_same_file(p.file, path) for path in claims):
+        elif verdict is None and (
+            p.file in touched or any(_same_file(p.file, path) for path in claims)
+        ):
             undecided.setdefault(p.file, set()).add(name)
     for file, names in changes.items():
         if file in undecided:
@@ -2686,6 +2723,25 @@ async def _check_plan(
                 "the plan changes in them (answer_members). Name each member "
                 "that changes, with why, instead of the type alone."
             )
+        recorded = _answer_decisions(reached, decided, answer)
+        if recorded:
+            await _decide_each(
+                service,
+                plan,
+                recorded,
+                verdict="change",
+                reason=None,
+                covered_by=None,
+                author="answer",
+            )
+            record = await _load(service, plan, branch)
+            reached = _reached(record)
+            decided = _decisions(record)
+            out["answer_recorded"] = (
+                f"{sum(len(i['places']) for i in recorded)} place(s) your answer "
+                "names are recorded in the plan as changing, with the answer's "
+                "line as the reason."
+            )
         omitted, undecided = _answer_omits(reached, decided, answer)
         if omitted:
             out["answer_omits"] = omitted
@@ -2701,10 +2757,13 @@ async def _check_plan(
                 f"{_count_names(undecided)} place(s) in files your answer "
                 "names have no decision and are not in the answer "
                 "(answer_undecided). Decide them (a whole file at once when "
-                "one reason fits) and name those that change."
+                "one reason fits) and name those that change. Until decided, "
+                "the final answer lists them as changing."
             )
         if checks:
             out["answer_check"] = " ".join(checks)
+        if report:
+            out["final_answer"] = final_answer(await export_plan(service, plan, branch))
     out = json.loads(json.dumps(out, default=str))
     if report:
         out = _report_parts(out, full, parts, record)
@@ -3094,6 +3153,8 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 "kind": row["kind"],
                 "verdict": verdict or "open",
                 "reason": (d or {}).get("reason", ""),
+                "decided": bool(d),
+                "auto": row["auto"],
                 "steps": sorted(row["steps"]),
                 "uses": sorted(row.get("packages") or ()),
             }
@@ -3139,6 +3200,96 @@ async def _layer_diff(service, plan, branch):
         return await layers.layer_diff(service, pl.layer_id(plan, branch))
     except ValueError:
         return None
+
+
+def final_answer(exported):
+    """The final answer, written from the plan in the graph alone: what
+    changes and why, one line per file and reason. A place is in it when a
+    step names it (its target or parts; the reason is the step's note), when
+    a decision says it changes or is covered (the reason is the decision's:
+    a draft checked with ``checkPlan(answer=...)`` records each place it
+    names this way, with its line as the reason), or when the change forces
+    it or reaches it in a file the plan changes and nothing decided it: it
+    counts as changing until a decision says not affected. Code a step holds
+    that no step names and no decision picks out stays with the step's own
+    line, and test code is left out. Nothing the plan holds depends on
+    being retyped."""
+    steps = {s.get("id"): s for s in exported.get("steps") or ()}
+    rows = [
+        x
+        for x in exported.get("places") or ()
+        if x.get("file") and not ps._is_test(x["file"])
+    ]
+    touched = {
+        x["file"]
+        for x in rows
+        if x.get("auto") == "step"
+        or (x.get("decided") and x.get("verdict") in ("change", "covered"))
+    }
+    changes, open_ = OrderedDict(), OrderedDict()
+
+    def why_step(x):
+        for sid in x.get("steps") or ():
+            step = steps.get(sid) or {}
+            words = step.get("note") or step.get("why") or ""
+            if words:
+                return str(words).strip()
+            if step.get("op"):
+                return f"{step['op'].replace('_', ' ')} ({sid})"
+        return "a step of the plan changes it"
+
+    for x in rows:
+        if x.get("decided"):
+            if x.get("verdict") not in ("change", "covered"):
+                continue
+            why = (x.get("reason") or "").strip() or why_step(x)
+            changes.setdefault((x["file"], why), []).append(x)
+        elif x.get("auto") == "step":
+            changes.setdefault((x["file"], why_step(x)), []).append(x)
+        elif x.get("verdict") == "open" and (
+            x.get("kind") in _MUST or x["file"] in touched
+        ):
+            how = (
+                "the change forces it"
+                if x.get("kind") in _MUST
+                else "the change reaches it in a file the plan changes"
+            )
+            open_.setdefault((x["file"], how), []).append(x)
+
+    def block(groups):
+        out = []
+        for (file, why), xs in sorted(groups.items(), key=lambda kv: kv[0]):
+            seen, names = set(), []
+            for x in sorted(
+                xs, key=lambda x: (x.get("line") or 0, x.get("name") or "")
+            ):
+                n = x.get("name") or ""
+                if not n or n in seen:
+                    continue
+                seen.add(n)
+                names.append(f"`{n}` ({x['line']})" if x.get("line") else f"`{n}`")
+            if names:
+                out.append(f"- `{file}`: " + ", ".join(names) + f": {why}")
+        return out
+
+    parts = [f"# {exported.get('intent') or 'Plan'}"]
+    done = block(changes)
+    if done:
+        parts.append("## Changes\n" + "\n".join(done))
+    left = block(open_)
+    if left:
+        parts.append(
+            "## Reached by the change, no decision yet (counted as changing)\n"
+            + "\n".join(left)
+        )
+    return "\n\n".join(parts) + "\n"
+
+
+def _answer_line(line, why):
+    file, names = line.split(": ", 1)
+    return (
+        f"- `{file}`: " + ", ".join(f"`{n}`" for n in names.split(", ")) + f": {why}."
+    )
 
 
 def places_text(exported):

@@ -60,5 +60,85 @@ class AnswerOmitsTests(unittest.TestCase):
         self.assertIn("svc/store.go: Get", changes)
 
 
+def _place(file, name, kind, verdict, decided=False, auto=None, reason=""):
+    return {
+        "place": f"{file}#{name}",
+        "file": file,
+        "line": 1,
+        "name": name,
+        "kind": kind,
+        "verdict": verdict,
+        "reason": reason,
+        "decided": decided,
+        "auto": auto,
+        "steps": ["e1"],
+    }
+
+
+EXPORT = {
+    "intent": "Check first",
+    "steps": [{"id": "e1", "op": "change_behaviour", "note": "Check tightens"}],
+    "places": [
+        _place("svc/check.go", "Check", "step", "change", auto="step"),
+        # Held inside the step's code, never named nor decided.
+        _place("svc/check.go", "helperInside", "member", "covered", auto="covered"),
+        _place(
+            "svc/api.go",
+            "API.getThing",
+            "retest",
+            "change",
+            True,
+            None,
+            "getThing checks first",
+        ),
+        _place("svc/api.go", "API.listThings", "retest", "open"),
+        _place("svc/api.go", "API.health", "retest", "not_affected", True),
+        _place("svc/far.go", "Far", "retest", "open"),
+        _place("svc/caller.go", "useIt", "forced", "open"),
+        _place("svc/check_test.go", "TestCheck", "retest", "change", True),
+    ],
+}
+
+
+class AnswerDecisionsTests(unittest.TestCase):
+    def test_each_place_a_draft_names_is_recorded_with_its_line(self):
+        out = plan_loop._answer_decisions(
+            REACHED,
+            DECIDED,
+            "- svc/api.go: `listThings` and `getThing` check first.\n"
+            "- svc/step.go: `Helper` changes.\n"
+            "- svc/other.go: `Other` not affected.\n",
+        )
+        # getThing is decided already, Helper is a step's own target, and
+        # a no-change line names nothing.
+        self.assertEqual(
+            out,
+            [
+                {
+                    "places": ["b"],
+                    "reason": "svc/api.go: `listThings` and `getThing` check first.",
+                    "verdict": "change",
+                }
+            ],
+        )
+
+
+class FinalAnswerTests(unittest.TestCase):
+    def test_the_answer_is_written_from_the_plan(self):
+        out = plan_loop.final_answer(EXPORT)
+        changes, _, left = out.partition("## Reached by the change")
+        self.assertIn("`svc/check.go`: `Check` (1): Check tightens", changes)
+        self.assertIn(
+            "`svc/api.go`: `API.getThing` (1): getThing checks first", changes
+        )
+        self.assertIn("`svc/caller.go`: `useIt` (1): the change forces it", left)
+        # Open in a file the plan changes counts as changing; open in a file
+        # it does not change, held code nobody named, not affected and test
+        # code are left out.
+        self.assertIn("`svc/api.go`: `API.listThings` (1)", left)
+        for gone in ("Far", "helperInside", "health", "TestCheck"):
+            self.assertNotIn(gone, out)
+
+
 if __name__ == "__main__":
     unittest.main()
