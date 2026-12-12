@@ -473,9 +473,15 @@ def parser():
             sub.add_argument(
                 "--format",
                 default="json",
-                choices=("json", "markdown", "places"),
+                choices=("json", "markdown", "places", "answer"),
                 help="markdown: a design document with the plan's decisions; "
-                "places: every place the plan changes, then the places still open",
+                "places: every place the plan changes, then the places still "
+                "open; answer: the final answer written from the plan alone",
+            )
+            sub.add_argument(
+                "--answer",
+                type=Path,
+                help="With --format answer: a draft whose named places are recorded in the plan first",
             )
         if name in ("plan-check", "plan-export"):
             if name == "plan-check":
@@ -960,6 +966,18 @@ async def _execute(args, scip_report, scip_indexes):
                 return {
                     "markdown": await plan_loop.export_markdown(
                         service, args.plan, args.branch
+                    )
+                }
+            if args.command == "plan-export" and args.format == "answer":
+                if args.answer:
+                    # A draft given here is checked first, as checkPlan
+                    # does: each place it names is recorded in the plan.
+                    await plan_loop.check_plan(
+                        service, args.plan, answer=args.answer.read_text()
+                    )
+                return {
+                    "answer": plan_loop.final_answer(
+                        await plan_loop.export_plan(service, args.plan, args.branch)
                     )
                 }
             if args.command == "plan-export" and args.format == "places":

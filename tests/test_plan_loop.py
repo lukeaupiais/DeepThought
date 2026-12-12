@@ -318,6 +318,32 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("answer_omits", whole, omitted)
 
+    async def test_the_places_a_draft_names_go_into_the_plan(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        out = await plan_loop.check_plan(
+            self.service,
+            plan,
+            answer="- `base.py:5` `helper` takes a flag.\n"
+            "- app.py:3 `use()` passes the flag.\n",
+            report=True,
+        )
+        self.assertIn("answer_recorded", out)
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertTrue(use and use[0]["decided"], use)
+        self.assertEqual(use[0]["verdict"], "change")
+        self.assertIn("passes the flag", use[0]["reason"])
+        # The final answer comes from the plan: the step's target and the
+        # recorded caller, each with its reason.
+        final = out["final_answer"]
+        self.assertIn("`base.py`", final)
+        self.assertIn("passes the flag", final)
+
     async def test_a_later_draft_sends_only_the_files_it_changes(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
