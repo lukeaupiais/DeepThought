@@ -38,7 +38,7 @@ PARAMETERS = {
     "implementations": {"file": "a.go", "line": 1},
     "tests": {"file": "a.go", "line": 1, "top": 30},
     "forced_by": {"file": "a.go", "line": 1, "change": "parameters", "top": 30},
-    "steps": {"file": "a.go", "line": 1, "top": 30},
+    "steps": {"file": "a.go", "line": 1, "names": ".*", "top": 30},
     "library_users": {"package": "example.com/rpc", "folder": "", "top": 30},
 }
 
@@ -350,7 +350,7 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
                 [(1, "fixture"), (2, "TestFixture")],
             )
 
-            found = await rows("steps", file=app, line=2, top=10)
+            found = await rows("steps", file=app, line=2, names=".*", top=10)
             self.assertEqual(
                 [(r["r.line"], r["how"], name(r["x"])) for r in found],
                 [(2, "CALLS", "produce"), (3, "CALLS", "Runner.Run")],
@@ -375,7 +375,7 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
 
             # entry's own steps in body order, with what it does with each
             # call's value: consume's answer ends entry when it says no.
-            found = await rows("steps", file=app, line=12, top=10)
+            found = await rows("steps", file=app, line=12, names=".*", top=10)
             self.assertEqual(
                 [
                     (r["r.line"], name(r["x"]), r["r.result_use"], r["r.decides"])
@@ -385,6 +385,18 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
                     (12, "carry", "dropped", None),
                     (13, "consume", "assigned", "answer:stops"),
                 ],
+            )
+            # With no line, every declaration in the file, and only the
+            # names asked for: which ones call into the Runner interface.
+            found = await rows("steps", file=app, line=None, names="Runner.*", top=10)
+            self.assertEqual(
+                [(r["within"], r["r.line"], name(r["x"])) for r in found],
+                [("carry", 3, "Runner.Run")],
+            )
+            found = await rows("steps", file=app, line=None, names=".*", top=10)
+            self.assertEqual(
+                sorted({r["within"] for r in found}),
+                ["carry", "consume", "entry", "readA"],
             )
             # Every user of an outside package, in file order, with the
             # names it uses; a folder narrows them.
