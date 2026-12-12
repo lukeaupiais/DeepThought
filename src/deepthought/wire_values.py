@@ -196,11 +196,17 @@ def read_go(content):
         "literals": [],
         "refs": [],
         "switches": [],
+        "imports": [],
     }
     for node in _walk(tree.root_node):
         kind = node.type
         if kind == "package_clause" and node.named_children:
             facts["package"] = _text(content, node.named_children[0])
+        elif kind == "import_spec":
+            path = node.child_by_field_name("path")
+            text = _string(content, path) if path is not None else None
+            if text:
+                facts["imports"].append(text)
         elif kind == "const_spec":
             name, value = (
                 node.child_by_field_name("name"),
@@ -302,6 +308,8 @@ def read_go(content):
                 )
             ):
                 continue
+            if _go_tested(content, node):
+                continue
             described = _value(content, node)
             if described is not None and described[0] in ("name", "member"):
                 facts["refs"].append((node.start_point[0] + 1, described))
@@ -334,6 +342,25 @@ def read_go(content):
                     (node.start_point[0] + 1, _text(content, field), cases)
                 )
     return facts
+
+
+def _go_tested(content, node):
+    """Whether a reference only tests a value (``x.Type == C``, ``case C:``):
+    it reads the constant, it does not put it in a message."""
+    parent = node.parent
+    while parent is not None and parent.type in (
+        "expression_list",
+        "parenthesized_expression",
+    ):
+        parent = parent.parent
+    if parent is None:
+        return False
+    if parent.type == "expression_case":
+        return True
+    if parent.type == "binary_expression":
+        operator = parent.child_by_field_name("operator")
+        return operator is not None and _text(content, operator) in ("==", "!=")
+    return False
 
 
 def _go_params(content, function):

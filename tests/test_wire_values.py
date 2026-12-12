@@ -105,6 +105,24 @@ class ReadTest(unittest.TestCase):
         )
 
 
+class GoTestedReferenceTest(unittest.TestCase):
+    def test_a_constant_only_compared_is_not_produced(self):
+        source = (
+            b"package app\n\n"
+            b'import "example.com/m/model"\n\n'
+            b"func Is(e *model.Event) bool {\n"
+            b"\tswitch e.Kind {\n"
+            b"\tcase model.EventPosted:\n"
+            b"\t\treturn true\n"
+            b"\t}\n"
+            b"\treturn e.Event == model.EventUpdated\n"
+            b"}\n"
+        )
+        refs = [d for _l, d in W.read_go(source)["refs"]]
+        self.assertNotIn(("member", "model", "EventPosted"), refs)
+        self.assertNotIn(("member", "model", "EventUpdated"), refs)
+
+
 class LinkTest(unittest.TestCase):
     def _files(self, extra=()):
         files = {
