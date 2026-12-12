@@ -141,6 +141,14 @@ def parser():
     facts.add_argument("workspace", type=Path, help="The snapshot's source")
     facts.add_argument("--repository-id", required=True)
     facts.add_argument("--snapshot", required=True)
+    sends = commands.add_parser(
+        "add-channel-sends",
+        help="Write a stored snapshot's Go channel sends as field writes, "
+        "without indexing it again",
+    )
+    sends.add_argument("workspace", type=Path, help="The snapshot's source")
+    sends.add_argument("--repository-id", required=True)
+    sends.add_argument("--snapshot", required=True)
     snapshots = commands.add_parser(
         "snapshots", help="List complete snapshots and the commits they came from"
     )
@@ -842,6 +850,16 @@ async def _execute(args, scip_report, scip_indexes):
             from .call_facts import add_call_facts
 
             return await add_call_facts(
+                driver,
+                args.repository_id,
+                args.snapshot,
+                args.workspace,
+                database=config["database"],
+            )
+        if args.command == "add-channel-sends":
+            from .channel_sends import add_channel_sends
+
+            return await add_channel_sends(
                 driver,
                 args.repository_id,
                 args.snapshot,

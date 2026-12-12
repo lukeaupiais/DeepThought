@@ -170,7 +170,10 @@ class _Writes:
             "assignment_expression": "left",
             "augmented_assignment_expression": "left",
         },
-        "go": {"assignment_statement": "left"},
+        # A Go send (`h.queue <- v`) puts a value in the channel its target
+        # holds: the code taking from that channel (`<-h.queue`, which reads
+        # it) gets the value, as the readers of an assigned field do.
+        "go": {"assignment_statement": "left", "send_statement": "channel"},
     }
     _ASSIGNMENTS["javascript"] = _ASSIGNMENTS["typescript"]
     # Wrappers of an assignment target: `a.b`, `a.b[i]`, `(a.b)`, `a, b = ...`.
