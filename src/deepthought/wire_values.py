@@ -25,6 +25,12 @@ Consumers:
 - Python: ``x["KEY"] == v`` and ``x.get("KEY") == v`` (and ``!=``).
 - Go: ``switch x.F`` cases where ``F`` is a field tagged KEY.
 
+The code a matching branch runs consumes the message too: a function the
+branch calls with the tested object, or one it calls without it that no
+code outside tests calls anywhere but in such branches. A ``switch`` case
+with no statements shares the body of the case it falls through to. A
+negated test (``!=``, ``not``) or one joined by ``or`` guards no body.
+
 A link is made only between different languages (Go, Python, and
 TypeScript/JavaScript as one), since a value crossing languages crosses a
 wire, and only where the consuming function's tests of KEY agree with what
@@ -497,23 +503,37 @@ def read_script(content, language, ext=None):
             if key is None or body is None:
                 continue
             subject = _subject(content, value.named_children[0])
-            for case in body.named_children:
-                if case.type == "switch_case":
-                    item = case.child_by_field_name("value")
-                    described = _value(content, item) if item is not None else None
-                    if described is not None:
-                        facts["consumers"].append(
-                            (
-                                case.start_point[0] + 1,
-                                key,
-                                described,
-                                (
-                                    case.start_point[0] + 1,
-                                    case.end_point[0] + 1,
-                                    subject,
-                                ),
-                            )
-                        )
+            cases = [
+                c
+                for c in body.named_children
+                if c.type in ("switch_case", "switch_default")
+            ]
+            for index, case in enumerate(cases):
+                if case.type != "switch_case":
+                    continue
+                item = case.child_by_field_name("value")
+                described = _value(content, item) if item is not None else None
+                if described is None:
+                    continue
+                # A case with no statements falls through to the next
+                # case that has some (``case A: case B: handle(msg)``).
+                last = case
+                for later in cases[index:]:
+                    last = later
+                    if _statements(later):
+                        break
+                facts["consumers"].append(
+                    (
+                        case.start_point[0] + 1,
+                        key,
+                        described,
+                        (
+                            case.start_point[0] + 1,
+                            last.end_point[0] + 1,
+                            subject,
+                        ),
+                    )
+                )
         elif kind == "binary_expression":
             operator = node.child_by_field_name("operator")
             if operator is None or _text(content, operator) not in _EQUALITY:
@@ -543,6 +563,17 @@ def read_script(content, language, ext=None):
     return facts
 
 
+def _statements(case):
+    """The statements of a switch case: its children but its value and
+    comments."""
+    value = case.child_by_field_name("value")
+    return [
+        c
+        for c in case.named_children
+        if c.type != "comment" and (value is None or c.id != value.id)
+    ]
+
+
 def _subject(content, node):
     """The name of the object whose field a test reads (``msg`` of
     ``msg.event``), else None."""
@@ -568,7 +599,13 @@ def _subject(content, node):
 
 def _branch(node, statement, field, subject):
     """(first, last line, subject) of the branch a test guards: the body of
-    the ``statement`` whose condition holds ``node``, else None."""
+    the ``statement`` whose condition holds ``node``, else None. The body
+    runs only when the text matches, so none for a test that is negated
+    (``!=``, ``not``) or that ``or``/``||`` joins with another."""
+    operator = node.child_by_field_name("operator")
+    texts = [c.type for c in node.children if not c.is_named]
+    if (operator is not None and operator.type in ("!=", "!==")) or "!=" in texts:
+        return None
     parent = node.parent
     while parent is not None and parent.type in (
         "parenthesized_expression",
@@ -576,6 +613,10 @@ def _branch(node, statement, field, subject):
         "boolean_operator",
         "not_operator",
     ):
+        if parent.type == "not_operator" or any(
+            c.type in ("||", "or", "??") for c in parent.children if not c.is_named
+        ):
+            return None
         parent = parent.parent
     if parent is None or parent.type != statement:
         return None
@@ -878,6 +919,14 @@ WHERE r.line >= ask.first AND r.line <= ask.last
 RETURN ask.id AS id, r.line AS line, elementId(h) AS handler
 """
 
+# Where each function is called from (file, line), tests included.
+_CALL_SITES = """
+UNWIND $ids AS id
+MATCH (h) WHERE elementId(h) = id
+OPTIONAL MATCH (c)-[r:CALLS]->(h)
+RETURN id, collect(DISTINCT [coalesce(r.file_path, c.file_path), r.line]) AS sites
+"""
+
 _WRITE_NODES = """
 UNWIND $rows AS row
 MERGE (d:MessageDestination:Contract {qualified_name: row.name, repo_url: $repo, snapshot_id: $snapshot})
@@ -1055,6 +1104,7 @@ async def add_wire_values(
                     "name": name,
                 }
             )
+    unpassed = defaultdict(list)
     async with driver.session(database=database) as session:
         for start in range(0, len(asks), batch):
             result = await session.run(
@@ -1068,18 +1118,47 @@ async def add_wire_values(
                     if 0 < record["line"] <= len(lines)
                     else ""
                 )
+                link_row = (
+                    ask["name"],
+                    record["handler"],
+                    "CONSUMES",
+                    ask["path"],
+                    record["line"],
+                )
                 if re.search(
                     r"(?<![\w$])" + re.escape(ask["subject"]) + r"(?![\w$])", text_line
                 ):
-                    links.add(
-                        (
-                            ask["name"],
-                            record["handler"],
-                            "CONSUMES",
-                            ask["path"],
-                            record["line"],
-                        )
+                    links.add(link_row)
+                else:
+                    # Called without the message: it handles the message
+                    # only if nothing else runs it (below).
+                    unpassed[record["handler"]].append(link_row)
+        # A function a branch calls without the message (``case X:
+        # refresh()``) still runs because the message came, but so it does
+        # wherever else it is called: it handles the message only when every
+        # call of it outside tests is inside a branch on a message's text.
+        branches = defaultdict(list)
+        for ask in asks:
+            branches[ask["path"]].append((ask["first"], ask["last"]))
+        handlers = sorted(unpassed)
+        for start in range(0, len(handlers), batch):
+            result = await session.run(
+                _CALL_SITES, {**params, "ids": handlers[start : start + batch]}
+            )
+            async for record in result:
+                sites = [
+                    (path, line)
+                    for path, line in record["sites"]
+                    if path and not _TEST_FILE.search(path)
+                ]
+                if sites and all(
+                    line is not None
+                    and any(
+                        first <= line <= last for first, last in branches.get(path, ())
                     )
+                    for path, line in sites
+                ):
+                    links.update(unpassed[record["id"]])
     rows = [
         {"name": n, "source": s, "type": t, "file": f, "line": ln}
         for n, s, t, f, ln in sorted(links)
