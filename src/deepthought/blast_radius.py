@@ -1902,7 +1902,10 @@ async def _fill_rows(tx, fills, state, scope, only=None):
                 own[row["dependent"]] = False
                 found.append(
                     {
-                        "target": caller,
+                        # The declaration that stored it, which the walk
+                        # has reached; the caller may only be reached by
+                        # this same step.
+                        "target": row["target"],
                         "dependent": row["dependent"],
                         "type": STORES_VALUE,
                         "line": row["line"],
