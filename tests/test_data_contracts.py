@@ -5234,6 +5234,83 @@ class ComposeDatabaseTests(unittest.TestCase):
         )
 
 
+INIT_SCRIPT_DATABASE = {
+    "docker-compose.yml": """\
+services:
+  db:
+    image: postgres:16-alpine
+    volumes:
+      - ./schema:/docker-entrypoint-initdb.d
+  svc:
+    build: ./svc
+    environment:
+      DATABASE_URL: postgres://app:secret@db:5432/app
+""",
+    "schema/init.sql": "CREATE TABLE monitor (id int);\n",
+    "svc/go.mod": "module example.com/svc\n",
+    "svc/store.go": """package store
+
+import "database/sql"
+
+func Load(db *sql.DB) {
+\tdb.Query("SELECT id FROM monitor")
+}
+""",
+}
+
+
+class InitScriptTests(unittest.TestCase):
+    def tables(self, files):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        return sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"],
+            )
+            for r in output.relationships
+            if r.type in ("DECLARES", "READS", "POSSIBLY_SHARED")
+            and "::column::" not in r.target_match["qualified_name"]
+        )
+
+    @needs_deploy_tools
+    def test_a_mounted_init_script_creates_the_databases_tables(self):
+        self.assertEqual(
+            self.tables(INIT_SCRIPT_DATABASE),
+            [
+                (
+                    "DECLARES",
+                    "schema/init.sql",
+                    "r::compose:.#db/app::db-table::monitor",
+                ),
+                ("READS", "svc/store.go", "r::compose:.#db/app::db-table::monitor"),
+            ],
+        )
+
+    @needs_deploy_tools
+    def test_an_unmounted_schema_is_possibly_the_named_databases(self):
+        files = dict(INIT_SCRIPT_DATABASE)
+        files["docker-compose.yml"] = files["docker-compose.yml"].replace(
+            "    volumes:\n      - ./schema:/docker-entrypoint-initdb.d\n", ""
+        )
+        found = self.tables(files)
+        self.assertIn(("DECLARES", "schema/init.sql", "r::.::db-table::monitor"), found)
+        self.assertIn(
+            ("READS", "svc/store.go", "r::compose:.#db/app::db-table::monitor"), found
+        )
+        self.assertEqual(
+            sorted(t for k, s, t in found if k == "POSSIBLY_SHARED" and s == "?"),
+            [
+                "r::.::db-table::monitor",
+                "r::compose:.#db/app::db-table::monitor",
+            ],
+        )
+
+
 KNEX = {
     "package.json": '{"dependencies": {"knex": "3.1.0"}}',
     "migrations/001_init.js": """exports.up = async function (knex) {

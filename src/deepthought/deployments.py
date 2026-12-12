@@ -882,6 +882,43 @@ def compose_databases(projects):
     return sorted(set(found))
 
 
+# The directory the official database images run every script mounted into
+# when the database is first created (the postgres, mysql, mariadb and mongo
+# images document it as their initialization directory).
+INIT_DIRECTORY = "/docker-entrypoint-initdb.d"
+
+
+def compose_init_scripts(projects):
+    """(repository path, database key) for each bind mount of a repository
+    file or directory into the initialization directory of a Compose
+    service running a database image, keyed as ``compose_databases`` keys
+    the database the project's other services connect to on it, when they
+    name exactly one: the scripts create that database's tables."""
+    keys = {}
+    for _, key in compose_databases(projects):
+        keys.setdefault(key.rsplit("/", 1)[0], set()).add(key)
+    found = []
+    for project in projects:
+        directory = str(PurePosixPath(project.file).parent)
+        directory = "" if directory == "." else directory
+        for service in project.services:
+            if not (
+                _image(service.image) and image_name(service.image) in DATABASE_IMAGES
+            ):
+                continue
+            named = keys.get(f"compose:{directory or '.'}#{service.name}", set())
+            if len(named) != 1:
+                continue
+            for source, target in service.volumes:
+                if source is None or source.startswith(("/", "..")):
+                    continue
+                if target.rstrip("/") == INIT_DIRECTORY or target.startswith(
+                    INIT_DIRECTORY + "/"
+                ):
+                    found.append((source.strip("/"), next(iter(named))))
+    return sorted(set(found))
+
+
 # The rule of a Kubernetes object read from a Go program's typed literal.
 GO_KUBERNETES_LITERAL = "go-kubernetes-literal"
 
