@@ -39,6 +39,7 @@ PARAMETERS = {
     "tests": {"file": "a.go", "line": 1, "top": 30},
     "forced_by": {"file": "a.go", "line": 1, "change": "parameters", "top": 30},
     "steps": {"file": "a.go", "line": 1, "top": 30},
+    "library_users": {"package": "example.com/rpc", "folder": "", "top": 30},
 }
 
 
@@ -164,6 +165,13 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
             symbol("TestEntry", "TestEntry", test, 5, 9),
             symbol("TestFixture", "TestFixture", test, 11, 12),
             symbol("fixture", "fixture", test, 13, 14),
+            node(
+                "rpc",
+                ["ExternalPackage"],
+                name=f"example.com/rpc{tag}",
+                version="1",
+                ecosystem="go",
+            ),
         ]
         byname = {n.properties["qualified_name"]: n for n in nodes}
 
@@ -226,6 +234,9 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
             # A test can reach code through a fixture it requests.
             edge("TestFixture", "fixture", "USES_FIXTURE", line=11),
             edge("fixture", "readA", "CALLS", line=13),
+            # Two declarations call into an outside package.
+            edge("produce", "rpc", "USES_PACKAGE", line=18, symbols=["rpc.Dial"]),
+            edge("carry", "rpc", "USES_PACKAGE", line=3, symbols=["rpc.Status"]),
         ]
         meta = ToolExecutionMetadata(
             "fixture",
@@ -375,6 +386,20 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
                     (13, "consume", "assigned", "answer:stops"),
                 ],
             )
+            # Every user of an outside package, in file order, with the
+            # names it uses; a folder narrows them.
+            found = await rows(
+                "library_users", package=f"example.com/rpc{tag}", folder="", top=10
+            )
+            self.assertEqual(
+                [(name(r["user"]), r["names"]) for r in found],
+                [("carry", ["rpc.Status"]), ("produce", ["rpc.Dial"])],
+            )
+            self.assertEqual(found[0]["users_in_total"], 2)
+            found = await rows(
+                "library_users", package=f"example.com/rpc{tag}", folder=lib, top=10
+            )
+            self.assertEqual([name(r["user"]) for r in found], ["produce"])
         finally:
             async with driver.session(database=database) as session:
                 result = await session.run(
