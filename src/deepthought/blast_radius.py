@@ -942,8 +942,9 @@ async def _text_search(service, tx, answer, trace, exclude, repo_url, snapshot_i
         return
     from .result_text import text_search_sentence
 
-    if exclude:
-        tests = [e for e in check.get("left_out") or () if _is_test(e["file"])]
+    if exclude and check.get("left_out"):
+        # A name too common to account for line by line has no left_out.
+        tests = [e for e in check["left_out"] if _is_test(e["file"])]
         check["left_out"] = [e for e in check["left_out"] if e not in tests]
         check["excluded_tests"] = len(tests)
     said, settled = text_search_sentence(check)
@@ -2168,6 +2169,7 @@ class _Guard(dict):
         self.names = names
         self.wrappers = list(wrappers)
         self.guards = set()
+        self.unknown = []
 
 
 async def _guard_callers(tx, ids, repo_url, snapshot_id):
@@ -2335,21 +2337,30 @@ async def _guard_stops(
     callers, and the callers of its check wrappers, the callers of the
     guard that the walk from ``subject`` (stopping at the guard's callers)
     does not reach: they check and return, so whoever calls them checks."""
-    guards = {}
+    guards, unknown, first = {}, [], None
     for name in guard:
-        _, found = await _seeds(tx, name, repo_url, snapshot_id)
+        try:
+            _, found = await _seeds(tx, name, repo_url, snapshot_id)
+        except ValueError as error:
+            # One misnamed guard among several leaves the others' check
+            # standing; it is named in the answer.
+            first, found = first or error, {}
         own = {
             id: node
             for id, node in found.items()
             if not node.get("contract") and not node.get("file_node")
         }
         if not own:
-            raise ValueError(f"guard {name} names no declaration")
+            unknown.append(name)
+            first = first or ValueError(f"guard {name} names no declaration")
         guards.update(own)
+    if not guards:
+        raise first
     callers = await _guard_callers(tx, sorted(guards), repo_url, snapshot_id)
     stops = _Guard(sorted({node.get("name") or "" for node in guards.values()}))
     stops.update({id: node.get("name") for id, node in guards.items()})
     stops.guards = set(guards)
+    stops.unknown = unknown
     for id, name in callers.items():
         stops.setdefault(id, name)
     for id, name in (
@@ -3019,7 +3030,7 @@ def _guard_answer(stops, stopped, subject):
         if id not in stops.guards
     )
     names = ", ".join(stops.names)
-    return {
+    answer = {
         "guard": stops.names,
         "says": (
             f"Only paths that skip {names} are walked: {len(met)} declarations "
@@ -3037,6 +3048,12 @@ def _guard_answer(stops, stopped, subject):
         "guarded_declarations": len(met),
         "guarded_examples": met[:12],
     }
+    if stops.unknown:
+        answer["guard_not_found"] = (
+            f"{', '.join(stops.unknown)} names no declaration in this snapshot"
+            " and is not part of the check."
+        )
+    return answer
 
 
 async def _walk(

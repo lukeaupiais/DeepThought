@@ -1260,6 +1260,16 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             await self.service.get_blast_radius(
                 names["load"], repo, guard=" ", **options
             )
+        # A misnamed guard beside a real one is named, the check still runs.
+        mixed = await self.service.get_blast_radius(
+            names["load"], repo, guard=[names["check"], "no_such_check"], **options
+        )
+        self.assertEqual(mixed["guard"]["guarded_declarations"], 3)
+        self.assertIn("no_such_check", mixed["guard"]["guard_not_found"])
+        with self.assertRaises(ValueError):
+            await self.service.get_blast_radius(
+                names["load"], repo, guard="no_such_check", **options
+            )
 
     async def test_blast_radius_reaches_jobs_run_inside_a_method_call(self):
         # The lock is a method (m.Using(...)): its CALLS edge sits at
