@@ -15,6 +15,7 @@ from ...analysis_tools.declaration_binding import bind_declarations
 from ...analysis_tools.components import (
     bind_components,
     bind_contract_users,
+    bind_table_owners,
     bind_shared_settings,
 )
 from ...analysis_tools.contracts import (
@@ -251,7 +252,9 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
     consumes, consumers = bind_contract_users(
         nodes.values(), list(edges.values()), repo_url
     )
-    for rel in part_of + consumes:
+    # Tables owned by the components whose code declares them (resolved).
+    owns, ownership = bind_table_owners(nodes.values(), list(edges.values()), repo_url)
+    for rel in part_of + consumes + owns:
         for match in (rel.source_match, rel.target_match):
             match["snapshot_id"] = revision
         edges.setdefault(
@@ -297,6 +300,7 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
             "declaration_binding": binding_counts,
             **({"component_membership": membership} if part_of else {}),
             **({"component_contracts": consumers} if consumes else {}),
+            **({"table_owners": ownership} if owns else {}),
             # Tools that crashed: the snapshot holds the others' facts.
             **(
                 {"failed_tools": [dict(f) for f in failed_tools]}

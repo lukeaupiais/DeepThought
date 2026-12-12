@@ -1637,3 +1637,96 @@ class WorkloadPackageTests(unittest.TestCase):
             images=("\x00/\x00:\x00",),
         )
         self.assertEqual(self._resolve(by_image, built), [])
+
+
+class TableOwnerTests(unittest.TestCase):
+    def test_the_declaring_code_owns_the_table(self):
+        from deepthought.analysis_tools.components import bind_table_owners
+        from deepthought.analysis_tools.contracts import NodeData, RelationshipData
+
+        def component(kind, manifest, name, root=None):
+            properties = {
+                "qualified_name": "r::%s::%s::%s::component" % (manifest, kind, name),
+                "repo_url": "r",
+                "kind": kind,
+                "manifest": manifest,
+                "name": name,
+            }
+            if root is not None:
+                properties["root"] = root
+            return NodeData(["Component"], properties)
+
+        def file(path):
+            return NodeData(
+                ["File"],
+                {"qualified_name": "r::" + path, "repo_url": "r", "path": path},
+            )
+
+        def table(name):
+            return NodeData(
+                ["DbTable", "Contract"],
+                {"qualified_name": "r::db::" + name, "repo_url": "r"},
+            )
+
+        def edge(kind, source, target, evidence):
+            return RelationshipData(
+                kind,
+                ["File"],
+                {"qualified_name": "r::" + source, "repo_url": "r"},
+                ["DbTable", "Contract"],
+                {"qualified_name": "r::db::" + target, "repo_url": "r"},
+                # Any registered rule of that evidence; the binding reads the
+                # edge type and its evidence.
+                {
+                    "evidence_type": evidence,
+                    "rule_id": "components.table-owner"
+                    if evidence == "resolved"
+                    else "components.table-owner-pattern",
+                },
+            )
+
+        nodes = [
+            component("python_project", "api/pyproject.toml", "api"),
+            # No package manifest: the Compose service building it owns.
+            component("compose_service", "compose.yaml", "worker", "worker"),
+            file("api/models.py"),
+            file("api/migrations/001.py"),
+            file("worker/schema.sql"),
+            file("schema.sql"),
+            table("orders"),
+            table("jobs"),
+            table("audit"),
+            table("unread"),
+        ]
+        relationships = [
+            edge("MAPS_TO", "api/models.py", "orders", "resolved"),
+            edge("DECLARES", "api/migrations/001.py", "orders", "pattern_matched"),
+            edge("DECLARES", "worker/schema.sql", "jobs", "resolved"),
+            edge("DECLARES", "api/migrations/001.py", "audit", "pattern_matched"),
+            # Declared outside every package and build context: no owner.
+            edge("DECLARES", "schema.sql", "unread", "resolved"),
+            edge("READS", "worker/schema.sql", "orders", "resolved"),
+        ]
+        edges, counts = bind_table_owners(nodes, relationships, "r")
+        self.assertEqual(
+            [
+                (
+                    r.type,
+                    r.source_match["qualified_name"].split("::")[1],
+                    r.target_match["qualified_name"].split("::")[2],
+                    r.properties["rule_id"],
+                )
+                for r in edges
+            ],
+            [
+                (
+                    "OWNS",
+                    "api/pyproject.toml",
+                    "audit",
+                    "components.table-owner-pattern",
+                ),
+                ("OWNS", "api/pyproject.toml", "orders", "components.table-owner"),
+                ("OWNS", "compose.yaml", "jobs", "components.table-owner"),
+            ],
+        )
+        self.assertEqual(counts, {"tables_owned": 3, "tables_unowned": 1})
