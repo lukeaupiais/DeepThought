@@ -142,20 +142,108 @@ def table_names(root, entities, environ=None, strategy=None):
 
 # A DataSource's options naming the strategy class it constructs.
 _STRATEGY = re.compile(rb"namingStrategy\s*:\s*new\s+([A-Za-z_$][\w$]*)\s*\(")
+# Comments, and the strings and template texts a comment marker may sit in.
+_COMMENT_OR_TEXT = re.compile(
+    rb"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`",
+    re.S,
+)
+# A class declaration and what it extends or implements.
+_CLASS = re.compile(
+    rb"\bclass\s+([A-Za-z_$][\w$]*)\s*(?:<[^{]*?>\s*)?"
+    rb"((?:extends|implements)\b[^{]*)\{"
+)
+_HERITAGE_NAME = re.compile(rb"[A-Za-z_$][\w$]*")
+# Names a file imports from typeorm itself (typeorm or typeorm/...):
+# import {A, B as C}, import * as T / import T, and the require forms.
+_TYPEORM_SOURCE = rb"[\"']typeorm(?:/[^\"']*)?[\"']"
+_TYPEORM_IMPORT = re.compile(
+    rb"import\s*(?:type\s+)?\{([^}]*)\}\s*from\s*"
+    + _TYPEORM_SOURCE
+    + rb"|import\s+(?:\*\s*as\s+)?([A-Za-z_$][\w$]*)\s+from\s*"
+    + _TYPEORM_SOURCE
+    + rb"|(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*"
+    + _TYPEORM_SOURCE
+    + rb"|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*"
+    + _TYPEORM_SOURCE
+)
+_TEST_FILE = re.compile(
+    r"(^|/)(tests?|__tests__|testdata|e2e[^/]*|fixtures?|__mocks__)/"
+    r"|\.(test|spec|e2e-spec)\.[cm]?[jt]sx?$"
+)
+
+
+def _code(content):
+    """``content`` with its comments blanked (strings and template texts
+    kept, so a comment marker inside one is not a comment)."""
+    return _COMMENT_OR_TEXT.sub(
+        lambda m: b" " * len(m.group(0)) if m.group(0)[:1] == b"/" else m.group(0),
+        content,
+    )
+
+
+def _typeorm_strategies(scripts):
+    """Classes declared in ``scripts`` that extend or implement something
+    imported from typeorm, directly or through another such class."""
+    heritage = {}
+    for file, content in scripts:
+        code = _code(content)
+        imported = set()
+        for match in _TYPEORM_IMPORT.finditer(code):
+            for group in (match.group(1), match.group(3)):
+                for part in (group or b"").split(b","):
+                    words = re.split(rb"[\s:]+", part.strip())
+                    if words and words[0] == b"type":
+                        words = words[1:]
+                    if words and words[-1]:
+                        imported.add(words[-1].decode())
+            for group in (match.group(2), match.group(4)):
+                if group:
+                    imported.add(group.decode())
+        for match in _CLASS.finditer(code):
+            names = {
+                n.decode()
+                for n in _HERITAGE_NAME.findall(match.group(2))
+                if n not in (b"extends", b"implements")
+            }
+            heritage.setdefault(match.group(1).decode(), []).append((names, imported))
+    found = {
+        name
+        for name, declared in heritage.items()
+        if any(names & imported for names, imported in declared)
+    }
+    while True:
+        more = {
+            name
+            for name, declared in heritage.items()
+            if name not in found and any(names & found for names, _ in declared)
+        }
+        if not more:
+            return found, set(heritage)
+        found |= more
 
 
 def project_strategy(root, scripts):
     """The project's naming strategy, from ``scripts`` [(file, content)]:
     (strategy, None) with strategy {file, name, typescript} for the class
     the options construct, declared exported in exactly one file; else
-    (None, reason)."""
-    names = {m.group(1).decode() for _, c in scripts for m in _STRATEGY.finditer(c)}
+    (None, reason).
+
+    Options in comments and in test files are not the project's, and a
+    class the project declares counts only when it extends or implements
+    something from typeorm (an option of another library may also be
+    called namingStrategy)."""
+    names = {
+        m.group(1).decode()
+        for file, content in scripts
+        if not _TEST_FILE.search(file)
+        for m in _STRATEGY.finditer(_code(content))
+    }
+    strategies, declared = _typeorm_strategies(scripts)
+    names = {n for n in names if n in strategies or n not in declared}
+    if not names:
+        return None, None
     if len(names) != 1:
-        return None, (
-            "several naming strategy classes: " + ", ".join(sorted(names))
-            if names
-            else "namingStrategy is not set to a new instance of a class"
-        )
+        return None, ("several naming strategy classes: " + ", ".join(sorted(names)))
     (name,) = names
     declared = re.compile(rb"\bexport\s+class\s+" + re.escape(name.encode()) + rb"\b")
     files = sorted(file for file, content in scripts if declared.search(content))
