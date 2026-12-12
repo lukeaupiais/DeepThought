@@ -3367,13 +3367,13 @@ def final_answer(exported):
     """The final answer, written from the plan in the graph alone: what
     changes and why, one line per file and reason. A place is in it when a
     step names it (its target or parts; the reason is the step's note), when
-    a decision says it changes or is covered (the reason is the decision's:
+    a decision says it changes (the reason is the decision's:
     a draft checked with ``checkPlan(answer=...)`` records each place it
     names this way, with its line as the reason), or when the change forces
     it or reaches it in a file the plan changes and nothing decided it: it
-    counts as changing until a decision says not affected. Code a step holds
-    that no step names and no decision picks out stays with the step's own
-    line, and test code is left out. Nothing the plan holds depends on
+    counts as changing until a decision says not affected or covered. Code a
+    step holds that no step names, and places decided covered (a step
+    handles them), stay with the step's own line, and test code is left out. Nothing the plan holds depends on
     being retyped."""
     steps = {s.get("id"): s for s in exported.get("steps") or ()}
     rows = [
@@ -3401,7 +3401,9 @@ def final_answer(exported):
 
     for x in rows:
         if x.get("decided"):
-            if x.get("verdict") not in ("change", "covered"):
+            # "covered": a step already handles it, so it has no change of
+            # its own to claim; the step's own line stands for it.
+            if x.get("verdict") != "change":
                 continue
             why = (x.get("reason") or "").strip() or why_step(x)
             changes.setdefault((x["file"], why), []).append(x)

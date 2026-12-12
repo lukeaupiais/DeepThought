@@ -93,6 +93,16 @@ EXPORT = {
         ),
         _place("svc/api.go", "API.listThings", "retest", "open"),
         _place("svc/api.go", "API.health", "retest", "not_affected", True),
+        # Decided covered: a step handles it, so no change of its own.
+        _place(
+            "svc/api.go",
+            "API.stillWorks",
+            "retest",
+            "covered",
+            True,
+            None,
+            "keeps its signature and behaviour",
+        ),
         _place("svc/far.go", "Far", "retest", "open"),
         _place("svc/caller.go", "useIt", "forced", "open"),
         _place("svc/check_test.go", "TestCheck", "retest", "change", True),
@@ -139,10 +149,10 @@ class FinalAnswerTests(unittest.TestCase):
         )
         self.assertIn("`svc/caller.go`: `useIt` (1): the change forces it", left)
         # Open in a file the plan changes counts as changing; open in a file
-        # it does not change, held code nobody named, not affected and test
-        # code are left out.
+        # it does not change, held code nobody named, places decided covered
+        # or not affected, and test code are left out.
         self.assertIn("`svc/api.go`: `API.listThings` (1)", left)
-        for gone in ("Far", "helperInside", "health", "TestCheck"):
+        for gone in ("Far", "helperInside", "health", "stillWorks", "TestCheck"):
             self.assertNotIn(gone, out)
 
 
