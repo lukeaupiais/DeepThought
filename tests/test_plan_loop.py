@@ -275,6 +275,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(clean["answer_not_in_plan"], "none")
         self.assertNotIn("answer_check", clean)
+        # A type named without the members the plan changes in it.
+        typed = await plan_loop.check_plan(
+            self.service, plan, answer="- base.py:4 `Base` passes the flag.\n"
+        )
+        self.assertEqual(typed["answer_members"], ["base.py: Base: run"], typed)
+        self.assertIn("Name each member", typed["answer_check"])
+        named = await plan_loop.check_plan(
+            self.service, plan, answer="- base.py:4 `Base.run` passes the flag.\n"
+        )
+        self.assertNotIn("answer_members", named)
 
     async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
         plan, names = await self.open()
