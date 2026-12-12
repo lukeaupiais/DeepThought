@@ -2852,7 +2852,7 @@ async def _library_outlets(tx, sinks, exclude, nodes, holding, own=()):
                     continue
                 packages = sorted(
                     {
-                        (p["ecosystem"], p["name"])
+                        (p.get("ecosystem") or "", p["name"])
                         for p in row["packages"]
                         if p.get("name")
                         and line in (p.get("lines") or ())
@@ -2861,14 +2861,16 @@ async def _library_outlets(tx, sinks, exclude, nodes, holding, own=()):
                 )
                 # Logs, metrics, traces and error reports keep what they are
                 # given outside the code too: listed as such.
-                purposes = sorted(
-                    {
-                        observability.purpose(ecosystem, name)
-                        for ecosystem, name in packages
-                    }
-                )
+                # A line can call an observability library and another one;
+                # then it is not only observed (purpose None for the other).
+                purposes = {
+                    observability.purpose(ecosystem, name)
+                    for ecosystem, name in packages
+                }
                 observed = (
-                    ", ".join(purposes) if packages and None not in purposes else None
+                    ", ".join(sorted(purposes))
+                    if packages and None not in purposes
+                    else None
                 )
                 if not packages:
                     # A standard library or built-in call: the graph does not

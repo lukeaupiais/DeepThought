@@ -149,6 +149,14 @@ def parser():
     stores.add_argument("workspace", type=Path, help="The snapshot's source")
     stores.add_argument("--repository-id", required=True)
     stores.add_argument("--snapshot", required=True)
+    sends = commands.add_parser(
+        "add-channel-sends",
+        help="Write a stored snapshot's Go channel sends as field writes, "
+        "without indexing it again",
+    )
+    sends.add_argument("workspace", type=Path, help="The snapshot's source")
+    sends.add_argument("--repository-id", required=True)
+    sends.add_argument("--snapshot", required=True)
     wire = commands.add_parser(
         "add-wire-values",
         help="Link a stored snapshot's code that puts a named value in a "
@@ -869,6 +877,16 @@ async def _execute(args, scip_report, scip_indexes):
             from .field_store_facts import add_field_stores
 
             return await add_field_stores(
+                driver,
+                args.repository_id,
+                args.snapshot,
+                args.workspace,
+                database=config["database"],
+            )
+        if args.command == "add-channel-sends":
+            from .channel_sends import add_channel_sends
+
+            return await add_channel_sends(
                 driver,
                 args.repository_id,
                 args.snapshot,

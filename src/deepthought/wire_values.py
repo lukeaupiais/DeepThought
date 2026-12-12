@@ -828,7 +828,7 @@ MATCH (s:Symbol {repo_url: $repo, snapshot_id: $snapshot, file_path: file})
 WHERE s.start_line IS NOT NULL AND s.end_line IS NOT NULL
   AND (s:Function OR s:Method)
 RETURN s.file_path AS path, s.start_line AS start, s.end_line AS end,
-       s.qualified_name AS name
+       elementId(s) AS name
 """
 
 _CALLERS = """
@@ -844,11 +844,11 @@ RETURN ask.file AS file, ask.line AS line, c.file_path AS caller,
 # The functions the branch handling a message calls with it.
 _HANDLERS = """
 UNWIND $asks AS ask
-MATCH (c:Symbol {repo_url: $repo, snapshot_id: $snapshot, qualified_name: ask.caller})
-      -[r:CALLS]->(h:Symbol)
+MATCH (c) WHERE elementId(c) = ask.caller
+MATCH (c)-[r:CALLS]->(h:Symbol)
 WHERE r.line >= ask.first AND r.line <= ask.last
   AND h.repo_url = $repo AND h.snapshot_id = $snapshot
-RETURN ask.id AS id, r.line AS line, h.qualified_name AS handler
+RETURN ask.id AS id, r.line AS line, elementId(h) AS handler
 """
 
 _WRITE_NODES = """
@@ -862,7 +862,7 @@ RETURN count(*) AS written
 _WRITE_LINKS = """
 UNWIND $rows AS row
 MATCH (d:MessageDestination {qualified_name: row.name, repo_url: $repo, snapshot_id: $snapshot})
-MATCH (s:Symbol {qualified_name: row.source, repo_url: $repo, snapshot_id: $snapshot})
+MATCH (s) WHERE elementId(s) = row.source
 CALL (s, d, row) {
   WITH s, d, row WHERE row.type = 'PUBLISHES'
   MERGE (s)-[r:PUBLISHES {line: row.line, client: $protocol}]->(d)

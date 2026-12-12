@@ -286,6 +286,42 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("answer_members", named)
 
+    async def test_a_later_draft_sends_only_the_files_it_changes(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        draft = (
+            "## Changes\n"
+            "- `base.py:5` `helper` takes a flag.\n"
+            "- app.py:3 `use()` passes the flag, and `top()` too.\n"
+        )
+        first = await plan_loop.check_plan(self.service, plan, answer=draft)
+        self.assertEqual(first["answer_not_in_plan"], ["app.py: top (6)"])
+        self.assertNotIn("answer_kept", first)
+        # Only app.py changed: base.py's line is kept and checked with it.
+        fixed = await plan_loop.check_plan(
+            self.service, plan, answer="- app.py:3 `use()` passes the flag.\n"
+        )
+        self.assertEqual(fixed["answer_not_in_plan"], "none")
+        self.assertIn("1 line(s)", fixed["answer_kept"])
+        # A draft naming no file checks the kept draft again.
+        again = await plan_loop.check_plan(self.service, plan, answer="same")
+        self.assertEqual(again["answer_not_in_plan"], "none")
+        self.assertIn("2 line(s)", again["answer_kept"])
+        # The kept base.py line still counts: naming the type alone there.
+        typed = await plan_loop.check_plan(
+            self.service, plan, answer="- base.py:4 `Base` passes the flag.\n"
+        )
+        self.assertEqual(typed["answer_members"], ["base.py: Base: run"], typed)
+        back = await plan_loop.check_plan(
+            self.service, plan, answer="- app.py:3 `use()` and `top()` pass it.\n"
+        )
+        self.assertIn("app.py: top (6)", back["answer_not_in_plan"])
+        self.assertEqual(back["answer_members"], ["base.py: Base: run"], back)
+
     async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
