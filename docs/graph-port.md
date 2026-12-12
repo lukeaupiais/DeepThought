@@ -1002,8 +1002,9 @@ the chat model. The port answers from stored edges only:
   A value put into a field only as a new object is built (a literal's key,
   `User{ID: id}`, `{ id: x }`, a constructor keyword `User(id=x)`) is held
   by that object and goes where the code takes it; the field's readers
-  elsewhere read other objects, so they do not get it. A contract message's
-  field is the exception: its readers read the message the contract carries.
+  elsewhere read other objects, so they do not get it. A field of a message
+  generated from a protobuf message is the exception: its readers read the
+  message the contract carries.
   Chains show these hops as `(receives value from)`, and an end of
   them is the entry role `receives_value`.
 

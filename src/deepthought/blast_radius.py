@@ -1546,15 +1546,19 @@ async def _kept_rows(tx, frontier, params):
     return rows
 
 
+# A field of a message generated from a protobuf message.
+_GENERATED_MESSAGE_FIELD = (
+    "(EXISTS { (f)<-[:CONTAINS]-(:Symbol)-[:GENERATED_FROM]->"
+    "(:ProtoMessage) } "
+    "OR EXISTS { (f)-[:GENERATED_FROM]->(:ProtoField) })"
+)
 # A field of a contract's message: its type is in the signature of code
 # handling, requesting or carrying a contract's messages, or is generated
 # from a protobuf message.
 _MESSAGE_FIELD = (
     "(EXISTS { (f)<-[:CONTAINS]-(:Symbol)<-[:SIGNATURE_USES]-"
     "(:Symbol)-[:HANDLES|REQUESTS|CARRIES_MESSAGE]->(:Contract) } "
-    "OR EXISTS { (f)<-[:CONTAINS]-(:Symbol)-[:GENERATED_FROM]->"
-    "(:ProtoMessage) } "
-    "OR EXISTS { (f)-[:GENERATED_FROM]->(:ProtoField) })"
+    "OR " + _GENERATED_MESSAGE_FIELD + ")"
 )
 _FIELD_LINES = (
     "UNWIND $pairs AS x "
@@ -1596,8 +1600,11 @@ async def _instance_writes(tx, writes):
     it is held on. The object carries the value from there by the code's own
     flow (what is returned, passed, stored); the field's readers elsewhere
     read the fields of other objects, so they do not hold it. A field of a
-    contract's message (``_MESSAGE_FIELD``) still does: its readers read
-    the message the contract carries."""
+    message generated from a protobuf message (``_GENERATED_MESSAGE_FIELD``)
+    still does: its readers, in every language's generated code, read the
+    message the contract carries. A type only named in a handler's
+    signature is not enough: handlers take their dependencies (a server, a
+    store) as parameters too, and those are built the same way."""
     if not writes:
         return set()
     wanted = {}
@@ -1643,7 +1650,7 @@ async def _instance_writes(tx, writes):
             for got in await _rows(
                 tx,
                 "UNWIND $ids AS id MATCH (f) WHERE elementId(f) = id AND "
-                + _MESSAGE_FIELD
+                + _GENERATED_MESSAGE_FIELD
                 + " RETURN DISTINCT id",
                 ids=sorted({field for _, field in found}),
             )
