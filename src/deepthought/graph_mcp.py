@@ -68,10 +68,11 @@ PLAN_IN_ROUNDS = (
     "the link that ties it to the change, and re-test places folded into "
     "areas, each with the library calls it shares with the planned code "
     "(an area making them is noted with a reason of its own; "
-    'decide=[{{"place": area, "reason": ...}}, ...] notes several areas in '
-    'one call, and {{"places": [area, ...], "reason": ...}} notes each of '
-    "several areas on its own with one reason, recording each area's "
-    "library calls in its note). A place inside the "
+    'decide=[{{"places": [area, ...], "reason": ...}}, ...] notes '
+    "several areas in one call, each reason written once for every area it "
+    "fits; each area is noted on its own, with its library calls recorded "
+    'in its note, and {{"place": area, "reason": ...}} gives one area a '
+    "reason of its own). A place inside the "
     "code a step targets is part of that step; held lists the declarations "
     "a step names and those in its target that use them, with the library "
     "names each uses. "
@@ -812,12 +813,13 @@ def create_server(instructions=None):
               an area that uses changed code but does not change; its places
               stay in the plan's impact. A place a step makes a must change
               stays open instead, and the answer names the step to narrow.
-              Several decisions go in one call as ``{"place", "reason"}``
-              items (``verdict`` and ``covered_by`` too, else the call's):
-              each place keeps its own reason. ``{"places": [...],
-              "reason": ...}`` gives several places one reason and notes
-              each on its own; a place making library calls the planned
-              code makes gets those calls recorded after the reason.
+              Several decisions go in one call as ``{"places": [...],
+              "reason": ...}`` items (``verdict`` and ``covered_by`` too,
+              else the call's): write each reason once, with every place it
+              fits. Each place is still noted on its own, and a place
+              making library calls the planned code makes gets those calls
+              recorded after the reason. ``{"place", "reason"}`` gives one
+              place a reason of its own.
             - a decision document: ``document`` with ``title``,
               ``rationale``, ``context``, ``constraints`` and ``acceptance``
               (lists), ``about`` (the code it concerns, named as for
