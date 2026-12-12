@@ -173,6 +173,8 @@ def _reached(plan):
             )
             if row is not None and row["kind"] == "exit":
                 row["why"] = site["why"]
+                if site.get("lead") and site.get("way"):
+                    row["lead"], row["way"] = site["lead"], site["way"]
     for node, site in forced.items():
         put(
             node,
@@ -1207,13 +1209,33 @@ def _reach(rows):
         (r for r in hand if r["kind"] == "exit"),
         key=lambda r: (r["place"].file or "", r["place"].line or 0),
     )
-    out += [_evidence(r) for r in exits[:_SHOWN]]
+    out += _exit_lines(exits[:_SHOWN])
     if len(exits) > _SHOWN:
         out.append(
             f"... {len(exits) - _SHOWN} more place(s) skipping the changed "
             "check (checkPlan(report=true) lists all)"
         )
     out += _areas([r for r in hand if r["kind"] not in _MUST + ("exit",)])
+    return out
+
+
+def _exit_lines(rows):
+    """Places that skip the changed check, each with where it sends the
+    data: places that read the same data without the same check are
+    listed under one line that says so, instead of each repeating it."""
+    groups = {}
+    for r in rows:
+        groups.setdefault(r.get("lead") if r.get("way") else None, []).append(r)
+    out = []
+    for lead, members in groups.items():
+        if lead is None or len(members) == 1:
+            out += [_evidence(r) for r in members]
+            continue
+        out.append(
+            f"{len(members)} place(s) below {lead} (they skip the changed "
+            "check) and send it out:"
+        )
+        out += [_evidence(dict(r, why=r["way"])) for r in members]
     return out
 
 
