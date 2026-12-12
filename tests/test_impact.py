@@ -1136,7 +1136,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "nope", repo, snapshot_id=snapshot, view="entry_points", failure=False
             )
         # A member by its last name part, or as file:name.
-        for subject in ("go2", "app.py:go2", "app.py:Child.go2"):
+        # A qualified name whose id part was copied wrong is still that
+        # file's declaration of that name.
+        wrong_id = f"{repo}::app.py::Child.go2::0123abcd"
+        for subject in ("go2", "app.py:go2", "app.py:Child.go2", wrong_id):
             member = await self.service.get_blast_radius(
                 subject, repo, snapshot_id=snapshot, view="entry_points", failure=False
             )
