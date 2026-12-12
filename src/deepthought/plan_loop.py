@@ -1033,8 +1033,11 @@ def _change_list(reached, decided, steps):
     A place a step targets or holds takes the step's own words (each step
     it is in, every distinct reason once); one the plan decides changes
     takes its decision's reason; one a step forces takes the link that
-    forces it. Tests are left out."""
+    forces it. Tests are left out. A step's reason gives only its files:
+    plan_places already names each place a step plans or holds with the
+    step's id, so its names are not listed twice."""
     by_why = {}
+    by_step = set()
     for a, row in reached.items():
         p = row["place"]
         if p.test:
@@ -1055,16 +1058,21 @@ def _change_list(reached, decided, steps):
                 _step_words(steps.get(i)) for i in sorted(row["steps"]) if i in steps
             ]
             whys = [w for w in whys if w] or ["a step changes it"]
+            by_step.update(whys)
         name = fmt.short_name(p.name) or p.name
         for why in dict.fromkeys(whys):
             names = by_why.setdefault(why, {}).setdefault(p.file, [])
             if name != p.file and name not in names:
                 names.append(name)
     return {
-        why: [
-            f"{file}: {', '.join(names)}" if names else file
-            for file, names in sorted(files.items())
-        ]
+        why: (
+            [", ".join(sorted(files))]
+            if why in by_step
+            else [
+                f"{file}: {', '.join(names)}" if names else file
+                for file, names in sorted(files.items())
+            ]
+        )
         for why, files in sorted(by_why.items())
     }
 
@@ -2720,7 +2728,9 @@ def _report_parts(out, full, parts, record=None):
         if "changes" in out and "changes" not in asked:
             shown["more_parts"] += (
                 ' Before writing the answer, ask for parts=["changes"]: the '
-                "places the plan changes with the reason each one changes."
+                "places the plan changes with the reason each one changes "
+                "(a step's reason gives its files; plan_places names its "
+                "places with the step's id)."
             )
     if unknown:
         shown["parts_not_in_report"] = unknown
