@@ -430,9 +430,82 @@ async def _uses(plan, reached):
         r["code_line"] = _code_line(code, start, lines)
     await _packages(plan, reached)
     await _only(plan, reached)
+    await _does(plan, reached)
 
 
 _CODE_LINE = 120
+
+# The calls a declaration decides on (it branches on their answer) and the
+# ones whose result it returns, in the order its code makes them: the
+# CALLS facts read from each caller's syntax tree (``result_use.decides``,
+# ``result_use``), the same in every language. A failure test (an error
+# check) is left out: nearly every call that can fail has one.
+_DOES = """
+UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id
+MATCH (s)-[c:CALLS]->(x)
+WHERE c.decides STARTS WITH 'answer' OR c.result_use = 'returned'
+RETURN id, c.line AS line, x.name AS name, c.decides AS decides,
+       c.result_use AS use
+ORDER BY line
+"""
+_DOES_NAMED = 3
+
+
+def _does_line(calls):
+    """``does: checks A, B before going on; branches on C; returns D``:
+    what a place does with the calls it makes, from the graph, so a verdict
+    on it can be written without reading its body. A check is a call whose
+    answer one branch leaves on (returns, raises, stops); a branch, one whose
+    answer picks what runs next."""
+    kinds = {"checks": [], "branches on": [], "returns": []}
+    for name, decides, use in calls:
+        short = fmt.short_name(name) or str(name or "")
+        short = ".".join(short.split(".")[-2:])
+        if not short:
+            continue
+        answer = (decides or "").startswith("answer")
+        if answer and decides.endswith(":stops"):
+            kind = "checks"
+        elif answer:
+            kind = "branches on"
+        elif use == "returned":
+            kind = "returns"
+        else:
+            continue
+        if short not in kinds[kind]:
+            kinds[kind].append(short)
+    parts = []
+    for kind, names in kinds.items():
+        if not names:
+            continue
+        more = len(names) - _DOES_NAMED
+        text = f"{kind} " + ", ".join(names[:_DOES_NAMED])
+        if more > 0:
+            text += f" and {more} more"
+        if kind == "checks":
+            text += " before going on"
+        parts.append(text)
+    return ("does: " + "; ".join(parts)) if parts else None
+
+
+async def _does(plan, reached):
+    """Tag each place the agent decides on (must change, skips the changed
+    check, re-test) with ``_does_line``."""
+    cache = plan.setdefault("does", {})
+    rows = [r for r in reached.values() if r["kind"] != "step" and r.get("node")]
+    missing = sorted({r["node"] for r in rows if r["node"] not in cache})
+    if missing:
+        try:
+            found = await _read(plan["service"], _DOES, ids=missing)
+        except Exception:  # noqa: BLE001 - a tag, never a failure
+            found = []
+        calls = {}
+        for f in found:
+            calls.setdefault(f["id"], []).append((f["name"], f["decides"], f["use"]))
+        for node in missing:
+            cache[node] = _does_line(calls.get(node, ()))
+    for r in rows:
+        r["does"] = cache.get(r["node"])
 
 
 def _code_line(code, start, lines):
@@ -1170,6 +1243,8 @@ def _evidence(row):
     if row.get("only"):
         only = "only used by code " + ", ".join(row["only"]) + " changes"
         why = f"{why}; {only}" if why else only
+    if row.get("does"):
+        why = f"{why} | {row['does']}" if why else row["does"]
     if row.get("code_line"):
         why = f"{why} | {row['code_line']}" if why else row["code_line"]
     return f"{where} {p.name} [{_tag(row)}]" + (f": {why}" if why else "")
