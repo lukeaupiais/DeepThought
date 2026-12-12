@@ -58,7 +58,13 @@ def _flow(props):
 
 
 def _is_node(value):
-    return isinstance(value, dict) and "labels" in value and "properties" in value
+    # A row with columns named labels and properties (labels(n) AS labels,
+    # keys(n) AS properties) is not a node: a node carries its properties.
+    return (
+        isinstance(value, dict)
+        and "labels" in value
+        and isinstance(value.get("properties"), dict)
+    )
 
 
 def _is_link(value):
@@ -67,6 +73,7 @@ def _is_link(value):
         and "type" in value
         and "source" in value
         and "target" in value
+        and isinstance(value.get("properties", {}), dict)
     )
 
 

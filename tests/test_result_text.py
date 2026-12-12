@@ -101,6 +101,24 @@ class ResultTextTests(unittest.TestCase):
             ],
         )
 
+    def test_columns_named_like_a_node_are_plain_values(self):
+        text = render(
+            response(
+                [
+                    {
+                        "method": "Dispatcher/Listen",
+                        "labels": ["Contract", "GrpcMethod"],
+                        "properties": ["name", "service"],
+                    }
+                ]
+            )
+        )
+        self.assertIn("Dispatcher/Listen", text)
+        from deepthought.result_text import _languages
+
+        rows = [{"labels": ["Contract"], "properties": ["name"], "file": "a.go"}]
+        self.assertEqual(_languages(rows, {}), {"go"})
+
     def test_one_link_is_a_whole_sentence(self):
         text = render(response([{"r": link("CALLS", HAS, TARGET, line=1817)}]))
         self.assertIn(
