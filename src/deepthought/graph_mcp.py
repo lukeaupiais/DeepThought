@@ -934,7 +934,10 @@ def create_server(instructions=None):
             draft final answer): ``answer_not_in_plan`` lists, per file, the
             declarations it names that the plan does not change (no step
             targets or reaches them); add a step for each that really
-            changes, or leave it out."""
+            changes, or leave it out. The plan keeps the checked draft: to
+            check again, send only the lines of the files you changed (they
+            replace those files' lines; write a file as not affected to drop
+            it), or answer="same" to check the kept draft as it is."""
             from . import plan_loop
 
             try:

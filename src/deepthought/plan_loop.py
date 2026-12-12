@@ -915,6 +915,33 @@ def _answer_claims(text):
     return claims
 
 
+def _line_paths(line):
+    paths = [m.strip("`'\"()[],:;") for m in _PATH.findall(line)]
+    return {re.sub(r":\d+(?:[-,]\d+)*$", "", p) for p in paths if p}
+
+
+def _same_file(a, b):
+    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
+
+
+def _drafted(record, text):
+    """The draft to check, and how many of its lines an earlier check gave.
+    The plan keeps the last checked draft's lines that name files. A later
+    draft replaces the lines of each file it names and keeps the rest, so a
+    draft that changed in a few files is sent as those files' lines; one that
+    names no file checks the kept draft again."""
+    new = (text or "").splitlines()
+    named = set().union(set(), *(_line_paths(line) for line in new))
+    kept = [
+        line
+        for line in record.get("last_answer") or []
+        if not any(_same_file(p, q) for p in _line_paths(line) for q in named)
+    ]
+    lines = kept + [line for line in new if _line_paths(line)]
+    record["last_answer"] = lines
+    return "\n".join(kept + new), len(kept)
+
+
 # The declarations each claimed file holds by those names, outside the
 # plan's layer copies.
 _ANSWER_DECLS = (
@@ -2379,7 +2406,9 @@ async def _check_plan(
     (the workspace's edits since HEAD), buf breaking and oasdiff breaking
     check the proposal and each break says which step covers it. With
     ``answer`` (a draft of the final answer), ``answer_not_in_plan`` lists
-    the declarations it names that the plan does not hold."""
+    the declarations it names that the plan does not hold. A later ``answer``
+    replaces the kept draft's lines for the files it names and keeps the
+    others (see ``_drafted``)."""
     record = await _load(service, plan, branch)
     moved = bool(snapshot_id and snapshot_id != record["snapshot_id"])
     if moved:
@@ -2550,6 +2579,12 @@ async def _check_plan(
             out["noted_not_affected"] = noted
     out["next"] = _next(open_rows, contradicted, uncovered)
     if (answer or "").strip():
+        answer, kept = _drafted(record, answer)
+        if kept:
+            out["answer_kept"] = (
+                f"{kept} line(s) of files this draft does not name are kept "
+                "from the last checked draft and checked with it."
+            )
         extra = await _answer_not_in_plan(service, record, reached, answer)
         out["answer_not_in_plan"] = extra or "none"
         checks = []
