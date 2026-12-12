@@ -37,6 +37,7 @@ from .blast_radius import (
     _seeds,
     blast_radius,
     check_exits,
+    passed_on_callers,
 )
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
@@ -878,9 +879,15 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 )
         finally:
             await tx.rollback()
+    checks = []
     exits = await _check_exits(
-        service, edit, root, seeds, repo_url, snapshot_id, timeout
+        service, edit, root, seeds, repo_url, snapshot_id, timeout, checks
     )
+    deeper = None
+    if checks and edit["op"] not in BREAKING:
+        deeper = await _deeper_reach(
+            service, edit, seeds, set(checks), found, repo_url, snapshot_id, timeout
+        )
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
     sources = {r["changed"]: r["source"] for r in copies}
@@ -918,6 +925,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "retest_parts": retest_parts,
         # Readers of a value the target holds a copy of (a hint).
         "copy_readers": copy_readers,
+        # Callers past the direct ones that a changed check's decision
+        # reaches through what they hand it (``_deeper_reach``).
+        "deeper": deeper,
         # Where the data the target checks leaves the code without it.
         "exits": exits,
         "replacement": replacement,
@@ -930,7 +940,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     }
 
 
-async def _check_exits(service, edit, root, seeds, repo_url, snapshot_id, timeout):
+async def _check_exits(
+    service, edit, root, seeds, repo_url, snapshot_id, timeout, checks=None
+):
     """When the step changes existing code that guards data (a check whose
     callers read the data it checks; see ``blast_radius.check_exits``), the
     places that read that data without it and send it out of the code:
@@ -979,6 +991,8 @@ async def _check_exits(service, edit, root, seeds, repo_url, snapshot_id, timeou
                 "error": f"{type(error).__name__}: {str(error)[:160]}",
             }
     found = cache[key]
+    if checks is not None:
+        checks.extend(found.get("checks") or ())
     if found.get("error"):
         return {"error": found["error"], "sites": {}}
     unread = found.get("unread") or []
@@ -1025,6 +1039,77 @@ async def _check_exits(service, edit, root, seeds, repo_url, snapshot_id, timeou
     if unread:
         answer["unread"] = unread
     return answer
+
+
+# How many places past a check's direct users a step lists at most,
+# whole caller levels at a time, unless the step asks for more levels
+# (``reach``).
+_DEEPER_SHOWN = 200
+
+
+async def _deeper_reach(
+    service, edit, seeds, checks, found, repo_url, snapshot_id, timeout
+):
+    """Add to ``found`` (a step's re-test sites) the callers past the direct
+    ones that a changed check's decision reaches: those that hand the check,
+    or a caller of it, what it is asked about (``passed_on_callers``). A
+    tighter check refuses them too, through the record they pass on; a
+    caller that only uses the check for records it picks itself ends the
+    path. Nearest levels first: whole levels while at most
+    ``_DEEPER_SHOWN`` places are added, or ``edit["reach"]`` levels when
+    the step asks. ``{"levels": listed levels, "listed": places added,
+    "beyond": places past them, "beyond_levels": levels past them}``, or
+    None when no caller passes anything on."""
+    ids = sorted(
+        ident for ident, node in seeds.items() if node.get("qualified_name") in checks
+    )
+    if not ids:
+        return None
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction(
+            timeout=call_budget.limit(max(timeout or 0, _EXITS_TIMEOUT))
+        )
+        try:
+            levels = await passed_on_callers(tx, ids, repo_url, snapshot_id)
+        except Exception as error:  # the step stands without them
+            return {"error": f"{type(error).__name__}: {str(error)[:160]}"}
+        finally:
+            await tx.rollback()
+    # Level one is the check's direct users, which the step lists already.
+    rest = [
+        [row for row in level if row["dependent"] not in found] for level in levels[1:]
+    ]
+    rest = [level for level in rest if level]
+    if not rest:
+        return None
+    asked = edit.get("reach")
+    listed, rows = 0, []
+    for depth, level in enumerate(rest):
+        if asked is not None:
+            if depth >= asked:
+                break
+        elif len(rows) + len(level) > _DEEPER_SHOWN:
+            break
+        rows += level
+        listed += 1
+    for row in rows:
+        row.setdefault("type", "PASSES_ON")
+        row.setdefault("via", None)
+    sites = _sites(rows, edit["id"])
+    for node, site in sites.items():
+        site["relations"] = {"PASSES_ON"}
+        found.setdefault(node, site)
+    beyond = rest[listed:]
+    return {
+        "levels": listed,
+        "listed": len(sites),
+        "beyond": sum(len(level) for level in beyond),
+        "beyond_levels": len(beyond),
+    }
 
 
 # The declarations of one step read as its checks, and how long reading
@@ -1318,6 +1403,25 @@ def _edit_line(ident, state):
             + ", ".join(exits["unread"])
             + " goes could not be read in time (name those on a step of their own)"
         )
+    deeper = state.get("deeper") or {}
+    if deeper.get("error"):
+        text += (
+            "; the callers that hand the check what it decides on could not "
+            f"be read ({deeper['error']})"
+        )
+    elif deeper:
+        if deeper["listed"]:
+            text += (
+                f"; {deeper['listed']} callers in {deeper['levels']} level(s) "
+                "past its direct users hand it what it decides on (listed to "
+                "re-test)"
+            )
+        if deeper["beyond"]:
+            text += (
+                f"; {deeper['beyond']} more in {deeper['beyond_levels']} "
+                "level(s) beyond: pass reach (caller levels) on this step to "
+                "list them"
+            )
     return text
 
 

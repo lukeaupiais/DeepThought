@@ -1497,6 +1497,28 @@ the chat model. The port answers from stored edges only:
   for ends as a timeout the call answers around (a step refused alone,
   data named as unread) instead of the client dropping the whole call.
 
+  The same step also lists, past the check's direct users, the callers its
+  decision reaches through what they hand it (`plan_session._deeper_reach`,
+  `blast_radius.passed_on_callers`). A caller is met when a call of it
+  hands the check, or a caller met before, one of the arguments that
+  declaration is asked about (`value_from` at those positions, the
+  receiver by `receiver_from`). The walk goes on above a caller only
+  through what it hands on from its own parameters (`pN` tokens); a caller
+  that picks the value itself (a literal, a lookup of its own) is met and
+  ends the path. Through an interface call the declaration runs only for
+  values of its own type, so above such a call a caller is met only if it
+  uses that type (`SIGNATURE_USES`/`USES_TYPE` to the member's owner): a
+  generic handler's callers for other record types are left out. Test code
+  is left out. These callers are re-test places (`PASSES_ON`: "hands the
+  changed check what it decides on, through X"), nearest caller levels
+  first, whole levels while at most 200 places are added; the step line
+  counts the places and levels beyond, and `reach` (a number of caller
+  levels) on the step lists that many instead. Measured untuned: on a Go
+  web service with a generic create/read/update/delete handler the type
+  rule cut one check's passed-on callers from 294 to 195 (the handler's
+  other record types out); on a Python web app the walk equals the plain
+  callers (views are entry points).
+
   Production code that only tests call is an entry point too (beside the
   tests): a job or framework callback that a test drives is still run from
   outside the graph.

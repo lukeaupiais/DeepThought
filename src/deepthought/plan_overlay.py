@@ -124,6 +124,8 @@ def session_edit(c, proposed):
         edit["note"] = c["note"]
     if c.get("parts") and op in ("remove", "modify"):
         edit["parts"] = c["parts"]
+    if c.get("reach"):
+        edit["reach"] = c["reach"]
     if op == "add":
         if not target:
             return None

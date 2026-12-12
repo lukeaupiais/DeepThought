@@ -109,6 +109,7 @@ _STEP_FIELDS = (
     "kind",
     "parts",
     "note",
+    "reach",
 )
 
 
@@ -768,6 +769,7 @@ def create_server(instructions=None):
             replacement: str | None = None,
             parts: list[str] | None = None,
             note: str | None = None,
+            reach: int | None = None,
             remove_step: str | None = None,
             decide: list[str | dict] | None = None,
             steps: list[dict] | None = None,
@@ -798,7 +800,11 @@ def create_server(instructions=None):
               CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
               replace (``to`` replaces ``target``). rename, move,
               change_signature, change_behaviour and deprecate are
-              shorthands for modify. ``links`` lists the links new or changed
+              shorthands for modify. A step that changes a check (code
+              whose callers act on its answer) lists, past the check's
+              direct users, the callers that hand it what it decides on,
+              nearest levels first; ``reach`` (a number of caller levels)
+              widens or narrows how many levels it lists. ``links`` lists the links new or changed
               code makes ("CALLS Store.save", "IMPLEMENTS Reader"), to code or
               to names the plan adds. ``targets`` applies one move to
               several targets; ``steps`` adds several steps in one call,
@@ -859,6 +865,7 @@ def create_server(instructions=None):
                     kind=kind,
                     parts=parts,
                     note=note,
+                    reach=reach,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
