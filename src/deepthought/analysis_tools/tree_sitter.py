@@ -11,6 +11,7 @@ from collections import defaultdict
 import dataclasses
 from hashlib import sha256
 import importlib.util
+import posixpath
 from pathlib import Path
 import re
 import subprocess
@@ -93,6 +94,72 @@ NESTS_RULE = register_rule(
         "outer is the innermost declaration whose span encloses it.",
     )
 )
+
+GO_RECEIVER_RULE = register_rule(
+    EvidenceRule(
+        "tree-sitter.go-method-receiver",
+        "resolved",
+        "A Go method's receiver names this type, declared in the same "
+        "package (same directory and package clause), where the language "
+        "requires a method's receiver type to be. Types declared once per "
+        "build (files with build constraints) each contain it.",
+    )
+)
+
+# Go declarations a method's receiver can name.
+_GO_TYPE_KINDS = frozenset({"Struct", "Interface", "Type", "Class"})
+_GO_PACKAGE = re.compile(rb"^\s*package\s+(\w+)", re.MULTILINE)
+
+
+def _go_receiver_links(root, definitions, owned, repo_url):
+    """CONTAINS from each Go type to the methods its receiver names, for
+    methods no declaration encloses."""
+    packages = {}
+
+    def package(file):
+        if file not in packages:
+            try:
+                text = (Path(root) / file).read_bytes()
+            except OSError:
+                text = b""
+            # Comments before the clause (build constraints, licences).
+            text = re.sub(rb"//[^\n]*|/\*.*?\*/", b"", text, flags=re.DOTALL)
+            found = _GO_PACKAGE.search(text)
+            packages[file] = found.group(1) if found else None
+        return packages[file]
+
+    def key(d, name):
+        return (posixpath.dirname(d.file), package(d.file), name)
+
+    go = [d for d in definitions if d.file.endswith(".go")]
+    types = {}
+    for d in go:
+        if d.kind in _GO_TYPE_KINDS and "." not in d.symbol:
+            types.setdefault(key(d, d.symbol), []).append(d)
+    links = []
+    for d in go:
+        if d.kind != "Method" or d.id in owned or "." not in d.symbol:
+            continue
+        receiver = d.symbol.split(".", 1)[0]
+        for owner in types.get(key(d, receiver), ()):
+            links.append(
+                RelationshipData(
+                    "CONTAINS",
+                    [owner.kind, "Symbol"],
+                    {
+                        "qualified_name": f"{repo_url}::{owner.file}::{owner.symbol}::{owner.id}",
+                        "repo_url": repo_url,
+                    },
+                    [d.kind, "Symbol"],
+                    {
+                        "qualified_name": f"{repo_url}::{d.file}::{d.symbol}::{d.id}",
+                        "repo_url": repo_url,
+                    },
+                    {"line": d.line, **_evidence(GO_RECEIVER_RULE)},
+                )
+            )
+    return links
+
 
 PACKAGE_USE_RULE = register_rule(
     EvidenceRule(
@@ -1581,6 +1648,7 @@ class TreeSitterTool(AnalysisTool):
             spans.setdefault(d.file, []).append(
                 ((d.line, d.column), (d.end_line, d.end_column), d)
             )
+        owned = set()
         for file, items in spans.items():
             # Parse-tree spans nest, so a stack of open spans gives each owner.
             items.sort(key=lambda item: (item[0], tuple(-v for v in item[1])))
@@ -1626,6 +1694,7 @@ class TreeSitterTool(AnalysisTool):
                     )
                 if owner is None:
                     continue
+                owned.add(inner.id)
                 relationships.append(
                     RelationshipData(
                         "CONTAINS",
@@ -1642,6 +1711,11 @@ class TreeSitterTool(AnalysisTool):
                         {"line": inner.line, **_evidence(NESTS_RULE)},
                     )
                 )
+        # A Go method is declared outside its type: the type is the
+        # receiver's, which the language requires in the same package.
+        relationships.extend(
+            _go_receiver_links(self.repo_path, result.definitions, owned, repo_url)
+        )
         # Tests and fixtures depend on the pytest fixtures they request.
         python_files = {
             c.file: (self.repo_path / c.file).read_text(

@@ -138,3 +138,58 @@ class ContainmentCommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GO_SOURCES = {
+    "p/types.go": "// Package p.\npackage p\n\n"
+    "type Server struct{ n int }\n\n"
+    "type IDs []int\n\n"
+    "type List[T any] struct{ items []T }\n",
+    "p/methods.go": "package p\n\n"
+    "func (s *Server) Handle() int { return s.n }\n"
+    'func (s Server) Name() string { return "" }\n'
+    "func (ids IDs) Len() int { return len(ids) }\n"
+    "func (l *List[T]) Push(v T) { l.items = append(l.items, v) }\n"
+    "func Free() {}\n",
+    # Another package's type of the same name holds none of them.
+    "p/x_test.go": "package p_test\n\ntype Server struct{}\n",
+    "q/q.go": "package q\n\ntype Server struct{}\n",
+}
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("tree_sitter")
+    and importlib.util.find_spec("tree_sitter_go"),
+    "tree-sitter-go is not installed",
+)
+class GoReceiverTests(unittest.TestCase):
+    def test_methods_belong_to_their_receivers_type(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, content in GO_SOURCES.items():
+                path = Path(directory) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            output = asyncio.run(
+                TreeSitterTool(Path(directory)).analyze("r", languages={"go"})
+            )
+        names = {n.properties["qualified_name"]: n.properties for n in output.nodes}
+        found = sorted(
+            (
+                names[r.source_match["qualified_name"]]["file_path"],
+                names[r.source_match["qualified_name"]]["name"],
+                names[r.target_match["qualified_name"]]["name"],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "CONTAINS" and "Symbol" in r.source_labels
+        )
+        rule = "tree-sitter.go-method-receiver"
+        self.assertEqual(
+            found,
+            [
+                ("p/types.go", "IDs", "IDs.Len", rule),
+                ("p/types.go", "List", "List.Push", rule),
+                ("p/types.go", "Server", "Server.Handle", rule),
+                ("p/types.go", "Server", "Server.Name", rule),
+            ],
+        )
