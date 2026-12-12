@@ -318,6 +318,7 @@ _VALUE_OUT = (
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind, "
     "r.line AS line, r.value_from AS value_from, r.evidence_type AS evidence, "
     "r.receiver_from AS receiver_from, t.return_sources AS returns, "
+    "r.column AS column, r.lines AS lines, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -1346,8 +1347,13 @@ def _answers_with(rows, carrying, read, received):
     it is made on one of the handler's parameters (``res.json(rows)``,
     ``json.NewEncoder(w).Encode(x)``, ``c.JSON(200, x)``) or is given one
     beside it (``writeJSON(w, x)``): the response the handler was handed.
-    A handler indexed without return facts (``return_sources``) answers
-    with what it holds, as before."""
+    Only a call into code outside the repository counts that way (the
+    response object's own methods, an encoder): a call into the
+    repository's own code hands the value to that code, which the walk
+    follows and judges itself, however the call reaches it (``c.App.Save(x)``
+    is made on a field of the handler's context parameter, and saves). A
+    handler indexed without return facts (``return_sources``) answers with
+    what it holds, as before."""
     returns = next((row.get("returns") for row in rows), None)
     if returns is None:
         return True
@@ -1356,7 +1362,7 @@ def _answers_with(rows, carrying, read, received):
         if any(t.isdigit() and int(t) in carrying for t in tokens):
             return True
     for row in rows:
-        if row["kind"] not in ("CALLS", "HAS_UNRESOLVED_CALL"):
+        if row["kind"] != "HAS_UNRESOLVED_CALL":
             continue
         entries = row.get("value_from") or ()
         if not any(_carries(e, read, received) for e in entries):
@@ -1540,6 +1546,112 @@ async def _kept_rows(tx, frontier, params):
     return rows
 
 
+# A field of a contract's message: its type is in the signature of code
+# handling, requesting or carrying a contract's messages, or is generated
+# from a protobuf message.
+_MESSAGE_FIELD = (
+    "(EXISTS { (f)<-[:CONTAINS]-(:Symbol)<-[:SIGNATURE_USES]-"
+    "(:Symbol)-[:HANDLES|REQUESTS|CARRIES_MESSAGE]->(:Contract) } "
+    "OR EXISTS { (f)<-[:CONTAINS]-(:Symbol)-[:GENERATED_FROM]->"
+    "(:ProtoMessage) } "
+    "OR EXISTS { (f)-[:GENERATED_FROM]->(:ProtoField) })"
+)
+_FIELD_LINES = (
+    "UNWIND $pairs AS x "
+    "MATCH (n) WHERE elementId(n) = x.id AND n.source_code IS NOT NULL "
+    "WITH x, n, x.line - coalesce(n.source_start_line, n.start_line) AS i "
+    "WHERE i >= 0 "
+    "WITH x, split(n.source_code, '\\n') AS lines, i "
+    "WHERE i < size(lines) "
+    "RETURN x.id AS id, x.line AS line, lines[i] AS text"
+)
+
+
+def _initializes(text, name, column=None):
+    """Whether the line ``text`` sets the field ``name`` only as it builds
+    a new object: a key of a literal (``User{ID: id}``, ``{ id: x }``), a
+    keyword of a constructor call (``User(id=x)``), never a member of an
+    object that exists already (``u.ID = id``, ``self.id = x``). At
+    ``column`` (0-based) when the write's position is known, else at every
+    place the line names the field."""
+    found = False
+    for match in re.finditer(r"(?<![\w$])" + re.escape(name) + r"\b", text):
+        if column is not None and match.start() != column:
+            continue
+        before = text[: match.start()].rstrip()
+        after = text[match.end() :].lstrip()
+        if before.endswith((".", "->")):
+            return False
+        if re.match(r":(?![:=])|=(?![=>])", after):
+            found = True
+        elif column is not None:
+            return False
+    return found
+
+
+async def _instance_writes(tx, writes):
+    """{(holder, field)}: of the ``writes`` (a ``WRITES_FIELD`` row, and the
+    lines its holder holds the value on), those where the value goes into
+    a field only as a new object is built (``_initializes``), on every line
+    it is held on. The object carries the value from there by the code's own
+    flow (what is returned, passed, stored); the field's readers elsewhere
+    read the fields of other objects, so they do not hold it. A field of a
+    contract's message (``_MESSAGE_FIELD``) still does: its readers read
+    the message the contract carries."""
+    if not writes:
+        return set()
+    wanted = {}
+    for row, held in writes:
+        sites = [
+            line
+            for line in (row.get("lines") or [row["line"]])
+            if isinstance(line, int) and line in held
+        ]
+        for line in sites:
+            wanted[(row["target"], line)] = None
+    texts = {}
+    pairs = [{"id": node, "line": line} for node, line in wanted]
+    for start in range(0, len(pairs), 2000):
+        for got in await _rows(tx, _FIELD_LINES, pairs=pairs[start : start + 2000]):
+            texts[(got["id"], got["line"])] = got["text"] or ""
+    found = set()
+    for row, held in writes:
+        name = ((row["node"] or {}).get("name") or "").rsplit(".", 1)[-1]
+        if not name:
+            continue
+        sites = [
+            line
+            for line in (row.get("lines") or [row["line"]])
+            if isinstance(line, int) and line in held
+        ]
+        column = (
+            row.get("column") if len(sites) == 1 and sites == [row["line"]] else None
+        )
+        if sites and all(
+            (row["target"], line) in texts
+            and _initializes(
+                texts[(row["target"], line)],
+                name,
+                column if isinstance(column, int) else None,
+            )
+            for line in sites
+        ):
+            found.add((row["target"], row["dependent"]))
+    if found:
+        messages = {
+            got["id"]
+            for got in await _rows(
+                tx,
+                "UNWIND $ids AS id MATCH (f) WHERE elementId(f) = id AND "
+                + _MESSAGE_FIELD
+                + " RETURN DISTINCT id",
+                ids=sorted({field for _, field in found}),
+            )
+        }
+        found = {pair for pair in found if pair[1] not in messages}
+    return found
+
+
 async def _value_rows(
     tx,
     frontier,
@@ -1652,6 +1764,21 @@ async def _value_rows(
     for start in range(0, len(ids), 2000):
         for row in await _rows(tx, _VALUE_OUT, ids=ids[start : start + 2000], **scope):
             out[row["target"]].append(row)
+    # Fields set only where a new object is built with the value: its
+    # readers read other objects.
+    instance_only = await _instance_writes(
+        tx,
+        [
+            (row, lines.get(target, set()) | stored.get(target, set()))
+            for target in ids
+            for row in out.get(target, ())
+            if row["kind"] == "WRITES_FIELD"
+            and (
+                row["line"] in lines.get(target, ())
+                or row["line"] in stored.get(target, ())
+            )
+        ],
+    )
     for target in ids:
         rows = out.get(target, [])
         if target in contracts:
@@ -1714,8 +1841,9 @@ async def _value_rows(
             elif row["kind"] == "WRITES_FIELD" and (
                 row["line"] in read or row["line"] in stored.get(target, ())
             ):
-                found.append((row, STORES_VALUE, ()))
-                fielded.add(target)
+                if (target, row["dependent"]) not in instance_only:
+                    found.append((row, STORES_VALUE, ()))
+                    fielded.add(target)
         if target in fielded:
             # A handler that puts the value in a field (of its response
             # message) answers with it there: the field's readers get it,
@@ -1834,12 +1962,7 @@ async def _process_bounds(
             for row in await _rows(
                 tx,
                 "UNWIND $ids AS id "
-                "MATCH (f) WHERE elementId(f) = id "
-                "AND (EXISTS { (f)<-[:CONTAINS]-(:Symbol)<-[:SIGNATURE_USES]-"
-                "(:Symbol)-[:HANDLES|REQUESTS|CARRIES_MESSAGE]->(:Contract) } "
-                "OR EXISTS { (f)<-[:CONTAINS]-(:Symbol)-[:GENERATED_FROM]->"
-                "(:ProtoMessage) } "
-                "OR EXISTS { (f)-[:GENERATED_FROM]->(:ProtoField) }) "
+                "MATCH (f) WHERE elementId(f) = id AND " + _MESSAGE_FIELD + " "
                 "RETURN DISTINCT id",
                 ids=sorted(fields),
             )
