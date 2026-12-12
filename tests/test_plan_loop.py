@@ -991,6 +991,36 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, {"~": "done", "+": "done", "\u2212": "missing"}, gate)
         self.assertTrue(any("extra" in line for line in gate["unplanned_added"]), gate)
 
+    async def test_a_second_step_adding_the_same_declaration_keeps_the_plan(self):
+        repo, snapshot, names = await self.write(SOURCES)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Add a check",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "add", "name": "check", "target": "base.py"}],
+        )
+        # Another step adds it again: the layer's proposed node is rewritten,
+        # not created a second time.
+        again = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "add", "name": "check", "target": "app.py"}],
+        )
+        self.assertNotIn("error", again)
+        removed = await plan_loop.edit_plan(self.service, plan=plan, remove_step="e1")
+        self.assertNotIn("error", removed)
+
     async def test_decisions_follow_their_code_to_a_newer_snapshot(self):
         repo, snapshot, names = await self.write(SOURCES)
         opened = await plan_loop.edit_plan(
