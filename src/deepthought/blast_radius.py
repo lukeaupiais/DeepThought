@@ -997,6 +997,24 @@ async def _member_named(tx, scope):
     return code or rows
 
 
+def _one_declaration(named):
+    """The rows when they are one declaration: what a test double (a mock or
+    fake of it) or a test declares beside real code is left out, and the
+    same name at the same place recorded twice (an interface method as a
+    method and as a field) is one. None when several places remain."""
+    real = [
+        r
+        for r in named
+        if not _is_test(r["node"].get("file") or "")
+        and "mock" not in source_roles(r["node"].get("file") or "")
+    ]
+    rows = real or named
+    places = {(r["node"].get("file"), r["node"].get("start_line")) for r in rows}
+    if rows and len(places) == 1 and None not in next(iter(places)):
+        return rows
+    return None
+
+
 async def _by_name(tx, scope):
     """The subject's nodes when it is not a qualified name: a service or
     package by its name, its directory or its bare name (``bridge`` for
@@ -1022,11 +1040,19 @@ async def _by_name(tx, scope):
     if len(named) == 1:
         return named
     # One declaration that two readers recorded (a class property holding an
-    # arrow function, as a method and as a field): the same name at the same
-    # place is one subject.
-    places = {(r["node"].get("file"), r["node"].get("start_line")) for r in named}
-    if named and len(places) == 1 and None not in next(iter(places)):
-        return named
+    # arrow function, as a method and as a field) beside its test doubles
+    # is one subject.
+    one = _one_declaration(named)
+    if one:
+        return one
+    if not named and subject.count("::") >= 2:
+        # A qualified name whose id part no longer matches (or was copied
+        # wrong): the declaration of that name in that file.
+        _, path, name = subject.split("::")[:3]
+        named = await _member_named(tx, {**scope, "subject": f"{path}:{name}"})
+        one = _one_declaration(named)
+        if one:
+            return one
     if not named:
         # A key as a config file writes it (``regularWorkspace``): the
         # configuration key whose path ends with it.
@@ -1047,8 +1073,9 @@ async def _by_name(tx, scope):
             )
     if not named:
         named = await _member_named(tx, scope)
-        if len(named) == 1:
-            return named
+        one = _one_declaration(named)
+        if one:
+            return one
         if named:
             raise ValueError(
                 f"{len(named)} declarations are named {subject}; pass one's "
