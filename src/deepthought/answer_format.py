@@ -36,6 +36,9 @@ _WORDING = {
     "DISPATCHES_TO": ("runs {t} through an interface", 32),
     "WRAPS": ("implements the same method as {t} and calls through to it", 33),
     "CALLS": ("calls {t}", 40),
+    # A caller past a changed check's direct users that hands it, through
+    # {t}, the record the check decides on.
+    "PASSES_ON": ("hands the changed check what it decides on, through {t}", 41),
     "RUNS": ("runs {t}", 41),
     "REFERENCES_FUNCTION": ("passes {t} as a value", 42),
     "SIGNATURE_USES": ("takes or returns {t}", 50),

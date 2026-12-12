@@ -5364,6 +5364,196 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
     return None
 
 
+# The callers of declarations, with what each call hands every parameter
+# (``value_from``) and its receiver (``receiver_from``): read to follow
+# the callers that hand a check's arguments on. ``dispatched``: the call
+# runs the declaration through an interface it implements.
+_PASSING_CALLERS = (
+    "UNWIND $ids AS id "
+    "MATCH (t) WHERE elementId(t) = id "
+    "CALL (t) { "
+    "MATCH (c:Symbol)-[r:CALLS]->(t) RETURN c, r, false AS dispatched "
+    "UNION "
+    "MATCH (c:Symbol)-[r:CALLS]->(:Symbol)-[:DISPATCHES_TO]->(t) "
+    "RETURN c, r, true AS dispatched } "
+    "WITH t, c, r, dispatched "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND (r.value_from IS NOT NULL OR r.receiver_from IS NOT NULL) "
+    "RETURN elementId(t) AS target, t.qualified_name AS changed, "
+    "t.name AS target_name, dispatched, "
+    "elementId(c) AS dependent, r.line AS line, r.value_from AS value_from, "
+    "r.receiver_from AS receiver_from, r.evidence_type AS evidence, "
+    "r.rule_id AS rule, "
+    "c {.qualified_name, .name, .kind, file: coalesce(c.file_path, c.path), "
+    ".start_line, file_node: false, contract: false, contract_kind: null} AS node "
+    "ORDER BY target, node.qualified_name, line, dispatched"
+)
+# The type that declares a member: the symbol named the member's owner
+# (``Type`` of ``Type.member``) that contains it or that it takes (a Go
+# receiver).
+_MEMBER_OWNERS = (
+    "UNWIND $members AS m "
+    "MATCH (t) WHERE elementId(t) = m.id "
+    "MATCH (o:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "name: m.owner}) "
+    "WHERE (o)-[:CONTAINS]->(t) OR (t)-[:SIGNATURE_USES|USES_TYPE]->(o) "
+    "RETURN DISTINCT m.id AS member, elementId(o) AS owner"
+)
+# Which of the callers use which of the types (in their signature or
+# body).
+_USES_TYPES = (
+    "UNWIND $pairs AS p "
+    "MATCH (c) WHERE elementId(c) = p.caller "
+    "MATCH (o) WHERE elementId(o) IN p.types "
+    "AND (c)-[:SIGNATURE_USES|USES_TYPE]->(o) "
+    "RETURN DISTINCT p.caller AS caller"
+)
+# How many callers the walk of a check's passed-on callers reads at most.
+_PASSED_ON_NODES = 20000
+
+
+async def passed_on_callers(
+    tx, ids, repo_url, snapshot_id, *, exclude=True, max_depth=30
+):
+    """The callers a check's decision reaches through what they hand it,
+    nearest first: ``[level 1 rows, level 2 rows, ...]``, each row a
+    caller first met at that level (``target`` the declaration it calls,
+    ``dependent`` the caller). A caller is met when a call of it hands a
+    declaration of the walk one of the arguments that declaration takes on
+    (``value_from`` at those positions, the receiver by
+    ``receiver_from``): it picks what is checked, so the decision is about
+    what it holds. The walk goes on above a caller only through what it
+    hands on from its own parameters (a ``pN`` token); a caller that picks
+    the value itself (a literal, a lookup of its own) is met and ends the
+    path. A check (``ids``) is asked about every argument it takes. Test
+    code is left out with ``exclude``.
+
+    A call through an interface runs the declaration only when the value
+    behind the interface is of the declaration's type: above such a call,
+    a caller is met only if it uses that type, so a generic handler's
+    callers for other types are not."""
+    wanted = {node: None for node in ids}
+    typed = {}
+    seen = set(ids)
+    levels, frontier = [], sorted(ids)
+    while frontier and len(levels) < max_depth and len(seen) < _PASSED_ON_NODES:
+        rows = []
+        for start in range(0, len(frontier), 2000):
+            rows += await _rows(
+                tx,
+                _PASSING_CALLERS,
+                ids=frontier[start : start + 2000],
+                repo_url=repo_url,
+                snapshot_id=snapshot_id,
+            )
+        rows = [r for r in rows if not (exclude and _is_test(r["node"].get("file")))]
+        owners = await _member_types(
+            tx,
+            {r["target"]: r["target_name"] for r in rows if r["dispatched"]},
+            repo_url,
+            snapshot_id,
+        )
+        using = await _callers_using(
+            tx,
+            {
+                r["dependent"]: typed[r["target"]]
+                for r in rows
+                if not r["dispatched"] and typed.get(r["target"])
+            },
+        )
+        level, handed, kinds = {}, {}, {}
+        for row in rows:
+            caller, target = row["dependent"], row["target"]
+            if row["dispatched"]:
+                types = owners.get(target)
+                if not types:
+                    continue
+            else:
+                types = typed.get(target)
+                if types and caller not in using:
+                    continue
+            want = wanted.get(target)
+            entries = list(row["value_from"] or ())
+            if row["receiver_from"] and (want is None or "r" in want):
+                entries.append("r:" + str(row["receiver_from"]))
+            picked, passes = False, set()
+            for entry in entries:
+                position, _, tokens = str(entry).partition(":")
+                if want is not None and position not in want and position != "*":
+                    continue
+                found = [t for t in tokens.split(",") if t]
+                passes |= {t[1:] for t in found if t.startswith("p")}
+                picked = picked or bool(found)
+            if not picked:
+                continue
+            if passes:
+                handed.setdefault(caller, set()).update(passes)
+                kinds.setdefault(caller, []).append(types)
+            if caller not in seen and caller not in level:
+                level[caller] = row
+        for caller in level:
+            seen.add(caller)
+        frontier = []
+        for caller, positions in handed.items():
+            if caller in ids:
+                continue
+            # A caller reached by a path with no type to keep to keeps to
+            # none.
+            types = (
+                None
+                if any(not t for t in kinds[caller])
+                else set().union(*kinds[caller])
+            )
+            had = wanted.get(caller, set())
+            new = positions - had
+            if caller in typed and typed[caller] is not None:
+                if types is None or types - typed[caller]:
+                    new = positions
+            if new:
+                wanted[caller] = had | positions
+                typed[caller] = (
+                    None
+                    if types is None or (caller in typed and typed[caller] is None)
+                    else (typed.get(caller) or set()) | types
+                )
+                frontier.append(caller)
+        frontier.sort()
+        if level:
+            levels.append([level[c] for c in sorted(level)])
+    return levels
+
+
+async def _member_types(tx, members, repo_url, snapshot_id):
+    """``{member id: {type id}}``: the type that declares each member."""
+    asked = [
+        {"id": member, "owner": name.rsplit(".", 1)[0]}
+        for member, name in members.items()
+        if name and "." in name
+    ]
+    owners = {}
+    for start in range(0, len(asked), 2000):
+        for row in await _rows(
+            tx,
+            _MEMBER_OWNERS,
+            members=asked[start : start + 2000],
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        ):
+            owners.setdefault(row["member"], set()).add(row["owner"])
+    return owners
+
+
+async def _callers_using(tx, wanted):
+    """The callers in ``wanted`` (``{caller: {type id}}``) that use one of
+    their types."""
+    pairs = [{"caller": c, "types": sorted(t)} for c, t in wanted.items()]
+    found = set()
+    for start in range(0, len(pairs), 2000):
+        for row in await _rows(tx, _USES_TYPES, pairs=pairs[start : start + 2000]):
+            found.add(row["caller"])
+    return found
+
+
 async def check_exits(
     service,
     check,

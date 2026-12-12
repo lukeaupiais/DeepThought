@@ -391,7 +391,7 @@ def parse_plan(plan):
         if not isinstance(edit, dict):
             raise ValueError(f"edit {number} must be an object")
         unknown = sorted(
-            set(edit) - {"id", "op", "target", "note", "replacement", "parts"}
+            set(edit) - {"id", "op", "target", "note", "replacement", "parts", "reach"}
         )
         if unknown:
             raise ValueError(f"edit {number} has unknown fields: {', '.join(unknown)}")
@@ -429,11 +429,17 @@ def parse_plan(plan):
                 raise ValueError(
                     f"edit {number}: parts must be a nonempty list of names"
                 )
+        reach = edit.get("reach")
+        if reach is not None and (
+            isinstance(reach, bool) or not isinstance(reach, int) or reach < 1
+        ):
+            raise ValueError(f"edit {number}: reach must be a whole number of levels")
         parsed.append(
             {"id": ident, "op": op, "target": target.strip()}
             | ({"parts": sorted({p.strip() for p in parts})} if parts else {})
             | ({"replacement": replacement.strip()} if replacement else {})
             | ({"note": note} if note else {})
+            | ({"reach": reach} if reach else {})
         )
     title = plan.get("title")
     return (title if isinstance(title, str) else None), parsed
