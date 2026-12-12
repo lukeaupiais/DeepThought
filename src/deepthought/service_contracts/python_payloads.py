@@ -362,3 +362,45 @@ def class_fields(references, trees, definition):
                 )
             )
     return found
+
+
+def function_replies(references, trees, file, function):
+    """([class Definition], unresolved) of what a function making an HTTP
+    request returns: the repository classes its return annotation names
+    (read like a response model: ``list[Order]``, ``Optional[Order]``
+    carry Order), else the classes its own return statements construct
+    (``return Order(**response.json())``). ``function`` is the
+    tree-sitter function_definition."""
+    reader = _Reader(references, trees)
+    found, unresolved = [], 0
+    annotation = function.child_by_field_name("return_type")
+    if annotation is not None:
+        names, _ = reader.names(file, annotation)
+    else:
+        names = []
+        body = function.child_by_field_name("body")
+        stack = [] if body is None else list(body.named_children)
+        while stack:
+            node = stack.pop()
+            if node.type in ("function_definition", "class_definition", "lambda"):
+                continue
+            if node.type == "return_statement" and node.named_children:
+                value = node.named_children[0]
+                if value.type == "await":
+                    value = value.named_children[0] if value.named_children else value
+                if value.type == "call":
+                    called = value.child_by_field_name("function")
+                    if called is not None and called.type in (
+                        "identifier",
+                        "attribute",
+                    ):
+                        names.append(called)
+                continue
+            stack.extend(node.named_children)
+    for name in names:
+        classes = reader.classes(file, name)
+        if classes is None:
+            unresolved += 1
+            continue
+        found.extend(classes)
+    return found, unresolved

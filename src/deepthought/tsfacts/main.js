@@ -1742,7 +1742,9 @@ function declaredTypes(checker, file, offset, out) {
         (ts.isPropertyDeclaration(member) || ts.isPropertySignature(member)) &&
         member.type &&
         member.name &&
-        (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))
+        (ts.isIdentifier(member.name) ||
+          ts.isStringLiteral(member.name) ||
+          ts.isNumericLiteral(member.name))
       ) {
         const static_ = (ts.getModifiers(member) || []).some(
           (m) => m.kind === ts.SyntaxKind.StaticKeyword,
@@ -1788,6 +1790,74 @@ function declaredTypes(checker, file, offset, out) {
           end: offset(value.end),
           types: found,
           unresolved,
+        });
+      }
+    }
+    if (
+      (ts.isFunctionDeclaration(node) ||
+        ts.isMethodDeclaration(node) ||
+        ts.isArrowFunction(node) ||
+        ts.isFunctionExpression(node)) &&
+      node.body
+    ) {
+      // What a function returns: its written return type, else the types
+      // its return statements cast their value to (`return x as T`). Read
+      // for the functions that make a request, whose return is the reply.
+      const found = [];
+      unresolved = 0;
+      try {
+        if (node.type) {
+          named(node.type, 0, found);
+        } else if (ts.isBlock(node.body)) {
+          const returns = (n) => {
+            if (n !== node.body && ts.isFunctionLike(n)) return;
+            if (ts.isReturnStatement(n) && n.expression) {
+              let e = n.expression;
+              while (ts.isParenthesizedExpression(e) || ts.isAwaitExpression(e)) {
+                e = e.expression;
+              }
+              if (ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) named(e.type, 0, found);
+            }
+            ts.forEachChild(n, returns);
+          };
+          ts.forEachChild(node.body, returns);
+        } else {
+          let e = node.body;
+          while (ts.isParenthesizedExpression(e) || ts.isAwaitExpression(e)) e = e.expression;
+          if (ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) named(e.type, 0, found);
+        }
+      } catch (error) {
+        unresolved += 1;
+      }
+      if (found.length > 0) {
+        emit({
+          file: out,
+          returns: { start: offset(node.getStart(file)), end: offset(node.end) },
+          types: found,
+        });
+      }
+    }
+    if (
+      (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
+      node.typeArguments &&
+      node.typeArguments.length > 0
+    ) {
+      // A call written with type arguments (`http.get<Order>(url)`): the
+      // repository types the first one names, read for the calls that
+      // make a request, whose first type argument is the reply (later ones
+      // are errors, configuration).
+      const found = [];
+      unresolved = 0;
+      try {
+        named(node.typeArguments[0], 0, found);
+      } catch (error) {
+        unresolved += 1;
+      }
+      if (found.length > 0) {
+        emit({
+          file: out,
+          typed_call: { start: offset(node.getStart(file)), end: offset(node.end) },
+          types: found,
         });
       }
     }
