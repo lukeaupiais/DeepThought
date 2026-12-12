@@ -109,6 +109,14 @@ WITH s ORDER BY s.end_line - s.start_line LIMIT 1
 MATCH (s)-[r:CALLS|READS_FIELD|WRITES_FIELD|READS_VALUE]->(x)
 RETURN r.line, type(r) AS how, x, r.result_use, r.decides ORDER BY r.line LIMIT $top"""
 
+LIBRARY_USERS = """\
+MATCH (s)-[u:USES_PACKAGE]->(p:ExternalPackage)
+WHERE p.name STARTS WITH $package AND coalesce(s.file_path, s.path) STARTS WITH $folder
+WITH s, p, u ORDER BY coalesce(s.file_path, s.path), s.start_line
+WITH collect({s: s, p: p.name, n: u.symbols}) AS found
+UNWIND found[0..$top] AS x
+RETURN size(found) AS users_in_total, x.s AS user, x.p AS package, x.n AS names"""
+
 RECIPES = {
     "users_of_a_type": USERS_OF_A_TYPE,
     "callers": CALLERS,
@@ -118,6 +126,7 @@ RECIPES = {
     "tests": TESTS,
     "forced_by": FORCED_BY,
     "steps": STEPS,
+    "library_users": LIBRARY_USERS,
 }
 
 GUIDE = f"""\
@@ -127,8 +136,7 @@ max_elements (up to 100) results come back.
 
 What the graph is for. It answers relationship questions that text search \
 answers badly: who uses this declaration, in every way (calls, \
-function values, type names, field reads and writes, calls through \
-interfaces); what lies on the call chains between two places; everything up \
+function values, types, fields, interfaces); what lies on the call chains between two places; everything up \
 the callers to an entry point. Find code with the graph (outline=file, \
 uses=file:line); read only bodies it names. Do not fetch source text through \
 the graph (s.source_code): it fills the reply.
@@ -140,8 +148,7 @@ depends on it, with the query for its kind below. Go more than one step: a \
 caller that must pass a new argument or handle a new result has callers too.
 - A type, struct, class or one of its fields changes (a field added, its type \
 changed): users of the type (query 1). Users that touch most of its fields handle the \
-value as a whole (build, copy, compare, hash, serialize, print, convert it); \
-they come first and usually change with it.
+value as a whole (build, copy, compare, serialize it); they come first and usually change with it.
 - A function's parameters or result change, or it is removed: what that \
 forces (query 8, $change "parameters", "result" or "removed"). Every direct \
 caller and reference must change; further up, a caller changes too when the \
@@ -158,14 +165,16 @@ changes, and so does each type that carries it (then ask for that type's \
 users, query 1).
 - The change calls an interface method, or adds one: every implementation, \
 test doubles and mocks included (query 5).
+- An outside library or framework is replaced or upgraded: every \
+declaration using it and the names it uses (query 9; $folder "" is all).
 - Tests: the tests that reach a declaration (query 6); what their shared helpers call (query 7) \
 shows the test setup the change may need.
 3. Decide each candidate by reading its use line, not the whole file, and \
 say why it changes.
 
 Keep replies small: return declarations and links, not source; give $top \
-(e.g. 30) to the queries that take it, which also return the total, so the \
-rest is a count. A cut reply says so: narrow it.
+(e.g. 30) where taken (the total comes back too). A cut reply says so: \
+narrow it.
 
 What the graph holds:
 - (:Symbol {{name, file_path, start_line, end_line, kind}}) is a declaration; \
@@ -174,13 +183,13 @@ line inside it, as the queries do: names repeat.
 - (caller)-[:CALLS {{line, result_use, forwards, decides}}]->(callee). The caller is \
 the declaration whose body holds the call, or the (:File {{path}}) for code \
 outside any. result_use is what the caller does with the call's value: \
-"returned", "stored" (in a field or element), "assigned" (to a local), \
-"passed" (to another call), "dropped" or "used"; forwards lists the caller's \
+"returned", "stored", "assigned", "passed", "dropped" or "used"; forwards lists the caller's \
 own parameters passed on as arguments ("0:opts", "key=opts"). decides: a \
-branch tests its "answer" or "failure" (nil); ":stops": it returns. Replies say \
-them in words: "(returns its result, passes on its parameter opts)".
+branch tests its "answer" or "failure" (nil); ":stops": it returns.
 - (interface method)-[:DISPATCHES_TO]->(implementation).
-- (test)-[:USES_FIXTURE]->(fixture): a pytest fixture request.
+- (declaration)-[:USES_PACKAGE {{symbols}}]->(:ExternalPackage {{name}}): \
+the names used from an outside package.
+- (test)-[:USES_FIXTURE]->(fixture).
 - (user)-[:REFERENCES_FUNCTION {{line, sites}}]->(function): named as a value \
 (handler, callback, table entry). -[:USES_TYPE]-> and -[:SIGNATURE_USES]->: \
 a type named in a body or in a signature. -[:READS_FIELD]-> and \
@@ -196,41 +205,37 @@ reason}}) is a call nothing resolved.
 - (:Component {{kind, name}}) is a package or a deployment unit (Compose \
 service, Kubernetes workload or Service). (unit)-[:SETS_ENV {{name_at, \
 value_at, value}}]->(:EnvironmentVariable {{name}}): name_at and value_at \
-are every file:line that writes the name and the value (Compose files, \
-.env, manifests, Helm values.yaml); (code)-[:READS_ENV {{line}}]-> it. \
+are every file:line writing the name and the value (Compose, .env, \
+manifests, Helm values); (code)-[:READS_ENV {{line}}]-> it. \
 (unit)-[:CONNECTS_TO \
 {{environment_variable, host}}]->(service): an env value or argument names \
 another service of the same deployment.
 - (:File)-[:IMPORTS]->(:File); (:EdgeCoverage {{family, language, status}}) \
 says how completely each family of links was found.
-- $test_path_pattern is always available: a regular expression for test file \
-paths (coalesce(n.file_path, n.path) =~ $test_path_pattern).
+- $test_path_pattern (always set) matches test file paths.
 
-How replies read (format "text"): a declaration is "Name (file:line)"; a link \
-"A calls B at line N"; a chain "A calls B at line 4, which calls C at ...". \
-Values in every row are said once at the top, and results in test \
-files come last. The first line says whether the limit cut the result. \
-"Coverage:" says whether the link families in the result are complete and \
-compiler-checked (then do not search for more) or may be incomplete (then \
-check the source). A "Text check" line says whether a text search for the \
-declaration would find more than the reply; if it lists lines, read only those.
+Replies (format "text") read "A calls B at line N", test files last; the \
+first line says if the limit cut the result. "Coverage:" says whether the \
+link families are complete and compiler-checked (then do not search for \
+more) or may be incomplete (then check the source). A "Text check" line \
+lists any lines a text search would add: read only those.
 
 Queries ($file and $line: any line inside the declaration):
 1. Users of a type or class and its fields and methods, those touching the \
 most fields first (anchored on one field, the users of that field):
 {USERS_OF_A_TYPE}
 
-2. Callers up to twelve calls away (through interface methods, function \
-values and pytest fixtures too), nearest first, with shortest chains:
+2. Callers up to twelve calls away (also through interfaces, function values \
+and fixtures), nearest first, with shortest chains:
 {CALLERS}
 
-3. Declarations on the shortest call chains between two declarations (either \
-one may call the other), in call order:
+3. Declarations on the call chains between two declarations (either way), in \
+call order:
 {BETWEEN}
 
-4. Fields written by one declaration or its callers (up to three calls away) \
-and read by another or what it calls (up to two away): the data that passes \
-between them, when no call chain joins them or to see what a chain carries:
+4. Fields written by one declaration or its callers and read by another or \
+what it calls: the data that passes between them, when no call chain joins \
+them or to see what a chain carries:
 {SHARED_DATA}
 
 5. Implementations of an interface method (anchored on an implementation: \
@@ -246,4 +251,7 @@ its siblings):
 8. What changing a function's parameters or result, or removing it, forces \
 ($change "parameters", "result" or "removed"), nearest first:
 {FORCED_BY}
+
+9. Users of an outside package ($package: its name or a prefix):
+{LIBRARY_USERS}
 """
