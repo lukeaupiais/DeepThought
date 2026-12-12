@@ -101,25 +101,31 @@ EXPORT = {
 
 
 class AnswerDecisionsTests(unittest.TestCase):
-    def test_each_place_a_draft_names_is_recorded_with_its_line(self):
+    def test_each_place_a_draft_names_is_recorded_with_its_lines(self):
         out = plan_loop._answer_decisions(
             REACHED,
-            DECIDED,
+            dict(
+                DECIDED,
+                d={"verdict": "change", "reason": "svc/store.go: `Get` filters."},
+            ),
             "- svc/api.go: `listThings` and `getThing` check first.\n"
             "- svc/step.go: `Helper` changes.\n"
+            "- svc/api.go: `getThing` also logs.\n"
+            "- svc/store.go: `Get` filters.\n"
             "- svc/other.go: `Other` not affected.\n",
         )
-        # getThing is decided already, Helper is a step's own target, and
-        # a no-change line names nothing.
+        got = {a: x["reason"] for x in out for a in x["places"]}
+        # Every line naming a place is its reason, whole; a decision with
+        # the same words is not recorded again; a no-change line names
+        # nothing.
         self.assertEqual(
-            out,
-            [
-                {
-                    "places": ["b"],
-                    "reason": "svc/api.go: `listThings` and `getThing` check first.",
-                    "verdict": "change",
-                }
-            ],
+            got,
+            {
+                "a": "svc/api.go: `listThings` and `getThing` check first. "
+                "svc/api.go: `getThing` also logs.",
+                "b": "svc/api.go: `listThings` and `getThing` check first.",
+                "f": "svc/step.go: `Helper` changes.",
+            },
         )
 
 
