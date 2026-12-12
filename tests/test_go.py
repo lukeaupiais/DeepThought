@@ -1123,8 +1123,15 @@ class GoTests(unittest.TestCase):
             for r in output.relationships
             if r.type == "CONTAINS" and "Symbol" in r.source_labels
         )
+        # Methods belong to their receiver's type, declared outside it.
         self.assertEqual(
-            nested, [("Reader", "Reader.Read"), ("helper", "helper.local")]
+            nested,
+            [
+                ("Box", "Box.Get"),
+                ("Reader", "Reader.Read"),
+                ("Server", "Server.Start"),
+                ("helper", "helper.local"),
+            ],
         )
         files = [n.properties for n in output.nodes if "File" in n.labels]
         self.assertEqual([f.get("package") for f in files], ["server"])
