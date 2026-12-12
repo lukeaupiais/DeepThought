@@ -141,6 +141,14 @@ def parser():
     facts.add_argument("workspace", type=Path, help="The snapshot's source")
     facts.add_argument("--repository-id", required=True)
     facts.add_argument("--snapshot", required=True)
+    stores = commands.add_parser(
+        "add-field-stores",
+        help="Write whose object each field store goes into onto a stored "
+        "snapshot's declarations, without indexing it again",
+    )
+    stores.add_argument("workspace", type=Path, help="The snapshot's source")
+    stores.add_argument("--repository-id", required=True)
+    stores.add_argument("--snapshot", required=True)
     wire = commands.add_parser(
         "add-wire-values",
         help="Link a stored snapshot's code that puts a named value in a "
@@ -851,6 +859,16 @@ async def _execute(args, scip_report, scip_indexes):
             from .call_facts import add_call_facts
 
             return await add_call_facts(
+                driver,
+                args.repository_id,
+                args.snapshot,
+                args.workspace,
+                database=config["database"],
+            )
+        if args.command == "add-field-stores":
+            from .field_store_facts import add_field_stores
+
+            return await add_field_stores(
                 driver,
                 args.repository_id,
                 args.snapshot,
