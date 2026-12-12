@@ -1864,6 +1864,26 @@ class OneCallTests(unittest.TestCase):
         self.assertIn("reads Users without Store.authorize and logs it", lines[3])
         self.assertEqual(len(lines), 4)
 
+    def test_a_place_says_what_it_does_with_its_calls(self):
+        line = plan_loop._does_line(
+            [
+                ("repo::pkg::Store.canRead", "answer:stops", "used"),
+                ("repo::pkg::Store.load", "failure:stops", "assigned"),
+                ("repo::pkg::Store.kind", "answer", "used"),
+                ("repo::pkg::render", None, "returned"),
+                ("repo::pkg::log", None, "dropped"),
+                ("repo::pkg::Store.canRead", "answer:stops", "used"),
+            ]
+        )
+        # An error check says nothing about the place: nearly every call
+        # that can fail has one.
+        self.assertEqual(
+            line,
+            "does: checks Store.canRead before going on; branches on "
+            "Store.kind; returns render",
+        )
+        self.assertIsNone(plan_loop._does_line([("repo::pkg::log", None, "dropped")]))
+
     def test_changes_give_each_reason_once_with_what_it_changes(self):
         from types import SimpleNamespace as P
 
