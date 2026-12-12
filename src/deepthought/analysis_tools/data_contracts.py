@@ -4527,6 +4527,11 @@ class DataContractTool(AnalysisTool):
             if custom_naming
             else (None, None)
         )
+        # Options only in comments, tests, or of another library's
+        # namingStrategy: TypeORM's own default names.
+        custom_naming = custom_naming and (
+            naming_strategy is not None or naming_strategy_unread is not None
+        )
         typeorm_names, typeorm_naming_unread = typeorm_table_names(
             root,
             sorted({(m.file, m.name) for m in typeorm_mappings if m.table is None}),
