@@ -966,6 +966,40 @@ async def _answer_not_in_plan(service, record, reached, text):
     ]
 
 
+def _answer_members(reached, decided, text):
+    """Types a draft answer names whose members the plan changes, with the
+    members the answer leaves unnamed: ``["path: Type: a, b", ...]``. A
+    bullet that names only the type does not say which of its methods,
+    fields or constructor change, and the plan does: each member a step
+    targets, holds or forces, or a decision says changes."""
+    claims = _answer_claims(text)
+    if not claims:
+        return []
+    members = {}
+    for a, row in reached.items():
+        p = row["place"]
+        if p.test:
+            continue
+        verdict = decided.get(a, {}).get("verdict")
+        if verdict == "not_affected" or not (
+            row["auto"] or row["kind"] in _MUST or verdict in ("change", "covered")
+        ):
+            continue
+        name = fmt.short_name(p.name) or ""
+        owner, _, member = name.rpartition(".")
+        if owner and member:
+            members.setdefault((p.file, owner.split(".")[-1]), set()).add(member)
+    out = []
+    for path, names in sorted(claims.items()):
+        for (file, owner), changed in sorted(members.items()):
+            if not (file == path or file.endswith("/" + path)) or owner not in names:
+                continue
+            unnamed = sorted(changed - names)
+            if unnamed:
+                out.append(f"{file}: {owner}: " + ", ".join(unnamed))
+    return out
+
+
 def _change_list(reached, decided, steps):
     """The places the plan changes, grouped by reason: each reason once,
     with the files and names it changes (``{why: ["path: A, B", ...]}``).
@@ -2518,13 +2552,24 @@ async def _check_plan(
     if (answer or "").strip():
         extra = await _answer_not_in_plan(service, record, reached, answer)
         out["answer_not_in_plan"] = extra or "none"
+        checks = []
         if extra:
-            out["answer_check"] = (
+            checks.append(
                 f"Your answer names {sum(len(x.split(', ')) for x in extra)} "
                 "declaration(s) the plan does not change: no step targets or "
                 "reaches them. For each, add a step if it really changes, or "
                 "leave it out of the answer."
             )
+        members = _answer_members(reached, decided, answer)
+        if members:
+            out["answer_members"] = members
+            checks.append(
+                f"Your answer names {len(members)} type(s) without the members "
+                "the plan changes in them (answer_members). Name each member "
+                "that changes, with why, instead of the type alone."
+            )
+        if checks:
+            out["answer_check"] = " ".join(checks)
     out = json.loads(json.dumps(out, default=str))
     if report:
         out = _report_parts(out, full, parts, record)
