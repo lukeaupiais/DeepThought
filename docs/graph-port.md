@@ -2392,6 +2392,16 @@ handler it reaches the `CurrencyService/Convert` method, then the Go
 `convertCurrency` callers in checkoutservice and frontend and their own
 callers.
 
+Each table the repository's code declares (DECLARES from a schema or
+migration file, MAPS_TO from a model) is OWNED by the package holding that
+code, else by the Compose services and Kubernetes workloads whose build
+context is deepest above it (`components.table-owner`, resolved, or
+`components.table-owner-pattern` when the declaring link is pattern or name
+matched). Several declarers in different packages give several owners; a
+table only used, or declared outside every package and build context, has
+none (`table_owners` counts both). Like USES_CONTRACT_OF the edges are made
+when outputs are combined.
+
 The same comparison tool checks REQUIRES against `cargo metadata
 --all-features` resolve graphs, `go mod edit -json` replacements and a Yarn
 Berry `yarn.lock`: every resolved link must be one the build tool made, and

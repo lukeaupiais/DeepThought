@@ -745,6 +745,98 @@ def bind_contract_users(nodes, relationships, repo_url):
     return edges, {"contract_links": len(edges)}
 
 
+TABLE_OWNER_RULE = register_rule(
+    EvidenceRule(
+        "components.table-owner",
+        "resolved",
+        "The package (else the Compose service or Kubernetes workload whose "
+        "build context is nearest above) holding the code that declares the "
+        "table owns it: a schema or migration file that creates it, or a "
+        "model class mapped to it, by a resolved declaration link. Several "
+        "declarers in different packages give several owners.",
+    )
+)
+TABLE_OWNER_PATTERN_RULE = register_rule(
+    EvidenceRule(
+        "components.table-owner-pattern",
+        "pattern_matched",
+        "As components.table-owner, where the declaring link of this owner "
+        "is pattern or name matched (a migration builder call, a default "
+        "table name): as weak as that link.",
+    )
+)
+# How a table's declaring code is linked to it.
+_TABLE_DECLARERS = ("DECLARES", "MAPS_TO")
+
+
+def bind_table_owners(nodes, relationships, repo_url):
+    """OWNS edges from components to the database tables their code
+    declares (DECLARES from a schema or migration file, MAPS_TO from a
+    model), each file counting in its nearest package, else in the
+    deployment units whose build context is nearest above it. A table no
+    code of the repository declares has no owner. Run when tool outputs
+    are combined, as tables and components come from different tools.
+    Returns (relationships, counts)."""
+    nodes = list(nodes)
+    packages, units, files, tables = {}, {}, {}, set()
+    for node in nodes:
+        p = node.properties
+        if "Component" in node.labels and p.get("kind") in PACKAGE_KINDS:
+            packages[Component(p["kind"], p["manifest"], p.get("name"))] = node
+        elif (
+            "Component" in node.labels
+            and p.get("kind") in ("compose_service", "k8s_workload")
+            and p.get("root") is not None
+        ):
+            units[
+                Component(p["kind"], p["manifest"], p.get("name"), context=p["root"])
+            ] = node
+        if "DbTable" in node.labels:
+            tables.add(p["qualified_name"])
+        path = p.get("path") if "File" in node.labels else p.get("file_path")
+        if path:
+            files[p["qualified_name"]] = path
+    if not tables or not (packages or units):
+        return [], {"tables_owned": 0, "tables_unowned": len(tables)}
+    cache = {}
+
+    def owners(path):
+        found = _nearest_packages(path, packages, cache)
+        if found:
+            return [packages[c] for c in found]
+        enclosing = [c for c in units if c.root == "" or path.startswith(c.root + "/")]
+        deepest = max(map(_depth, enclosing), default=None)
+        return [units[c] for c in enclosing if _depth(c) == deepest]
+
+    found = {}
+    for rel in relationships:
+        if rel.type not in _TABLE_DECLARERS:
+            continue
+        table = rel.target_match.get("qualified_name")
+        if table not in tables:
+            continue
+        path = files.get(rel.source_match.get("qualified_name"))
+        if path is None:
+            continue
+        resolved = rel.properties.get("evidence_type") == "resolved"
+        for owner in owners(path):
+            key = (owner.properties["qualified_name"], table)
+            found[key] = found.get(key, False) or resolved
+    edges = [
+        RelationshipData(
+            "OWNS",
+            ["Component"],
+            {"qualified_name": owner, "repo_url": repo_url},
+            ["DbTable", "Contract"],
+            {"qualified_name": table, "repo_url": repo_url},
+            _evidence(TABLE_OWNER_RULE if resolved else TABLE_OWNER_PATTERN_RULE),
+        )
+        for (owner, table), resolved in sorted(found.items())
+    ]
+    owned = {table for _, table in found}
+    return edges, {"tables_owned": len(owned), "tables_unowned": len(tables - owned)}
+
+
 def _unit_name(repo_url, unit):
     kind, manifest, name = unit
     return component_name(repo_url, Component(kind, manifest, name))
