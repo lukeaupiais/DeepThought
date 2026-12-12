@@ -4442,6 +4442,121 @@ TYPEORM_METHOD_SYMBOL = re.compile(
 )
 
 
+# scip-typescript symbols of TypeORM's methods that take an entity target
+# (a class, an entity schema or the entity's name as text) first.
+TYPEORM_TARGET_SYMBOL = re.compile(
+    r"scip-typescript npm typeorm \S+ .*[#/]"
+    r"(?:getRepository|getTreeRepository|getMongoRepository)\(\)\."
+)
+
+_SCRIPT_FUNCTIONS = frozenset(
+    {
+        "method_definition",
+        "function_declaration",
+        "function_expression",
+        "arrow_function",
+        "generator_function_declaration",
+    }
+)
+
+
+def typeorm_target_parameters(tree, content, file, definitions):
+    """{declaration id: positions} of the functions and methods of one
+    TypeScript file that declare a parameter with TypeORM's ``EntityTarget``
+    type (imported from typeorm): what they are given there names the
+    entity, as it does for TypeORM's own getRepository. Positions count the
+    declared parameters from 0."""
+    imports = _script_imports(tree.root_node, content)
+    local = {
+        name
+        for name, (module, imported) in imports.items()
+        if imported == "EntityTarget"
+        and (module in _TYPEORM or module.startswith("typeorm/"))
+    }
+    if not local:
+        return {}
+    found = defaultdict(set)
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        if node.type not in _SCRIPT_FUNCTIONS:
+            continue
+        parameters = node.child_by_field_name("parameters")
+        if parameters is None:
+            continue
+        items = [c for c in parameters.named_children if c.type != "comment"]
+        for position, item in enumerate(items):
+            if item.type not in ("required_parameter", "optional_parameter"):
+                continue
+            annotation = item.child_by_field_name("type")
+            written = (
+                annotation.named_children[0]
+                if annotation is not None and annotation.named_children
+                else None
+            )
+            if written is not None and written.type == "generic_type":
+                written = written.child_by_field_name("name")
+            if written is None or written.type != "type_identifier":
+                continue
+            if _text(written, content) not in local:
+                continue
+            owner = _innermost(definitions, file, node)
+            if owner is not None:
+                found[owner].add(position)
+    return dict(found)
+
+
+def typeorm_named_call(tree, content, line, column, positions):
+    """(entity name, type node, call node) of the call whose callee is
+    written at ``line`` and UTF-8 byte ``column``: the text string literals
+    give at ``positions`` (one text) and the one type argument written on
+    the call (``f<WorkflowEntity>(id, 'workflow')``), None when it has none.
+    None when the call has no such literal or several type arguments."""
+    point = (line - 1, column)
+    node = tree.root_node.descendant_for_point_range(point, point)
+    while node is not None and node.type != "call_expression":
+        node = node.parent
+    if node is None:
+        return None
+    function = node.child_by_field_name("function")
+    if function is None or not (function.start_point <= point <= function.end_point):
+        return None
+    arguments = node.child_by_field_name("arguments")
+    items = (
+        [
+            a
+            for a in arguments.named_children
+            if a.type not in ("comment", "type_arguments")
+        ]
+        if arguments is not None
+        else []
+    )
+    names = {_script_string(items[i], content) for i in positions if i < len(items)} - {
+        None,
+        "",
+    }
+    if len(names) != 1:
+        return None
+    name = next(iter(names))
+    typed = node.child_by_field_name("type_arguments")
+    types = (
+        [t for t in typed.named_children if t.type != "comment"]
+        if typed is not None
+        else []
+    )
+    if not types:
+        return name, None, node
+    if len(types) != 1:
+        return None
+    written = types[0]
+    if written.type == "nested_type_identifier":
+        written = written.child_by_field_name("name")
+    if written is None or written.type != "type_identifier":
+        return None
+    return name, written, node
+
+
 @dataclass(frozen=True)
 class TypeormCall:
     """A method called on a receiver in a TypeScript or JavaScript file:
