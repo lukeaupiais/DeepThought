@@ -1135,6 +1135,16 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             await self.service.get_blast_radius(
                 "nope", repo, snapshot_id=snapshot, view="entry_points", failure=False
             )
+        # A member by its last name part, or as file:name.
+        for subject in ("go2", "app.py:go2", "app.py:Child.go2"):
+            member = await self.service.get_blast_radius(
+                subject, repo, snapshot_id=snapshot, view="entry_points", failure=False
+            )
+            self.assertEqual(member["subject"], "Child.go2 (app.py:6)")
+        with self.assertRaisesRegex(ValueError, "nothing named"):
+            await self.service.get_blast_radius(
+                "base.py:go2", repo, snapshot_id=snapshot, failure=False
+            )
 
     @unittest.skipUnless(SCIP_READY, "Provision the scip extra")
     @unittest.skipUnless(GO_READY, "Provision the go grammar")

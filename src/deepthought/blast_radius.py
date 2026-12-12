@@ -961,6 +961,36 @@ async def _rows(tx, query, **parameters):
     return [record.data() async for record in result]
 
 
+_FILE_NAME = re.compile(r"(?P<file>[^:]+\.[A-Za-z0-9]+):(?P<name>[A-Za-z_$][\w$.]*)")
+
+
+async def _member_named(tx, scope):
+    """A declaration named by its last part (``Run`` for ``Server.Run``) or
+    as ``file:Name``: the one outside tests whose name is it or ends with
+    ``.`` + it, in that file when one is given. Tests count only when no
+    other declaration matches."""
+    subject = scope["subject"]
+    place = _FILE_NAME.fullmatch(subject)
+    file, name = (place["file"], place["name"]) if place else (None, subject)
+    if not re.fullmatch(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*", name):
+        return []
+    rows = await _rows(
+        tx,
+        "MATCH (s:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE (s.name = $name OR s.name ENDS WITH '.' + $name) "
+        "AND s.source_definition_id IS NULL "
+        "AND ($file IS NULL OR coalesce(s.file_path, s.path) = $file "
+        "OR coalesce(s.file_path, s.path) ENDS WITH '/' + $file) "
+        "RETURN elementId(s) AS id, s " + _NODE + " AS node "
+        "ORDER BY s.qualified_name LIMIT 50",
+        name=name,
+        file=file,
+        **scope,
+    )
+    code = [r for r in rows if not _is_test(r["node"].get("file") or "")]
+    return code or rows
+
+
 async def _by_name(tx, scope):
     """The subject's nodes when it is not a qualified name: a service or
     package by its name, its directory or its bare name (``bridge`` for
@@ -1008,6 +1038,16 @@ async def _by_name(tx, scope):
             raise ValueError(
                 f"{len(named)} configuration keys end with {subject}; pass one "
                 "as the subject: " + "; ".join(r["node"]["name"] for r in named)
+            )
+    if not named:
+        named = await _member_named(tx, scope)
+        if len(named) == 1:
+            return named
+        if named:
+            raise ValueError(
+                f"{len(named)} declarations are named {subject}; pass one's "
+                "qualified name as the subject: "
+                + "; ".join(_candidate(r["node"]) for r in named[:10])
             )
     if not named:
         tail = re.split(r"[/:.@]", subject.rstrip("/:."))[-1] or subject
