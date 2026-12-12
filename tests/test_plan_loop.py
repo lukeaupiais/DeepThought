@@ -1691,7 +1691,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         again = await plan_loop.check_plan(
             self.service, plan, report=True, parts=["changes"]
         )
-        self.assertEqual(again["changes"], full["changes"])
+        # Given whole by the full report and unchanged since: asked for
+        # again, it says so instead of repeating its entries.
+        self.assertIn("0 entr(ies) gone, 0 new", again["changes"]["since_last_given"])
+        self.assertNotIn("modify behaviour", again["changes"])
         self.assertNotIn("steps", short)
         self.assertNotIn("open", short)
         self.assertIn("steps (1 line(s))", short["more_parts"])
@@ -1812,6 +1815,24 @@ class OneCallTests(unittest.TestCase):
         self.assertTrue(grown["open"].endswith("h.go: H (4)"))
         # With no earlier report, full=true gives every part whole.
         self.assertEqual(plan_loop._report_parts(dict(last), True, None, {}), last)
+
+    def test_a_part_by_key_asked_again_gives_its_new_entries(self):
+        record = {}
+        changes = {
+            f"reason {i}": [f"svc/f{i}.go: A{i}, B{i}", f"svc/g{i}.go: C{i}"]
+            for i in range(6)
+        }
+        out = {"plan": "p", "changes": changes}
+        first = plan_loop._report_parts(dict(out), False, ["changes"], record)
+        self.assertEqual(first["changes"], changes)
+        grown = {**changes, "reason 0": changes["reason 0"] + ["svc/h.go: H"]}
+        del grown["reason 5"]
+        second = plan_loop._report_parts(
+            {"plan": "p", "changes": grown}, False, ["changes"], record
+        )["changes"]
+        self.assertIn("2 entr(ies) gone, 1 new", second["since_last_given"])
+        self.assertEqual(second["reason 0"], ["svc/h.go: H"])
+        self.assertEqual(set(second), {"since_last_given", "reason 0"})
 
     def test_several_steps_go_in_one_call(self):
         from deepthought.graph_mcp import plan_steps

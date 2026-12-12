@@ -2616,8 +2616,10 @@ def _since(value, lines, before):
     """A part asked for again: its lines new since it was last given, with
     how many of those earlier lines are gone, or the part whole when that is
     no longer than its new lines."""
-    if not before or not isinstance(value, (str, list)):
+    if not before or not isinstance(value, (str, list, dict)):
         return value
+    if isinstance(value, dict):
+        return _since_by_key(value, lines, before)
     head = lines[:1] if isinstance(value, str) else []
     old = set(before[len(head) :])
     new = [x for x in lines[len(head) :] if x not in old]
@@ -2629,6 +2631,30 @@ def _since(value, lines, before):
         "new (below); the lines still there are as given then."
     )
     return "\n".join(head + [note] + new) if isinstance(value, str) else [note] + new
+
+
+def _since_by_key(value, lines, before):
+    """``_since`` for a part grouped by key (the changes by reason): the
+    entries new since it was last given, under their keys, or the part
+    whole when that is no longer than its new entries."""
+    old = set(before)
+    new = [x for x in lines if x not in old]
+    gone = len(old - set(lines))
+    if sum(len(x) for x in new) >= sum(len(x) for x in lines) * 0.8:
+        return value
+    out = {
+        "since_last_given": (
+            f"{gone} entr(ies) gone, {len(new)} new (below, under their keys); "
+            "the entries still there are as given then."
+        )
+    }
+    fresh = set(new)
+    for k, v in value.items():
+        items = v if isinstance(v, list) else [v]
+        kept = [x for x in items if f"{k}: {x}" in fresh]
+        if kept:
+            out[k] = kept if isinstance(v, list) else kept[0]
+    return out
 
 
 def _noted(reached, decided):
