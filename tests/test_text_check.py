@@ -206,6 +206,21 @@ class SentenceTests(unittest.TestCase):
             ],
         )
 
+    def test_a_too_common_name_never_fails_a_test_free_answer(self):
+        from deepthought.blast_radius import _text_search
+
+        class Service:
+            workspace = "/w"
+
+            async def account_mentions(self, *args):
+                return {"name": "Run", "lines": 401, "files": 0, "too_many": True}
+
+        root = {"name": "App.Run", "qualified_name": "App.Run"}
+        trace = {"root": root, "seeds": {"r": root}, "nodes": {}}
+        answer = {"completeness": "Complete."}
+        asyncio.run(_text_search(Service(), None, answer, trace, True, "u", "s"))
+        self.assertIn("text_search", answer)
+
 
 @unittest.skipUnless(
     os.environ.get("DEEPTHOUGHT_NEO4J_URI")
