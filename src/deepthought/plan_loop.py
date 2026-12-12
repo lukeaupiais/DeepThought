@@ -993,6 +993,10 @@ async def _answer_not_in_plan(service, record, reached, text):
     ]
 
 
+def _count_names(lines):
+    return sum(len(line.split(": ", 1)[1].split(", ")) for line in lines)
+
+
 def _answer_members(reached, decided, text):
     """Types a draft answer names whose members the plan changes, with the
     members the answer leaves unnamed: ``["path: Type: a, b", ...]``. A
@@ -1025,6 +1029,57 @@ def _answer_members(reached, decided, text):
             if unnamed:
                 out.append(f"{file}: {owner}: " + ", ".join(unnamed))
     return out
+
+
+def _answer_omits(reached, decided, text):
+    """What a draft answer leaves out of the plan, per file:
+    ``(changes, undecided)``, each ``["path: A, B", ...]``. ``changes``:
+    places the plan reached through a link (a re-test place, a way out, a
+    place a step forces) and decided change or covered, and must changes
+    not decided yet, that the answer does not name; the plan says they change, so the answer names them or
+    the decision is wrong. ``undecided``: places still open in files the
+    answer names, that it does not name: the answer speaks for the file
+    without a decision on them. Test code is left out, and so are places
+    named by a route or topic rather than a declaration."""
+    claims = _answer_claims(text)
+    if not claims:
+        return [], []
+
+    def named(file, name):
+        return any(
+            _same_file(file, path) and name in names for path, names in claims.items()
+        )
+
+    changes, undecided = {}, {}
+    for anchor, row in reached.items():
+        p = row["place"]
+        if p.test or not p.file:
+            continue
+        name = re.split(r"[.:#]", fmt.short_name(p.name) or p.name or "")[-1]
+        if not name or not re.fullmatch(r"[A-Za-z_$][\w$]*", name):
+            continue
+        if named(p.file, name):
+            continue
+        d = decided.get(anchor)
+        verdict = (
+            d["verdict"]
+            if d
+            else {"step": "change", "covered": "covered"}.get(row["auto"] or "")
+        )
+        if (
+            verdict in ("change", "covered")
+            and row["kind"] in ("retest", "exit", "forced")
+        ) or (verdict is None and row["kind"] in _MUST):
+            changes.setdefault(p.file, set()).add(name)
+        elif verdict is None and any(_same_file(p.file, path) for path in claims):
+            undecided.setdefault(p.file, set()).add(name)
+    for file, names in changes.items():
+        if file in undecided:
+            undecided[file] -= names
+    return (
+        [f"{f}: " + ", ".join(sorted(v)) for f, v in sorted(changes.items())],
+        [f"{f}: " + ", ".join(sorted(v)) for f, v in sorted(undecided.items()) if v],
+    )
 
 
 def _change_list(reached, decided, steps):
@@ -2630,6 +2685,23 @@ async def _check_plan(
                 f"Your answer names {len(members)} type(s) without the members "
                 "the plan changes in them (answer_members). Name each member "
                 "that changes, with why, instead of the type alone."
+            )
+        omitted, undecided = _answer_omits(reached, decided, answer)
+        if omitted:
+            out["answer_omits"] = omitted
+            checks.append(
+                f"Your answer leaves out {_count_names(omitted)} place(s) the "
+                "plan says change (answer_omits: decided change or covered "
+                "after the graph reached them). Name each with why, or "
+                "decide it not_affected with a reason if it does not change."
+            )
+        if undecided:
+            out["answer_undecided"] = undecided
+            checks.append(
+                f"{_count_names(undecided)} place(s) in files your answer "
+                "names have no decision and are not in the answer "
+                "(answer_undecided). Decide them (a whole file at once when "
+                "one reason fits) and name those that change."
             )
         if checks:
             out["answer_check"] = " ".join(checks)

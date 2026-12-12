@@ -286,6 +286,38 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("answer_members", named)
 
+    async def test_a_draft_answer_is_told_what_of_the_plan_it_leaves_out(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        # The callers the changed signature forces stay must changes; an
+        # answer naming only the changed declaration leaves them out.
+        only = await plan_loop.check_plan(
+            self.service, plan, answer="- `base.py:5` `helper` takes a flag.\n"
+        )
+        self.assertTrue(only["answer_omits"], only)
+        self.assertIn("Name each with why", only["answer_check"])
+        omitted = {
+            n
+            for line in only["answer_omits"]
+            for n in line.split(": ", 1)[1].split(", ")
+        }
+        whole = await plan_loop.check_plan(
+            self.service,
+            plan,
+            answer="- `base.py:5` `helper` takes a flag.\n"
+            + "".join(
+                f"- {line.split(': ', 1)[0]}: "
+                + ", ".join(f"`{n}`" for n in line.split(": ", 1)[1].split(", "))
+                + " pass it.\n"
+                for line in only["answer_omits"]
+            ),
+        )
+        self.assertNotIn("answer_omits", whole, omitted)
+
     async def test_a_later_draft_sends_only_the_files_it_changes(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
