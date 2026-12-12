@@ -269,3 +269,69 @@ def handler_payloads(function, content, calls, bound=None):
         )
         found.append((direction, call.types[index], declaration))
     return found
+
+
+def _response_body(argument, function, content):
+    """Whether ``argument`` is ``x.Body`` (directly or through a variable
+    assigned once) of a value that is not the function's own
+    ``*http.Request`` parameter: a response's body."""
+    if argument is not None and argument.type == "identifier":
+        argument = _assigned_once(function, content).get(text(argument, content))
+    if argument is None or argument.type != "selector_expression":
+        return False
+    if text(argument.child_by_field_name("field"), content) != "Body":
+        return False
+    return not _handler_parameter(argument, function, content, "*http.Request", "Body")
+
+
+def client_replies(function, content, calls):
+    """[(type (package, name), declaration (file, line) or None)] of the
+    replies a function making an HTTP request decodes: encoding/json's
+    ``Decoder.Decode`` on ``json.NewDecoder(x.Body)`` where ``x`` is not
+    the function's own ``*http.Request`` parameter (a response it holds),
+    and ``json.Unmarshal(data, &v)``. ``calls`` are the go_facts calls in
+    ``function``."""
+    found = []
+    for call in calls:
+        if call.declared != "encoding/json":
+            continue
+        if call.receiver is None and call.method == "Unmarshal":
+            index = 1
+        elif call.receiver is not None and (call.receiver[1], call.method) == (
+            "Decoder",
+            "Decode",
+        ):
+            index = 0
+            nodes = [
+                n
+                for n in _walk(function)
+                if n.type == "call_expression"
+                and (n.start_point.row + 1, n.start_point.column)
+                == (call.line, call.column)
+                and (f := n.child_by_field_name("function")) is not None
+                and f.type == "selector_expression"
+                and text(f.child_by_field_name("field"), content) == call.method
+            ]
+            selector = None if not nodes else nodes[0].child_by_field_name("function")
+            operand = (
+                None
+                if selector is None or selector.type != "selector_expression"
+                else selector.child_by_field_name("operand")
+            )
+            if operand is not None and operand.type == "identifier":
+                operand = _assigned_once(function, content).get(text(operand, content))
+            if not _response_body(
+                _json_call(operand, content, "NewDecoder"), function, content
+            ):
+                continue
+        else:
+            continue
+        if index >= len(call.types) or call.types[index] is None:
+            continue
+        if index < len(call.interfaces) and call.interfaces[index]:
+            continue
+        declaration = (
+            call.declarations[index] if index < len(call.declarations) else None
+        )
+        found.append((call.types[index], declaration))
+    return found

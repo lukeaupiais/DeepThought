@@ -53,6 +53,15 @@ class TsFacts:
     # {file: {(start byte, end byte): names}}: the names written in such a
     # type that the compiler resolves to no declaration.
     unresolved_types: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a function: ((file, name, line,
+    # column), ...)}}: the repository's declarations of the named types a
+    # function returns, by its written return type, else the types its
+    # return statements cast their value to.
+    returns: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a call: ((file, name, line, column),
+    # ...)}}: the repository's declarations of the named types a call's
+    # type arguments name (``get<Order>(url)``).
+    typed_calls: dict = field(default_factory=dict)
     # {(file, type name, line of the name): ((field name or None, line,
     # ((file, name, line, column), ...), unresolved), ...)}: the fields of
     # a class, interface or object type alias and the repository's
@@ -191,6 +200,18 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None):
                     f["unresolved"],
                 )
                 for f in item["fields"]
+            )
+        elif "typed_call" in item:
+            facts.typed_calls.setdefault(item["file"], {})[
+                (item["typed_call"]["start"], item["typed_call"]["end"])
+            ] = tuple(
+                (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
+            )
+        elif "returns" in item:
+            facts.returns.setdefault(item["file"], {})[
+                (item["returns"]["start"], item["returns"]["end"])
+            ] = tuple(
+                (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
             )
         elif "types" in item:
             if item.get("unresolved"):

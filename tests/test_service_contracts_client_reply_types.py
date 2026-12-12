@@ -1,0 +1,311 @@
+"""What a client takes a route's reply as: the route CARRIES the client's
+own types with ``side: client``, beside the types its handler writes. Read
+from the function holding the linked request: a TypeScript call's first
+type argument, its written return type or cast, a Python return annotation
+or constructed class, a Go encoding/json decode of the response body."""
+
+import asyncio
+import importlib.util
+import json
+from pathlib import Path
+import re
+import tempfile
+import unittest
+
+from deepthought.analysis_tools import ServiceContractTool
+from go_stubs import needs_go
+from typescript_ready import needs_typescript
+
+
+def _ready(*grammars):
+    return importlib.util.find_spec("tree_sitter") and all(
+        importlib.util.find_spec(g) for g in grammars
+    )
+
+
+def write(root, files):
+    for name, text in files.items():
+        path = Path(root) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def client_side(output):
+    return sorted(
+        (
+            r.target_match["qualified_name"].split("::")[1],
+            r.target_match["qualified_name"].split("::")[2].rsplit(".", 1)[-1],
+            r.properties["direction"],
+            r.properties.get("via_field"),
+            r.properties["rule_id"],
+        )
+        for r in output.relationships
+        if r.type == "CARRIES" and r.properties.get("side") == "client"
+    )
+
+
+GO_SERVER = """package main
+
+import (
+\t"encoding/json"
+\t"net/http"
+)
+
+type Item struct {
+\tName string `json:"name"`
+}
+
+func items(w http.ResponseWriter, r *http.Request) {
+\tjson.NewEncoder(w).Encode(Item{})
+}
+
+func main() {
+\thttp.HandleFunc("/items", items)
+\thttp.ListenAndServe(":8080", nil)
+}
+"""
+
+GO_CLIENT = """package client
+
+import (
+\t"encoding/json"
+\t"io"
+\t"net/http"
+)
+
+type Price struct {
+\tAmount int `json:"amount"`
+}
+
+type ItemView struct {
+\tName  string `json:"name"`
+\tPrice Price  `json:"price"`
+}
+
+type Note struct {
+\tText string
+}
+
+func Fetch(base string) (*ItemView, error) {
+\tresp, err := http.Get(base + "/items")
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tdefer resp.Body.Close()
+\tvar out ItemView
+\terr = json.NewDecoder(resp.Body).Decode(&out)
+\treturn &out, err
+}
+
+func Raw(base string) ([]ItemView, error) {
+\tresp, err := http.Get(base + "/items")
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tdata, _ := io.ReadAll(resp.Body)
+\tvar out []ItemView
+\treturn out, json.Unmarshal(data, &out)
+}
+
+// A handler decoding its own request is not a reply.
+func Accept(w http.ResponseWriter, r *http.Request) {
+\tvar n Note
+\tjson.NewDecoder(r.Body).Decode(&n)
+}
+"""
+
+
+@unittest.skipUnless(_ready("tree_sitter_go"), "tree-sitter-go is not installed")
+@needs_go
+class GoClientReplyTests(unittest.TestCase):
+    def test_a_decoded_response_is_the_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(
+                directory,
+                {
+                    "svc/go.mod": "module example.com/svc\n\ngo 1.22\n",
+                    "svc/main.go": GO_SERVER,
+                    "client/go.mod": "module example.com/client\n\ngo 1.22\n",
+                    "client/client.go": GO_CLIENT,
+                },
+            )
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        rule = "service-contracts.client-reply-go-decode"
+        self.assertEqual(
+            client_side(output),
+            [
+                ("client/client.go", "ItemView", "response", None, rule),
+                (
+                    "client/client.go",
+                    "Price",
+                    "response",
+                    "ItemView.Price",
+                    "service-contracts.go-field-type",
+                ),
+            ],
+        )
+        # The handler's own type stays the server side.
+        self.assertIn(
+            ("svc/main.go", "Item", "response"),
+            [
+                (
+                    r.target_match["qualified_name"].split("::")[1],
+                    r.target_match["qualified_name"].split("::")[2],
+                    r.properties["direction"],
+                )
+                for r in output.relationships
+                if r.type == "CARRIES" and "side" not in r.properties
+            ],
+        )
+
+
+TS_FILES = {
+    "package.json": json.dumps({"name": "web"}),
+    "tsconfig.json": json.dumps({"compilerOptions": {"strict": True}}),
+    "server/main.go": GO_SERVER,
+    "server/go.mod": "module example.com/svc\n\ngo 1.22\n",
+    "src/api.ts": (
+        "export interface Item { name: string; price: Price; }\n"
+        "export interface Price { amount: number; }\n"
+        "export interface Other { x: number; }\n"
+        "export async function fetchItem(base: string): Promise<Item> {\n"
+        "  const res = await fetch(`${base}/items`);\n"
+        "  return res.json();\n"
+        "}\n"
+        "export const cast = async (base: string) => {\n"
+        "  const res = await fetch(`${base}/items`);\n"
+        "  return (await res.json()) as Item[];\n"
+        "};\n"
+        "// The type of an outer function is not the reply's.\n"
+        "export function outer(base: string): Other {\n"
+        "  const load = () => fetch(`${base}/items`);\n"
+        "  load();\n"
+        "  return { x: 1 };\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class ScriptClientReplyTests(unittest.TestCase):
+    def test_the_requesting_functions_return_type_is_the_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, TS_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        rule = "service-contracts.client-reply-return-type"
+        field = "service-contracts.ts-field-type"
+        self.assertEqual(
+            sorted(set(client_side(output))),
+            [
+                ("src/api.ts", "Item", "response", None, rule),
+                ("src/api.ts", "Price", "response", "Item.price", field),
+            ],
+        )
+
+
+PY_FILES = {
+    "server/go.mod": "module example.com/svc\n\ngo 1.22\n",
+    "server/main.go": GO_SERVER,
+    "client/__init__.py": "",
+    "client/models.py": (
+        "from dataclasses import dataclass\n"
+        "\n"
+        "@dataclass\n"
+        "class ItemView:\n"
+        "    name: str\n"
+        "\n"
+        "class Other:\n"
+        "    pass\n"
+    ),
+    "client/api.py": (
+        "from typing import Optional\n"
+        "import requests\n"
+        "from client.models import ItemView, Other\n"
+        "\n"
+        "def annotated(base) -> Optional[list[ItemView]]:\n"
+        '    return requests.get(base + "/items").json()\n'
+        "\n"
+        "def built(base):\n"
+        '    data = requests.get(base + "/items").json()\n'
+        "    return ItemView(**data)\n"
+        "\n"
+        "def outer(base) -> Other:\n"
+        "    def load():\n"
+        '        return requests.get(base + "/items")\n'
+        "    load()\n"
+        "    return Other()\n"
+    ),
+}
+
+PY_SYMBOLS = {
+    "ItemView": "scip-python python client 0 `client.models`/ItemView#",
+    "Other": "scip-python python client 0 `client.models`/Other#",
+    "Optional": "scip-python python python-stdlib 3.11 typing/Optional.",
+    "list": "scip-python python python-stdlib 3.11 builtins/list#",
+    "dataclass": "scip-python python python-stdlib 3.11 dataclasses/dataclass().",
+}
+
+
+def python_index(directory, files):
+    """A scip-python index of ``files`` recording every written name of
+    PY_SYMBOLS; a class statement's name is its definition."""
+    import deepthought
+    from deepthought._scip import scip_pb2 as wire
+
+    built = wire.Index()
+    built.metadata.tool_info.name = "scip-python"
+    built.metadata.tool_info.version = "0.6.8"
+    pattern = re.compile(r"\b(" + "|".join(map(re.escape, PY_SYMBOLS)) + r")\b")
+    for path, source in files.items():
+        if not path.endswith(".py"):
+            continue
+        document = built.documents.add(relative_path=path)
+        for line, written in enumerate(source.split("\n")):
+            for match in pattern.finditer(written):
+                defines = written.startswith("class " + match.group(1))
+                document.occurrences.add(
+                    symbol=PY_SYMBOLS[match.group(1)],
+                    range=[line, match.start(), match.end()],
+                    symbol_roles=wire.Definition if defines else 0,
+                )
+    path = Path(directory) / ".index.scip"
+    path.write_bytes(built.SerializeToString())
+    return deepthought.ingest_scip(path, repository_id="r"), "sha256:test"
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_python"), "grammars are not installed"
+)
+@needs_go
+class PythonClientReplyTests(unittest.TestCase):
+    def carried(self, files):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                ServiceContractTool(Path(directory)).analyze(
+                    "r", scip_indexes=(python_index(directory, files),)
+                )
+            )
+        return sorted(
+            (r.target_match["qualified_name"].split("::")[2], r.properties["line"])
+            for r in output.relationships
+            if r.type == "CARRIES"
+            and r.properties.get("rule_id")
+            == "service-contracts.client-reply-python-return"
+        )
+
+    def test_the_annotation_is_the_reply(self):
+        # One edge per route and type: the first request carries it. The
+        # outer function's annotation is not the nested request's reply.
+        self.assertEqual(self.carried(PY_FILES), [("ItemView", 6)])
+
+    def test_a_class_built_from_the_reply_is_the_reply(self):
+        files = dict(PY_FILES)
+        files["client/api.py"] = files["client/api.py"].replace(
+            "def annotated(base) -> Optional[list[ItemView]]:", "def annotated(base):"
+        )
+        self.assertEqual(self.carried(files), [("ItemView", 9)])

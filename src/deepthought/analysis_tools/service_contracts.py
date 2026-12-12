@@ -78,7 +78,7 @@ from ..service_contracts.folding import (
 )
 from ..service_contracts.python_constants import ModuleConstants
 from ..service_contracts.script_returns import ScriptReturns
-from ..service_contracts.go_payloads import handler_payloads
+from ..service_contracts.go_payloads import client_replies, handler_payloads
 from ..service_contracts import environment_reads
 from ..service_contracts.dotenv_files import dotenv_units, with_dotenv
 
@@ -411,6 +411,59 @@ PYTHON_PAYLOAD_RULES = {
             "A FastAPI path operation writes its response as this type: its "
             "decorator's response_model, else the handler's return "
             "annotation; a scip-python index resolves each name.",
+        )
+    ),
+}
+
+# What a client takes the reply of a route it requests as: CARRIES edges
+# from the route marked ``side: client``, beside the types its handler
+# writes, so the reply's fields reach both sides' types.
+CLIENT_REPLY_RULES = {
+    "script-type-argument": register_rule(
+        EvidenceRule(
+            "service-contracts.client-reply-type-argument",
+            "resolved",
+            "A JavaScript or TypeScript request linked to the route is a call "
+            "written with type arguments (an HTTP client's get<T>(url)); "
+            "the TypeScript compiler resolves the names in the first one "
+            "to these "
+            "declarations of the repository (Promise<T>, arrays and unions "
+            "carry the types inside them).",
+        )
+    ),
+    "script-return": register_rule(
+        EvidenceRule(
+            "service-contracts.client-reply-return-type",
+            "pattern_matched",
+            "The innermost function holding a JavaScript or TypeScript "
+            "request linked to the route has a written return type, else "
+            "return statements cast with as or satisfies, naming this type; "
+            "the TypeScript compiler resolves the name. That the function "
+            "returns the reply (not something built from it) is assumed.",
+        )
+    ),
+    "python-return": register_rule(
+        EvidenceRule(
+            "service-contracts.client-reply-python-return",
+            "pattern_matched",
+            "The innermost Python function holding a request linked to the "
+            "route has a return annotation naming this class (list[T], "
+            "Optional[T] carry T), else its own return statements construct "
+            "it; a scip-python index resolves each name. That the function "
+            "returns the reply is assumed.",
+        )
+    ),
+    "go-decode": register_rule(
+        EvidenceRule(
+            "service-contracts.client-reply-go-decode",
+            "pattern_matched",
+            "The innermost Go function holding a request linked to the route "
+            "decodes into a value of this type with encoding/json "
+            "(Decoder.Decode on json.NewDecoder(x.Body) of a value that is "
+            "not its own *http.Request parameter, or Unmarshal); the Go "
+            "type checker gives the named type (through pointers and "
+            "slices) and its declaration. That the decoded data is the "
+            "reply is assumed.",
         )
     ),
 }
@@ -3425,6 +3478,7 @@ NON_SITE_RULES = frozenset(
     | {rule.rule_id for rule in GO_HELPER_PAYLOAD_RULES.values()}
     | {rule.rule_id for rule in PYTHON_PAYLOAD_RULES.values()}
     | {rule.rule_id for rules in SENT_PAYLOAD_RULES.values() for rule in rules.values()}
+    | {rule.rule_id for rule in CLIENT_REPLY_RULES.values()}
     | {_GO_KAFKA_VALUE_RULE.rule_id}
     | {rule.rule_id for rule in FIELD_TYPE_RULES.values()}
 )
@@ -5217,7 +5271,7 @@ def _carry_field_types(
 
     added, unresolved_total = 0, 0
     counted = set()
-    for labels, name, direction, root_id, key in roots:
+    for labels, name, direction, root_id, key, side in roots:
         queue = [(root_id, ())]
         while queue:
             current, via = queue.pop(0)
@@ -5239,7 +5293,7 @@ def _carry_field_types(
                         if field is not None
                         else f"{owner}({target.symbol.rsplit('.', 1)[-1]})"
                     )
-                    edge = (name, target_id, direction, key)
+                    edge = (name, target_id, direction, key, side)
                     if edge in edges:
                         continue
                     edges.add(edge)
@@ -5259,6 +5313,7 @@ def _carry_field_types(
                                 **({"body_key": key} if key else {}),
                                 "via_field": hop,
                                 "via": list(path),
+                                **({"side": side} if side else {}),
                                 "file_path": file,
                                 "line": line,
                                 **_evidence(FIELD_TYPE_RULES[language]),
@@ -5266,6 +5321,140 @@ def _carry_field_types(
                         )
                     )
     return added, unresolved_total
+
+
+_SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_FUNCTION_NODES = {
+    "script": (
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "function",
+        "generator_function",
+        "arrow_function",
+        "method_definition",
+    ),
+    "python": ("function_definition",),
+    "go": ("function_declaration", "method_declaration", "func_literal"),
+}
+
+
+def _innermost(tree, line, column, kinds):
+    """The innermost node of one of ``kinds`` holding (line, column)."""
+    point = (line - 1, column)
+    node = tree.root_node.descendant_for_point_range(point, point)
+    while node is not None and node.type not in kinds:
+        node = node.parent
+    return node
+
+
+def _byte_offset(content, line, column):
+    """The byte offset of a 1-based line and 0-based byte column."""
+    at = 0
+    for _ in range(line - 1):
+        found = content.find(b"\n", at)
+        if found < 0:
+            return None
+        at = found + 1
+    return at + column
+
+
+def _client_reply_types(linked, trees, scripts, go_calls, python_index, declaration):
+    """What each linked request's code takes the reply as: {"links":
+    [(route name, request, declaration id, rule)], "unresolved": count}.
+    ``linked`` holds (request, route name) pairs; ``python_index`` makes
+    the scip-python references on first use; ``declaration(file, name,
+    line)`` gives a type's declaration id. A request whose function names
+    no repository type gives nothing."""
+    links, unresolved, index = [], 0, None
+    for request, route_name in linked:
+        tree, content = trees.get(request.file, (None, None))
+        if tree is None:
+            continue
+        if request.file.endswith(_SCRIPT_SUFFIXES):
+            if scripts is None:
+                continue
+            at = _byte_offset(content, request.line, request.column)
+            if at is None:
+                continue
+            for facts, rule in (
+                (scripts.compiler.typed_calls, "script-type-argument"),
+                (scripts.compiler.returns, "script-return"),
+            ):
+                holding = [
+                    span
+                    for span in facts.get(request.file, {})
+                    if span[0] <= at < span[1]
+                ]
+                if rule == "script-type-argument":
+                    # The request call itself, not a call holding it.
+                    holding = [span for span in holding if span[0] == at]
+                else:
+                    # The innermost function holding the request, not one
+                    # around it (spans end where the syntax tree's do; a
+                    # decorated method's start differs).
+                    function = _innermost(
+                        tree, request.line, request.column, _FUNCTION_NODES["script"]
+                    )
+                    holding = [
+                        span
+                        for span in holding
+                        if function is not None and span[1] == function.end_byte
+                    ]
+                if not holding:
+                    continue
+                span = min(holding, key=lambda s: s[1] - s[0])
+                types = facts[request.file][span]
+                for type_file, type_name, type_line, _ in types:
+                    found = declaration(type_file, type_name, type_line)
+                    if found is not None:
+                        links.append(
+                            (route_name, request, found, CLIENT_REPLY_RULES[rule])
+                        )
+                break
+        elif request.file.endswith(".py"):
+            function = _innermost(
+                tree, request.line, request.column, _FUNCTION_NODES["python"]
+            )
+            if function is None:
+                continue
+            if index is None:
+                index = python_index()
+            classes, missing = python_payloads.function_replies(
+                index,
+                {request.file: (content, tree)},
+                request.file,
+                function,
+            )
+            unresolved += missing
+            links.extend(
+                (route_name, request, c.id, CLIENT_REPLY_RULES["python-return"])
+                for c in classes
+            )
+        elif request.file.endswith(".go"):
+            function = _innermost(
+                tree, request.line, request.column, _FUNCTION_NODES["go"]
+            )
+            if function is None:
+                continue
+            start = (function.start_point.row + 1, function.start_point.column)
+            end = (function.end_point.row + 1, function.end_point.column)
+            calls = [
+                c
+                for c in go_calls.get(request.file) or ()
+                if start <= (c.line, c.column) < end
+            ]
+            for sent, where in client_replies(function, content, calls):
+                if where is None:
+                    continue  # a library's type
+                found = declaration(where[0], sent[1], where[1])
+                if found is None:
+                    unresolved += 1
+                    continue
+                links.append(
+                    (route_name, request, found, CLIENT_REPLY_RULES["go-decode"])
+                )
+    return {"links": links, "unresolved": unresolved}
 
 
 def _declaration_node(tree, definition):
@@ -8473,13 +8662,22 @@ class ServiceContractTool(AnalysisTool):
         carried_roots = []
 
         def carry(
-            labels, name, file, line, direction, definition_id, rule, key=None, via=()
+            labels,
+            name,
+            file,
+            line,
+            direction,
+            definition_id,
+            rule,
+            key=None,
+            via=(),
+            side=None,
         ):
             nonlocal carried
-            if (name, definition_id, direction, key) in carried_edges:
+            if (name, definition_id, direction, key, side) in carried_edges:
                 return
-            carried_edges.add((name, definition_id, direction, key))
-            carried_roots.append((labels, name, direction, definition_id, key))
+            carried_edges.add((name, definition_id, direction, key, side))
+            carried_roots.append((labels, name, direction, definition_id, key, side))
             target_labels, target = symbol_node(definition_id)
             carried += 1
             relationships.append(
@@ -8493,6 +8691,7 @@ class ServiceContractTool(AnalysisTool):
                         "direction": direction,
                         **({"body_key": key} if key else {}),
                         **({"via": list(via)} if via else {}),
+                        **({"side": side} if side else {}),
                         "file_path": file,
                         "line": line,
                         **_evidence(rule),
@@ -8709,6 +8908,30 @@ class ServiceContractTool(AnalysisTool):
                     PAYLOAD_RULES,
                 )
         by_id = {r.id: r for r in requests}
+        client_replies_found = _client_reply_types(
+            [
+                (by_id[r.request_id], route_names[r.route_id])
+                for r in resolutions
+                if r.status == "linked"
+            ],
+            trees,
+            scripts,
+            go_handler_calls,
+            lambda: ScipReferences(result, scip_indexes, root),
+            declaration,
+        )
+        for route_name, request, found, rule in client_replies_found["links"]:
+            carry(
+                ["HttpRoute", "Contract"],
+                route_name,
+                request.file,
+                request.line,
+                "response",
+                found,
+                rule,
+                side="client",
+            )
+        payload_unresolved += client_replies_found["unresolved"]
         counts = {}
         undisclosed = {}
         for resolution in resolutions:
