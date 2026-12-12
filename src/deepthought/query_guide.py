@@ -104,10 +104,12 @@ UNWIND found[0..$top] AS x
 RETURN size(found) AS forced_in_total, length(x.how) AS steps, x.how AS how"""
 
 STEPS = """\
-MATCH (s:Symbol {file_path: $file}) WHERE s.start_line <= $line <= s.end_line
-WITH s ORDER BY s.end_line - s.start_line LIMIT 1
-MATCH (s)-[r:CALLS|READS_FIELD|WRITES_FIELD|READS_VALUE]->(x)
-RETURN r.line, type(r) AS how, x, r.result_use, r.decides ORDER BY r.line LIMIT $top"""
+MATCH (s:Symbol {file_path: $file}) WHERE $line IS NULL OR s.start_line <= $line <= s.end_line
+WITH s ORDER BY s.end_line - s.start_line
+WITH collect(s) AS found UNWIND CASE WHEN $line IS NULL THEN found ELSE found[0..1] END AS s
+MATCH (s)-[r:CALLS|READS_FIELD|WRITES_FIELD|READS_VALUE]->(x) WHERE x.name =~ $names
+RETURN s.name AS within, r.line, type(r) AS how, x, r.result_use, r.decides
+ORDER BY r.line LIMIT $top"""
 
 LIBRARY_USERS = """\
 MATCH (s)-[u:USES_PACKAGE]->(p:ExternalPackage)
@@ -130,9 +132,9 @@ RECIPES = {
 }
 
 GUIDE = f"""\
-Run one bounded, read-only Cypher query on the DeepThought graph of this \
-repository at its analyzed commit. Pass values as $parameters; at most \
-max_elements (up to 100) results come back.
+Run one bounded, read-only Cypher query on this repository's graph at its \
+analyzed commit. Pass values as $parameters; at most max_elements (up to \
+100) results.
 
 What the graph is for. It answers relationship questions that text search \
 answers badly: who uses this declaration, in every way (calls, \
@@ -144,36 +146,34 @@ the graph (s.source_code): it fills the reply.
 Working out what a change touches:
 1. Find where the change starts: call getBlastRadius(subject) first.
 2. For each declaration whose shape or behaviour changes, ask the graph who \
-depends on it, with the query for its kind below. Go more than one step: a \
-caller that must pass a new argument or handle a new result has callers too.
+depends on it, with the query for its kind below, more than one step.
 - A type, struct, class or one of its fields changes (a field added, its type \
 changed): users of the type (query 1). Users that touch most of its fields handle the \
 value as a whole (build, copy, compare, serialize it); they come first and usually change with it.
 - A function's parameters or result change, or it is removed: what that \
 forces (query 8, $change "parameters", "result" or "removed"). Every direct \
-caller and reference must change; further up, a caller changes too when the \
-calls in between pass its parameter on (the new argument has to come from \
-it) or return the result as it is (its own result changes). A caller that \
-drops the result is not affected by a new result. Each row is the chain that \
-forces it.
+caller and reference changes; further up, so do callers reached through calls \
+that pass the parameter on or return the result as is (a caller dropping the \
+result is not affected). Each row is the chain that forces it.
 - A function's behaviour changes: everything that reaches it, not just one \
 hop (query 2; $entries true lists first the entry points, which nothing calls).
 - New information must get from where it is produced to where it is used: \
 the declarations on the call chains between the two, and the fields that \
-pass data between them (queries 3 and 4). Each declaration that passes the information along \
-changes, and so does each type that carries it (then ask for that type's \
-users, query 1).
+pass data between them (queries 3 and 4). Each one passing it along changes, \
+and so does each type carrying it (its users: query 1).
 - The change calls an interface method, or adds one: every implementation, \
 test doubles and mocks included (query 5).
 - An outside library or framework is replaced or upgraded: every \
 declaration using it and the names it uses (query 9; $folder "" is all).
-- Tests: the tests that reach a declaration (query 6); what their shared helpers call (query 7) \
-shows the test setup the change may need.
-3. Decide each candidate by reading its use line, not the whole file, and \
-say why it changes.
+- Which declarations in a file use (or skip) given calls or fields: query 7, \
+$line null.
+- Tests: the tests that reach a declaration (query 6); what their helpers \
+call (query 7) shows the setup the change may need.
+3. Decide each candidate from its use line, not the whole file, and say why \
+it changes.
 
 Keep replies small: return declarations and links, not source; give $top \
-(e.g. 30) where taken (the total comes back too). A cut reply says so: \
+(30) where taken (the total comes back too). A cut reply says so: \
 narrow it.
 
 What the graph holds:
@@ -189,10 +189,10 @@ branch tests its "answer" or "failure" (nil); ":stops": it returns.
 - (interface method)-[:DISPATCHES_TO]->(implementation).
 - (declaration)-[:USES_PACKAGE {{symbols}}]->(:ExternalPackage {{name}}): \
 the names used from an outside package.
-- (test)-[:USES_FIXTURE]->(fixture).
+- (test)-[:USES_FIXTURE]->(fixture)
 - (user)-[:REFERENCES_FUNCTION {{line, sites}}]->(function): named as a value \
-(handler, callback, table entry). -[:USES_TYPE]-> and -[:SIGNATURE_USES]->: \
-a type named in a body or in a signature. -[:READS_FIELD]-> and \
+(handler, callback, table entry). -[:USES_TYPE]->, -[:SIGNATURE_USES]->: a \
+type named in a body, a signature. -[:READS_FIELD]-> and \
 -[:WRITES_FIELD]-> a field Symbol, -[:READS_VALUE]-> a module value (kind \
 "Value"). One link per user and target, at its first line, with the \
 number of sites.
@@ -245,7 +245,8 @@ its siblings):
 6. Tests that reach a declaration, nearest first:
 {TESTS}
 
-7. What a declaration uses, in body order (decides: checks):
+7. What a declaration (or, $line null, the file) uses in body order, $names \
+a regex (".*" for all; decides: checks):
 {STEPS}
 
 8. What changing a function's parameters or result, or removing it, forces \
