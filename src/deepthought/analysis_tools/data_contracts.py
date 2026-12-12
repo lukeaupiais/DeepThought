@@ -1199,6 +1199,22 @@ TYPEORM_DEFAULT_RULE = register_rule(
         "typeorm_naming_unread warning.",
     )
 )
+TYPEORM_NAMED_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.typeorm-named-entity",
+        "resolved",
+        "A call names the class as its one type argument and the entity as "
+        "text where TypeORM takes an entity target: the first argument of "
+        "TypeORM's getRepository (tree, mongo), a parameter declared with "
+        "TypeORM's EntityTarget type (a subclass's getRepository), or a "
+        "parameter of the project's own function that passes its value on "
+        "to one of those (getRepository<E>(id, 'e')), every call resolved "
+        "through a scip-typescript index. The class has no @Entity of its "
+        "own; the table is the name TypeORM's naming strategy gives that "
+        "text, at the typeorm release the project pins. A class named by two "
+        "texts gets none.",
+    )
+)
 TYPEORM_CHILD_RULE = register_rule(
     EvidenceRule(
         "data-contracts.typeorm-child-entity",
@@ -4514,10 +4530,16 @@ class DataContractTool(AnalysisTool):
             typeorm_mappings.extend(found[0])
             typeorm_uses.extend(found[1])
             typeorm_children.extend(found[2])
+        # Entities a call names as text (getRepository<E>(id, 'e')).
+        typeorm_named, typeorm_named_counts = (
+            _typeorm_named_targets(result, references, script_trees)
+            if any(b"typeorm" in content for _, content, _ in script_trees)
+            else ({}, {})
+        )
         # An @Entity without a name: TypeORM's DefaultNamingStrategy at the
         # release the project pins.
         # A project's own naming strategy names what the options leave out.
-        custom_naming = typeorm_mappings and any(
+        custom_naming = (typeorm_mappings or typeorm_named) and any(
             b"namingStrategy" in content for _, content, _ in script_trees
         )
         naming_strategy, naming_strategy_unread = (
@@ -4529,7 +4551,10 @@ class DataContractTool(AnalysisTool):
         )
         typeorm_names, typeorm_naming_unread = typeorm_table_names(
             root,
-            sorted({(m.file, m.name) for m in typeorm_mappings if m.table is None}),
+            sorted(
+                {(m.file, m.name) for m in typeorm_mappings if m.table is None}
+                | {(file, name) for name, file, _, _ in typeorm_named.values()}
+            ),
             strategy=naming_strategy,
         )
         typeorm_mappings = [
@@ -4589,6 +4614,30 @@ class DataContractTool(AnalysisTool):
             "linked": len(typeorm_children) - len(pending),
             "base_not_an_entity": len(pending),
         }
+        # An entity class without its own mapping that a call names as text:
+        # the table TypeORM's naming gives that name.
+        for entity, (name, file, line, column) in sorted(typeorm_named.items()):
+            if entity in typeorm_by_model:
+                typeorm_named_counts["mapped_already"] = (
+                    typeorm_named_counts.get("mapped_already", 0) + 1
+                )
+                continue
+            named_table = typeorm_names.get((file, name))
+            if named_table is None:
+                typeorm_named_counts["no_table_name"] = (
+                    typeorm_named_counts.get("no_table_name", 0) + 1
+                )
+                continue
+            target = table(definitions[entity].file, table_key(named_table))
+            typeorm_by_model[entity] = target
+            typeorm_named_counts["linked"] = typeorm_named_counts.get("linked", 0) + 1
+            link(
+                "MAPS_TO",
+                symbol(entity),
+                target,
+                TYPEORM_NAMED_RULE,
+                {"entity_name": name, "file": file, "line": line, "column": column},
+            )
         # The columns of each entity's properties, through the classes it
         # extends; a property a base class declares is shared by the
         # entities that extend it.
@@ -5018,7 +5067,7 @@ class DataContractTool(AnalysisTool):
                 )
             return keyed
 
-        if typeorm_mappings or typeorm_children:
+        if typeorm_mappings or typeorm_children or typeorm_named:
             ts_trees = {file: (content, tree) for file, content, tree in script_trees}
             candidates = [
                 call
@@ -6363,6 +6412,7 @@ class DataContractTool(AnalysisTool):
                     "typeorm_entities": len(typeorm_mappings),
                     "typeorm_naming_unread": len(typeorm_naming_unread),
                     "typeorm_child_entities": typeorm_child_counts,
+                    "typeorm_named_entities": typeorm_named_counts,
                     "mongodb_collections": mongodb_counts,
                     "document_collections": dict(document_counts),
                     "knex": knex_counts,
@@ -6437,6 +6487,125 @@ def _script_module_constants(result, script_trees):
         if text is not None:
             found.setdefault(file, {})[local] = text
     return found
+
+
+def _typeorm_named_targets(result, references, script_trees):
+    """({entity class id: (entity name, file, line, column)}, counts): the
+    classes a call names both as its one type argument and, as text, as
+    the entity TypeORM looks up by name (``getRepository<E>(id, 'e')``).
+
+    The text counts where it reaches TypeORM's getRepository (and its tree
+    and mongo forms) first argument, or a parameter declared with TypeORM's
+    ``EntityTarget`` type (a subclass's own getRepository), directly or
+    through the parameters of the project's functions that pass it on
+    (``CallSite.value_from``), each call resolved through the index. A
+    class named by more than one text gets none."""
+    from ..data_contracts import (
+        TYPEORM_TARGET_SYMBOL,
+        typeorm_named_call,
+        typeorm_target_parameters,
+    )
+
+    counts = {"target_parameters": 0, "calls": 0, "classes": 0, "named_twice": 0}
+    definitions = {d.id: d for d in result.definitions}
+    by_file = defaultdict(list)
+    for d in result.definitions:
+        by_file[d.file].append(d)
+
+    def key(definition_id):
+        d = definitions.get(definition_id)
+        return None if d is None else (d.file, d.symbol)
+
+    def at(file, line, column):
+        best = None
+        for d in by_file.get(file, ()):
+            if (d.line, d.column) <= (line, column) <= (d.end_line, d.end_column):
+                size = (d.end_line - d.line, d.end_column - d.column)
+                if best is None or size < best[0]:
+                    best = (size, d)
+        return None if best is None else best[1]
+
+    trees = {file: (content, tree) for file, content, tree in script_trees}
+    targets = defaultdict(set)
+    for file, (content, tree) in trees.items():
+        if b"EntityTarget" not in content:
+            continue
+        for owner, positions in typeorm_target_parameters(
+            tree, content, file, result.definitions
+        ).items():
+            if (k := key(owner)) is not None:
+                targets[k] |= positions
+    counts["target_parameters"] = sum(len(p) for p in targets.values())
+    sites = []
+    for site in result.call_sites:
+        if site.file not in trees or site.callee_at is None:
+            continue
+        line, column = site.callee_at
+        called = references.symbols(site.file, line, column)
+        if called is None:
+            continue
+        library = any(TYPEORM_TARGET_SYMBOL.fullmatch(c) for c in called)
+        callees = set()
+        for place in references.definition_places(site.file, line, column) or ():
+            found = at(*place)
+            if found is not None:
+                callees.add((found.file, found.symbol))
+        if library or callees:
+            sites.append((site, library, callees))
+
+    def positions(library, callees):
+        found = {0} if library else set()
+        for callee in callees:
+            found |= targets.get(callee, set())
+        return found
+
+    # A function passing its own parameter on to a target takes a target
+    # there too.
+    changed = True
+    while changed:
+        changed = False
+        for site, library, callees in sites:
+            caller = key(site.caller_id) if site.caller_id else None
+            if caller is None or not site.value_from:
+                continue
+            wanted = {str(i) for i in positions(library, callees)}
+            for entry in site.value_from:
+                position, _, tokens = entry.partition(":")
+                if position not in wanted:
+                    continue
+                for token in tokens.split(","):
+                    if token[:1] == "p" and token[1:].isdigit():
+                        if int(token[1:]) not in targets[caller]:
+                            targets[caller].add(int(token[1:]))
+                            changed = True
+    named = defaultdict(set)
+    for site, library, callees in sites:
+        found = positions(library, callees)
+        if not found:
+            continue
+        content, tree = trees[site.file]
+        call = typeorm_named_call(tree, content, *site.callee_at, found)
+        if call is None:
+            continue
+        name, written = call
+        line, column = written.start_point.row + 1, written.start_point.column
+        classes = {
+            d.id
+            for place in references.definition_places(site.file, line, column) or ()
+            if (d := at(*place)) is not None and d.kind == "Class"
+        }
+        if len(classes) != 1:
+            continue
+        counts["calls"] += 1
+        named[next(iter(classes))].add((name, site.file, line, column))
+    found = {}
+    for entity, uses in named.items():
+        if len({name for name, *_ in uses}) != 1:
+            counts["named_twice"] += 1
+            continue
+        found[entity] = min(uses)
+    counts["classes"] = len(found)
+    return found, counts
 
 
 def _checked_receivers(root, result, references, calls):

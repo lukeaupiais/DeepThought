@@ -8772,6 +8772,139 @@ class TypedRepositoryAcrossLanguagesTests(unittest.TestCase):
         self.assertEqual(metrics["typeorm_scip"]["entity_unknown"], 0)
 
 
+TYPEORM_NAMED = {
+    "package.json": (
+        '{"name": "app", "version": "1.0.0", "dependencies": {"typeorm": "0.3.28"}}\n'
+    ),
+    "tsconfig.json": (
+        '{"compilerOptions": {"target": "es2020", "module": "commonjs", "strict": false, "experimentalDecorators": true}, "include": ["src"]}\n'
+    ),
+    "node_modules/typeorm/package.json": (
+        '{"name": "typeorm", "version": "0.3.28", "types": "index.d.ts"}\n'
+    ),
+    "node_modules/typeorm/index.d.ts": (
+        "export declare function Entity(name?: string): ClassDecorator;\n"
+        "export type EntityTarget<E> = (new () => E) | string;\n"
+        "export declare class Repository<E> {\n"
+        "  find(): Promise<E[]>; save(e: any): Promise<any>; delete(c: any): Promise<any>;\n"
+        "}\n"
+        "export declare class EntityManager {\n"
+        "  getRepository<E>(target: EntityTarget<E>): Repository<E>;\n"
+        "}\n"
+        "export declare class DataSource {\n"
+        "  manager: EntityManager;\n"
+        "  getRepository<E>(target: EntityTarget<E>): Repository<E>;\n"
+        "}\n"
+    ),
+    "src/user.entity.ts": (
+        "import { Entity } from 'typeorm';\n@Entity('users')\nexport class User {}\n"
+    ),
+    "src/item.entity.ts": (
+        "export class ItemEntity { id: string; }\n"
+        "export class NoteEntity { id: string; }\n"
+        "export class LoneEntity { id: string; }\n"
+    ),
+    "src/scoped-source.ts": (
+        "import { DataSource, EntityTarget, Repository } from 'typeorm';\n"
+        "export class ScopedSource extends DataSource {\n"
+        "  override getRepository<E>(target: EntityTarget<E>): Repository<E> {\n"
+        "    return this.manager.getRepository(target);\n"
+        "  }\n"
+        "}\n"
+    ),
+    "src/manager.ts": (
+        "import { Repository } from 'typeorm';\n"
+        "import { ScopedSource } from './scoped-source';\n"
+        "export class ScopedManager {\n"
+        "  constructor(private source: ScopedSource) {}\n"
+        "  async getRepository<T>(scope: string, entity: { name: string } | string): Promise<Repository<T>> {\n"
+        "    let name: string;\n"
+        "    if (typeof entity === 'string') {\n"
+        "      name = entity;\n"
+        "    } else {\n"
+        "      name = entity.name;\n"
+        "    }\n"
+        "    return this.source.getRepository<T>(name);\n"
+        "  }\n"
+        "  label<T>(scope: string, text: string): string { return scope + text; }\n"
+        "}\n"
+    ),
+    "src/item.service.ts": (
+        "import { DataSource } from 'typeorm';\n"
+        "import { ScopedManager } from './manager';\n"
+        "import { ItemEntity, NoteEntity, LoneEntity } from './item.entity';\n"
+        "export class ItemService {\n"
+        "  constructor(private manager: ScopedManager, private ds: DataSource) {}\n"
+        "  async list(scope: string) {\n"
+        "    const repo = await this.manager.getRepository<ItemEntity>(scope, 'item');\n"
+        "    return repo.find();\n"
+        "  }\n"
+        "  async add(scope: string, item: ItemEntity) {\n"
+        "    const repo = await this.manager.getRepository<ItemEntity>(scope, 'item');\n"
+        "    return repo.save(item);\n"
+        "  }\n"
+        "  notes() { return this.ds.getRepository<NoteEntity>('noteRecord').find(); }\n"
+        "  lone(scope: string) { return this.manager.label<LoneEntity>(scope, 'lone'); }\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    NODE, "TypeORM's naming strategy is installed with npm from its registry"
+)
+@unittest.skipUnless(
+    os.environ.get("DEEPTHOUGHT_SCIP_TYPESCRIPT"),
+    "Provision the pinned scip-typescript",
+)
+class TypeormNamedEntityTests(unittest.TestCase):
+    def test_an_entity_named_as_text_through_wrappers_gets_its_table(self):
+        # A class with no @Entity, named as text where TypeORM takes an
+        # entity target: through a project wrapper whose parameter reaches
+        # a subclass's getRepository(target: EntityTarget<E>), and directly
+        # at TypeORM's own getRepository. Text given to a parameter that
+        # reaches no target (label) names nothing.
+        from deepthought.indexers import index_for_analysis
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            write(directory, TYPEORM_NAMED)
+            _, indexes = index_for_analysis(
+                directory, scratch, repository_id="r", languages=["typescript"]
+            )
+            output = asyncio.run(
+                DataContractTool(directory).analyze(
+                    "r", languages=["typescript"], scip_indexes=indexes
+                )
+            )
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["rule_id"].split(".", 1)[1],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES", "MAPS_TO")
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("MAPS_TO", "ItemEntity", "item", "typeorm-named-entity"),
+                ("MAPS_TO", "NoteEntity", "note_record", "typeorm-named-entity"),
+                ("MAPS_TO", "User", "users", "typeorm-entity-name"),
+                ("READS", "ItemService.list", "item", "typeorm-scip"),
+                ("READS", "ItemService.notes", "note_record", "typeorm-scip"),
+                ("WRITES", "ItemService.add", "item", "typeorm-scip"),
+            ],
+        )
+        named = output.metadata.custom_metrics["typeorm_named_entities"]
+        self.assertEqual(named["classes"], 2)
+        self.assertEqual(named["linked"], 2)
+
+
 class SqlFileQueryTests(unittest.TestCase):
     def test_named_queries(self):
         found = extract_sql_queries(
