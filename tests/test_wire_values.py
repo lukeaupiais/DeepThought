@@ -106,6 +106,40 @@ class ReadTest(unittest.TestCase):
 
 
 class GoTestedReferenceTest(unittest.TestCase):
+    def test_branch_bodies(self):
+        facts = W.read_script(
+            b"function h(msg) {\n"
+            b"  switch (msg.event) {\n"
+            b"  case 'a':\n"
+            b"  case 'b':\n"
+            b"    onAB(msg);\n"
+            b"    break;\n"
+            b"  }\n"
+            b"  if (msg.event !== 'c') { notC(msg); }\n"
+            b"  if (msg.event === 'd' || x) { dx(msg); }\n"
+            b"  if (msg.event === 'e' && y) { ey(msg); }\n"
+            b"}\n",
+            "typescript",
+        )
+        bodies = {d[1]: b for _l, _k, d, b in facts["consumers"]}
+        # 'a' falls through to the statements of 'b'.
+        self.assertEqual(bodies["a"], (3, 6, "msg"))
+        self.assertEqual(bodies["b"], (4, 6, "msg"))
+        self.assertIsNone(bodies["c"])
+        self.assertIsNone(bodies["d"])
+        self.assertEqual(bodies["e"], (10, 10, "msg"))
+        python = W.read_python(
+            b"def h(msg):\n"
+            b"    if msg['event'] != 'a':\n"
+            b"        x(msg)\n"
+            b"    if not msg['event'] == 'b':\n"
+            b"        y(msg)\n"
+            b"    if msg['event'] == 'c':\n"
+            b"        z(msg)\n"
+        )
+        bodies = {d[1]: b for _l, _k, d, b in python["consumers"]}
+        self.assertEqual(bodies, {"a": None, "b": None, "c": (7, 7, "msg")})
+
     def test_a_constant_only_compared_is_not_produced(self):
         source = (
             b"package app\n\n"
@@ -224,6 +258,7 @@ _DB_TS = (
     "        break;\n"
     "    case 'updated':\n"
     "        refresh();\n"
+    "        log();\n"
     "        break;\n"
     "    }\n"
     "}\n"
@@ -240,13 +275,17 @@ CREATE (:Symbol:Function {repo_url: $repo, snapshot_id: 's1', qualified_name: 'P
 CREATE (:Symbol:Function {repo_url: $repo, snapshot_id: 's1', qualified_name: 'Updated',
         file_path: 'server/event.go', start_line: 11, end_line: 13})
 CREATE (h:Symbol:Function {repo_url: $repo, snapshot_id: 's1', qualified_name: 'handle',
-        file_path: 'web/socket.ts', start_line: 1, end_line: 10})
+        file_path: 'web/socket.ts', start_line: 1, end_line: 11})
 CREATE (p:Symbol:Function {repo_url: $repo, snapshot_id: 's1', qualified_name: 'onPosted',
         file_path: 'web/other.ts', start_line: 1, end_line: 3})
 CREATE (r:Symbol:Function {repo_url: $repo, snapshot_id: 's1', qualified_name: 'refresh',
         file_path: 'web/other.ts', start_line: 5, end_line: 7})
 CREATE (h)-[:CALLS {line: 4}]->(p)
+CREATE (l:Symbol:Function {repo_url: $repo, snapshot_id: 's1', qualified_name: 'log',
+        file_path: 'web/other.ts', start_line: 9, end_line: 11})
 CREATE (h)-[:CALLS {line: 7}]->(r)
+CREATE (h)-[:CALLS {line: 8}]->(l)
+CREATE (r)-[:CALLS {line: 6, file_path: 'web/other.ts'}]->(l)
 """
 
 _DB_LINKS = """
@@ -317,8 +356,11 @@ class AddWireValuesTest(unittest.TestCase):
                 ("event=posted", "CONSUMES", "handle"),
                 ("event=posted", "CONSUMES", "onPosted"),
                 ("event=posted", "PUBLISHES", "Posted"),
-                # refresh() is called without the message: not a handler.
                 ("event=updated", "CONSUMES", "handle"),
+                # refresh() is called without the message, but only from the
+                # branch: it runs because the message came. log() is called
+                # elsewhere too: not a handler.
+                ("event=updated", "CONSUMES", "refresh"),
                 ("event=updated", "PUBLISHES", "Updated"),
             ],
         )
