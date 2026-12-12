@@ -1024,6 +1024,34 @@ the chat model. The port answers from stored edges only:
   `parameter_part_lines` lists, in the same form, the lines that read a
   field or element of the parameters (`status.spec.exposedPortsList`).
 
+  A store into a field reaches the code its object goes to, not every
+  reader of the field: each function's Symbol node keeps
+  `field_store_lines` (`"line:kinds"` for each line of its body that
+  stores into a field or element of an object: `o.f = v`, `o[k] = v`, Go
+  `*p = v`), by whose object it is: `pN` for one the function was handed as
+  its parameter N (or a local holding one, `t := m[k]`, a loop name over
+  it), `r` for its own object (a Go receiver, Python `self`/`cls` in a
+  class body, `this`), `l` for one only it holds (a local it builds), `g`
+  for any other (a package variable, a captured name, a
+  call's result). A held value stored into a local's object goes on with
+  that object by the code's own flow (STORES_VALUE is not added, as for a
+  new object built with it). Stored into a parameter's object, it goes back
+  to the callers that handed the object (FILLS_VALUE, through an interface
+  method too): each holds it from the call on in the lines that object's
+  variable takes its value from (`value_from` at that position), and when
+  the object was its own parameter, its callers in turn. Stored into the
+  declaration's own object, only the code of the field's own type reads it
+  (a member named `Type.member` in the field's package directory for Go,
+  its file otherwise): a request context's error field set by a helper
+  method is not read by every handler checking its own context's error. A
+  package variable, a write the index does not place (an older index), a
+  protobuf message's field and a field of a value kept whole in a table
+  column (a JSON document type that maps to no table itself) still reach
+  every reader. So does a store into an object that came from outside the
+  graph: one handed to a function no code of the graph calls (middleware,
+  a handler a framework runs), or handed on unchanged by such a function.
+  An object handed as a temporary (`fill(Holder(), v)`) carries nothing on.
+
   A caller that takes what a declaration holding the value returns holds
   it only where one of its return statements takes it: each function's
   Symbol node keeps `return_sources` (`"line:tokens"` per return statement,
