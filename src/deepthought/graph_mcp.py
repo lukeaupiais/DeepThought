@@ -953,12 +953,7 @@ def create_server(instructions=None):
             (``answer_recorded``); then every place a step names or a
             decision says changes, and the places the change forces or
             reaches in files the plan changes with no decision yet (they
-            count as changing until decided not affected). ``done`` is false
-            while places that call, read, receive or implement what a step
-            changes have no decision (``undecided_direct``, ``finish``): no
-            ``final_answer`` until each is decided by its own place with a
-            reason of its own (an area note, or one reason for several, does
-            not settle them). The plan keeps the checked draft: to
+            count as changing until decided not affected). The plan keeps the checked draft: to
             check again, send only the lines of the files you changed (they
             replace those files' lines; write a file as not affected to drop
             it), or answer="same" to check the kept draft as it is."""
