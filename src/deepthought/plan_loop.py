@@ -1854,20 +1854,32 @@ async def _decide_each(service, plan, decide, *, verdict, reason, covered_by, au
             groups.setdefault(key + (str(p),), []).append(str(p))
             bulk[str(p)] = bulk.get(str(p), False) or len(places) > 1
     answers = []
-    for (one_verdict, one_reason, one_step, alone), places in groups.items():
-        answers.append(
-            await edit_plan(
-                service,
-                plan=plan,
-                decide=places,
-                verdict=one_verdict,
-                reason=one_reason or None,
-                covered_by=one_step,
-                author=author,
-                _with_calls=alone is not None,
-                _bulk=alone is not None and bulk.get(alone, False),
+    # Decisions do not move what the plan reaches: the groups share one
+    # reading of it, and the plan's layer and documents are written once,
+    # after the last group (each group re-reading and re-writing the whole
+    # plan made a call deciding a few hundred places run for minutes).
+    record = await _load(service, plan) if service is not None else {}
+    batch = record["_decide_batch"] = {}
+    try:
+        for n, ((one_verdict, one_reason, one_step, alone), places) in enumerate(
+            groups.items()
+        ):
+            batch["last"] = n == len(groups) - 1
+            answers.append(
+                await edit_plan(
+                    service,
+                    plan=plan,
+                    decide=places,
+                    verdict=one_verdict,
+                    reason=one_reason or None,
+                    covered_by=one_step,
+                    author=author,
+                    _with_calls=alone is not None,
+                    _bulk=alone is not None and bulk.get(alone, False),
+                )
             )
-        )
+    finally:
+        record.pop("_decide_batch", None)
     out = dict(answers[-1])
     out["says"] = " ".join(
         f"{', '.join(places)}: {a['says']}"
@@ -2010,9 +2022,15 @@ async def _edit_plan(
     record = await _load(service, plan)
     session_id = record["session_id"]
     await _refresh_holds(record)
-    before = _reached(record)
-    await _uses(record, before)
-    await _follow_code(record, before)
+    batch = record.get("_decide_batch") if kinds == ["decide"] else None
+    if batch and "before" in batch:
+        before = batch["before"]
+    else:
+        before = _reached(record)
+        await _uses(record, before)
+        await _follow_code(record, before)
+        if batch is not None:
+            batch["before"] = before
     decided = _decisions(record)
     before_open = _open(before, decided)
 
@@ -2366,6 +2384,8 @@ async def _edit_plan(
             out["dropped_from_plan"] = dropped
     if commit:
         out["commit"] = commit["commit_id"]
+    if batch is not None and not batch.get("last"):
+        return json.loads(json.dumps(out, default=str))
     await _refresh_holds(record)
     await _materialize(record, _reached(record), _decisions(record))
     flagged = await _documents(record)
