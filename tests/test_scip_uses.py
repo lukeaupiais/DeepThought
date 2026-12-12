@@ -1098,3 +1098,44 @@ class GoChannelSendTest(unittest.TestCase):
             self.assertFalse(writes("hub.go", *at(14, "queue")))
             self.assertFalse(writes("hub.go", *at(15, "queue")))
             self.assertFalse(writes("hub.go", *at(6, "v")))
+
+
+class ScriptKeyedWritesTest(unittest.TestCase):
+    """A TypeScript/JavaScript object literal key, shorthand property or JSX
+    attribute names the field the value is built with, as a Go keyed
+    element does; a destructuring pattern reads it."""
+
+    def test_object_keys_and_jsx_attributes_write_their_field(self):
+        from deepthought.scip_uses import _Writes
+
+        source = (
+            "type Props = {postId: string; list: string[]};\n"
+            "function make(list: string[]): Props {\n"
+            "  return {postId: 'a', list};\n"
+            "}\n"
+            "const el = <Item postId={x} list={y} />;\n"
+            "function Item({postId}: Props) {\n"
+            "  const {list} = props;\n"
+            "  return use(props.postId, {[key]: 1});\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "item.tsx").write_text(source)
+            writes = _Writes(root)
+            lines = source.splitlines()
+
+            def at(line, text):
+                return line, lines[line - 1].index(text)
+
+            self.assertTrue(writes("item.tsx", *at(3, "postId")))
+            self.assertTrue(writes("item.tsx", *at(3, "list")))
+            self.assertTrue(writes("item.tsx", *at(5, "postId")))
+            self.assertTrue(writes("item.tsx", *at(5, "list")))
+            # Type members, destructuring and plain member reads are reads.
+            self.assertFalse(writes("item.tsx", *at(1, "postId")))
+            self.assertFalse(writes("item.tsx", *at(6, "postId")))
+            self.assertFalse(writes("item.tsx", *at(7, "list")))
+            self.assertFalse(writes("item.tsx", *at(8, "postId")))
+            # A computed key reads the expression.
+            self.assertFalse(writes("item.tsx", *at(8, "key")))
