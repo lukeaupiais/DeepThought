@@ -1780,11 +1780,19 @@ class OneCallTests(unittest.TestCase):
         self.assertNotIn("next", second)
         self.assertEqual(second["plan"], "p")
         self.assertIn("plan_places (2 line(s))", second["same_as_last_report"])
-        # A part that changed is given whole again.
+        # A part that changed gives its count line and only its new lines:
+        # the earlier ones are still in the conversation.
         moved = dict(out, plan_places="2 places\na.go: A\nb.go: B")
         third = plan_loop._report_parts(moved, False, None, record)
-        self.assertEqual(third["plan_places"], moved["plan_places"])
+        lines = third["plan_places"].split("\n")
+        self.assertEqual(lines[0], "2 places")
+        self.assertIn("0 line(s) gone, 1 new", lines[1])
+        self.assertEqual(lines[2:], ["b.go: B"])
         self.assertIn("next (1 line(s))", third["same_as_last_report"])
+        # Mostly new: given whole.
+        other = dict(out, plan_places="1 place\nc.go: C")
+        fourth = plan_loop._report_parts(other, False, None, record)
+        self.assertEqual(fourth["plan_places"], other["plan_places"])
 
     def test_a_part_asked_for_again_gives_its_new_lines(self):
         record = {}
