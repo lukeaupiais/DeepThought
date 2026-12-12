@@ -527,6 +527,7 @@ _SOURCE_DETAIL = (
     "parameter_lines",
     "parameter_part_lines",
     "return_sources",
+    "field_store_lines",
 )
 
 

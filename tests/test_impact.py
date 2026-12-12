@@ -3150,11 +3150,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "    holder.name = name\n"
             "\n"
             "def start():\n"
+            "    holder = Holder()\n"
             "    fill(\n"
-            "        Holder(),\n"
+            "        holder,\n"
             '        os.environ.get("REPO_ROOT"),\n'
             '        "agent",\n'
             "    )\n"
+            "    tick(holder)\n"
             "\n"
             "def show(text):\n"
             "    print(text)\n"
@@ -3187,7 +3189,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
         # fill receives the value in root and stores it (through kept) in
-        # Holder.root, which describe reads; Holder.name holds the other
+        # the root of the holder start hands it, which start then hands to
+        # tick, whose describe reads it; Holder.name holds the other
         # argument, so label and tag are not reached.
         self.assertTrue(
             any(c.startswith("show (receives value from) tick") for c in chains),

@@ -196,6 +196,11 @@ COPIED_FROM = "COPIED_FROM"
 COPIED_TO = "COPIED_TO"
 VALUE_CHANGES = ("WRITES", "WRITES_COLUMN", "SETS_ENV", "SETS_CONFIG", STORES_VALUE)
 PASSES_VALUE = "PASSES_VALUE"
+# A callee that stores the value into an object its caller handed it (a
+# field of a parameter, ``*out = v``): the caller holds the value in that
+# object from the call on, and so do its own callers when the object was
+# theirs.
+FILLS_VALUE = "FILLS_VALUE"
 SENDS_VALUE = "SENDS_VALUE"
 RECEIVES_VALUE = "RECEIVES_VALUE"
 # A handler that holds the value answers its contract with it
@@ -318,6 +323,7 @@ _VALUE_OUT = (
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind, "
     "r.line AS line, r.value_from AS value_from, r.evidence_type AS evidence, "
     "r.receiver_from AS receiver_from, t.return_sources AS returns, "
+    "t.field_store_lines AS stores, "
     "r.column AS column, r.lines AS lines, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
@@ -1659,6 +1665,257 @@ async def _instance_writes(tx, writes):
     return found
 
 
+def _store_kinds(stores, line):
+    """Whose object the declaration stores into on ``line``, from its
+    ``field_store_lines`` (``syntax._field_store_lines``): ``pN``, ``r``,
+    ``l``, ``g``; None when the index does not say (an older index, a line
+    the parser did not read as a store)."""
+    for entry in stores or ():
+        at, _, kinds = entry.partition(":")
+        if at == str(line):
+            return set(kinds.split(",")) - {""}
+    return None
+
+
+async def _field_writes(tx, writes, scope=None):
+    """{(holder, field): (stores, positions)} for the ``writes`` (a
+    ``WRITES_FIELD`` row and the lines its holder holds the value on): how
+    the value written into the field reaches code, by whose object the
+    write goes into (``_store_kinds``) on the lines it is held on.
+    ``stores``: "all" when every reader of the field reads it (an object
+    any code can reach: a package variable, what a call returns, a
+    protobuf message's field, or a write the index does not place), "own"
+    when only the code of the field's own type does (the declaration's own
+    object: its receiver, ``self``, ``this``), None when no reader does by
+    the field alone (a new object, ``_initializes``, or a local the
+    declaration holds: the object carries it on by the code's own flow). A
+    field of a value stored whole inside a record's column (a
+    ``_STORED_TYPES`` type that maps to no table itself, such as a JSON
+    document) is read back from the table by code anywhere, so all its
+    readers read it. A field of the mapped record itself is not: the record
+    reaches its table through the write it is handed to, which the walk
+    follows, and fields no column holds are never saved.
+    ``positions``: the parameters whose objects it goes into, which the
+    callers that hand them hold it in from then on (``FILLS_VALUE``); with
+    no caller in the graph (a framework runs it), every reader of the field
+    reads it too."""
+    if not writes:
+        return {}
+    instance_only = await _instance_writes(tx, writes)
+    found = {}
+    for row, held in writes:
+        key = (row["target"], row["dependent"])
+        sites = [
+            line
+            for line in (row.get("lines") or [row["line"]])
+            if isinstance(line, int) and line in held
+        ] or [row["line"]]
+        kinds = set()
+        for line in sites:
+            got = _store_kinds(row.get("stores"), line)
+            if got is None:
+                kinds.add("?")
+            else:
+                kinds |= got
+        positions = {k[1:] for k in kinds if k.startswith("p")}
+        if key in instance_only:
+            stores = None
+        elif kinds & {"?", "g"}:
+            stores = "all"
+        elif "r" in kinds:
+            stores = "own"
+        else:
+            stores = None
+        previous = found.get(key)
+        if previous is not None:
+            order = {"all": 2, "own": 1, None: 0}
+            if order[previous[0]] > order[stores]:
+                stores = previous[0]
+            positions |= previous[1]
+        found[key] = (stores, positions)
+    handing = sorted(
+        {key[0] for key, (stores, positions) in found.items() if positions}
+    )
+    if handing:
+        called = {
+            got["id"]
+            for got in await _rows(
+                tx,
+                "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id AND ("
+                "EXISTS { (:Symbol)-[r:CALLS]->(t) WHERE r.value_from IS NOT NULL } "
+                "OR EXISTS { (:Symbol)-[r:CALLS]->(:Symbol)-[:DISPATCHES_TO]->(t) "
+                "WHERE r.value_from IS NOT NULL }) RETURN id",
+                ids=handing,
+            )
+        }
+        for key, (stores, positions) in list(found.items()):
+            if positions and key[0] not in called and stores != "all":
+                # Code no code of the graph calls (middleware, a handler, a
+                # callback a framework runs): the object comes from outside
+                # and goes on to whatever the framework hands it next.
+                found[key] = ("all", positions)
+    existing = [
+        key[1]
+        for key, (stores, positions) in found.items()
+        if stores != "all" and key not in instance_only
+    ]
+    if existing and scope:
+        owners = await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (f) WHERE elementId(f) = id "
+            "MATCH (t:Symbol)-[:CONTAINS]->(f) "
+            "WHERE NOT EXISTS { (t)-[:MAPS_TO]->(:DbTable) } "
+            "RETURN id, elementId(t) AS owner",
+            ids=sorted(set(existing)),
+        )
+        if owners:
+            records = await _stored_types(tx, scope["repo_url"], scope["snapshot_id"])
+            saved = {row["id"] for row in owners if row["owner"] in records}
+            for key, (stores, positions) in list(found.items()):
+                if key[1] in saved and key not in instance_only:
+                    found[key] = ("all", positions)
+    kept = [key[1] for key, (stores, _) in found.items() if stores != "all"]
+    if kept:
+        messages = {
+            got["id"]
+            for got in await _rows(
+                tx,
+                "UNWIND $ids AS id MATCH (f) WHERE elementId(f) = id AND "
+                + _GENERATED_MESSAGE_FIELD
+                + " RETURN DISTINCT id",
+                ids=sorted(set(kept)),
+            )
+        }
+        for key, (stores, positions) in list(found.items()):
+            if key[1] in messages:
+                # A message a contract carries: its readers, in every
+                # language's generated code, read the message itself.
+                found[key] = ("all", positions)
+    return found
+
+
+# The callers that hand a declaration its arguments, directly or through
+# an interface method it implements.
+_FILL_CALLERS = (
+    "UNWIND $ids AS id "
+    "MATCH (t) WHERE elementId(t) = id "
+    "CALL { WITH t "
+    "MATCH (c)-[r:CALLS]->(t) WHERE r.value_from IS NOT NULL "
+    "RETURN c, r "
+    "UNION WITH t "
+    "MATCH (c)-[r:CALLS]->(:Symbol)-[:DISPATCHES_TO]->(t) "
+    "WHERE r.value_from IS NOT NULL RETURN c, r } "
+    "WITH t, c, r WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "RETURN elementId(t) AS target, elementId(c) AS dependent, r.line AS line, "
+    "r.value_from AS value_from, r.evidence_type AS evidence, "
+    "c {.qualified_name, .name, .kind, file: coalesce(c.file_path, c.path), "
+    ".start_line, file_node: false, contract: false, contract_kind: null} AS node "
+    "ORDER BY target, node.qualified_name, line"
+)
+
+
+async def _fill_rows(tx, fills, state, scope, only=None):
+    """``FILLS_VALUE`` rows: for each declaration in ``fills`` (and the
+    parameter positions whose objects it stores the value into), its
+    callers, which hold the value from the call on in what they hand it at
+    those positions: the lines that object's variable takes its value from
+    (``value_from``) and their own parameters it comes from, which their
+    callers hand them in turn. ``state``: ``filled`` {caller: lines},
+    ``fill_params`` {caller: positions}; a row is given only when it adds
+    to them. ``only``: {declaration: the one caller whose object holds the
+    value}, for a declaration that got the value from that caller: the
+    objects its other callers hand it hold their own values."""
+    if not fills:
+        return []
+    found = []
+    fields = state.setdefault("fill_fields", {})
+    outside = set()
+    ids = sorted(fills)
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(
+            tx, _FILL_CALLERS, ids=ids[start : start + 2000], **scope
+        ):
+            wanted = fills.get(row["target"], set())
+            if (only or {}).get(row["target"], row["dependent"]) != row["dependent"]:
+                continue
+            lines, params = set(), set()
+            for entry in row["value_from"] or ():
+                position, _, tokens = entry.partition(":")
+                if position != "*" and position not in wanted:
+                    continue
+                handed = {t[1:] for t in tokens.split(",") if t.startswith("p")}
+                taken = {int(t) for t in tokens.split(",") if t.isdigit()}
+                lines |= taken
+                if taken <= {row["line"]}:
+                    # The caller hands on its own parameter as it is: the
+                    # object is its caller's in turn. A local that only
+                    # takes values from parameters is another object.
+                    params |= handed
+            if not lines and not params:
+                continue
+            if isinstance(row["line"], int):
+                lines.add(row["line"])
+            caller = row["dependent"]
+            had = state["filled"].setdefault(caller, set())
+            had_params = state["fill_params"].setdefault(caller, set())
+            if lines <= had and params <= had_params:
+                continue
+            had |= lines
+            had_params |= params
+            if params:
+                kept = fields.get(row["target"], [])
+                if kept:
+                    held = fields.setdefault(caller, [])
+                    held.extend(r for r in kept if r not in held)
+                    outside.add(caller)
+            found.append(
+                {
+                    "target": row["target"],
+                    "dependent": caller,
+                    "type": FILLS_VALUE,
+                    "line": row["line"],
+                    "evidence": row["evidence"],
+                    "caught": None,
+                    "handling": None,
+                    "node": row["node"],
+                    "received": tuple(sorted(params)),
+                }
+            )
+    if outside:
+        called = {
+            got["id"]
+            for got in await _rows(
+                tx,
+                "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id AND ("
+                "EXISTS { (:Symbol)-[r:CALLS]->(t) WHERE r.value_from IS NOT NULL } "
+                "OR EXISTS { (:Symbol)-[r:CALLS]->(:Symbol)-[:DISPATCHES_TO]->(t) "
+                "WHERE r.value_from IS NOT NULL }) RETURN id",
+                ids=sorted(outside),
+            )
+        }
+        own = state.setdefault("own", {})
+        for caller in sorted(outside - called):
+            # The object came from code outside the graph (a framework, an
+            # exported entry point), which goes on to hand it anywhere: every
+            # reader of the field reads what was stored in it.
+            for row in fields.get(caller, ()):
+                own[row["dependent"]] = False
+                found.append(
+                    {
+                        "target": caller,
+                        "dependent": row["dependent"],
+                        "type": STORES_VALUE,
+                        "line": row["line"],
+                        "evidence": row["evidence"],
+                        "caught": None,
+                        "handling": None,
+                        "node": row["node"],
+                        "received": (),
+                    }
+                )
+    return found
+
+
 async def _value_rows(
     tx,
     frontier,
@@ -1672,6 +1929,7 @@ async def _value_rows(
     scope,
     whole=frozenset(),
     holding=None,
+    state=None,
 ):
     """The value hops from ``frontier``: rows as the walk step gives them,
     with ``received``, the parameter positions each callee gets the value
@@ -1683,9 +1941,25 @@ async def _value_rows(
     frontier's are added. ``fielded``: the declarations that store the
     value in a field; the frontier's are added. ``holding``: {node: (the
     lines it holds the value on, the lines it reads it on)}; the
-    frontier's are added."""
+    frontier's are added. ``state``: what callees store into the objects
+    the frontier handed them (``_fill_rows``: ``filled``, ``fill_params``)
+    and the fields only their own type's code reads the value from
+    (``own``: {field: True}); updated."""
+    if state is None:
+        state = {"filled": {}, "fill_params": {}, "own": {}}
     reads, receivers, contracts, answering, fields = [], set(), set(), set(), set()
     lines = defaultdict(set)
+    # Callers a callee filled an object of: they hold the value from the
+    # call on, and pass on what they were handed in turn.
+    fills = defaultdict(set)
+    only = {}
+    for node in frontier:
+        if state["filled"].get(node):
+            lines[node].update(state["filled"][node])
+        if state["fill_params"].get(node):
+            received.setdefault(node, set()).update(state["fill_params"][node])
+            receivers.add(node)
+            fills[node] |= state["fill_params"][node]
     returning = await _returning(
         tx,
         {
@@ -1738,6 +2012,7 @@ async def _value_rows(
             answering.add(node)
     if not (reads or receivers or contracts or answering or lines or fields):
         return []
+    scope_ids = dict(repo_url=scope["repo_url"], snapshot_id=scope["snapshot_id"])
     if reads:
         for row in await _rows(
             tx, _VALUE_READ_LINES, pairs=reads, reads=list(VALUE_READS)
@@ -1771,9 +2046,11 @@ async def _value_rows(
     for start in range(0, len(ids), 2000):
         for row in await _rows(tx, _VALUE_OUT, ids=ids[start : start + 2000], **scope):
             out[row["target"]].append(row)
-    # Fields set only where a new object is built with the value: its
-    # readers read other objects.
-    instance_only = await _instance_writes(
+    # Whose object each field write puts the value in: a new or local one
+    # carries it on by the code's own flow, a parameter's back to the
+    # callers that handed it, the declaration's own object to its type's
+    # code; only an object any code reaches gives it to every reader.
+    writes = await _field_writes(
         tx,
         [
             (row, lines.get(target, set()) | stored.get(target, set()))
@@ -1785,6 +2062,7 @@ async def _value_rows(
                 or row["line"] in stored.get(target, ())
             )
         ],
+        scope_ids,
     )
     for target in ids:
         rows = out.get(target, [])
@@ -1848,9 +2126,32 @@ async def _value_rows(
             elif row["kind"] == "WRITES_FIELD" and (
                 row["line"] in read or row["line"] in stored.get(target, ())
             ):
-                if (target, row["dependent"]) not in instance_only:
+                stores, positions = writes.get(
+                    (target, row["dependent"]), ("all", set())
+                )
+                fills[target] |= positions
+                if positions and parent.get(target, (None, None))[1] in (
+                    PASSES_VALUE,
+                    RECEIVES_VALUE,
+                ):
+                    # Handed the value by one caller: only that caller's
+                    # object holds it after the call, not the objects its
+                    # other callers hand it.
+                    only[target] = parent[target][0]
+                if stores is None and positions:
+                    # Kept until a caller that hands the object on as it
+                    # was handed has no caller itself (``_fill_rows``).
+                    state.setdefault("fill_fields", {}).setdefault(target, []).append(
+                        row
+                    )
+                if stores is not None:
                     found.append((row, STORES_VALUE, ()))
                     fielded.add(target)
+                    own = state["own"]
+                    if stores == "all":
+                        own[row["dependent"]] = False
+                    else:
+                        own.setdefault(row["dependent"], True)
         if target in fielded:
             # A handler that puts the value in a field (of its response
             # message) answers with it there: the field's readers get it,
@@ -1877,11 +2178,31 @@ async def _value_rows(
             "received": positions,
         }
         for row, kind, positions in found
-    ]
+    ] + await _fill_rows(
+        tx,
+        {node: got for node, got in fills.items() if got},
+        state,
+        scope_ids,
+        only,
+    )
 
 
 # Hops by which code depends on code, carrying no value.
 _PLAIN = ("CALLS", "DISPATCHES_TO", "REFERENCES_FUNCTION", RUNS)
+
+
+def _same_owner(field, reader):
+    """Whether ``reader`` is code of the type that declares ``field``: its
+    name is the type's (``Type.member``) and it sits in the field's package
+    directory (Go) or file."""
+    owner = (field.get("name") or "").rsplit(".", 1)[0]
+    name = reader.get("name") or ""
+    if "." not in (field.get("name") or "") or not name.startswith(owner + "."):
+        return False
+    here, there = field.get("file") or "", reader.get("file") or ""
+    if here.endswith(".go"):
+        return here.rsplit("/", 1)[0] == there.rsplit("/", 1)[0]
+    return here == there
 
 
 def _takes_value(row, dependent, target, parent, received, upgraded):
@@ -1917,6 +2238,7 @@ _PACKAGE_LINES = (
 _IN_PROCESS = (
     "CALLS",
     PASSES_VALUE,
+    FILLS_VALUE,
     STORES_VALUE,
     "READS_FIELD",
     "READS_VALUE",
@@ -3132,6 +3454,10 @@ async def _walk(
     outlets = []
     # {node: (the lines it holds the value on, the lines it reads it on)}.
     holding = {}
+    # What callees store into objects their callers handed them, and the
+    # fields only their own type's code reads the value from
+    # (``_value_rows``).
+    value_state = {"filled": {}, "fill_params": {}, "own": {}}
     if trace is not None:
         trace.update(parent=parent, sinks=sinks, outlets=outlets, holding=holding)
     # The component whose process holds the changed value in memory, for
@@ -3207,6 +3533,7 @@ async def _walk(
             ),
             whole,
             holding,
+            value_state,
         )
         if stops is None:
             rows += await _kept_rows(
@@ -3291,7 +3618,7 @@ async def _walk(
                     continue
                 if parent.get(target, (None, None))[1] in VALUE_HOPS and row[
                     "type"
-                ] not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE,):
+                ] not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE, FILLS_VALUE):
                     # What receives the value changes with it; its callers, a
                     # contract's other clients, do not.
                     continue
@@ -3299,6 +3626,15 @@ async def _walk(
                     "type"
                 ] not in ("READS_FIELD", SAME_FIELD):
                     # A field that holds the changed value: its readers read it.
+                    continue
+                if (
+                    row["type"] == "READS_FIELD"
+                    and parent.get(target, (None, None))[1] == STORES_VALUE
+                    and value_state["own"].get(target)
+                    and not _same_owner(nodes.get(target) or {}, row["node"])
+                ):
+                    # Only code that set it on its own object holds it: the
+                    # field's own type's code reads that object's field.
                     continue
                 reached = parent.get(target, (None, None))[1]
                 if reached in (COPIED_FROM, COPIED_TO) and row["type"] not in (
@@ -3371,6 +3707,12 @@ async def _walk(
                     if not (exclude and _is_test(row["node"].get("file"))):
                         # Tests left out are not counted as guarded either.
                         stopped.setdefault(dependent, (target, row["node"]))
+                    continue
+                if dependent in depth and row["type"] == FILLS_VALUE:
+                    # Code reached before holds the value now in what it
+                    # handed the callee: its value hops are walked again.
+                    if dependent not in seeds:
+                        found.append(dependent)
                     continue
                 if dependent in depth:
                     if dependent not in seeds and (
@@ -3512,7 +3854,7 @@ async def _walk(
             tx, running, through_value, passers, stopped_passers
         )
         running = []
-        frontier = sorted(found)
+        frontier = sorted(set(found))
     if reached_only:
         return set(depth), stopped
     frontier = cut_frontier
@@ -3997,6 +4339,7 @@ _PASS_ON = (
 # The walk's own hops, in words (the rest are the shared format's).
 _HOP_WORDS = {
     PASSES_VALUE: ("gets the changed value from {t}", 35),
+    FILLS_VALUE: ("gets the changed value in what it hands {t}", 35),
     STORES_VALUE: ("holds the changed value {t} stores in it", 40),
     COPIED_FROM: ("is copied into {t}", 40),
     COPIED_TO: ("holds a copy of {t}", 40),

@@ -3928,6 +3928,358 @@ def _parameter_lines(function, content, sources=None, parts=False):
     ]
 
 
+def _receiver_name(function, content):
+    """The name ``function``'s own object goes by in its body: a Go
+    method's receiver, the first parameter of a Python method defined in a
+    class body (``self``, ``cls``); None otherwise (JavaScript and
+    TypeScript use ``this``)."""
+    if function.type == "method_declaration":
+        receiver = function.child_by_field_name("receiver")
+        for item in receiver.named_children if receiver is not None else ():
+            if item.type == "parameter_declaration":
+                name = item.child_by_field_name("name")
+                return _text(name, content) if name is not None else None
+        return None
+    if function.type != "function_definition":
+        return None
+    holder = function.parent
+    if holder is not None and holder.type == "decorated_definition":
+        holder = holder.parent
+    if (
+        holder is None
+        or holder.type != "block"
+        or holder.parent is None
+        or holder.parent.type != "class_definition"
+    ):
+        return None
+    parameters = function.child_by_field_name("parameters")
+    for item in parameters.named_children if parameters is not None else ():
+        if item.type == "identifier":
+            return _text(item, content)
+        if item.type in {"typed_parameter", "default_parameter"}:
+            name = next(
+                (c for c in item.named_children if c.type == "identifier"), None
+            )
+            return _text(name, content) if name is not None else None
+        return None
+    return None
+
+
+# Assignments that bind loop or channel names, not stores into an object.
+_LOOP_ASSIGNMENTS = frozenset(
+    {
+        "range_clause",
+        "for_in_statement",
+        "for_statement",
+        "for_in_clause",
+        "send_statement",
+        "type_switch_statement",
+        "receive_statement",
+    }
+)
+
+
+_SHADOWING = {
+    "for_statement",
+    "for_in_statement",
+    "for_range_loop",
+}
+
+
+def _object_root(value):
+    """The name an expression is an alias of or a part of (``m`` in
+    ``m[k].f``, ``*p``), or the expression itself."""
+    if value.type in {"expression_list", "pattern_list"}:
+        items = [c for c in value.named_children if c.type != "comment"]
+        if len(items) == 1:
+            value = items[0]
+    while value.type in _VALUE_PARTS or value.type in {
+        "parenthesized_expression",
+        "unary_expression",
+        "pointer_expression",
+    }:
+        inner = (
+            value.child_by_field_name(_VALUE_PARTS[value.type])
+            if value.type in _VALUE_PARTS
+            else (value.named_children[-1] if value.named_children else None)
+        )
+        if inner is None:
+            break
+        value = inner
+    return value
+
+
+def _shadowed_by(node, name, function, content):
+    """What the declaration of ``name`` nearest ``node`` inside a block of
+    ``function`` gives it (the root of what a Go ``range`` or a loop
+    iterates, the right side of a ``:=`` or ``let`` before it in an
+    enclosing block); None when no block in the function declares it
+    again (it is the function's own name: a parameter, the receiver)."""
+    child, current = node, node.parent
+    while current is not None and current.id != function.id:
+        if current.type in _SHADOWING:
+            clauses = [current] + [
+                c for c in current.named_children if c.type == "range_clause"
+            ]
+            for clause in clauses:
+                left = clause.child_by_field_name("left")
+                right = clause.child_by_field_name("right")
+                if (
+                    left is not None
+                    and right is not None
+                    and left.id != child.id
+                    and name in _declared_names(left, content)
+                ):
+                    return _object_root(right)
+        for sibling in current.named_children:
+            if sibling.id == child.id or sibling.start_byte >= child.start_byte:
+                break
+            declarators = [sibling] + [
+                c for c in sibling.named_children if c.type in _LOCAL_DECLARATIONS
+            ]
+            for declarator in declarators:
+                field = _LOCAL_DECLARATIONS.get(declarator.type)
+                if field is None:
+                    continue
+                for target in declarator.children_by_field_name(field):
+                    if name in _declared_names(target, content):
+                        right = declarator.child_by_field_name(
+                            "right"
+                        ) or declarator.child_by_field_name("value")
+                        return _object_root(right) if right is not None else target
+        child, current = current, current.parent
+    return None
+
+
+def _declared_names(node, content):
+    found, stack = set(), [node]
+    while stack:
+        n = stack.pop()
+        if n.type == "identifier":
+            found.add(_text(n, content))
+        elif n.type in {"expression_list", "pattern_list", "tuple_pattern"}:
+            stack.extend(n.named_children)
+    return found
+
+
+def _builds(call, content):
+    """Whether ``call`` builds a new object: ``new X()`` in JavaScript and
+    TypeScript, Go's ``new`` and ``make``."""
+    if call.type == "new_expression":
+        return True
+    function = _call_function(call)
+    return function is not None and _text(function, content) in {"new", "make"}
+
+
+def _object_origins(function, content, scope):
+    """{local name: where the object it names comes from}: ``pN`` for the
+    function's parameter N (or a part of it, ``x := m[k]``, ``for _, t :=
+    range ts``), ``r`` for its own object, ``l`` for one it builds or gets
+    from a call. Stores into a name's fields are not where it comes from."""
+    receiver = _receiver_name(function, content)
+    origins = {
+        name: {f"p{index}"}
+        for index, name in enumerate(_parameter_list(function, content))
+        if name is not None
+    }
+    for index, names in _parameter_patterns(function, content):
+        for name in names:
+            origins.setdefault(name, set()).add(f"p{index}")
+    if receiver is not None:
+        origins.setdefault(receiver, set()).add("r")
+    pairs = []
+    body = function.child_by_field_name("body")
+    stack = [] if body is None else [body]
+    while stack:
+        current = stack.pop()
+        stack.extend(current.named_children)
+        fields = _VALUE_ASSIGNMENTS.get(current.type)
+        if fields is None:
+            continue
+        right = current.child_by_field_name(fields[1])
+        if right is None:
+            continue
+        # Only an alias of an object or a part of one is that object (``t
+        # := m[k]``, ``x = obj.items``, a loop over it); what a call or any
+        # other expression gives is another.
+        names = set()
+        values = (
+            [c for c in right.named_children if c.type != "comment"]
+            if right.type in {"expression_list", "pattern_list"}
+            else [right]
+        )
+        for value in values:
+            while value.type in _VALUE_PARTS or value.type in {
+                "parenthesized_expression",
+                "unary_expression",
+                "pointer_expression",
+            }:
+                inner = (
+                    value.child_by_field_name(_VALUE_PARTS[value.type])
+                    if value.type in _VALUE_PARTS
+                    else (value.named_children[-1] if value.named_children else None)
+                )
+                if inner is None:
+                    break
+                value = inner
+            if value.type == "identifier":
+                names.add(_key(value, content, scope))
+            elif value.type == "this":
+                names.add("this")
+            elif value.type in _CALL_NODES and not _builds(value, content):
+                # What a call returns may be an object other code holds
+                # too (a registry's entry, a cached one).
+                names.add("@call")
+        for item in current.children_by_field_name(fields[0]):
+            stack_names = [item]
+            while stack_names:
+                n = stack_names.pop()
+                if n.type == "identifier":
+                    pairs.append((_key(n, content, scope), names))
+                elif n.type in {
+                    "expression_list",
+                    "pattern_list",
+                    "tuple_pattern",
+                    "list_pattern",
+                }:
+                    stack_names.extend(n.named_children)
+    for target, _ in pairs:
+        origins.setdefault(target, {"l"})
+    origins.setdefault("this", {"r"})
+    origins["@call"] = {"g"}
+    changed = True
+    while changed:
+        changed = False
+        for target, names in pairs:
+            got = set()
+            for name in names:
+                got |= {t for t in origins.get(name, ()) if t != "l"}
+            if not got <= origins[target]:
+                origins[target] |= got
+                changed = True
+    return origins
+
+
+def _field_store_lines(function, content, sources=None):
+    """``"line:kinds"`` for each line of ``function``'s body that stores
+    into a field or element of an object (``o.f = v``, ``o[k] = v``,
+    ``o[k].f = v``), by whose object it is: ``pN`` for one the function
+    was handed as its parameter N (or a local holding one), ``r`` for the
+    function's own object (a receiver, ``self``, ``this``), ``l`` for one
+    only the function holds (a local it builds or gets), ``g`` for any
+    other (a package variable, a captured name, a call's result). A store
+    into a field of one object reaches the code that object goes to, not
+    every reader of the field; None when there is none."""
+    body = function.child_by_field_name("body")
+    if body is None:
+        return None
+    if sources is None:
+        sources = _value_sources(function, content)
+    scope = getattr(sources, "scope", None) or _Scope(function, content)
+    receiver = _receiver_name(function, content)
+
+    stores = []
+    stack = [body]
+    while stack:
+        current = stack.pop()
+        stack.extend(current.named_children)
+        fields = _VALUE_ASSIGNMENTS.get(current.type)
+        if fields is None or current.type in _LOOP_ASSIGNMENTS:
+            continue
+        items = []
+        for item in current.children_by_field_name(fields[0]):
+            if item.type in {"expression_list", "pattern_list", "tuple_pattern"}:
+                items.extend(c for c in item.named_children if c.type != "comment")
+            else:
+                items.append(item)
+        for item in items:
+            # ``*p = v`` stores into what ``p`` points to.
+            pointee = False
+            while item.type in {"parenthesized_expression", "unary_expression"}:
+                if not item.named_children:
+                    break
+                pointee = pointee or item.type == "unary_expression"
+                item = item.named_children[-1]
+            if item.type not in _VALUE_PARTS and not (
+                pointee and item.type == "identifier"
+            ):
+                continue
+            root = item
+            while root.type in _VALUE_PARTS or root.type in {
+                "parenthesized_expression",
+                "unary_expression",
+            }:
+                inner = (
+                    root.child_by_field_name(_VALUE_PARTS[root.type])
+                    if root.type in _VALUE_PARTS
+                    else (root.named_children[-1] if root.named_children else None)
+                )
+                if inner is None:
+                    break
+                root = inner
+            stores.append((item.start_point.row + 1, root))
+    if not stores:
+        return None
+    declared = _redeclared(
+        function,
+        content,
+        {_text(r, content) for _, r in stores if r.type == "identifier"},
+    )
+
+    origins = _object_origins(function, content, scope)
+    handed_names = {
+        name: {f"p{index}"}
+        for index, name in enumerate(_parameter_list(function, content))
+        if name is not None
+    }
+
+    def kinds(root):
+        if root.type == "this":
+            return {"r"}
+        if root.type != "identifier":
+            return {"g"}
+        name = _text(root, content)
+        key = _key(root, content, scope)
+        value = _shadowed_by(root, name, function, content)
+        if value is not None:
+            # A name a block declares again (a loop's, a ``:=`` in it):
+            # that object, not the parameter or receiver of the same name.
+            if value.type == "identifier":
+                inner = _key(value, content, scope)
+                if inner != key:
+                    found = origins.get(inner)
+                    if found is None:
+                        local = _redeclared(function, content, {_text(value, content)})
+                        return {"l"} if local else {"g"}
+                    handed = {t for t in found if t.startswith("p")}
+                    return handed | (found & {"g", "r"}) or {"l"}
+            if value.type == "this":
+                return {"r"}
+            if value.type in _CALL_NODES and not _builds(value, content):
+                return {"g"}
+            return {"l"}
+        if name == receiver and key == name:
+            return {"r"}
+        if key in handed_names:
+            # The function's own parameter: the object its caller hands.
+            return set(handed_names[key])
+        found = origins.get(key)
+        if found is None:
+            return {"l"} if name in declared else {"g"}
+        handed = {t for t in found if t.startswith("p")} | (found & {"g"})
+        return handed or (found & {"r"}) or {"l"}
+
+    found = defaultdict(set)
+    for line, root in stores:
+        found[line] |= kinds(root)
+    if not found:
+        return None
+    return [
+        f"{line}:" + ",".join(sorted(found[line]))
+        for line in sorted(found)[:_VALUE_LINES]
+    ]
+
+
 def _value_token_order(token):
     return (0, token, "") if type(token) is int else (1, 0, token)
 
@@ -8369,16 +8721,18 @@ def declaration_sources(
         function = declared_node
         if function.type not in _FUNCTION_NODES:
             function = function.child_by_field_name("value")
-        used = parts = returned = None
+        used = parts = returned = stores = None
         if function is not None and function.type in _FUNCTION_NODES:
             held = _value_sources(function, content)
             used = _parameter_lines(function, content, held)
             parts = _parameter_lines(function, content, held, parts=True)
             returned = _return_sources(function, content, held)
+            stores = _field_store_lines(function, content, held)
         sources[definition_id] = {
             **({"parameter_lines": used} if used else {}),
             **({"parameter_part_lines": parts} if parts else {}),
             **({"return_sources": returned} if returned else {}),
+            **({"field_store_lines": stores} if stores else {}),
             # Where the declaration starts after its decorators, in characters.
             "signature": _signature(
                 head,
