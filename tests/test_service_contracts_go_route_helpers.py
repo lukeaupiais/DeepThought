@@ -145,3 +145,54 @@ class RouteHelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+OPTIONAL_ROUTER = """package api
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+)
+
+type Options struct {
+	BaseRouter chi.Router
+}
+
+func Handler(h http.HandlerFunc, options Options) http.Handler {
+	r := options.BaseRouter
+	if r == nil {
+		r = chi.NewRouter()
+	}
+	r.Group(func(r chi.Router) {
+		r.Get("/trainings", h)
+	})
+	return r
+}
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter-go is not installed")
+@needs_go
+class OptionalRouterTests(unittest.TestCase):
+    def test_a_router_given_or_made_keeps_one_route(self):
+        # The router is the caller's (prefix unknown) or a new one (no
+        # prefix): one registration, one endpoint, read with the known base.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {
+                **go_stub_files(),
+                "svc/go.mod": go_mod("example.com/svc", "github.com/go-chi/chi/v5"),
+                "svc/api/routes.go": OPTIONAL_ROUTER,
+            }
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+        _, routes, _, _, _ = tool.last_facts
+        self.assertEqual(
+            [(r.methods, r.path, r.base_unknown) for r in routes],
+            [(("GET",), "/trainings", False)],
+        )

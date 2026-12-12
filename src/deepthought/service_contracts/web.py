@@ -257,6 +257,26 @@ class _Context:
             self.unread.append(Unread(self.file, line, "route", "path_not_literal"))
             return
         full = join_paths(path)
+        site = (line, node.start_point.column, tuple(sorted(set(methods))), full)
+        same = next(
+            (
+                i
+                for i, r in enumerate(self.routes)
+                if (r.line, r.column, r.methods, r.path) == site
+                and r.handler_id == handler_id
+                and r.base_unknown != bool(base_unknown)
+            ),
+            None,
+        )
+        if same is not None:
+            # One registration read with several router prefixes, one of them
+            # unknown (a router taken from options, else a new one): the
+            # unknown base is matched as adding no segments, so the known
+            # reading covers it and the endpoint keeps one node.
+            if not base_unknown:
+                del self.routes[same]
+            else:
+                return
         self.routes.append(
             HttpRoute(
                 id=self.make_id("HttpRoute", f"{','.join(methods)} {full}"),
