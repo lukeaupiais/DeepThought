@@ -1281,6 +1281,53 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 names["load"], repo, guard="no_such_check", **options
             )
 
+    async def test_a_check_deciding_as_the_guard_does_guards_too(self):
+        # check and check_read decide on the same callees (members, grant);
+        # check_post shares only one of the two, log is used everywhere.
+        files = {
+            "app.py": "def load(key):\n    return key\n\n"
+            "def log(x):\n    return x\n\n"
+            "def members(user):\n    log(user)\n    return [user]\n\n"
+            "def grant(roles, perm):\n    log(perm)\n    return perm in roles\n\n"
+            "def check(user, perm):\n    log(user)\n"
+            "    return grant(members(user), perm)\n\n"
+            "def check_read(user):\n    log(user)\n"
+            "    return grant(members(user), 'read')\n\n"
+            "def check_post(user):\n    return grant([user], 'post')\n\n"
+            "def view_a(u):\n    check(u, 1)\n    log(u)\n    return load(1)\n\n"
+            "def view_b(u):\n    check_read(u)\n    log(u)\n    return load(2)\n\n"
+            "def view_c(u):\n    check_post(u)\n    log(u)\n    return load(3)\n\n"
+            "def view_d(u):\n    check(u, 2)\n    return load(4)\n\n"
+            "def view_e(u):\n    check(u, 3)\n    return load(5)\n\n"
+            "def view_f(u):\n    check(u, 4)\n    return load(6)\n",
+        }
+
+        class PythonTool(TreeSitterTool):
+            async def analyze(self, repo_url, **options):
+                return await super().analyze(repo_url, languages=("python",))
+
+        repo, snapshot, names = await self.write(PythonTool, files, "tree-sitter")
+        radius = await self.service.get_blast_radius(
+            names["load"],
+            repo,
+            snapshot_id=snapshot,
+            max_entries=10,
+            view="entry_points",
+            guard=names["check"],
+        )
+        chains = sorted(e.get("chain") for g in radius["groups"] for e in g["examples"])
+        # view_b runs the same decision through check_read: only view_c,
+        # whose check reads other data, skips it.
+        self.assertEqual(chains, ["view_c > load"])
+        self.assertEqual(
+            radius["guard"]["same_check"],
+            ["check_read decides as check does: both call grant, members"],
+        )
+        self.assertIn(
+            "view_b (calls check_read)",
+            [e.split(" ", 1)[1] for e in radius["guard"]["guarded_examples"]],
+        )
+
     async def test_blast_radius_reaches_jobs_run_inside_a_method_call(self):
         # The lock is a method (m.Using(...)): its CALLS edge sits at
         # `Using`, where runs_in must name it too.

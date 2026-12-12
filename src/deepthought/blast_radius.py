@@ -2535,6 +2535,8 @@ class _Guard(dict):
         self.wrappers = list(wrappers)
         self.guards = set()
         self.unknown = []
+        # {sibling check name: (the guard it shares a core with, the core)}
+        self.family = {}
 
 
 async def _guard_callers(tx, ids, repo_url, snapshot_id):
@@ -2563,6 +2565,53 @@ async def _guard_callers(tx, ids, repo_url, snapshot_id):
     found = {}
     for row in rows:
         found.setdefault(row["id"], row["name"])
+    return found
+
+
+# The checks beside a guard that decide the same thing: a callee of the
+# guard is part of its decision core when someone else calls it too but
+# fewer declarations call it than call the guard (an inner check or the
+# read of the permission or member data it decides on, not a helper used
+# everywhere); another declaration outside tests that calls two or more
+# of that core (one shared helper is not a decision) makes the same
+# decision on the same data, so it guards it as well. Read
+# from CALLS links only, in any language.
+_GUARD_FAMILY = (
+    "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
+    "OPTIONAL MATCH (gu)-[:CALLS]->(g) "
+    "WITH g, count(DISTINCT gu) AS users "
+    "MATCH (g)-[:CALLS]->(c) "
+    "WHERE c <> g AND c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND c.file_path IS NOT NULL AND NOT c:UnresolvedCall "
+    "MATCH (cu)-[:CALLS]->(c) "
+    "WITH g, users, c, count(DISTINCT cu) AS callers "
+    "WHERE callers >= 2 AND callers < users "
+    "WITH g, collect(DISTINCT c) AS called "
+    # An implementation of a called interface method is the same callee.
+    "WITH g, [c IN called WHERE NOT any(i IN called "
+    "WHERE (i)-[:DISPATCHES_TO]->(c))] AS core WHERE size(core) > 0 "
+    "UNWIND core AS c MATCH (c)-[:DISPATCHES_TO*0..1]->(x) "
+    "MATCH (s)-[:CALLS]->(x) "
+    "WHERE s <> g AND NOT elementId(s) IN $ids "
+    "AND s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
+    "AND NOT s:File AND NOT (s)-[:CALLS]->(g) AND NOT (g)-[:CALLS]->(s) "
+    "WITH g, core, s, collect(DISTINCT c.name) AS shared "
+    "WHERE size(shared) >= 2 "
+    "RETURN elementId(s) AS id, s.name AS name, s.file_path AS path, "
+    "g.name AS guard, shared "
+    "ORDER BY id, guard"
+)
+
+
+async def _guard_family(tx, ids, repo_url, snapshot_id):
+    """{id: row} of the checks that share most of a guard's decision core
+    (``_GUARD_FAMILY``), with the guard and the shared callees."""
+    found = {}
+    for row in await _rows(
+        tx, _GUARD_FAMILY, ids=list(ids), repo_url=repo_url, snapshot_id=snapshot_id
+    ):
+        if not _is_test(row["path"] or ""):
+            found.setdefault(row["id"], row)
     return found
 
 
@@ -2721,11 +2770,18 @@ async def _guard_stops(
         guards.update(own)
     if not guards:
         raise first
+    names = sorted({node.get("name") or "" for node in guards.values()})
+    family = await _guard_family(tx, sorted(guards), repo_url, snapshot_id)
+    for id, row in family.items():
+        guards.setdefault(id, {"name": row["name"]})
     callers = await _guard_callers(tx, sorted(guards), repo_url, snapshot_id)
-    stops = _Guard(sorted({node.get("name") or "" for node in guards.values()}))
+    stops = _Guard(names)
     stops.update({id: node.get("name") for id, node in guards.items()})
     stops.guards = set(guards)
     stops.unknown = unknown
+    stops.family = {
+        row["name"]: (row["guard"], sorted(row["shared"])) for row in family.values()
+    }
     for id, name in callers.items():
         stops.setdefault(id, name)
     for id, name in (
@@ -3413,6 +3469,30 @@ def _guard_answer(stops, stopped, subject):
         "guarded_declarations": len(met),
         "guarded_examples": met[:12],
     }
+    if stops.family:
+        answer["same_check"] = [
+            f"{name} decides as {guard} does: both call {', '.join(shared)}"
+            for name, (guard, shared) in sorted(stops.family.items())
+        ]
+        answer["says"] += (
+            " Checks that call two or more of what the guard decides with (the "
+            "callees fewer declarations use than use the guard) make the same "
+            "decision: they are part of the check (same_check), and code "
+            "calling them is guarded too."
+        )
+    if len(met) > 12:
+        # Every guarded declaration, by file: each runs the check, so each
+        # is where a change to what the check decides lands.
+        by_file = defaultdict(list)
+        for id, (_, node) in stopped.items():
+            if id not in stops.guards:
+                by_file[node.get("file")].append(
+                    f"{node.get('name')}:{node.get('start_line')}"
+                )
+        answer["guarded_by_file"] = {
+            file: ", ".join(sorted(names)) for file, names in sorted(by_file.items())
+        }
+        answer.pop("guarded_examples")
     if stops.unknown:
         answer["guard_not_found"] = (
             f"{', '.join(stops.unknown)} names no declaration in this snapshot"
