@@ -250,6 +250,22 @@ class _Writes:
                 return True
             if parent.type == "delete_statement":
                 return True
+            if language in ("typescript", "javascript"):
+                # `{postId: v}`, `{postId}` and `<Item postId={v} />`: the
+                # key names the field the object (a component's props for
+                # a JSX element) is built with, as a Go keyed element does.
+                if parent.type == "pair":
+                    return parent.child_by_field_name("key") == child and (
+                        child.type in {"property_identifier", "string"}
+                    )
+                if parent.type == "object" and child.type == (
+                    "shorthand_property_identifier"
+                ):
+                    return True
+                if parent.type == "jsx_attribute":
+                    return parent.named_children[:1] == [child] and (
+                        child.type == "property_identifier"
+                    )
             if language == "go" and parent.type in {"keyed_element", "literal_element"}:
                 # `T{Field: v}`: the key names the field written. A map
                 # literal's key (`{k.ID: v}`) is an expression it reads.
