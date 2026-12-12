@@ -109,6 +109,12 @@ def _reached(plan):
         if _STRENGTH.get(kind, 9) < _STRENGTH.get(row["kind"], 9):
             row["kind"] = kind
         row["steps"] |= set(steps)
+        if kind in _MUST or (
+            site is not None and set(site.get("relations") or ()) - _DEEPER
+        ):
+            # Directly affected: it calls, reads, receives or implements
+            # what a step changes (one link), not a place further along.
+            row["direct"] = True
         if site is not None and kind == "retest":
             row.setdefault("calls", set()).update(
                 (line, fmt.short_name(name) or name)
@@ -868,6 +874,9 @@ def _retest_kept():
 
 
 _MUST_KEPT = "\0must"
+_DIRECT_KEPT = "\0direct"
+# Links that reach a place further along than what a step changes.
+_DEEPER = {"PASSES_ON"}
 _ONLY_KEPT = "\0only"
 _ELSEWHERE_KEPT = "\0elsewhere"
 _STRENGTH = {"step": 0, "forced": 1, "member": 2, "exit": 3, "retest": 4}
@@ -1068,6 +1077,27 @@ async def _answer_not_in_plan(service, record, reached, text):
 
 def _count_names(lines):
     return sum(len(line.split(": ", 1)[1].split(", ")) for line in lines)
+
+
+def _undecided_direct(reached, decided):
+    """Places that call, read, receive or implement what a step changes and
+    have no decision: ``["path: name (line), ...", ...]``, one line per
+    file. Code a step holds goes with the step, and test code is left out."""
+    by_file = {}
+    for a, row in reached.items():
+        p = row["place"]
+        if (
+            row.get("direct")
+            and not row["auto"]
+            and a not in decided
+            and p.file
+            and not p.test
+        ):
+            name = fmt.short_name(p.name) or p.name
+            by_file.setdefault(p.file, set()).add(
+                f"{name} ({p.line})" if p.line else name
+            )
+    return [f"{f}: " + ", ".join(sorted(v)) for f, v in sorted(by_file.items())]
 
 
 def _answer_decisions(reached, decided, text):
@@ -2350,6 +2380,15 @@ async def _edit_plan(
                         kept.setdefault(_ELSEWHERE_KEPT, set()).add(a)
                     elif not one and before[a]["kind"] == "exit":
                         kept.setdefault(_EXIT_KEPT, set()).add(a)
+                    elif (
+                        (not one or _bulk or len(specs) > 1)
+                        and before[a].get("direct")
+                        and not before[a]["auto"]
+                        and not before[a]["place"].test
+                    ):
+                        # A place that uses what a step changes directly
+                        # is cleared only by a note of its own.
+                        kept.setdefault(_DIRECT_KEPT, set()).add(a)
                     elif not one and before[a]["kind"] == "retest" and _retest_kept():
                         kept.setdefault(_RETEST_KEPT, set()).add(a)
             if kept:
@@ -2454,6 +2493,22 @@ async def _edit_plan(
                 'covered by that step (verdict="covered", covered_by=the '
                 "step). If the step drops the link, the place is left unused: "
                 "remove or rewrite it with a step, or decide it change.",
+            ]
+        direct = kept.pop(_DIRECT_KEPT, set())
+        if direct:
+            out.setdefault("kept_open", [])
+            out["kept_open"] += [
+                f"{len(direct)} place(s) that use what a step changes stay "
+                "open: "
+                + ", ".join(
+                    f"{a} {before[a]['place'].name}" for a in sorted(direct)[:6]
+                )
+                + (" ..." if len(direct) > 6 else ""),
+                "Each calls, reads, receives or implements changed code. A "
+                "note on several places does not settle it: decide each by "
+                'its own file:line with its own reason (decide=[{"place": '
+                '..., "reason": ...}, ...] takes many in one call), or '
+                "change / covered where it changes.",
             ]
         exits = kept.pop(_EXIT_KEPT, set())
         if exits:
@@ -2848,8 +2903,27 @@ async def _check_plan(
             )
         if checks:
             out["answer_check"] = " ".join(checks)
-        if report:
-            out["final_answer"] = final_answer(await export_plan(service, plan, branch))
+    if report or (answer or "").strip():
+        waiting = _undecided_direct(reached, decided)
+        if waiting:
+            n = _count_names(waiting)
+            out["done"] = False
+            out["undecided_direct"] = waiting
+            out["finish"] = (
+                f"Not finished: {n} place(s) that call, read, receive or "
+                "implement what a step changes have no decision "
+                "(undecided_direct). Decide each before the final answer: "
+                "change or covered where it changes, not_affected with a "
+                'reason of its own (decide=[{"place": "file:line", '
+                '"reason": ...}, ...]). Until then the final answer lists '
+                "them as changing."
+            )
+        else:
+            out["done"] = True
+            if report:
+                out["final_answer"] = final_answer(
+                    await export_plan(service, plan, branch)
+                )
     out = json.loads(json.dumps(out, default=str))
     if report:
         out = _report_parts(out, full, parts, record)
@@ -3241,6 +3315,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 "reason": (d or {}).get("reason", ""),
                 "decided": bool(d),
                 "auto": row["auto"],
+                "direct": bool(row.get("direct")),
                 "steps": sorted(row["steps"]),
                 "uses": sorted(row.get("packages") or ()),
             }
@@ -3333,11 +3408,13 @@ def final_answer(exported):
         elif x.get("auto") == "step":
             changes.setdefault((x["file"], why_step(x)), []).append(x)
         elif x.get("verdict") == "open" and (
-            x.get("kind") in _MUST or x["file"] in touched
+            x.get("kind") in _MUST or x.get("direct") or x["file"] in touched
         ):
             how = (
                 "the change forces it"
                 if x.get("kind") in _MUST
+                else "it uses what a step changes"
+                if x.get("direct")
                 else "the change reaches it in a file the plan changes"
             )
             open_.setdefault((x["file"], how), []).append(x)
