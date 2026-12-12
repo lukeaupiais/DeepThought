@@ -3311,7 +3311,19 @@ calls, so a CommonJS module gets IMPORTS edges as well.
 
 A variable declared with an arrow function or an anonymous function
 expression (`const walk = function* () {}`) is a `Function` declaration with
-the variable's name, so calls inside it belong to it. A class field that holds
+the variable's name, so calls inside it belong to it. So is a variable
+declared with a call given such a function as an argument, directly or
+through calls up to four deep (`const Row = memo(forwardRef((p, r) =>
+...))`, `const load = createAsyncThunk('t', async () => ...)`, `const
+getOpen = createSelector(getItems, (items) => ...)`, `const save =
+debounce(() => ...)`): the name holds what the call builds from the
+function, its calls belong to the name, and calls of the name link to it. A
+function inside an object argument (`createSlice({reducers: {...}})`) does
+not count. A thunk's messages at that declaration's line keep their own
+lines: the walk follows `P/fulfilled` only where the change reaches the
+creator's result lines (focalboard: 108 more calls linked, of them every
+`dispatch(thunk())`; `OctoClient.getMe` reaches 63 places, not 55, adding
+`initialLoad` and `fetchMe` by name). A class field that holds
 one (`fetch = async () => {}`, `static make = function () {}`, a `#private`
 field too) is a `Method` of the class with the field's name (`static` when the
 field is), so calls inside it belong to the field, impact reaches its

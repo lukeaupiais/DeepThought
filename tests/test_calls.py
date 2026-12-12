@@ -1098,6 +1098,49 @@ class TypeScriptCallTests(unittest.TestCase):
         self.assertEqual(found[("gen.ts", 5, "walk")][:2], ("linked", "gen.ts::walk"))
         self.assertEqual(found[("gen.ts", 5, "plain")][:2], ("linked", "gen.ts::plain"))
 
+    def test_calls_wrapping_a_function_literal_declare_their_variable(self):
+        # A name bound to a call given a function literal holds what the
+        # call builds from it (a memoised component, a thunk, a selector).
+        result = analyze(
+            {
+                "wrap.ts": (
+                    "function leaf() {}\n"
+                    "function wrap(f: any, g?: any) { return f; }\n"
+                    "export const thunk = wrap('t', async () => { leaf(); });\n"
+                    "const nested = wrap(wrap(() => { leaf(); }));\n"
+                    "const data = wrap({ run: () => leaf() });\n"
+                    "thunk(); nested();\n"
+                ),
+            },
+            "typescript",
+        )
+        callers = {
+            (s.line, s.callee): next(
+                (d.symbol for d in result.definitions if d.id == s.caller_id), None
+            )
+            for s in result.call_sites
+        }
+        self.assertEqual(callers[(3, "leaf")], "thunk")
+        self.assertEqual(callers[(4, "leaf")], "nested")
+        # The wrapping calls run where the variable is declared.
+        self.assertEqual(
+            [
+                s.caller_id
+                for s in result.call_sites
+                if s.callee == "wrap" and s.line in (3, 4)
+            ],
+            [None, None, None],
+        )
+        # A function inside an object argument is not the call's function.
+        self.assertNotEqual(callers[(5, "leaf")], "data")
+        found = links(result)
+        self.assertEqual(
+            found[("wrap.ts", 6, "thunk")][:2], ("linked", "wrap.ts::thunk")
+        )
+        self.assertEqual(
+            found[("wrap.ts", 6, "nested")][:2], ("linked", "wrap.ts::nested")
+        )
+
     def test_new_links_to_the_constructor_the_class_declares(self):
         result = analyze(
             {

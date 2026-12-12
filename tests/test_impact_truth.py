@@ -347,6 +347,40 @@ class NestedFunctionTests(unittest.TestCase):
             samples["missed"], [["a.ts", 1, "a.test.ts", 12, "wrap(…)", 1]]
         )
 
+    def test_a_variable_holding_a_wrapped_callback_is_the_callback(self):
+        import deepthought
+
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo)
+        (repo / "a.ts").write_text("export function base() {\n  return 1\n}\n", "utf-8")
+        (repo / "b.ts").write_text(
+            "import { base } from './a'\n"
+            "declare function wrap(f: () => number): () => number\n"
+            "export const App = wrap(() => base())\n",
+            "utf-8",
+        )
+        from deepthought.ts_modules import with_compiler_modules
+
+        result = with_compiler_modules(
+            deepthought.analyze_repository(
+                repo, repository_id="t", languages=("typescript",)
+            ),
+            repo,
+        )
+        # The oracle keys the callback by the line its call starts on and
+        # labels it by the call; the engine names it by the variable.
+        nodes = {("a.ts", 1): "base", ("b.ts", 3): "wrap(…)"}
+        truth = {
+            ("a.ts", 1, "base"): {
+                ("a.ts", 1, "base"): 0,
+                ("b.ts", 3, "wrap(…)"): 1,
+            }
+        }
+        report, _ = impact_truth.score(result, truth, fold_nested=True, nodes=nodes)
+        self.assertEqual(
+            (report["confirmed"], report["extra"], report["missed"]), (1, 0, 0)
+        )
+
 
 class FunctionValueTests(unittest.TestCase):
     def test_initializers_that_hold_a_function(self):
