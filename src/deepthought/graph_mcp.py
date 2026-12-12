@@ -815,7 +815,7 @@ def create_server(instructions=None):
               about, then add the preparations and consumer work the impact
               calls for.
             - a decision: ``decide`` (places as ``file:line``, whole files,
-              areas or component names), ``verdict`` change (needs its own
+              impact group ids, areas or component names), ``verdict`` change (needs its own
               work), covered (a step handles it; ``covered_by`` names the
               step) or not_affected: a note with a ``reason`` (required) on
               an area that uses changed code but does not change; its places

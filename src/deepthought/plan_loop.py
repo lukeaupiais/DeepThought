@@ -29,6 +29,7 @@ one language, framework or codebase.
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 import functools
@@ -38,6 +39,7 @@ import re
 from uuid import uuid4
 
 from . import answer_format as fmt
+from . import blast_radius as br
 from . import call_budget
 from . import code_identity as ci
 from . import plan_check as pc
@@ -431,6 +433,70 @@ async def _uses(plan, reached):
     await _packages(plan, reached)
     await _only(plan, reached)
     await _does(plan, reached)
+    await _groups(plan, reached)
+
+
+# How long one step's group walk may take; a step whose walk fails or times
+# out leaves its places listed by area.
+_GROUP_TIMEOUT = 60
+# Group walks read at once.
+_GROUP_WALKS = 4
+# Hops a group walk follows. A plan's re-test places sit near its steps;
+# the far reach a full walk adds costs about five times the time and moves
+# few near places to another group (measured: 386 of 404 places one or two
+# hops away keep theirs). A place beyond it stays listed by area.
+_GROUP_DEPTH = 8
+
+
+async def _groups(plan, reached):
+    """Tag each re-test place with its impact group: the places a step
+    reaches through one shared point (a contract kind, an interface type, a
+    shared step its callers go through, or the step's own code), by role,
+    component, link kind and direct or further (``impact_groups``). A place
+    several steps reach takes the group of the step it is nearest. The
+    planner lists and decides re-test places by these groups; a place in no
+    group stays listed by its area."""
+    session = ps._session(plan["service"], plan["session_id"])
+    cache = plan.setdefault("group_walks", {})
+    memos = {
+        ident: f"{plan['snapshot_id']}|{state['target']}"
+        for ident, state in session["edits"].items()
+        if state["edit"]["op"] != "add" and state.get("target")
+    }
+    targets = {memo: session["edits"][ident]["target"] for ident, memo in memos.items()}
+    limit = asyncio.Semaphore(_GROUP_WALKS)
+
+    async def walk(memo):
+        async with limit:
+            try:
+                cache[memo] = await br.group_members(
+                    plan["service"],
+                    targets[memo],
+                    plan["repo_url"],
+                    snapshot_id=plan["snapshot_id"],
+                    max_depth=_GROUP_DEPTH,
+                    timeout=_GROUP_TIMEOUT,
+                )
+            except Exception:  # noqa: BLE001 - grouping, never a failure
+                cache[memo] = {}
+
+    await asyncio.gather(*(walk(m) for m in sorted(set(targets) - set(cache))))
+    walks = {ident: cache[memo] for ident, memo in memos.items()}
+    for row in reached.values():
+        row.pop("group", None)
+        if row["kind"] != "retest" or not row["node"]:
+            continue
+        found = [
+            walks[i][row["node"]]
+            for i in sorted(row["steps"])
+            if row["node"] in walks.get(i, {})
+        ]
+        if found:
+            best = min(found, key=lambda m: m.get("depth") or 0)
+            row["group"] = "g" + best["key"][:8]
+            # The label's own count is the whole walk's; the listing
+            # counts the plan's open places.
+            row["group_label"] = re.sub(r"^\d+ ", "", best["label"])
 
 
 _CODE_LINE = 120
@@ -1428,7 +1494,61 @@ def _reach(rows):
             f"... {len(exits) - _SHOWN} more place(s) skipping the changed "
             "check (checkPlan(report=true) lists all)"
         )
-    out += _areas([r for r in hand if r["kind"] not in _MUST + ("exit",)])
+    rest = [r for r in hand if r["kind"] not in _MUST + ("exit",)]
+    out += _group_lines([r for r in rest if r.get("group")])
+    out += _areas([r for r in rest if not r.get("group")])
+    return out
+
+
+_GROUPS_SHOWN = 40
+
+
+def _varied(rows, n):
+    """``n`` examples that differ: a different file and a different use of
+    the changed call's result first, so a group whose places do not all
+    belong together shows it."""
+    ranked = sorted(rows, key=lambda r: (r["place"].rank, r["place"].file or ""))
+    out, files, uses = [], set(), set()
+    for r in ranked:
+        if len(out) == n:
+            break
+        if r["place"].file not in files and r.get("use") not in uses:
+            out.append(r)
+            files.add(r["place"].file)
+            uses.add(r.get("use"))
+    for r in ranked:
+        if len(out) == n:
+            break
+        if r not in out and r["place"].file not in files:
+            out.append(r)
+            files.add(r["place"].file)
+    return out + [r for r in ranked if r not in out][: n - len(out)]
+
+
+def _group_lines(rows, examples=3):
+    """``g1a2b3c4d: 12 code places in api, directly through ...: 12 re-test
+    place(s) in 5 file(s); e.g. ...``, largest first: one line per impact
+    group, decided at once by its id or split by its places."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["group"], []).append(r)
+    ranked = sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    out = []
+    for gid, rs in ranked[:_GROUPS_SHOWN]:
+        files = {r["place"].file for r in rs}
+        uses = sorted({r["use"] for r in rs if r.get("use")})
+        out.append(
+            f"{gid}: {rs[0]['group_label']}: {len(rs)} re-test place(s) in "
+            f"{len(files)} file(s)"
+            + (f"; results {', '.join(uses)}" if len(uses) > 1 else "")
+            + "; e.g. "
+            + "; ".join(_evidence(r) for r in _varied(rs, examples))
+        )
+    if len(ranked) > _GROUPS_SHOWN:
+        out.append(
+            f"{len(ranked) - _GROUPS_SHOWN} more group(s): "
+            + ", ".join(f"{gid} ({len(rs)})" for gid, rs in ranked[_GROUPS_SHOWN:])
+        )
     return out
 
 
@@ -1809,10 +1929,14 @@ async def _documents(plan):
 
 def _resolve(spec, reached, open_only):
     """Anchors a decision names: ``file:line``, ``file#Name``, a whole
-    file, or a component name (every open place in it)."""
+    file, an impact group's id, an area or a component name (every open
+    place in it)."""
     pool = {a: r for a, r in reached.items() if not open_only or a in open_only}
     if spec in reached:
         return [spec]
+    hits = [a for a, r in pool.items() if r.get("group") == spec]
+    if hits:
+        return hits
     path, _, line = spec.rpartition(":")
     if line.isdigit():
         hits = [
@@ -1842,6 +1966,28 @@ def _resolve(spec, reached, open_only):
 
 def _same_file(a, b):
     return bool(a and b) and (a == b or a.endswith("/" + b) or b.endswith("/" + a))
+
+
+def _unit(row):
+    """What a re-test place is listed and decided under: its impact group,
+    else its area."""
+    return row.get("group") or _area(row["place"])
+
+
+_UNIT_ONE = {
+    "group(s)": "group",
+    "area(s)": "area",
+    "group(s) and area(s)": "group and area",
+}
+
+
+def _unit_word(rows):
+    grouped = {bool(r.get("group")) for r in rows}
+    if grouped == {True}:
+        return "group(s)"
+    if grouped == {False}:
+        return "area(s)"
+    return "group(s) and area(s)"
 
 
 def _next(open_rows, contradicted, uncovered=(), before=None):
@@ -1886,7 +2032,8 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
             f'decide=["{_anchor(exits[0]["place"])}"], verdict="not_affected", '
             "reason=...)."
         )
-    counts = Counter(_area(r["place"]) for r in rows)
+    counts = Counter(_unit(r) for r in rows)
+    word = _unit_word(rows)
     areas = sorted(counts)
     how = (
         "For each, add a step where code there changes, or note why it "
@@ -1895,13 +2042,18 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
         'decide=[{{"place": "{first}", "reason": ...}}, ...]). A note keeps '
         "its places in the plan's impact."
     )
+    if any(r.get("group") for r in rows):
+        how += (
+            " A group's id decides every open place in it; where only some "
+            "of them change, decide those by file:line first."
+        )
     if before is not None:
         # After an edit, only the areas the edit opened or grew: the rest
         # were named before and checkPlan lists them all again.
         old_rows, _ = _tests_apart(list(before.values()))
-        had = Counter(_area(r["place"]) for r in (old_rows or before.values()))
+        had = Counter(_unit(r) for r in (old_rows or before.values()))
         changed = [a for a in areas if counts[a] > had.get(a, 0)]
-        said = f"{len(areas)} area(s) use changed code and have no step"
+        said = f"{len(areas)} {word} use changed code and have no step"
         if not changed:
             return (
                 said
@@ -1915,14 +2067,14 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
             "in each): "
             + named
             + (f" and {more} more" if more > 0 else "")
-            + ". checkPlan lists every open area. "
+            + f". checkPlan lists every open {_UNIT_ONE[word]}. "
             + how.format(first=changed[0])
         )
     # Every area by name, with its open places: the agent works through
     # them, so a cut list only sends it looking for the rest.
     named = ", ".join(f"{a} ({counts[a]})" for a in areas[:_NEXT_AREAS])
     return (
-        f"{len(areas)} area(s) use changed code and have no step (open "
+        f"{len(areas)} {word} use changed code and have no step (open "
         "places in each): "
         + named
         + (f" and {len(areas) - _NEXT_AREAS} more" if len(areas) > _NEXT_AREAS else "")
