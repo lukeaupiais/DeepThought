@@ -2550,6 +2550,9 @@ def _report_lines(value):
 
 # Parts of a report too short to be worth naming instead of repeating.
 _REPORT_SMALL = ("plan", "summary", "intent", "proposed_code")
+# Parts every report gives that list places: once given, a later report
+# gives only their new lines.
+_REPORT_LISTED = ("plan_places",)
 
 
 def _report_parts(out, full, parts, record=None):
@@ -2582,9 +2585,19 @@ def _report_parts(out, full, parts, record=None):
             named.append(f"{key} ({len(_report_lines(value))} line(s))")
         elif key not in _REPORT_SMALL and last.get(key) == digest:
             same.append(f"{key} ({len(_report_lines(value))} line(s))")
+        elif key in _REPORT_LISTED and key in seen:
+            # Changed since an earlier report gave it: only its new lines,
+            # as for a part asked for again. The earlier lines are still in
+            # the conversation.
+            lines = _report_lines(value)
+            shown[key] = _since(value, lines, seen.get(key))
+            given[key] = digest
+            lines_given[key] = lines
         else:
             shown[key] = value
             given[key] = digest
+            if key in _REPORT_LISTED:
+                lines_given[key] = _report_lines(value)
     if record is not None:
         record["last_report"] = given
         record["last_lines"] = lines_given
@@ -2624,7 +2637,7 @@ def _since(value, lines, before):
     old = set(before[len(head) :])
     new = [x for x in lines[len(head) :] if x not in old]
     gone = len(old - set(lines[len(head) :]))
-    if sum(len(x) for x in new) >= sum(len(x) for x in lines) * 0.8:
+    if sum(len(x) for x in new) >= sum(len(x) for x in lines[len(head) :]) * 0.8:
         return value
     note = (
         f"Since this part was last given: {gone} line(s) gone, {len(new)} "
