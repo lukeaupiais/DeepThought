@@ -1059,3 +1059,42 @@ class FieldCopyTest(unittest.TestCase):
             )
             _, edges = _edges(root, ("typescript",))
             self.assertEqual(_copies(edges), [("Row.title", "View.title")])
+
+
+class GoChannelSendTest(unittest.TestCase):
+    """A Go send puts a value in the channel a field holds: a write of the
+    field, so the code taking from the channel (a read) gets the value."""
+
+    def test_a_send_writes_the_channel_field_and_a_receive_reads_it(self):
+        from deepthought.scip_uses import _Writes
+
+        source = (
+            "package hub\n\n"
+            "type Hub struct{ queue chan int }\n\n"
+            "func (h *Hub) Put(v int) {\n"
+            "\th.queue <- v\n"
+            "\tselect {\n"
+            "\tcase h.queue <- v:\n"
+            "\tdefault:\n"
+            "\t}\n"
+            "}\n\n"
+            "func (h *Hub) Take() int {\n"
+            "\tv := <-h.queue\n"
+            "\treturn v + len(h.queue)\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "hub.go").write_text(source)
+            writes = _Writes(root)
+            lines = source.splitlines()
+
+            def at(line, text):
+                return line, lines[line - 1].index(text)
+
+            self.assertTrue(writes("hub.go", *at(6, "queue")))
+            self.assertTrue(writes("hub.go", *at(8, "queue")))
+            # The receive and len() read the field; the sent value is read too.
+            self.assertFalse(writes("hub.go", *at(14, "queue")))
+            self.assertFalse(writes("hub.go", *at(15, "queue")))
+            self.assertFalse(writes("hub.go", *at(6, "v")))
