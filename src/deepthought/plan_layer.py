@@ -318,6 +318,9 @@ async def sync(plan, reached, decided, overlay):
         last is None
         or last["base"] != plan["snapshot_id"]
         or any(want.get(k, (None,))[0] != v[0] for k, v in last["ops"].items())
+        # A proposed declaration already written can't be created again:
+        # new props for it (another step adds it too) rewrite the layer.
+        or any(v[0] == "add" and want.get(k) != v for k, v in last["ops"].items())
         or not set(last["links"]) <= set(link_ids)
     )
     await _rebase(plan, lid, info)
