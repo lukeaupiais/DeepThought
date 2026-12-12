@@ -1071,35 +1071,46 @@ def _count_names(lines):
 
 
 def _answer_decisions(reached, decided, text):
-    """What a draft answer says about places the plan holds without a
-    decision of their own: ``[{"places": [anchor, ...], "reason": line,
-    "verdict": "change"}, ...]``, one item per answer line. A place counts
-    when the line names its file and its name; places a step names (its
-    target, its parts) and places already decided keep their own record,
-    test code is left out. Code a step holds (a declaration in a file or a
-    class the step changes) is marked changing only as a whole by the step:
-    the answer is where the agent says which of it really changes, and
-    this records that in the plan."""
-    items = {}
+    """What a draft answer says about the places the plan reached:
+    ``[{"places": [anchor, ...], "reason": lines, "verdict": "change"},
+    ...]``. A place counts when a line names its file and its name; its
+    reason is every line that names it, whole, so the plan keeps the
+    answer's own words about it (the final answer is written from the
+    plan). Test code is left out, and so is a place whose decision already
+    says change with these words. Code a step holds (a declaration in a
+    file or a class the step changes) is marked changing only as a whole by
+    the step, and a step's own reason speaks for the step: the answer is
+    where the agent says which places really change and how, and this
+    records that in the plan."""
+    lines = {}
     for line in (text or "").splitlines():
         if _NOT_A_CHANGE.search(line):
             continue
         claims = _answer_claims(line)
         if not claims:
             continue
+        said = line.strip().lstrip("-*0123456789. ").strip()
         for anchor, row in reached.items():
             p = row["place"]
-            if p.test or not p.file or anchor in decided or row["auto"] == "step":
+            if p.test or not p.file:
                 continue
             name = re.split(r"[.:#]", fmt.short_name(p.name) or p.name or "")[-1]
             if name and any(
                 _same_file(p.file, path) and name in names
                 for path, names in claims.items()
             ):
-                reason = line.strip().lstrip("-*0123456789. ").strip()[:300]
-                items.setdefault(reason, []).append(anchor)
+                said_here = lines.setdefault(anchor, [])
+                if said not in said_here:
+                    said_here.append(said)
+    items = {}
+    for anchor, said in lines.items():
+        reason = " ".join(said)
+        d = decided.get(anchor) or {}
+        if d.get("verdict") == "change" and (d.get("reason") or "") == reason:
+            continue
+        items.setdefault(reason, []).append(anchor)
     return [
-        {"places": sorted(set(v)), "reason": k, "verdict": "change"}
+        {"places": sorted(v), "reason": k, "verdict": "change"}
         for k, v in items.items()
     ]
 
