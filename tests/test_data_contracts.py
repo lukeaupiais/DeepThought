@@ -3649,6 +3649,59 @@ class ScriptOrmTests(unittest.TestCase):
                 project_release(directory, "cli/src/c.ts"), ("release", "0.3.20")
             )
 
+    def test_typeorm_project_strategy_is_a_typeorm_class(self):
+        from deepthought.typeorm_naming import project_strategy
+
+        asset = (
+            "import { AssetNaming } from './asset-naming';\n"
+            "export class FileNaming implements AssetNaming {\n"
+            "  name(f: string) { return f; }\n}\n"
+        )
+        storage = (
+            "/**\n * @example\n"
+            " * plugin.init({ namingStrategy: new FileNaming() });\n */\n"
+            "export const url = 'http://example.test'; // namingStrategy: new Gone()\n"
+        )
+        spec = (
+            "import { DefaultNamingStrategy } from 'typeorm';\n"
+            "class SpecNaming extends DefaultNamingStrategy {}\n"
+            "const ds = { namingStrategy: new SpecNaming() };\n"
+        )
+        base = (
+            "import * as orm from 'typeorm';\n"
+            "export class BaseNaming extends orm.DefaultNamingStrategy {}\n"
+        )
+        own = (
+            "const { DefaultNamingStrategy: D } = require('typeorm');\n"
+            "import { BaseNaming } from './base';\n"
+            "export class OwnNaming extends BaseNaming {}\n"
+        )
+        options = "export const options = { namingStrategy: new OwnNaming() };\n"
+        scripts = [
+            ("src/asset-naming.ts", asset.encode()),
+            ("src/storage.ts", storage.encode()),
+            ("src/migrate.spec.ts", spec.encode()),
+            ("src/base.ts", base.encode()),
+        ]
+        # A comment example, a test file's options, and another library's
+        # namingStrategy option: TypeORM's default names, nothing unread.
+        self.assertEqual(project_strategy("/r", scripts), (None, None))
+        scripts.append(("src/other.ts", b"x = { namingStrategy: new FileNaming() };"))
+        self.assertEqual(project_strategy("/r", scripts), (None, None))
+        # A class reaching typeorm's strategy through a local base class.
+        scripts += [("src/own.ts", own.encode()), ("src/ds.js", options.encode())]
+        strategy, reason = project_strategy("/r", scripts)
+        self.assertIsNone(reason)
+        self.assertEqual(
+            (strategy["name"], strategy["file"]), ("OwnNaming", "/r/src/own.ts")
+        )
+        # A strategy class from a package (declared nowhere here) still counts.
+        scripts.append(("src/pkg.ts", b"y = { namingStrategy: new SnakeNaming() };"))
+        self.assertEqual(
+            project_strategy("/r", scripts),
+            (None, "several naming strategy classes: OwnNaming, SnakeNaming"),
+        )
+
     @unittest.skipUnless(
         NODE, "TypeORM's naming strategy is installed with npm from its registry"
     )

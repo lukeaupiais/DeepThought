@@ -41,6 +41,7 @@ from pathlib import PurePosixPath
 from . import answer_format as fmt
 from . import call_budget
 from .edge_coverage import EXTERNAL_REASONS
+from . import impact_groups
 from . import observability
 from .source_roles import source_roles
 from .components import PACKAGE_KINDS
@@ -783,6 +784,12 @@ async def _blast_radius(
     or a deployed service is walked as a failure, other subjects as a
     change.
 
+    ``view="groups"`` folds the reach into groups by each place's nearest
+    shared point (``impact_groups``): a contract kind, an interface type, a
+    shared step two or more of this change's callers go through, or the
+    change itself, split by role, component, link kind and direct or
+    further. The planner works with these groups.
+
     ``guard`` (a declaration, as ``subject`` names one, or a list of them:
     an access, tenancy or feature check) walks only the paths that pass
     none of them: a
@@ -796,8 +803,8 @@ async def _blast_radius(
     says where the data goes once read (``_goes_out``): the ways the code
     holding it hands it out, whether the check is on the way or not.
     """
-    if view not in ("places", "entry_points"):
-        raise ValueError("view must be places or entry_points")
+    if view not in ("places", "entry_points", "groups"):
+        raise ValueError("view must be places, entry_points or groups")
     if failure is not None and type(failure) is not bool:
         raise ValueError("failure must be true or false")
     if type(max_depth) is not int or not 1 <= max_depth <= 30:
@@ -4143,6 +4150,21 @@ async def _walk(
         if stops is not None:
             answer["guard"] = _guard_answer(stops, stopped, subject)
         return answer
+    if view == "groups":
+        return await _impact_groups(
+            tx,
+            subject,
+            nodes,
+            depth,
+            parent,
+            seeds,
+            entries,
+            components,
+            completeness,
+            repo_url,
+            snapshot_id,
+            max_groups,
+        )
     view = _View(nodes, depth, parent, owners, components)
     answer = view.answer(
         root, seeds, entries, completeness, max_entries, max_groups, group, offset
@@ -4232,6 +4254,60 @@ async def _shared_resources(tx, seeds, repo_url, snapshot_id):
         repo_url=repo_url,
         snapshot_id=snapshot_id,
     )
+
+
+async def _impact_groups(
+    tx,
+    subject,
+    nodes,
+    depth,
+    parent,
+    seeds,
+    entries,
+    components,
+    completeness,
+    repo_url,
+    snapshot_id,
+    max_groups,
+):
+    """``view="groups"``: the reach folded into groups by its nearest shared
+    point (``impact_groups.fold``), largest first, each with a label and a
+    few examples. Every group is listed; ``max_groups`` only bounds how many
+    carry examples."""
+    points = impact_groups.interface_points(
+        nodes, parent, depth, seeds, entries, components
+    )
+    owners = await _owners(tx, points, repo_url, snapshot_id) if points else {}
+    groups = impact_groups.fold(
+        nodes, parent, depth, seeds, entries, components, owners
+    )
+    listed = []
+    for i, group in enumerate(groups):
+        row = {
+            "id": group["key"],
+            "label": impact_groups.label(group, nodes),
+            "places": len(group["members"]),
+        }
+        if i < max_groups:
+            row["examples"] = [
+                f"{nodes[n].get('file')}:{nodes[n].get('start_line') or '?'} "
+                f"{nodes[n].get('name')}"
+                for n in group["members"][:3]
+            ]
+        listed.append(row)
+    return {
+        "subject": subject,
+        "places": sum(r["places"] for r in listed),
+        "groups": listed,
+        "completeness": completeness,
+        "reading": (
+            "Each group is the places reached through one shared point: a "
+            "contract kind, an interface type, a shared step two or more of "
+            "this change's callers go through, or the change itself; split "
+            "by role, component, link kind and direct or further. All groups "
+            "are listed; the first ones carry examples."
+        ),
+    }
 
 
 async def _owners(tx, ids, repo_url, snapshot_id):
