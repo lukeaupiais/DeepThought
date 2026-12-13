@@ -583,6 +583,53 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertNotIn("other", by_name, exported["places"])
 
+    async def test_a_bare_modify_asks_for_the_shape(self):
+        # A step that does not say whether the shape changes is listed with
+        # the users a changed signature would break, until a step on the
+        # same target says it; that step replaces it.
+        files = {
+            "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+            "src/store.ts": "export function load(id: number): number {\n"
+            "  return id;\n}\n",
+            "src/web.ts": 'import { load } from "./store";\n\n'
+            "export function show(): number {\n  return load(1);\n}\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Load takes a context",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        bare = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "modify", "target": "src/store.ts:1"}],
+        )
+        self.assertIn("shape_not_stated", bare, bare)
+        self.assertIn("src/web.ts", bare["shape_not_stated"][0])
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertIn("shape_not_stated", check, check)
+        said = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": "src/store.ts:1"}],
+        )
+        self.assertEqual(len(said["restated"]), 1, said)
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("shape_not_stated", check, check)
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertEqual(len(exported["steps"]), 1, exported["steps"])
+        show = [p for p in exported["places"] if p["name"].endswith("show")]
+        self.assertEqual(show[0]["auto"], "suggested", exported["places"])
+
     async def test_a_behaviour_step_counts_re_tests_without_asking(self):
         # A behaviour change keeps the shape: its users are re-tested and
         # counted, never a list of places to clear one by one.

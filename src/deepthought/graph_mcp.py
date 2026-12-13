@@ -809,7 +809,12 @@ def create_server(instructions=None):
               step provably breaks becomes a suggested edit, in the plan
               unless you reject it with a reason, as a refactoring tool
               updates every reference. change_behaviour keeps the shape:
-              its users are only re-tested and counted, not asked about. A step that changes a check (code
+              its users are only re-tested and counted, not asked about. A
+              bare modify does not say: when the code it changes has users
+              linked through its signature, the answer and each check list
+              it under shape_not_stated until a step on the same target
+              says change_signature, rename, move, remove or
+              change_behaviour (that step replaces it). A step that changes a check (code
               whose callers act on its answer) lists, past the check's
               direct users, the callers that hand it what it decides on,
               nearest levels first; ``reach`` (a number of caller levels)

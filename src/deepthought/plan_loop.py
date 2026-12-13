@@ -2169,6 +2169,69 @@ def _retool(value):
     return value
 
 
+# Places named per step whose shape is not stated.
+_SHAPE_EXAMPLES = 3
+
+
+async def _probe_shapes(plan, changes):
+    """For each step said as a bare modify: the places that would break if
+    its target's signature changed (users linked by a compiler or indexer),
+    kept on the plan so a check can ask whether the shape changes."""
+    shapes = plan.setdefault("_shape", {})
+    for c in changes:
+        if not c.get("target"):
+            continue
+        probe = {"id": c["id"], "op": "change_signature", "target": c["target"]}
+        if c.get("parts"):
+            probe["parts"] = c["parts"]
+        try:
+            read = await ps._read_step(
+                plan["service"], probe, plan["repo_url"], plan["snapshot_id"], 60
+            )
+        except Exception:
+            continue
+        sites = sorted(
+            {
+                _site_label(site)
+                for site in read["forced"].values()
+                if site.get("evidence_type") == "resolved"
+            }
+        )
+        if sites:
+            shapes[c["id"]] = {"target": c["target"], "sites": sites}
+
+
+def _site_label(site):
+    line = min(site.get("lines") or ()) if site.get("lines") else None
+    line = line or site.get("declared_at")
+    label = site.get("file") or ""
+    if line:
+        label += f":{line}"
+    return label + (f" {site['name']}" if site.get("name") else "")
+
+
+def _shape_lines(plan, only=None):
+    """One line per step whose shape is not stated and whose target has users
+    a changed signature would break."""
+    steps = _steps(plan)
+    out = []
+    for ident, shape in sorted((plan.get("_shape") or {}).items()):
+        if ident not in steps or (only is not None and ident not in only):
+            continue
+        sites = shape["sites"]
+        shown = ", ".join(sites[:_SHAPE_EXAMPLES])
+        more = len(sites) - _SHAPE_EXAMPLES
+        out.append(
+            f"{ident} {shape['target']}: {len(sites)} place(s) use it through its "
+            f"signature ({shown}{f'; and {more} more' if more > 0 else ''}). If "
+            "its parameters, result, fields or name change, add it again as "
+            "change_signature (with parts), rename, move or remove: that step "
+            f"replaces {ident} and those places become suggested edits. If its "
+            "shape stays, add it again as change_behaviour."
+        )
+    return out
+
+
 def _answer(plan, reached, decided, before=None, says=""):
     open_rows = list(_open(reached, decided).values())
     contradicted = _contradicted(reached, decided)
@@ -2435,8 +2498,30 @@ async def _edit_plan(
         given = list(steps or []) + ([step] if step else [])
         added, refused, lines = [], [], []
         earlier = _changes(record)
+        restated = []
         for edit in given:
             c = ov.normal(edit)
+            if not c.get("shape_unsaid") and c.get("target"):
+                # Stating the shape of a step said as a bare modify replaces
+                # that step: the same change, now with its shape.
+                for old in list(earlier):
+                    if (
+                        old.get("shape_unsaid")
+                        and old.get("target") == c["target"]
+                        and old["id"] in _steps(record)
+                    ):
+                        await ps.drop_edit(service, session_id, old["id"])
+                        await _commit(
+                            record,
+                            {"kind": "remove_step", "step": old["id"]},
+                            f"remove {old['id']} (restated as {c['op']}"
+                            + (f" {c['aspect']}" if c.get("aspect") else "")
+                            + ")",
+                            author,
+                        )
+                        (record.get("_shape") or {}).pop(old["id"], None)
+                        earlier.remove(old)
+                        restated.append(old["id"])
             c["id"] = _new_id(record) if not added else _bump(added[-1]["id"], record)
             await ov.annotate(
                 service, c, earlier + added, record["repo_url"], record["snapshot_id"]
@@ -2479,6 +2564,12 @@ async def _edit_plan(
         held = _held(reached, [c["id"] for c in added])
         if held:
             out["held"] = held
+        if restated:
+            out["restated"] = restated
+        await _probe_shapes(record, [c for c in added if c.get("shape_unsaid")])
+        unsaid = _shape_lines(record, {c["id"] for c in added})
+        if unsaid:
+            out["shape_not_stated"] = unsaid
         if refused:
             out["not_added"] = refused
         if added:
@@ -2943,6 +3034,12 @@ async def _check_plan(
             out["open_tests_and_generated"] = _by_file(tests)
     if shown_flags:
         out["contradicted"] = shown_flags
+    unsaid = _shape_lines(record)
+    if unsaid:
+        # Steps said as a bare modify on code others use through its
+        # signature: whether the shape changes decides which of those
+        # users must change, so each check asks until the step says it.
+        out["shape_not_stated"] = unsaid
     if shown_stale:
         out["stale"] = [_stale_line(a, decided[a]) for a in shown_stale]
     shown_followed = (
@@ -3095,6 +3192,7 @@ async def _check_plan(
 _REPORT_ALWAYS = (
     "plan",
     "summary",
+    "shape_not_stated",
     "intent",
     "proposed_code",
     "next",

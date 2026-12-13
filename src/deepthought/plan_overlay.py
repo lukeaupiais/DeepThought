@@ -70,6 +70,9 @@ def normal(change):
     c.pop("replacement", None)
     op = c["op"]
     if op == "modify":
+        if "aspect" not in c:
+            # Said as a bare modify: whether the shape changes is not stated.
+            c["shape_unsaid"] = True
         c.setdefault("aspect", "behaviour")
         if c["aspect"] not in ASPECTS:
             raise ValueError(
