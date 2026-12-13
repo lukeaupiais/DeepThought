@@ -6678,14 +6678,96 @@ def _name_texts(result, references, script_trees, go_trees):
 
 
 def _typeorm_chain(language, content, call, file=None, resolve=None):
+    """What the code does with the repository a TypeORM name lookup
+    returns: the method chained on it (``getRepository('e').find()``), else
+    the methods later called on the one variable it is assigned to
+    (``const repo = await getRepository('e'); repo.find()``). Empty when
+    the repository is used any other way (returned, passed on, stored)."""
     from ..data_contracts import _chained_method
 
     method = _chained_method(call, content)
-    if method is None:
-        return ()
-    return ("READS",) * (method not in _TYPEORM_WRITES) + ("WRITES",) * (
-        method not in _TYPEORM_READS
-    )
+    methods = [method] if method is not None else _script_held_methods(call)
+    found = set()
+    for method in methods or ():
+        found |= {"READS"} if method not in _TYPEORM_WRITES else set()
+        found |= {"WRITES"} if method not in _TYPEORM_READS else set()
+    return tuple(sorted(found))
+
+
+_SCRIPT_FUNCTIONS = (
+    "function_declaration",
+    "function_expression",
+    "function",
+    "arrow_function",
+    "method_definition",
+    "generator_function_declaration",
+)
+
+
+def _script_held_methods(call):
+    """The methods called on the one variable a TypeScript or JavaScript
+    call's result (through ``await``) is assigned to, later in the same
+    function: None when there is no such variable or it is used another
+    way than calling a method on it."""
+    node = call
+    while node.parent is not None and node.parent.type in (
+        "await_expression",
+        "parenthesized_expression",
+    ):
+        node = node.parent
+    holder = node.parent
+    if holder is None:
+        return None
+    if (
+        holder.type == "variable_declarator"
+        and holder.child_by_field_name("value") == node
+    ):
+        name = holder.child_by_field_name("name")
+    elif (
+        holder.type == "assignment_expression"
+        and holder.child_by_field_name("right") == node
+    ):
+        name = holder.child_by_field_name("left")
+    else:
+        return None
+    if name is None or name.type != "identifier":
+        return None
+    body = holder
+    while body is not None and body.type not in _SCRIPT_FUNCTIONS:
+        body = body.parent
+    if body is None:
+        return None
+    methods, pending = [], [body]
+    while pending:
+        current = pending.pop()
+        pending.extend(current.named_children)
+        if (
+            current.type != "identifier"
+            or current.text != name.text
+            or current.start_byte <= name.end_byte
+        ):
+            continue
+        up = current.parent
+        if (
+            up is not None
+            and up.type == "assignment_expression"
+            and up.child_by_field_name("left") == current
+        ):
+            continue  # repo = other: reassigned, not used
+        outer = up.parent if up is not None else None
+        if (
+            up is not None
+            and up.type == "member_expression"
+            and up.child_by_field_name("object") == current
+            and outer is not None
+            and outer.type == "call_expression"
+            and outer.child_by_field_name("function") == up
+        ):
+            property_ = up.child_by_field_name("property")
+            methods.append(property_.text.decode("utf-8", "replace"))
+            continue
+        return None
+    return methods
 
 
 _GO_FUNCTIONS = ("function_declaration", "method_declaration", "func_literal")

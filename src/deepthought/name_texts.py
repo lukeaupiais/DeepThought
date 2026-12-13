@@ -242,7 +242,7 @@ def name_texts(result, references, trees, families, declared=None):
                 # held: unknown, both.
                 if (
                     any(k == "result" for _, k in kinds)
-                    and site.result_use != "returns"
+                    and site.result_use != "returned"
                 ):
                     kinds = {
                         (f, k)
