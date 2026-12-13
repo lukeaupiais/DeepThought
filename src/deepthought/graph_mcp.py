@@ -947,8 +947,9 @@ def create_server(instructions=None):
             changes, or leave it out. ``answer_omits`` lists the places the
             plan decided change or covered that the answer leaves out, and
             ``answer_undecided`` the places still open in files the answer
-            names: name or decide each. With ``report`` too,
-            ``final_answer`` is the answer to hand in, written from the plan
+            names: name or decide each. With ``report`` and
+            ``parts=["final_answer"]`` too, ``final_answer`` is the answer
+            to hand in (a report names it, given when asked), written from the plan
             alone: each place your draft names is first recorded in the plan
             as changing, with the draft's line as its reason
             (``answer_recorded``); then every place a step names or a

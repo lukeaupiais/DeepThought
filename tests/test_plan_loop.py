@@ -333,6 +333,17 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             report=True,
         )
         self.assertIn("answer_recorded", out)
+        # A report names the plan-written answer; it is given when asked.
+        self.assertNotIn("final_answer", out)
+        self.assertIn("final_answer", out["more_parts"])
+        out = await plan_loop.check_plan(
+            self.service,
+            plan,
+            answer="- `base.py:5` `helper` takes a flag.\n"
+            "- app.py:3 `use()` passes the flag.\n",
+            report=True,
+            parts=["final_answer"],
+        )
         exported = await plan_loop.export_plan(self.service, plan)
         use = [p for p in exported["places"] if p["name"].endswith("use")]
         self.assertTrue(use and use[0]["decided"], use)
