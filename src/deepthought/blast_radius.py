@@ -162,8 +162,12 @@ WRITES_VIA = "WRITES_VIA"
 PUBLISHES_ON = "PUBLISHES_ON"
 # The other methods of a class that subscribes to a destination: what it
 # receives reaches their callers through them (a listener registry's
-# listen and on-message methods), so they depend on the subscription.
+# listen and on-message methods), so they depend on the subscription. A
+# method that only branches on a message it is handed (a wire value's
+# consumer, ``wire_values``) holds no subscription its class hands out.
 DELIVERS = "DELIVERS"
+# The protocol of wire-value message destinations (``wire_values.PROTOCOL``).
+WIRE_VALUE_PROTOCOL = "wire-value"
 # Forward value flow. When a value changes (the subject is a variable, a
 # configuration key, a field, a column or a table, or the change writes or
 # sets one), its readers are not the end: a reader passes what it derives
@@ -353,7 +357,8 @@ _STEP = (
     "MATCH (t:Datastore)<-[:ON_DATASTORE]-(:MessageDestination)<-[r:PUBLISHES]-(d) "
     "RETURN d, r, '" + PUBLISHES_ON + "' AS kind "
     "UNION WITH t "
-    "MATCH (t)-[:CONSUMES]->(:MessageDestination) "
+    "MATCH (t)-[:CONSUMES]->(m:MessageDestination) "
+    "WHERE coalesce(m.protocol, '') <> '" + WIRE_VALUE_PROTOCOL + "' "
     "MATCH (o:Symbol)-[:CONTAINS]->(t) WHERE o:Class OR o:Struct "
     "MATCH (o)-[:CONTAINS]->(d:Method) WHERE d <> t "
     "RETURN d, null AS r, '" + DELIVERS + "' AS kind "
