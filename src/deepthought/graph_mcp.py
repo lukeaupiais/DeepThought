@@ -917,7 +917,8 @@ def create_server(instructions=None):
             ``noted_not_affected`` (areas noted as not affected,
             with their reasons). A report gives ``plan_places`` and
             every short part whole, and names the long parts
-            (``changes``, ``steps``, ``open``,
+            (``changes``, ``steps``, ``open``, ``open_groups`` (the open
+            re-test places by impact group, every group, to decide by id),
             ``open_tests_and_generated``, ``overlay``,
             ``noted_not_affected``, ``documents``) with their line counts
             in ``more_parts``: ``parts=["open", ...]`` lists those,
