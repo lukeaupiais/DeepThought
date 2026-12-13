@@ -810,11 +810,16 @@ def create_server(instructions=None):
               unless you reject it with a reason, as a refactoring tool
               updates every reference. change_behaviour keeps the shape:
               its users are only re-tested and counted, not asked about. A
-              bare modify does not say: when the code it changes has users
-              linked through its signature, the answer and each check list
-              it under shape_not_stated until a step on the same target
-              says change_signature, rename, move, remove or
-              change_behaviour (that step replaces it). A step that changes a check (code
+              change_behaviour or modify step on code others use through its
+              signature gives the header it ends with: ``signature`` for one
+              declaration, ``signatures`` ({name: header}) for the parts it
+              names; give the current header when it stays. The engine
+              compares them with the graph's: a changed header (parameters,
+              result or name) makes the step a signature change and its
+              users suggested edits; an unchanged header, or one that only
+              adds parameters callers may leave out, keeps it a behaviour
+              change. Without the headers such a step is refused, with the
+              current ones listed. A step that changes a check (code
               whose callers act on its answer) lists, past the check's
               direct users, the callers that hand it what it decides on,
               nearest levels first; ``reach`` (a number of caller levels)
