@@ -1596,6 +1596,57 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app/api.py:34 digest [skips the changed check]", reached)
         self.assertIn("places read the data it checks without it", answer["says"])
 
+    @AS_TYPED
+    async def test_a_report_asks_about_undecided_places_in_files_the_plan_changes(
+        self,
+    ):
+        repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Load accounts from a cache",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "change_behaviour", "target": "app/api.py", "parts": ["load"]}
+            ],
+        )
+        out = await plan_loop.check_plan(self.service, plan, report=True)
+        # The callers of the changed code in the file the plan changes are
+        # counted as changing until decided; the report asks about them,
+        # each with the line that uses the changed code.
+        (question,) = out["questions"]
+        self.assertTrue(question.startswith("app/api.py: the plan changes this file"))
+        self.assertIn("app/api.py:33 digest [re-test]: calls load", question)
+        self.assertIn("L33: account = load(conn, 1)", question)
+        self.assertIn("`digest` (33)", out["final_answer"])
+        self.assertIn("questions lists", out["next"])
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {
+                    "places": ["app/api.py:33"],
+                    "verdict": "not_affected",
+                    "reason": "reads the account the same way from the cache",
+                }
+            ],
+        )
+        again = await plan_loop.check_plan(self.service, plan, report=True)
+        # Answered: no longer asked, and no longer in the answer.
+        self.assertNotIn("digest", json.dumps(again.get("questions")))
+        self.assertNotIn("digest", again["final_answer"])
+        self.assertIn("`share` (28)", again["final_answer"])
+
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
         # answer no caller looks at: neither can stop anyone, so changing
