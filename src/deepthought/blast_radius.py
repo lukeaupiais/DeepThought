@@ -912,6 +912,42 @@ async def _blast_radius(
             await tx.rollback()
 
 
+async def group_members(
+    service, subject, repo_url, *, snapshot_id, max_depth=30, timeout=60
+):
+    """Each place ``subject`` reaches within ``max_depth`` hops, by graph
+    id, with the impact group it falls in (``view="groups"``):
+    ``{id: {key, label, depth}}``. The planner lists and decides a plan's
+    places by these groups."""
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction(timeout=timeout)
+        try:
+            await service._marker(tx, repo_url, snapshot_id)
+            trace = {}
+            await _walk(
+                tx,
+                subject,
+                repo_url,
+                snapshot_id,
+                max_depth,
+                20000,
+                0,
+                False,
+                1,
+                None,
+                0,
+                "groups",
+                trace=trace,
+            )
+            return trace.get("members") or {}
+        finally:
+            await tx.rollback()
+
+
 # Contracts code names by a string it writes out whole: a text search for
 # that string finds their uses.
 _TEXT_CONTRACTS = ("EnvironmentVariable", "MessageDestination")
@@ -4164,6 +4200,7 @@ async def _walk(
             repo_url,
             snapshot_id,
             max_groups,
+            trace,
         )
     view = _View(nodes, depth, parent, owners, components)
     answer = view.answer(
@@ -4269,11 +4306,13 @@ async def _impact_groups(
     repo_url,
     snapshot_id,
     max_groups,
+    trace=None,
 ):
     """``view="groups"``: the reach folded into groups by its nearest shared
     point (``impact_groups.fold``), largest first, each with a label and a
     few examples. Every group is listed; ``max_groups`` only bounds how many
-    carry examples."""
+    carry examples. ``trace`` (a dict) gets ``members``: each reached
+    place's group key, label and depth (``group_members``)."""
     points = impact_groups.interface_points(
         nodes, parent, depth, seeds, entries, components
     )
@@ -4295,6 +4334,13 @@ async def _impact_groups(
                 for n in group["members"][:3]
             ]
         listed.append(row)
+        if trace is not None:
+            for n in group["members"]:
+                trace.setdefault("members", {})[n] = {
+                    "key": group["key"],
+                    "label": row["label"],
+                    "depth": depth.get(n),
+                }
     return {
         "subject": subject,
         "places": sum(r["places"] for r in listed),

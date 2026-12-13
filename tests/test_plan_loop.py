@@ -1352,14 +1352,18 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("app.py:4 use" in d for d in dropped[1:]), dropped)
         self.assertIn("1 drop to re-test", dropped[0])
         # Re-test places (helper's users, through the base.py step) are
-        # folded into areas; a note keeps them in the plan.
+        # folded into impact groups, decided at once by the group's id; a
+        # note keeps them in the plan.
         check = await plan_loop.check_plan(self.service, plan)
-        self.assertTrue(any("re-test place(s)" in r for r in check["open"]), check)
-        self.assertIn("area(s) use changed code", check["next"])
+        lines = [r for r in check["open"] if "re-test place(s)" in r]
+        self.assertTrue(lines, check)
+        self.assertRegex(lines[0], r"^g[0-9a-f]{8}: ")
+        self.assertIn("app.py", lines[0])
+        self.assertIn("group(s) use changed code", check["next"])
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            decide=["app.py"],
+            decide=[lines[0].split(":", 1)[0]],
             verdict="not_affected",
             reason="reads only the result",
         )
@@ -2497,3 +2501,53 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
             "MATCH (d:Decision {layer_id: $plan + '@main'}) RETURN d.title AS title",
         )
         self.assertEqual(rows, [{"title": "helper takes a flag"}])
+
+
+class ImpactGroupListingTests(unittest.TestCase):
+    """Re-test places listed and decided by impact group."""
+
+    def row(self, file, name, group=None, use=None, line=3):
+        from deepthought import answer_format as fmt
+
+        return {
+            "place": fmt.Place(file=file, line=line, name=name, mechanism="calls f"),
+            "kind": "retest",
+            "steps": {"e1"},
+            "auto": None,
+            "node": file + name,
+            **({"group": group, "group_label": "code places in api"} if group else {}),
+            **({"use": use} if use else {}),
+        }
+
+    def test_grouped_places_list_by_group_and_the_rest_by_area(self):
+        rows = [
+            self.row("api/a.go", "A", "g00000001", "returned"),
+            self.row("api/a.go", "A2", "g00000001", "returned", line=9),
+            self.row("web/b.ts", "B", "g00000001", "ignored"),
+            self.row("lib/c.py", "C"),
+        ]
+        lines = plan_loop._reach(rows)
+        self.assertTrue(lines[0].startswith("g00000001: code places in api: 3 "))
+        self.assertIn("results ignored, returned", lines[0])
+        # The examples differ by file and by use first.
+        self.assertIn("api/a.go:3 A", lines[0])
+        self.assertIn("web/b.ts:3 B", lines[0])
+        self.assertTrue(lines[1].startswith("lib: 1 re-test place(s)"), lines)
+
+    def test_a_group_id_decides_its_open_places(self):
+        rows = {
+            "api/a.go:3": self.row("api/a.go", "A", "g00000001"),
+            "web/b.ts:3": self.row("web/b.ts", "B", "g00000001"),
+            "lib/c.py:3": self.row("lib/c.py", "C", "g00000002"),
+        }
+        hit = plan_loop._resolve("g00000001", rows, set(rows))
+        self.assertEqual(sorted(hit), ["api/a.go:3", "web/b.ts:3"])
+        self.assertEqual(
+            plan_loop._resolve("g00000001", rows, {"web/b.ts:3"}), ["web/b.ts:3"]
+        )
+
+    def test_the_hint_names_groups(self):
+        rows = [self.row("api/a.go", "A", "g00000001"), self.row("lib/c.py", "C")]
+        hint = plan_loop._next(rows, [])
+        self.assertIn("2 group(s) and area(s) use changed code", hint)
+        self.assertIn("A group's id decides every open place in it", hint)
