@@ -56,6 +56,12 @@ def normal(change):
     target), ``name`` is what added code is called, ``links`` are the links
     new or changed code makes, each ``{"type", "to"}``."""
     c = {k: v for k, v in dict(change).items() if v not in (None, "", [])}
+    # ``uses`` [] says the new behaviour uses nothing new.
+    uses = dict(change).get("uses")
+    if isinstance(uses, str):
+        c["uses"] = [uses]
+    elif isinstance(uses, (list, tuple)):
+        c["uses"] = [str(u) for u in uses if u]
     op = c.get("op")
     if op in SHORTHANDS:
         c["op"], c["aspect"] = SHORTHANDS[op]

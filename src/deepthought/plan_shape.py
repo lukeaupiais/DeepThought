@@ -137,8 +137,14 @@ SHAPE_DECLS = (
     "OPTIONAL MATCH (k:Class)-[:CONTAINS]->(d) "
     "WHERE last(split(d.name, '.')) IN $constructors "
     "OPTIONAL MATCH (v)-[f:CALLS]->(k) WHERE f.evidence_type = 'resolved' "
-    "RETURN d.name AS name, d.signature AS signature, "
-    "count(DISTINCT u) + count(DISTINCT v) AS users ORDER BY name"
+    "WITH d, collect(DISTINCT u) + collect(DISTINCT v) AS us "
+    "OPTIONAL MATCH (own:Symbol)-[:CONTAINS]->(d) WHERE own.kind IN $type_kinds "
+    "RETURN d.name AS name, d.qualified_name AS qualified_name, "
+    "d.signature AS signature, d.kind AS kind, d.file_path AS file, "
+    "own.qualified_name AS owner, size(us) AS users, "
+    "size(reduce(fs = [], f IN [x IN us | coalesce(x.file_path, x.path)] | "
+    "CASE WHEN f IN fs THEN fs ELSE fs + f END)) AS user_files "
+    "ORDER BY name"
 )
 
 
@@ -175,4 +181,75 @@ WHOLE_TYPES = (
     "MATCH (d)-[:CONTAINS]->(x:Symbol) "
     "WITH d, x ORDER BY x.start_line "
     "RETURN d.name AS name, collect(x.name)[0..25] AS members ORDER BY name"
+)
+
+
+def choice_for(step, decl):
+    """How the step keeps or breaks ``decl``'s users when its shape changes
+    (``callers``: one choice, or {name: choice} per part)."""
+    choice = step.get("callers")
+    if isinstance(choice, dict):
+        name = decl["name"]
+        for key, value in choice.items():
+            if key == name or name.endswith("." + key):
+                return value
+        return None
+    return choice
+
+
+CHOICES = ("change", "optional", "default", "beside")
+
+
+def break_ask(decl, why):
+    """What a step changing ``decl``'s shape is asked before its users are
+    made to change: how many break, and the narrower ways to make it."""
+    return (
+        f"{decl['name']}: shape changes ({why}), so {decl['users']} user(s) in "
+        f"{decl['user_files']} file(s) must change. Choose callers: change (all "
+        "of them change; give reason when they span more than one file), "
+        "optional or default (give a header whose new parameters callers may "
+        "leave out: a default value, an optional or a variadic parameter; "
+        "none of them change), or beside (keep it as it is and add the new "
+        "header under a new name; users move to it only where they need the "
+        "new behaviour)"
+    )
+
+
+# What a changed declaration needs to reach the code its new behaviour uses
+# (``uses``). Code a type holds (a member, or the type itself) needs an
+# instance of that type or of a type inheriting from it. The declaration
+# reaches one when its owner is that type, its signature takes or returns
+# one, its owner or one of its signature's types holds a field of that
+# type, or it already uses another member of that type today. Code no type
+# holds (a module's or package's own functions and values) is reachable
+# from anywhere. Read from the graph's CONTAINS, SIGNATURE_USES, USES_TYPE,
+# INHERITS_FROM and call/read links, the same in every focus language.
+NEEDS = (
+    "UNWIND $decls AS dq "
+    "MATCH (d:Symbol {qualified_name: dq}) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "UNWIND $used AS uq "
+    "MATCH (x:Symbol {qualified_name: uq}) "
+    "WHERE x.repo_url = $repo_url AND x.snapshot_id = $snapshot_id "
+    "OPTIONAL MATCH (o:Symbol)-[:CONTAINS]->(x) WHERE o.kind IN $type_kinds "
+    "WITH d, x, CASE WHEN x.kind IN $type_kinds THEN x ELSE o END AS t "
+    "WHERE t IS NOT NULL AND NOT last(split(x.name, '.')) IN $constructors "
+    "WITH d, x, t, EXISTS { "
+    "  MATCH (h:Symbol)-[:INHERITS_FROM*0..3]->(t) "
+    "  WHERE (h)-[:CONTAINS]->(d) OR (d)-[:SIGNATURE_USES]->(h) "
+    "  OR EXISTS { MATCH (d)<-[:CONTAINS]-(:Symbol)-[:CONTAINS]->(:Symbol)"
+    "-[:USES_TYPE]->(h) } "
+    "  OR EXISTS { MATCH (d)-[:SIGNATURE_USES]->(:Symbol)-[:CONTAINS]->(:Symbol)"
+    "-[:USES_TYPE]->(h) } "
+    "  OR EXISTS { MATCH (d)-[:CALLS|READS_FIELD|WRITES_FIELD|REFERENCES_FUNCTION]"
+    "->(m:Symbol)<-[:CONTAINS]-(h) "
+    "WHERE NOT last(split(m.name, '.')) IN $constructors } "
+    "} AS reached "
+    "WHERE NOT reached "
+    "OPTIONAL MATCH (own:Symbol)-[:CONTAINS]->(d) WHERE own.kind IN $type_kinds "
+    "OPTIONAL MATCH (own)-[:CONTAINS]->(k:Symbol) "
+    "WHERE last(split(k.name, '.')) IN $constructors "
+    "RETURN d.name AS decl, d.qualified_name AS qualified_name, "
+    "collect(DISTINCT x.name) AS uses, collect(DISTINCT t.name) AS needs, "
+    "own.qualified_name AS owner, head(collect(DISTINCT k.name)) AS constructor"
 )

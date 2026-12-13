@@ -2179,14 +2179,19 @@ def _retool(value):
 
 
 async def _shape_step(plan, c, edit, added, earlier):
-    """Decide whether a behaviour step changes the shape of the code it
-    changes, from the headers the step gives (see ``plan_shape``). Returns
-    ``steps`` (the step, or the step split into its shape-changing parts
-    and the rest), ``lines`` saying what was decided, or ``refused`` when
-    the step changes declarations used through their signature without
-    saying what their headers become."""
+    """Decide whether a step changes the shape of the code it changes, from
+    the headers the step gives (see ``plan_shape``), and check the call both
+    ways as a careful developer would: a shape change that breaks users
+    says how it treats them (``callers``: change them all, keep them with
+    parameters they may leave out, or add the new header beside the old);
+    a shape that stays is checked against what the new behaviour ``uses``,
+    and a declaration that does not reach that code today is suggested a
+    shape change. Returns ``steps`` (the steps the step became), ``lines``
+    saying what was decided, or ``refused`` with what the step must say."""
     service, session_id = plan["service"], plan["session_id"]
-    if c["op"] == "modify" and c.get("aspect") == "signature" and _shaping():
+    if c["op"] != "modify" or not _shaping():
+        return {"steps": [c]}
+    if c.get("aspect") == "signature":
         whole = await _whole_types(plan, c)
         if whole:
             await ps.drop_edit(service, session_id, c["id"])
@@ -2206,30 +2211,80 @@ async def _shape_step(plan, c, edit, added, earlier):
                     ),
                 }
             }
+        decls = await _shape_decls(plan, c)
+        used = [d for d in decls if d["users"]]
+        if not used:
+            return {"steps": [c]}
+        if not any(shape.given_for(c, d) for d in used):
+            # A step that says the shape changes without the headers: it
+            # still says how it treats the users that break.
+            asks, lines = [], []
+            for d in used:
+                choice = shape.choice_for(c, d)
+                if choice not in shape.CHOICES:
+                    asks.append(shape.break_ask(d, "the step says so"))
+                elif choice == "change" and d["user_files"] > 1 and not c.get("reason"):
+                    asks.append(
+                        f"{d['name']}: changing all {d['users']} user(s) in "
+                        f"{d['user_files']} files needs reason: why optional, "
+                        "default or beside would not do"
+                    )
+                elif choice == "beside":
+                    asks.append(
+                        f"{d['name']}: beside keeps it and adds the new header "
+                        "under a new name: give that header (signature)"
+                    )
+                elif choice == "change":
+                    lines.append(
+                        f"{c['id']} {d['name']}: shape changes: its {d['users']} "
+                        "user(s) are suggested edits"
+                    )
+            if asks:
+                await ps.drop_edit(service, session_id, c["id"])
+                return {
+                    "refused": {"target": edit.get("target"), "says": "; ".join(asks)}
+                }
+            if all(shape.choice_for(c, d) == "change" for d in used):
+                return {"steps": [c], "lines": lines}
+            # Users kept with parameters they may leave out: a behaviour
+            # change for them.
+            await ps.drop_edit(service, session_id, c["id"])
+            c = {**c, "aspect": "behaviour"}
+            session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
+            answer = await ps.add_edit(service, session_id, session_edit)
+            if answer.get("status") in ("unknown_target", "unknown_part", "too_slow"):
+                return {"steps": []}
+            lines.append(
+                f"{c['id']}: callers may leave the new parameters out; kept as a "
+                "behaviour change"
+            )
+            stays = [d for d in decls if shape.choice_for(c, d) != "change"]
+            breaks = [d for d in used if shape.choice_for(c, d) == "change"]
+            needs = await _needs(plan, c, stays, earlier + added)
+            return await _settle(
+                plan, c, edit, added, earlier, breaks, stays, [], needs, lines
+            )
+        # A signature step that gives the headers: the engine decides its
+        # shape from them, as for any other change.
+        await ps.drop_edit(service, session_id, c["id"])
+        c = {**c, "aspect": "behaviour"}
+        session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
+        answer = await ps.add_edit(service, session_id, session_edit)
+        if answer.get("status") in ("unknown_target", "unknown_part", "too_slow"):
+            return {"steps": []}
+    elif c.get("aspect") == "behaviour":
+        decls = await _shape_decls(plan, c)
+    else:
         return {"steps": [c]}
-    if c["op"] != "modify" or c.get("aspect") != "behaviour" or not _shaping():
+    if not decls:
         return {"steps": [c]}
-    state = ps._session(service, session_id)["edits"][c["id"]]
-    root = (state.get("root") or {}).get("qualified_name")
-    if not root:
-        return {"steps": [c]}
-    parts = list(c.get("parts") or ())
-    decls = await _read(
-        service,
-        shape.SHAPE_DECLS,
-        root=root,
-        parts=parts,
-        kinds=shape._KINDS,
-        constructors=pc.CONSTRUCTORS,
-        repo_url=plan["repo_url"],
-        snapshot_id=plan["snapshot_id"],
-    )
     used = [d for d in decls if d["users"]]
     missing = [d for d in used if not shape.given_for(c, d)]
-    if missing:
+    if missing or (used and c.get("uses") is None):
         await ps.drop_edit(service, session_id, c["id"])
         current = "; ".join(
-            f"{d['name']}: {d['signature']} ({d['users']} user(s))" for d in missing
+            f"{d['name']}: {d['signature']} ({d['users']} user(s))"
+            for d in (missing or used)
         )
         return {
             "refused": {
@@ -2239,50 +2294,210 @@ async def _shape_step(plan, c, edit, added, earlier):
                     "becomes: signature (the step's one declaration) or "
                     "signatures {name: header}. Give the current header when it "
                     "stays; the engine compares them and decides which users "
-                    f"must change. Used through their signature: {current}"
+                    "must change. Say what the new behaviour uses that the "
+                    "code does not use today: uses [names] (code, or names the "
+                    "plan adds; [] when nothing new). Used through their "
+                    f"signature: {current}"
                 ),
             }
         }
-    changed, lines = [], []
+    changed, stays, beside, asks, lines = [], [], [], [], []
     for d in decls:
         given = shape.given_for(c, d)
         if not given:
+            stays.append(d)
             continue
         verdict, why = shape.compare(d["signature"], given)
-        if verdict in ("changed", "renamed"):
+        if verdict not in ("changed", "renamed"):
+            stays.append(d)
+            if verdict == "unknown":
+                lines.append(
+                    f"{c['id']} {d['name']}: {why}; kept as a behaviour change"
+                )
+            else:
+                lines.append(f"{c['id']} {d['name']}: shape stays ({why})")
+            continue
+        if not d["users"]:
+            changed.append(d)
+            lines.append(f"{c['id']} {d['name']}: shape changes ({why}); no users")
+            continue
+        choice = shape.choice_for(c, d)
+        if choice not in shape.CHOICES:
+            asks.append(shape.break_ask(d, why))
+        elif choice == "change":
+            if d["user_files"] > 1 and not c.get("reason"):
+                asks.append(
+                    f"{d['name']}: changing all {d['users']} user(s) in "
+                    f"{d['user_files']} files needs reason: why optional, default "
+                    "or beside would not do"
+                )
+            else:
+                changed.append(d)
+                lines.append(
+                    f"{c['id']} {d['name']}: shape changes ({why}): its "
+                    f"{d['users']} user(s) are suggested edits"
+                )
+        elif choice == "beside":
+            new_name = shape._name((shape._header(given) or ("",))[0])
+            if verdict != "renamed" or not new_name:
+                asks.append(
+                    f"{d['name']}: beside keeps it and adds the new header under "
+                    "a new name: give that name in the header"
+                )
+            else:
+                beside.append((d, new_name))
+        else:
+            asks.append(
+                f"{d['name']}: callers {choice} needs a header whose new parameters "
+                f"callers may leave out; this one still changes the shape ({why})"
+            )
+    if asks:
+        await ps.drop_edit(service, session_id, c["id"])
+        return {"refused": {"target": edit.get("target"), "says": "; ".join(asks)}}
+    needs = await _needs(plan, c, stays, earlier + added)
+    return await _settle(
+        plan, c, edit, added, earlier, changed, stays, beside, needs, lines
+    )
+
+
+async def _settle(plan, c, edit, added, earlier, changed, stays, beside, needs, lines):
+    """The steps a shape-checked step becomes: its shape-changing
+    declarations as a signature step (the rest a behaviour step), a new
+    declaration beside each one kept, and a constructor signature step per
+    owner that must take what a declaration now needs."""
+    service, session_id = plan["service"], plan["session_id"]
+    changed = list(changed)
+    held = []
+    for n in needs:
+        d = next(d for d in stays if d["qualified_name"] == n["qualified_name"])
+        if n["owner"] and n["constructor"]:
+            held.append(n)
+            lines.append(
+                f"{c['id']} {d['name']}: needs {', '.join(n['needs'])} (for "
+                f"{', '.join(n['uses'])}), which it does not reach today: "
+                f"{n['constructor']} takes it, a suggested signature change; "
+                "remove that step with a reason if the value comes another way"
+            )
+        else:
             changed.append(d)
             lines.append(
-                f"{c['id']} {d['name']}: shape changes ({why}): its "
-                f"{d['users']} user(s) are suggested edits"
+                f"{c['id']} {d['name']}: needs {', '.join(n['needs'])} (for "
+                f"{', '.join(n['uses'])}), which it does not reach today: likely a "
+                f"shape change, so its {d['users']} user(s) are suggested edits "
+                "(they hand it over); remove the step with a reason if the value "
+                "comes another way"
             )
-        elif verdict == "unknown":
-            lines.append(f"{c['id']} {d['name']}: {why}; kept as a behaviour change")
-        else:
-            lines.append(f"{c['id']} {d['name']}: shape stays ({why})")
-    if not changed:
+    if not changed and not beside and not held:
         return {"steps": [c], "lines": lines}
-    await ps.drop_edit(service, session_id, c["id"])
-    names = [d["name"] for d in changed]
-    sig = {**c, "aspect": "signature", "shape": "inferred"}
-    rest = []
-    if parts:
+    out, last = [], c["id"]
 
-        def names_changed(p):
-            return any(n == p or n.endswith("." + p) for n in names)
-
-        sig["parts"] = [p for p in parts if names_changed(p)]
-        rest = [p for p in parts if not names_changed(p)]
-    out = []
-    for one in [sig] + (
-        [{**c, "parts": rest, "id": _bump(sig["id"], plan)}] if rest else []
-    ):
+    async def add(one):
+        nonlocal added, last
         session_edit = ov.session_edit(one, ov.proposed_names(earlier + added + [one]))
-        answer = await ps.add_edit(service, session_id, session_edit)
-        if answer.get("status") in ("unknown_target", "unknown_part", "too_slow"):
-            continue
+        if session_edit:
+            answer = await ps.add_edit(service, session_id, session_edit)
+            if answer.get("status") in ("unknown_target", "unknown_part", "too_slow"):
+                return
         out.append(one)
         added = added + [one]
+        last = one["id"]
+
+    if changed:
+        await ps.drop_edit(service, session_id, c["id"])
+        names = [d["name"] for d in changed]
+        parts = list(c.get("parts") or ())
+        sig = {**c, "aspect": "signature", "shape": "inferred"}
+        rest = []
+        if parts:
+
+            def names_changed(p):
+                return any(n == p or n.endswith("." + p) for n in names)
+
+            sig["parts"] = [p for p in parts if names_changed(p)]
+            rest = [p for p in parts if not names_changed(p)]
+        await add(sig)
+        if rest:
+            await add({**c, "parts": rest, "id": _bump(last, plan)})
+    else:
+        out.append(c)
+    for d, new_name in beside:
+        lines.append(
+            f"{c['id']} {d['name']}: kept for its {d['users']} user(s); "
+            f"{new_name} is added beside it"
+        )
+        await add(
+            {
+                "op": "add",
+                "name": new_name,
+                "target": d["owner"] or d["file"],
+                "note": f"beside {d['name']}",
+                "id": _bump(last, plan),
+            }
+        )
+    for n in {n["owner"]: n for n in held}.values():
+        await add(
+            {
+                "op": "modify",
+                "aspect": "signature",
+                "target": n["owner"],
+                "parts": [shape.part_name(n["constructor"])],
+                "shape": "needed",
+                "note": f"takes {', '.join(n['needs'])} for {n['decl']}",
+                "id": _bump(last, plan),
+            }
+        )
     return {"steps": out, "lines": lines}
+
+
+async def _shape_decls(plan, c):
+    """The declarations a step changes whose header it may change, each with
+    its users through its signature."""
+    state = ps._session(plan["service"], plan["session_id"])["edits"][c["id"]]
+    root = (state.get("root") or {}).get("qualified_name")
+    if not root:
+        return []
+    return await _read(
+        plan["service"],
+        shape.SHAPE_DECLS,
+        root=root,
+        parts=list(c.get("parts") or ()),
+        kinds=shape._KINDS,
+        type_kinds=shape.TYPE_KINDS,
+        constructors=pc.CONSTRUCTORS,
+        repo_url=plan["repo_url"],
+        snapshot_id=plan["snapshot_id"],
+    )
+
+
+async def _needs(plan, c, decls, steps):
+    """Of ``decls`` (declarations whose shape stays), those that do not
+    reach code the step ``uses`` today (``plan_shape.NEEDS``). A name the
+    plan adds counts as the type its add step puts it in."""
+    if not decls or not c.get("uses"):
+        return []
+    added_in = {s["name"]: s.get("target") for s in steps if s.get("op") == "add"}
+    used = []
+    for name in c["uses"]:
+        spec = added_in.get(name, name) if name in added_in else name
+        if not spec:
+            continue
+        node, _ = await ov.lookup(
+            plan["service"], spec, plan["repo_url"], plan["snapshot_id"]
+        )
+        if node and node.get("qualified_name"):
+            used.append(node["qualified_name"])
+    if not used:
+        return []
+    return await _read(
+        plan["service"],
+        shape.NEEDS,
+        decls=[d["qualified_name"] for d in decls],
+        used=used,
+        type_kinds=shape.TYPE_KINDS,
+        constructors=pc.CONSTRUCTORS,
+        repo_url=plan["repo_url"],
+        snapshot_id=plan["snapshot_id"],
+    )
 
 
 async def _whole_types(plan, c):
@@ -2597,13 +2812,12 @@ async def _edit_plan(
                     refused.append(shaped["refused"])
                     continue
                 shapes.extend(shaped.get("lines", []))
+                edits = ps._session(service, session_id)["edits"]
                 for one in shaped["steps"]:
-                    lines.append(
-                        ps._edit_line(
-                            one["id"],
-                            ps._session(service, session_id)["edits"][one["id"]],
-                        )
-                    )
+                    if one["id"] in edits:
+                        lines.append(ps._edit_line(one["id"], edits[one["id"]]))
+                    else:
+                        lines.extend(ov.lines(ov.entries([one], {})))
                     added.append(one)
                 continue
             else:
