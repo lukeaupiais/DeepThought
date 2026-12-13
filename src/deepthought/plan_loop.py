@@ -1629,7 +1629,7 @@ def _questions(reached, decided):
     changed, asked = {}, {}
     for a, r in reached.items():
         p = r["place"]
-        if not p.file or ps._is_test(p.file):
+        if not p.file or ps._is_test(p.file) or p.generated:
             continue
         verdict = decided.get(a, {}).get("verdict")
         if r["auto"] == "step" or verdict in ("change", "covered"):
