@@ -189,7 +189,11 @@ def _reached(plan):
                 if site["covered_by"]
                 else (
                     "suggested"
-                    if _suggesting() and site.get("evidence_type") == "resolved"
+                    # Generated code changes when it is regenerated from its
+                    # source, never by hand: it is not an edit to suggest.
+                    if _suggesting()
+                    and site.get("evidence_type") == "resolved"
+                    and not site.get("generated")
                     else None
                 )
             ),
@@ -3889,6 +3893,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 # (tests aside): it is theirs to keep or remove.
                 "only": list(row.get("only") or ()),
                 "how": p.mechanism or "",
+                "generated": bool(p.generated),
             }
         )
     return {
@@ -3969,7 +3974,9 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
     rows = [
         x
         for x in exported.get("places") or ()
-        if x.get("file") and not ps._is_test(x["file"])
+        # Test code is left out, and so is generated code: it changes when
+        # its source is regenerated, not by an edit of its own.
+        if x.get("file") and not ps._is_test(x["file"]) and not x.get("generated")
     ]
     touched = {
         x["file"]
