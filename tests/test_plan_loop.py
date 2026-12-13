@@ -679,6 +679,62 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("not_added", answer, answer)
         self.assertTrue(any("shape stays" in line for line in answer["shape"]), answer)
 
+    async def test_a_signature_step_on_a_whole_type_names_its_members(self):
+        # A type's shape is its members: a signature step naming a type
+        # whole is refused with its members listed; naming the member that
+        # changes forces only that member's users.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/store.go": "package store\n\n"
+            "type Cart struct {\n\tOwner string\n\tTotal int\n}\n",
+            "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
+            "func Who(c store.Cart) string { return c.Owner }\n\n"
+            "func Sum(c store.Cart) int { return c.Total }\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        plan = (
+            await plan_loop.edit_plan(
+                self.service,
+                intent="Totals in cents",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        whole = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": "store/store.go",
+                    "parts": ["Cart"],
+                }
+            ],
+        )
+        self.assertIn("not_added", whole, whole)
+        self.assertIn("Total", whole["not_added"][0]["says"])
+        member = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": "store/store.go:3",
+                    "parts": ["Total"],
+                }
+            ],
+        )
+        self.assertNotIn("not_added", member, member)
+        exported = await plan_loop.export_plan(self.service, plan)
+        by_name = {p["name"].lower(): p for p in exported["places"]}
+        self.assertEqual(by_name["sum"]["auto"], "suggested", exported["places"])
+        self.assertNotEqual(by_name.get("who", {}).get("auto"), "suggested")
+
     async def test_the_engine_decides_a_steps_shape_from_its_header(self):
         # A behaviour step on code used through its signature gives the
         # header it ends with; the engine compares it with the graph's and

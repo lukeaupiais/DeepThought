@@ -156,3 +156,23 @@ def given_for(step, decl):
         if key == name or name.endswith("." + key):
             return header
     return step.get("signature")
+
+
+# A type's shape is its members: a signature change names the members whose
+# shape changes, so only the code using those members must change with it.
+# The declarations a step's target or parts name whole that are types with
+# members, each with up to 25 member names.
+TYPE_KINDS = ["Struct", "Interface", "Class", "Type", "TypeAlias", "Enum"]
+WHOLE_TYPES = (
+    "MATCH (r:GraphNode) WHERE (r.qualified_name = $root OR (r:File AND r.path = $root)) "
+    "AND r.repo_url = $repo_url AND r.snapshot_id = $snapshot_id "
+    "OPTIONAL MATCH (r)-[:CONTAINS|DEFINES]->(m:Symbol) "
+    "WHERE $parts <> [] AND m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
+    "AND any(p IN $parts WHERE m.name = p OR m.name ENDS WITH '.' + p) "
+    "WITH r, collect(DISTINCT m) AS members "
+    "UNWIND (CASE WHEN $parts = [] THEN [r] ELSE members END) AS d "
+    "WITH DISTINCT d WHERE d.kind IN $kinds "
+    "MATCH (d)-[:CONTAINS]->(x:Symbol) "
+    "WITH d, x ORDER BY x.start_line "
+    "RETURN d.name AS name, collect(x.name)[0..25] AS members ORDER BY name"
+)
