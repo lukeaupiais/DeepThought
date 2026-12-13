@@ -8918,6 +8918,14 @@ TYPEORM_NAMED = {
         "  keep(a: any) { return this.ds.getRepository('accounts').save(a); }\n"
         "  unknown() { return this.ds.getRepository('Nothing').find(); }\n"
         "  lone(scope: string) { return this.manager.label<LoneEntity>(scope, 'lone'); }\n"
+        "  async held(scope: string) {\n"
+        "    const repo = await this.manager.getRepository(scope, 'Account');\n"
+        "    return repo.find();\n"
+        "  }\n"
+        "  async passed(scope: string) {\n"
+        "    const repo = await this.manager.getRepository(scope, 'Account');\n"
+        "    return this.keep(repo);\n"
+        "  }\n"
         "  async drafts(repo: AuditedRepository<NoteEntity>) {\n"
         "    await repo.find();\n"
         "    await repo.label();\n"
@@ -8943,7 +8951,9 @@ class TypeormNamedEntityTests(unittest.TestCase):
         # at TypeORM's own getRepository. Without a type argument the text
         # is looked up as TypeORM does: an entity's class name or table.
         # Text given to a parameter that reaches no target (label) names
-        # nothing.
+        # nothing. A repository kept in a variable is read or written as the
+        # methods later called on it say (held: find reads); one handed on
+        # (passed) is used in a way not seen here: both.
         from deepthought.indexers import index_for_analysis
 
         with (
@@ -8978,18 +8988,21 @@ class TypeormNamedEntityTests(unittest.TestCase):
                 ("MAPS_TO", "User", "users", "typeorm-entity-name"),
                 ("READS", "ItemService.accounts", "accounts", "typeorm-entity-text"),
                 ("READS", "ItemService.drafts", "note_record", "typeorm-scip"),
+                ("READS", "ItemService.held", "accounts", "typeorm-entity-text"),
                 ("READS", "ItemService.list", "item", "typeorm-scip"),
                 ("READS", "ItemService.notes", "note_record", "typeorm-scip"),
+                ("READS", "ItemService.passed", "accounts", "typeorm-entity-text"),
                 ("WRITES", "ItemService.add", "item", "typeorm-scip"),
                 ("WRITES", "ItemService.drafts", "note_record", "typeorm-scip"),
                 ("WRITES", "ItemService.keep", "accounts", "typeorm-entity-text"),
+                ("WRITES", "ItemService.passed", "accounts", "typeorm-entity-text"),
             ],
         )
         named = output.metadata.custom_metrics["name_texts"]
         self.assertEqual(named["classes"], 2)
         self.assertEqual(named["linked"], 2)
         # A text no entity has (Nothing) links nothing.
-        self.assertEqual(named["text_linked"], 2)
+        self.assertEqual(named["text_linked"], 4)
         self.assertEqual(named["text_not_an_entity"], 1)
 
 
