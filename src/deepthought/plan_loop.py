@@ -3461,8 +3461,8 @@ def final_answer(exported):
     names this way, with its line as the reason), or when the change forces
     it or reaches it in a file the plan changes and nothing decided it: it
     counts as changing until a decision says not affected or covered. So
-    does an undecided place whose only way in is code a step changes: that
-    step keeps or removes it. Code a
+    does a place whose only way in is code a step changes, undecided or
+    decided covered: that step keeps or removes it. Code a
     step holds that no step names, and places decided covered (a step
     handles them), stay with the step's own line, and test code is left out. Nothing the plan holds depends on
     being retyped."""
@@ -3494,6 +3494,11 @@ def final_answer(exported):
         if x.get("decided"):
             # "covered": a step already handles it, so it has no change of
             # its own to claim; the step's own line stands for it.
+            if x.get("verdict") == "covered" and x.get("only"):
+                # Covered by the step that is its only way in: the step
+                # keeps or removes it, so it is named with that step.
+                changes.setdefault((x["file"], _only_why(x, why_step)), []).append(x)
+                continue
             if x.get("verdict") != "change":
                 continue
             why = (x.get("reason") or "").strip() or why_step(x)
@@ -3508,13 +3513,7 @@ def final_answer(exported):
             elif x["file"] in touched:
                 how = "the change reaches it in a file the plan changes"
             else:
-                how = (
-                    "only code "
-                    + ", ".join(x["only"])
-                    + " changes uses it: kept or removed with that step ("
-                    + why_step({"steps": x["only"]})
-                    + ")"
-                )
+                how = _only_why(x, why_step)
             open_.setdefault((x["file"], how), []).append(x)
 
     def block(groups):
@@ -3544,6 +3543,16 @@ def final_answer(exported):
             + "\n".join(left)
         )
     return "\n\n".join(parts) + "\n"
+
+
+def _only_why(x, why_step):
+    return (
+        "only code "
+        + ", ".join(x["only"])
+        + " changes uses it: kept or removed with that step ("
+        + why_step({"steps": x["only"]})
+        + ")"
+    )
 
 
 def _answer_line(line, why):

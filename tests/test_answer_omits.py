@@ -107,6 +107,11 @@ EXPORT = {
         # Open, in a file no step changes, but its only way in is code
         # step e1 changes: e1 keeps or removes it.
         dict(_place("svc/hook.go", "Hook.Run", "retest", "open"), only=["e1"]),
+        # Decided covered by that step: named with it too.
+        dict(
+            _place("svc/hook3.go", "Hook3.Run", "retest", "covered", True),
+            only=["e1"],
+        ),
         # The same tag on a place a note cleared stays out.
         dict(
             _place("svc/hook2.go", "Hook2.Run", "retest", "not_affected", True),
@@ -164,6 +169,11 @@ class FinalAnswerTests(unittest.TestCase):
             "`svc/hook.go`: `Hook.Run` (1): only code e1 changes uses it: "
             "kept or removed with that step (Check tightens)",
             left,
+        )
+        self.assertIn(
+            "`svc/hook3.go`: `Hook3.Run` (1): only code e1 changes uses it: "
+            "kept or removed with that step (Check tightens)",
+            changes,
         )
         for gone in (
             "Far",
