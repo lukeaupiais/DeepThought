@@ -2186,6 +2186,27 @@ async def _shape_step(plan, c, edit, added, earlier):
     the step changes declarations used through their signature without
     saying what their headers become."""
     service, session_id = plan["service"], plan["session_id"]
+    if c["op"] == "modify" and c.get("aspect") == "signature" and _shaping():
+        whole = await _whole_types(plan, c)
+        if whole:
+            await ps.drop_edit(service, session_id, c["id"])
+            listed = "; ".join(
+                f"{t['name']}: {', '.join(shape.part_name(m) for m in t['members'])}"
+                for t in whole
+            )
+            return {
+                "refused": {
+                    "target": edit.get("target"),
+                    "says": (
+                        "A type's shape is its members: give a step on the type "
+                        "itself (target the type) naming the members whose shape "
+                        "changes as parts, so only the code using them must "
+                        "change; a type whose members keep their shape is a "
+                        f"behaviour change. Members: {listed}"
+                    ),
+                }
+            }
+        return {"steps": [c]}
     if c["op"] != "modify" or c.get("aspect") != "behaviour" or not _shaping():
         return {"steps": [c]}
     state = ps._session(service, session_id)["edits"][c["id"]]
@@ -2262,6 +2283,24 @@ async def _shape_step(plan, c, edit, added, earlier):
         out.append(one)
         added = added + [one]
     return {"steps": out, "lines": lines}
+
+
+async def _whole_types(plan, c):
+    """The types with members a signature step names whole (its target, or
+    a part naming a type rather than its members)."""
+    state = ps._session(plan["service"], plan["session_id"])["edits"][c["id"]]
+    root = (state.get("root") or {}).get("qualified_name")
+    if not root:
+        return []
+    return await _read(
+        plan["service"],
+        shape.WHOLE_TYPES,
+        root=root,
+        parts=list(c.get("parts") or ()),
+        kinds=shape.TYPE_KINDS,
+        repo_url=plan["repo_url"],
+        snapshot_id=plan["snapshot_id"],
+    )
 
 
 def _answer(plan, reached, decided, before=None, says=""):
