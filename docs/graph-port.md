@@ -1688,7 +1688,14 @@ the chat model. The port answers from stored edges only:
   declarations added or removed that the plan did not propose (tests left
   out, reported as unplanned). A modification that leaves the node's graph
   facts unchanged is reported as missing with a note that a body edit may not
-  show. Every plan text uses the shared words of `docs/plan-vocabulary.md`:
+  show. The gate also checks every place the plan holds a verdict on
+  against its declaration text in the newer snapshot (`plan_verify`):
+  a place decided change whose text is unchanged is missed, a place
+  decided covered or not affected whose text changed is contradicted
+  (an open place in a file the plan changes counts as a change, as in the
+  final answer), and changed declarations no verdict names are unplanned,
+  by file. Declarations match by file and name; same text found elsewhere
+  counts as moved, not changed. Every plan text uses the shared words of `docs/plan-vocabulary.md`:
   why a place is in the plan (planned, must change, re-test), the decision
   (open, change, covered, not affected), proposed code (+ add, − remove,
   ~ modify, → link, ↛ unlink), after the code exists (done, missing,
