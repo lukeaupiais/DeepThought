@@ -46,6 +46,7 @@ from . import plan_check as pc
 from . import plan_docs as docs_
 from . import plan_layer as pl
 from . import plan_overlay as ov
+from . import plan_shape as shape
 from . import plan_session as ps
 from .result_use import result_use
 
@@ -956,6 +957,14 @@ def _stale_line(anchor, d):
 
 
 _MUST = ("forced", "member")
+
+
+def _shaping():
+    """Whether a behaviour step must give the headers of the declarations it
+    changes that others use through their signature, so the engine decides
+    the step's kind. DEEPTHOUGHT_PLAN_SHAPE=off accepts such steps as they
+    are typed."""
+    return os.environ.get("DEEPTHOUGHT_PLAN_SHAPE", "on") != "off"
 
 
 def _suggesting():
@@ -2169,6 +2178,88 @@ def _retool(value):
     return value
 
 
+async def _shape_step(plan, c, edit, added, earlier):
+    """Decide whether a behaviour step changes the shape of the code it
+    changes, from the headers the step gives (see ``plan_shape``). Returns
+    ``steps`` (the step, or the step split into its shape-changing parts
+    and the rest), ``lines`` saying what was decided, or ``refused`` when
+    the step changes declarations used through their signature without
+    saying what their headers become."""
+    service, session_id = plan["service"], plan["session_id"]
+    if c["op"] != "modify" or c.get("aspect") != "behaviour" or not _shaping():
+        return {"steps": [c]}
+    state = ps._session(service, session_id)["edits"][c["id"]]
+    root = (state.get("root") or {}).get("qualified_name")
+    if not root:
+        return {"steps": [c]}
+    parts = [shape.part_name(p) for p in c.get("parts") or ()]
+    decls = await _read(
+        service,
+        shape.SHAPE_DECLS,
+        root=root,
+        parts=parts,
+        kinds=shape._KINDS,
+        constructors=pc.CONSTRUCTORS,
+        repo_url=plan["repo_url"],
+        snapshot_id=plan["snapshot_id"],
+    )
+    used = [d for d in decls if d["users"]]
+    missing = [d for d in used if not shape.given_for(c, d)]
+    if missing:
+        await ps.drop_edit(service, session_id, c["id"])
+        current = "; ".join(
+            f"{d['name']}: {d['signature']} ({d['users']} user(s))" for d in missing
+        )
+        return {
+            "refused": {
+                "target": edit.get("target"),
+                "says": (
+                    "Say what the header of each declaration this step changes "
+                    "becomes: signature (the step's one declaration) or "
+                    "signatures {name: header}. Give the current header when it "
+                    "stays; the engine compares them and decides which users "
+                    f"must change. Used through their signature: {current}"
+                ),
+            }
+        }
+    changed, lines = [], []
+    for d in decls:
+        given = shape.given_for(c, d)
+        if not given:
+            continue
+        verdict, why = shape.compare(d["signature"], given)
+        if verdict in ("changed", "renamed"):
+            changed.append(d)
+            lines.append(
+                f"{c['id']} {d['name']}: shape changes ({why}): its "
+                f"{d['users']} user(s) are suggested edits"
+            )
+        elif verdict == "unknown":
+            lines.append(f"{c['id']} {d['name']}: {why}; kept as a behaviour change")
+        else:
+            lines.append(f"{c['id']} {d['name']}: shape stays ({why})")
+    if not changed:
+        return {"steps": [c], "lines": lines}
+    await ps.drop_edit(service, session_id, c["id"])
+    names = sorted({shape.part_name(d["name"]) for d in changed})
+    sig = {**c, "aspect": "signature", "shape": "inferred"}
+    rest = []
+    if parts:
+        sig["parts"] = [p for p in c["parts"] if shape.part_name(p) in names]
+        rest = [p for p in c["parts"] if shape.part_name(p) not in names]
+    out = []
+    for one in [sig] + (
+        [{**c, "parts": rest, "id": _bump(sig["id"], plan)}] if rest else []
+    ):
+        session_edit = ov.session_edit(one, ov.proposed_names(earlier + added + [one]))
+        answer = await ps.add_edit(service, session_id, session_edit)
+        if answer.get("status") in ("unknown_target", "unknown_part", "too_slow"):
+            continue
+        out.append(one)
+        added = added + [one]
+    return {"steps": out, "lines": lines}
+
+
 def _answer(plan, reached, decided, before=None, says=""):
     open_rows = list(_open(reached, decided).values())
     contradicted = _contradicted(reached, decided)
@@ -2433,7 +2524,7 @@ async def _edit_plan(
 
     if kinds == ["step"]:
         given = list(steps or []) + ([step] if step else [])
-        added, refused, lines = [], [], []
+        added, refused, lines, shapes = [], [], [], []
         earlier = _changes(record)
         for edit in given:
             c = ov.normal(edit)
@@ -2458,11 +2549,20 @@ async def _edit_plan(
                         | {"target": edit.get("target")}
                     )
                     continue
-                lines.append(
-                    ps._edit_line(
-                        c["id"], ps._session(service, session_id)["edits"][c["id"]]
+                shaped = await _shape_step(record, c, edit, added, earlier)
+                if shaped.get("refused"):
+                    refused.append(shaped["refused"])
+                    continue
+                shapes.extend(shaped.get("lines", []))
+                for one in shaped["steps"]:
+                    lines.append(
+                        ps._edit_line(
+                            one["id"],
+                            ps._session(service, session_id)["edits"][one["id"]],
+                        )
                     )
-                )
+                    added.append(one)
+                continue
             else:
                 lines.extend(ov.lines(ov.entries([c], {})))
             added.append(c)
@@ -2479,6 +2579,8 @@ async def _edit_plan(
         held = _held(reached, [c["id"] for c in added])
         if held:
             out["held"] = held
+        if shapes:
+            out["shape"] = shapes
         if refused:
             out["not_added"] = refused
         if added:
