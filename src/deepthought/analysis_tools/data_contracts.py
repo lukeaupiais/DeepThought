@@ -56,6 +56,8 @@ from ..data_contracts import (
     extract_typeorm_classes,
     typeorm_key_access,
     TYPEORM_METHOD_SYMBOL,
+    _TYPEORM_BUILDER_START,
+    OverridingReferences,
     typeorm_columns as typeorm_call_columns,
     prisma_assignments,
     prisma_input_columns,
@@ -5178,15 +5180,23 @@ class DataContractTool(AnalysisTool):
                     tree, content, file, result.definitions
                 )
             ]
+            # A call to the project's own override of a TypeORM repository
+            # method (class X extends Repository) is that method's call.
+            typeorm_references = OverridingReferences(
+                references,
+                re.compile(
+                    f"{TYPEORM_METHOD_SYMBOL.pattern}|{_TYPEORM_BUILDER_START.pattern}"
+                ),
+            )
             receiver_entities = _checked_receivers(
-                self.repo_path, result, references, candidates
+                self.repo_path, result, typeorm_references, candidates
             )
             typeorm_scip_counts["receiver_packages"] = receiver_entities.packages
             for call in candidates:
                 content, tree = ts_trees[call.file]
                 if call.method == "createQueryBuilder":
                     status, builder = typeorm_builder(
-                        references, ts_trees, call, receiver_entities
+                        typeorm_references, ts_trees, call, receiver_entities
                     )
                     if status != "resolved":
                         typeorm_scip_counts[status] += 1
@@ -5238,7 +5248,7 @@ class DataContractTool(AnalysisTool):
                     )
                     continue
                 status, entities = typeorm_call_entities(
-                    references, ts_trees, call, receiver_entities
+                    typeorm_references, ts_trees, call, receiver_entities
                 )
                 if status != "resolved":
                     typeorm_scip_counts[status] += 1

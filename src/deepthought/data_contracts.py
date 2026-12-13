@@ -4442,6 +4442,34 @@ TYPEORM_METHOD_SYMBOL = re.compile(
 )
 
 
+class OverridingReferences:
+    """``references`` where a call to a project method that the index
+    records as overriding (or implementing) a library method whose symbol
+    ``library`` matches also resolves to that library method: a project
+    class extending TypeORM's Repository and overriding ``find`` is called
+    as TypeORM's ``find``."""
+
+    def __init__(self, references, library):
+        self._references, self._library = references, library
+
+    def __getattr__(self, name):
+        return getattr(self._references, name)
+
+    def symbols(self, file, line, column):
+        found = self._references.symbols(file, line, column)
+        if not found:
+            return found
+        extra = {
+            symbol
+            for symbol in getattr(self._references, "implemented", lambda *a: ())(
+                file, line, column
+            )
+            or ()
+            if self._library.fullmatch(symbol)
+        }
+        return tuple(sorted(set(found) | extra)) if extra else found
+
+
 # scip-typescript symbols of TypeORM's methods that take an entity target
 # (a class, an entity schema or the entity's name as text) first.
 TYPEORM_TARGET_SYMBOL = re.compile(
