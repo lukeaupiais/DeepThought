@@ -1613,6 +1613,43 @@ def _group_lines(rows, examples=3, cap=_GROUPS_SHOWN):
     return out
 
 
+def _questions(reached, decided):
+    """``file: the plan changes A, B; also reached here, undecided: ...``:
+    one question per file the plan changes, naming the other places the
+    change reaches there that nothing decided. The answer counts them as
+    changing until a decision says otherwise, so they are the places where
+    the agent's reading decides the answer: each is listed with the link
+    that ties it to the change and, where the graph holds it, the line that
+    uses it. Places the change forces, and places whose only way in is
+    changed code, are not asked: the plan already settles them."""
+    changed, asked = {}, {}
+    for a, r in reached.items():
+        p = r["place"]
+        if not p.file or ps._is_test(p.file):
+            continue
+        verdict = decided.get(a, {}).get("verdict")
+        if r["auto"] == "step" or verdict in ("change", "covered"):
+            changed.setdefault(p.file, []).append(p.name)
+        elif (
+            not r["auto"]
+            and a not in decided
+            and r["kind"] not in _MUST
+            and not r.get("only")
+        ):
+            asked.setdefault(p.file, []).append(r)
+    out = []
+    for file in sorted(set(asked) & set(changed)):
+        names = ", ".join(sorted(set(changed[file]) - {file})[:6]) or "this file"
+        rows = sorted(
+            asked[file], key=lambda r: (r["place"].line or 0, r["place"].name)
+        )
+        out.append(
+            f"{file}: the plan changes {names}; also reached here, undecided: "
+            + "; ".join(_evidence(r) for r in rows)
+        )
+    return out
+
+
 def _exit_lines(rows):
     """Places that skip the changed check, each with where it sends the
     data: places that read the same data without the same check are
@@ -3455,9 +3492,14 @@ async def _check_plan(
         if report and not _engine_answer():
             out["final_answer"] = final_answer(await export_plan(service, plan, branch))
     if report and _engine_answer():
+        questions = _questions(reached, decided)
+        if questions:
+            out["questions"] = questions
         out["final_answer"] = final_answer(await export_plan(service, plan, branch))
         if not open_rows and not contradicted and not uncovered:
             out["next"] = _ANSWER_NEXT
+        if questions and not contradicted:
+            out["next"] += _QUESTIONS_NEXT
     out = json.loads(json.dumps(out, default=str))
     if report:
         out = _report_parts(out, full, parts, record)
@@ -3476,6 +3518,14 @@ def _engine_answer():
     return os.environ.get("DEEPTHOUGHT_PLAN_ANSWER", "engine") != "agent"
 
 
+_QUESTIONS_NEXT = (
+    " Before you hand it in: questions lists, per file the plan changes, the "
+    "other places the change reaches there with no decision; final_answer "
+    "counts them as changing. Decide those you can tell from the line shown "
+    '(editPlan decide=[{"places": [file:line, ...], "verdict": "change" or '
+    '"not_affected", "reason": ...}]), a whole file at once when one reason '
+    "fits, then ask for the report again."
+)
 _ANSWER_NEXT = (
     "Nothing reached is undecided. final_answer is the plan's answer, written "
     "from the plan: give it as your final answer as it is. If a line is wrong "
@@ -3536,7 +3586,7 @@ def _report_lines(value):
 _REPORT_SMALL = ("plan", "summary", "intent", "proposed_code")
 # Parts every report gives that list places: once given, a later report
 # gives only their new lines.
-_REPORT_LISTED = ("plan_places",)
+_REPORT_LISTED = ("plan_places", "questions")
 
 
 def _report_parts(out, full, parts, record=None):
