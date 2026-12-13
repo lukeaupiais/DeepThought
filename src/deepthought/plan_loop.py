@@ -1717,6 +1717,13 @@ def _summary(plan, reached, decided):
         1 for a, r in reached.items() if r["auto"] == "suggested" and a not in decided
     )
     unasked = len(_unasked(reached, decided))
+    # Who settled each reached place: the engine (a step's own code, a
+    # follow-on edit it proves, a re-test it counts), the agent (a decision),
+    # or no one yet. How far the engine carries a change shows here, for
+    # every kind of change, including those it can only reach, not sort.
+    by_engine = sum(1 for a, r in reached.items() if r["auto"] and a not in decided)
+    by_engine += unasked
+    by_agent = sum(1 for a in reached if a in decided)
     text = (
         f"The plan reaches {len(reached)} place(s): {plan_places} in the plan "
         f"({steps} step target(s)"
@@ -1728,7 +1735,8 @@ def _summary(plan, reached, decided):
         )
         + f"), {rejected} not affected, {len(open_)} still without a decision"
         + (f", {unasked} re-test place(s) counted, not asked about" if unasked else "")
-        + "."
+        + f". Settled by the engine: {by_engine}; by your decisions: {by_agent}; "
+        f"open: {len(open_)}."
     )
     return {
         "steps": len(_steps(plan)),
@@ -1738,6 +1746,8 @@ def _summary(plan, reached, decided):
         "not_affected": rejected,
         "open": len(open_),
         "retest_not_asked": unasked,
+        "settled_by_engine": by_engine,
+        "settled_by_agent": by_agent,
         "text": text,
     }
 
@@ -3442,8 +3452,12 @@ async def _check_plan(
             )
         if checks:
             out["answer_check"] = " ".join(checks)
-        if report:
+        if report and not _engine_answer():
             out["final_answer"] = final_answer(await export_plan(service, plan, branch))
+    if report and _engine_answer():
+        out["final_answer"] = final_answer(await export_plan(service, plan, branch))
+        if not open_rows and not contradicted and not uncovered:
+            out["next"] = _ANSWER_NEXT
     out = json.loads(json.dumps(out, default=str))
     if report:
         out = _report_parts(out, full, parts, record)
@@ -3452,6 +3466,24 @@ async def _check_plan(
 
 # Parts of a report always given in full: counts and pointers, and
 # plan_places, the list an answer is written from.
+def _engine_answer():
+    """The engine writes the final answer (on unless
+    ``DEEPTHOUGHT_PLAN_ANSWER=agent``): every report gives ``final_answer``,
+    written from the plan alone, and the agent gives it as it is. A wrong
+    or missing line is fixed in the plan (a step, or a decision with its
+    reason), never in the text, so the answer always says what the plan
+    holds."""
+    return os.environ.get("DEEPTHOUGHT_PLAN_ANSWER", "engine") != "agent"
+
+
+_ANSWER_NEXT = (
+    "Nothing reached is undecided. final_answer is the plan's answer, written "
+    "from the plan: give it as your final answer as it is. If a line is wrong "
+    "or a change is missing, change the plan (a step, or a decision with its "
+    "reason) and ask for the report again; do not rewrite the text."
+)
+
+
 _REPORT_ALWAYS = (
     "plan",
     "summary",
@@ -3478,6 +3510,12 @@ _REPORT_ON_REQUEST = (
     # only when asked for.
     "final_answer",
 )
+
+
+def _engine_on_request():
+    # With the engine writing the answer, the places it is written from are
+    # listed only when asked for.
+    return ("plan_places",) if _engine_answer() else ()
 
 
 def _report_lines(value):
@@ -3527,7 +3565,9 @@ def _report_parts(out, full, parts, record=None):
             shown[key] = _since(value, lines, seen.get(key))
             given[key] = digest
             lines_given[key] = lines
-        elif key in _REPORT_ON_REQUEST:
+        elif key in _REPORT_ON_REQUEST + _engine_on_request() and not (
+            key == "final_answer" and _engine_answer()
+        ):
             named.append(f"{key} ({len(_report_lines(value))} line(s))")
         elif key not in _REPORT_SMALL and last.get(key) == digest:
             same.append(f"{key} ({len(_report_lines(value))} line(s))")
@@ -3561,7 +3601,7 @@ def _report_parts(out, full, parts, record=None):
             + '. checkPlan(report=true, parts=["open"]) lists a part, '
             "full=true every part."
         )
-        if "changes" in out and "changes" not in asked:
+        if "changes" in out and "changes" not in asked and not _engine_answer():
             shown["more_parts"] += (
                 ' Before writing the answer, ask for parts=["changes"]: the '
                 "places the plan changes with the reason each one changes "
@@ -3894,7 +3934,24 @@ async def _layer_diff(service, plan, branch):
         return None
 
 
-def final_answer(exported):
+# A reason that restates its own place first ("path:line `name` -- why"),
+# as a checked draft's line recorded as a reason does: the place is named
+# once, by the answer line itself.
+_RESTATED = re.compile(
+    r"^\s*(?:[-*]\s*)?`?[\w./@\[\]()~$+-]+`?(?::\d+)?\s*"
+    r"(?:`[^`]+`(?:\s*,\s*`[^`]+`)*)?\s*(?:\u2014|--|-|:)\s+"
+)
+
+
+def _reason_words(why, file):
+    """``why`` without a restatement of its own place in front."""
+    why = (why or "").strip()
+    if file and why.startswith((file, f"`{file}")):
+        why = _RESTATED.sub("", why, count=1).strip() or why
+    return why
+
+
+def final_answer(exported, *, owners=False, reached_in_file=True):
     """The final answer, written from the plan in the graph alone: what
     changes and why, one line per file and reason. A place is in it when a
     step names it (its target or parts; the reason is the step's note), when
@@ -3927,7 +3984,7 @@ def final_answer(exported):
             step = steps.get(sid) or {}
             words = step.get("note") or step.get("why") or ""
             if words:
-                return str(words).strip()
+                return _reason_words(str(words), x.get("file"))
             if step.get("op"):
                 return f"{step['op'].replace('_', ' ')} ({sid})"
         return "a step of the plan changes it"
@@ -3943,7 +4000,7 @@ def final_answer(exported):
                 continue
             if x.get("verdict") != "change":
                 continue
-            why = (x.get("reason") or "").strip() or why_step(x)
+            why = _reason_words(x.get("reason"), x["file"]) or why_step(x)
             changes.setdefault((x["file"], why), []).append(x)
         elif x.get("auto") == "step":
             changes.setdefault((x["file"], why_step(x)), []).append(x)
@@ -3954,7 +4011,9 @@ def final_answer(exported):
                 (x["file"], f"must change with {why_step(x)}: {how}"), []
             ).append(x)
         elif x.get("verdict") == "open" and (
-            x.get("kind") in _MUST or x["file"] in touched or x.get("only")
+            x.get("kind") in _MUST
+            or (reached_in_file and x["file"] in touched)
+            or x.get("only")
         ):
             if x.get("kind") in _MUST:
                 how = "the change forces it"
@@ -3964,6 +4023,25 @@ def final_answer(exported):
                 how = _only_why(x, why_step)
             open_.setdefault((x["file"], how), []).append(x)
 
+    # A type named beside members of it that change: the members say what
+    # changes, unless a step names the type itself.
+    listed = {}
+    for groups in (changes, open_):
+        for (file, _), xs in groups.items():
+            for x in xs:
+                listed.setdefault(file, set()).add(x.get("name") or "")
+    targets = {str(st.get("target") or "").rpartition("::")[2] for st in steps.values()}
+
+    def owner_only(x):
+        n = x.get("name") or ""
+        return (
+            not owners
+            and n
+            and n not in targets
+            and x.get("auto") != "step"
+            and any(m.startswith(n + ".") for m in listed.get(x["file"], ()))
+        )
+
     def block(groups):
         out = []
         for (file, why), xs in sorted(groups.items(), key=lambda kv: kv[0]):
@@ -3972,7 +4050,7 @@ def final_answer(exported):
                 xs, key=lambda x: (x.get("line") or 0, x.get("name") or "")
             ):
                 n = x.get("name") or ""
-                if not n or n in seen:
+                if not n or n in seen or owner_only(x):
                     continue
                 seen.add(n)
                 names.append(f"`{n}` ({x['line']})" if x.get("line") else f"`{n}`")

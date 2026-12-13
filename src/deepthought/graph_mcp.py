@@ -92,12 +92,24 @@ PLAN_IN_ROUNDS = (
     "4. Repeat: each new step reaches further. checkPlan shows what is new "
     "since the last check. Stop when every area has a step or a note and "
     "you judge the wider impact covered.\n"
+    "{report}"
+)
+# Step 5 when the agent writes the answer (DEEPTHOUGHT_PLAN_ANSWER=agent).
+REPORT_BY_AGENT = (
     "5. Call checkPlan(report=true) once and report the plan: every line of "
     "its plan_places, grouped by "
     "component or step, then its overlay (the code the plan adds, removes "
     "or changes), then the re-test places still open and the "
     'noted_not_affected lines (checkPlan(report=true, parts=["overlay", '
     '"open", "noted_not_affected"]) lists those).'
+)
+# Step 5 when the engine writes the answer from the plan (the default).
+REPORT_BY_ENGINE = (
+    "5. Call checkPlan(report=true): its final_answer is the plan's answer, "
+    "written from the plan. Give it as your final answer as it is. If a "
+    "line is wrong or a change is missing, change the plan (a step, or a "
+    "decision with its reason) and ask for the report again; do not "
+    "rewrite the text."
 )
 
 
@@ -744,7 +756,12 @@ def create_server(instructions=None):
     @server.prompt(name="plan-a-change")
     def plan_a_change(change: str) -> str:
         """Plan a change in rounds: intent, impact, preparations, decisions."""
-        return (PLAN_A_CHANGE if legacy else PLAN_IN_ROUNDS).format(change=change)
+        if legacy:
+            return PLAN_A_CHANGE.format(change=change)
+        from . import plan_loop
+
+        report = REPORT_BY_ENGINE if plan_loop._engine_answer() else REPORT_BY_AGENT
+        return PLAN_IN_ROUNDS.format(change=change, report=report)
 
     if not legacy:
 
@@ -973,7 +990,12 @@ def create_server(instructions=None):
             ``noted_not_affected``, ``documents``) with their line counts
             in ``more_parts``: ``parts=["open", ...]`` lists those,
             ``full=true`` every part; ask for ``changes`` before writing
-            the answer. A part an earlier report gave and that has not
+            the answer. Unless the server runs with
+            ``DEEPTHOUGHT_PLAN_ANSWER=agent``, every report gives
+            ``final_answer`` (the answer written from the plan, to hand in
+            as it is) and names ``plan_places`` in ``more_parts`` instead:
+            a wrong or missing line is fixed in the plan, not the text. A
+            part an earlier report gave and that has not
             changed since is named in ``same_as_last_report`` instead of
             repeated, with ``full=true`` too; a part asked for again gives
             only its lines new since it was last given, with how many are

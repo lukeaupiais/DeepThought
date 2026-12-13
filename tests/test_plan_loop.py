@@ -21,6 +21,8 @@ BREAK = "every user must change"
 ASKING = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SUGGEST": "off"})
 # Steps accepted as typed: tests of other mechanics give no headers.
 AS_TYPED = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SHAPE": "off"})
+# The agent writes the final answer itself (the engine checks it).
+AGENT_ANSWER = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_ANSWER": "agent"})
 
 
 SHOP = {
@@ -357,6 +359,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("answer_omits", whole, omitted)
 
+    @AGENT_ANSWER
     async def test_the_places_a_draft_names_go_into_the_plan(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -2678,6 +2681,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
     # The asking mode: every reached place is a decision to make.
     @ASKING
     @AS_TYPED
+    @AGENT_ANSWER
     async def test_a_report_names_its_long_parts_and_lists_them_on_request(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -2715,6 +2719,29 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("0 line(s) gone, 0 new", asked["open"])
         self.assertNotIn("app.py", asked["open"])
         self.assertEqual(asked["parts_not_in_report"], ["nothing"])
+
+    @AS_TYPED
+    async def test_the_engine_writes_the_answer_and_the_agent_changes_the_plan(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        out = await plan_loop.check_plan(self.service, plan, report=True)
+        # Every report carries the answer written from the plan; the
+        # places it is written from are listed only when asked for.
+        self.assertIn("final_answer", out)
+        self.assertNotIn("plan_places", out)
+        self.assertIn("plan_places (", out["more_parts"])
+        # It says how much the engine settled and how much the agent did.
+        self.assertIn("Settled by the engine: 4; by your decisions: 0", out["summary"])
+        if not out.get("open") and not out.get("contradicted"):
+            self.assertEqual(out["next"], plan_loop._ANSWER_NEXT)
+        asked = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["plan_places"]
+        )
+        self.assertIn("plan_places", asked)
 
     # The asking mode: every reached place is a decision to make.
     @ASKING
@@ -2821,6 +2848,7 @@ class OneCallTests(unittest.TestCase):
             changes, {why: ["a.go, b.go"], "D reads the new field": ["c.go: D"]}
         )
 
+    @AGENT_ANSWER
     def test_a_report_lists_long_parts_when_asked(self):
         out = {
             "plan": "p",
@@ -2846,6 +2874,7 @@ class OneCallTests(unittest.TestCase):
         self.assertIn("steps (2 line(s))", asked["more_parts"])
         self.assertEqual(plan_loop._report_parts(dict(out), True, None), out)
 
+    @AGENT_ANSWER
     def test_a_report_names_what_its_last_report_gave_unchanged(self):
         record = {}
         out = {"plan": "p", "plan_places": "1 place\na.go: A", "next": "n"}
