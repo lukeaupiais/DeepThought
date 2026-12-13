@@ -183,7 +183,15 @@ def _reached(plan):
             ps._place(site),
             "forced",
             site["edits"],
-            auto="covered" if site["covered_by"] else None,
+            auto=(
+                "covered"
+                if site["covered_by"]
+                else (
+                    "suggested"
+                    if _suggesting() and site.get("evidence_type") == "resolved"
+                    else None
+                )
+            ),
         )
     for h in plan.get("holds", {}).get("rows") or ():
         put(
@@ -876,7 +884,28 @@ def _follow(reached, decided, prints=None, twins=()):
 
 
 def _open(reached, decided):
-    return {a: r for a, r in reached.items() if not r["auto"] and a not in decided}
+    asks_retest = not _suggesting()
+    return {
+        a: r
+        for a, r in reached.items()
+        if not r["auto"]
+        and a not in decided
+        and (asks_retest or r["kind"] != "retest" or r.get("only"))
+    }
+
+
+def _unasked(reached, decided):
+    """Re-test places no one is asked about (see ``_suggesting``)."""
+    if not _suggesting():
+        return {}
+    return {
+        a: r
+        for a, r in reached.items()
+        if not r["auto"]
+        and a not in decided
+        and r["kind"] == "retest"
+        and not r.get("only")
+    }
 
 
 def _contradicted(reached, decided):
@@ -887,7 +916,13 @@ def _contradicted(reached, decided):
         row = reached.get(anchor)
         if row is None:
             continue
-        if d["verdict"] == "not_affected" and row["kind"] == "forced":
+        if (
+            d["verdict"] == "not_affected"
+            and row["kind"] == "forced"
+            # A suggested edit may be rejected with a reason (a compatible
+            # signature change, a caller the change leaves as it is).
+            and row["auto"] != "suggested"
+        ):
             steps = ", ".join(sorted(row["steps"]))
             out.append(
                 f"{anchor} {row['place'].name}: marked not affected, but step "
@@ -921,6 +956,20 @@ def _stale_line(anchor, d):
 
 
 _MUST = ("forced", "member")
+
+
+def _suggesting():
+    """Suggested edits (on unless ``DEEPTHOUGHT_PLAN_SUGGEST=off``): a place
+    a step provably breaks (a compiler- or indexer-resolved link into the
+    part the step changes) is a suggested edit, in the plan unless a
+    decision rejects it with a reason, as a refactoring tool writes the
+    follow-on edit at every reference. A re-test place (it uses changed
+    behaviour, but nothing it relies on changes shape) is counted, not
+    asked about, unless its only way in is code a step changes. Places a
+    step reaches by a weaker link stay open, to be looked at."""
+    return os.environ.get("DEEPTHOUGHT_PLAN_SUGGEST", "on") != "off"
+
+
 # Steps that take their target's code away: all it holds goes with it.
 _TAKES_AWAY = ("remove", "move", "replace")
 _RETEST_KEPT = "\0retest"
@@ -1249,7 +1298,9 @@ def _answer_omits(reached, decided, text, touched=()):
         verdict = (
             d["verdict"]
             if d
-            else {"step": "change", "covered": "covered"}.get(row["auto"] or "")
+            else {"step": "change", "covered": "covered", "suggested": "change"}.get(
+                row["auto"] or ""
+            )
         )
         if (
             verdict in ("change", "covered")
@@ -1293,7 +1344,7 @@ def _change_list(reached, decided, steps):
             continue
         if verdict in ("change", "covered") and decided[a].get("reason"):
             whys = [decided[a]["reason"]]
-        elif row["kind"] in _MUST and not row["auto"]:
+        elif row["kind"] in _MUST and row["auto"] in (None, "suggested"):
             whys = ["must change: " + (p.mechanism or "a step changes what it uses")]
         else:
             whys = [
@@ -1330,7 +1381,7 @@ def _step_words(step):
 def _tag(row):
     tag = {
         "step": "planned",
-        "forced": "must change",
+        "forced": "suggested edit" if row.get("auto") == "suggested" else "must change",
         "member": "must change",
         "retest": "re-test",
         "exit": "skips the changed check",
@@ -1653,17 +1704,32 @@ def _summary(plan, reached, decided):
     rejected = sum(
         1 for a in reached if decided.get(a, {}).get("verdict") == "not_affected"
     )
+    suggested = sum(
+        1 for a, r in reached.items() if r["auto"] == "suggested" and a not in decided
+    )
+    unasked = len(_unasked(reached, decided))
+    text = (
+        f"The plan reaches {len(reached)} place(s): {plan_places} in the plan "
+        f"({steps} step target(s)"
+        + (
+            f", {suggested} suggested edit(s) a step provably breaks, kept "
+            "unless rejected with a reason"
+            if suggested
+            else ""
+        )
+        + f"), {rejected} not affected, {len(open_)} still without a decision"
+        + (f", {unasked} re-test place(s) counted, not asked about" if unasked else "")
+        + "."
+    )
     return {
         "steps": len(_steps(plan)),
         "reached": len(reached),
         "in_plan": plan_places,
+        "suggested": suggested,
         "not_affected": rejected,
         "open": len(open_),
-        "text": (
-            f"The plan reaches {len(reached)} place(s): {plan_places} in the plan "
-            f"({steps} step target(s)), {rejected} not affected, "
-            f"{len(open_)} still without a decision."
-        ),
+        "retest_not_asked": unasked,
+        "text": text,
     }
 
 
@@ -2492,7 +2558,16 @@ async def _edit_plan(
                 # (parts=[...], or a weaker op) or removing it does.
                 one = str(spec) in before or str(spec).rpartition(":")[2].isdigit()
                 for a in hit:
-                    if before[a]["kind"] in _MUST:
+                    if (
+                        one
+                        and before[a]["kind"] == "forced"
+                        and before[a]["auto"] == "suggested"
+                    ):
+                        # A suggested edit is rejected by its own place,
+                        # with a reason (a compatible signature change);
+                        # a note over its file or area never rejects it.
+                        pass
+                    elif before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
                     elif before[a].get("only"):
                         # Code reached only through what a step changes
@@ -3392,7 +3467,9 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
         verdict = (
             d["verdict"]
             if d
-            else {"step": "change", "covered": "covered"}.get(row["auto"] or "")
+            else {"step": "change", "covered": "covered", "suggested": "change"}.get(
+                row["auto"] or ""
+            )
         )
         p = row["place"]
         places.append(
@@ -3411,6 +3488,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 # Steps whose changed code is this place's only way in
                 # (tests aside): it is theirs to keep or remove.
                 "only": list(row.get("only") or ()),
+                "how": p.mechanism or "",
             }
         )
     return {
@@ -3509,6 +3587,12 @@ def final_answer(exported):
             changes.setdefault((x["file"], why), []).append(x)
         elif x.get("auto") == "step":
             changes.setdefault((x["file"], why_step(x)), []).append(x)
+        elif x.get("auto") == "suggested":
+            # A follow-on edit a step forces through a resolved link.
+            how = (x.get("how") or "it uses what changes").strip()
+            changes.setdefault(
+                (x["file"], f"must change with {why_step(x)}: {how}"), []
+            ).append(x)
         elif x.get("verdict") == "open" and (
             x.get("kind") in _MUST or x["file"] in touched or x.get("only")
         ):
