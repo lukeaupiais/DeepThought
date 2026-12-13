@@ -31,8 +31,11 @@ from dataclasses import dataclass
 class Family:
     """A library's name inputs: ``positions(symbols)`` gives the argument
     positions that take a name at a call resolved to ``symbols`` (empty for
-    another call), and ``chain(language, content, call)`` the kinds of the
-    methods called on the result of ``call``: empty when none is."""
+    another call), and ``chain(language, content, call, file=, resolve=)``
+    the kinds of the methods called on the result of ``call``: empty when
+    none is. ``resolve(file, node)`` gives [(file, function node)] of the
+    project's functions a callee written at ``node`` is, for a chain that
+    follows the result into them."""
 
     name: str
     positions: object
@@ -74,6 +77,8 @@ def _string(language, node, content):
 
 
 _CALLS = {"call_expression", "call"}
+# Function declarations a callee resolves to (Go).
+_FUNCTIONS = {"function_declaration", "method_declaration"}
 
 
 def call_at(tree, line, column):
@@ -166,12 +171,37 @@ def name_texts(result, references, trees, families, declared=None):
             nodes[site.id] = call_at(tree, *site.callee_at)
         return nodes[site.id]
 
+    functions = {}
+
+    def resolve(file, node):
+        """[(file, function node)] of the project's functions that the
+        callee written at ``node`` in ``file`` is."""
+        place = (file, node.start_point[0] + 1, node.start_point[1])
+        if place not in functions:
+            found = []
+            for where in references.definition_places(*place[:3]) or ():
+                entry = trees.get(where[0])
+                if entry is None:
+                    continue
+                point = (where[1] - 1, where[2])
+                definition = entry[2].root_node.descendant_for_point_range(point, point)
+                while definition is not None and definition.type not in _FUNCTIONS:
+                    definition = definition.parent
+                if definition is not None:
+                    found.append((where[0], definition))
+            functions[place] = found
+        return functions[place]
+
     def chained(site, family):
         language, content, _ = trees[site.file]
         node = node_of(site)
         if node is None:
             return set()
-        return set(by_name[family].chain(language, content, node))
+        return set(
+            by_name[family].chain(
+                language, content, node, file=site.file, resolve=resolve
+            )
+        )
 
     def kinds_at(site, library, callees):
         """{position: {(family, kind)}} the call's arguments feed."""

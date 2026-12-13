@@ -6667,7 +6667,7 @@ def _name_texts(result, references, script_trees, go_trees):
     return found, typeorm_texts, table_texts, counts
 
 
-def _typeorm_chain(language, content, call):
+def _typeorm_chain(language, content, call, file=None, resolve=None):
     from ..data_contracts import _chained_method
 
     method = _chained_method(call, content)
@@ -6678,7 +6678,32 @@ def _typeorm_chain(language, content, call):
     )
 
 
-def _go_chain(reads, writes):
+_GO_FUNCTIONS = ("function_declaration", "method_declaration", "func_literal")
+
+
+def _go_parameter_names(function):
+    """The parameter names of a Go function node, in order (receiver
+    left out)."""
+    parameters = function.child_by_field_name("parameters")
+    names = []
+    for declaration in parameters.named_children if parameters else ():
+        if declaration.type not in (
+            "parameter_declaration",
+            "variadic_parameter_declaration",
+        ):
+            continue
+        found = [c for c in declaration.children_by_field_name("name")]
+        names.extend(found or [None])
+    return [n.text if n is not None else None for n in names]
+
+
+def _go_chain(reads, writes, depth=3):
+    """What the code does with the result of a Go library call: the
+    methods chained on it, else those called later on the one variable it
+    is assigned to, followed into the project's functions it is passed to
+    (``resolve``) up to ``depth`` calls deep. Empty when the use is not
+    known (returned, stored, passed to a function no index resolves)."""
+
     def walk(node):
         found = set()
         while (
@@ -6695,10 +6720,87 @@ def _go_chain(reads, writes):
             node = node.parent.parent
         return found, node
 
-    def held(node):
+    def uses(file, body, name, after, resolve, level):
+        """The kinds of the calls on variable ``name`` in ``body`` after
+        byte ``after``, or None when it is used another way."""
+        found, pending = set(), [body]
+        while pending:
+            current = pending.pop()
+            pending.extend(current.named_children)
+            if (
+                current.type != "identifier"
+                or current.text != name
+                or current.start_byte <= after
+            ):
+                continue
+            up = current.parent
+            if up is not None and up.type == "expression_list":
+                around = up.parent
+                if (
+                    around is not None
+                    and around.type == "assignment_statement"
+                    and around.child_by_field_name("left") == up
+                ):
+                    continue  # sess = sess.Where(...): reassigned, not used
+            if (
+                up is not None
+                and up.type == "selector_expression"
+                and up.child_by_field_name("operand") == current
+            ):
+                found |= walk(current)[0]
+                continue
+            if (
+                up is not None
+                and up.type == "argument_list"
+                and up.parent is not None
+                and up.parent.type == "call_expression"
+                and resolve is not None
+                and level < depth
+            ):
+                passed = passed_to(file, up.parent, current, resolve, level)
+                if passed is None:
+                    return None
+                found |= passed
+                continue
+            return None
+        return found
+
+    def passed_to(file, call, argument, resolve, level):
+        """What the project's function called by ``call`` does with
+        ``argument``: None when it is not resolved or uses it another
+        way."""
+        position = [c for c in call.child_by_field_name("arguments").named_children]
+        if argument not in position:
+            return None
+        position = position.index(argument)
+        function = call.child_by_field_name("function")
+        if function is not None and function.type == "selector_expression":
+            function = function.child_by_field_name("field")
+        if function is None:
+            return None
+        definitions = resolve(file, function)
+        if not definitions:
+            return None
+        found = set()
+        for target_file, definition in definitions:
+            names = _go_parameter_names(definition)
+            if position >= len(names) or names[position] is None:
+                return None
+            body = definition.child_by_field_name("body")
+            if body is None:
+                return None
+            more = uses(
+                target_file, body, names[position], body.start_byte, resolve, level + 1
+            )
+            if more is None:
+                return None
+            found |= more
+        return found
+
+    def held(file, node, resolve):
         """What later calls on the one variable ``node`` is assigned to
         do (sess := x.Table("t"); sess.Count()), or None when the variable
-        is used any other way (passed on, returned) or there is none."""
+        is used any other way or there is none."""
         parent = node.parent
         if parent is None or parent.type != "expression_list":
             return None
@@ -6713,54 +6815,22 @@ def _go_chain(reads, writes):
             "name"
         )
         if left is not None and left.type == "expression_list":
-            names = [c for c in left.named_children]
+            names = list(left.named_children)
         else:
             names = [left] if left is not None else []
         if len(names) != 1 or names[0].type != "identifier":
             return None
-        name = names[0].text
         body = statement
-        while body is not None and body.type not in (
-            "function_declaration",
-            "method_declaration",
-            "func_literal",
-        ):
+        while body is not None and body.type not in _GO_FUNCTIONS:
             body = body.parent
         if body is None:
             return None
-        found, pending = set(), [body]
-        while pending:
-            current = pending.pop()
-            pending.extend(current.named_children)
-            if (
-                current.type != "identifier"
-                or current.text != name
-                or current.start_byte <= names[0].start_byte
-            ):
-                continue
-            up = current.parent
-            if up is not None and up.type == "expression_list":
-                around = up.parent
-                if (
-                    around is not None
-                    and around.type == "assignment_statement"
-                    and around.child_by_field_name("left") == up
-                ):
-                    continue  # sess = sess.Where(...): reassigned, not used
-            uses, _ = walk(current)
-            if not uses and not (
-                up is not None
-                and up.type == "selector_expression"
-                and up.child_by_field_name("operand") == current
-            ):
-                return None
-            found |= uses
-        return found
+        return uses(file, body, names[0].text, names[0].start_byte, resolve, 0)
 
-    def chain(language, content, call):
+    def chain(language, content, call, file=None, resolve=None):
         found, top = walk(call)
         if not found:
-            found = held(top) or set()
+            found = held(file, top, resolve) or set()
         return tuple(sorted(found))
 
     return chain

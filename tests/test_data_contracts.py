@@ -9047,6 +9047,38 @@ GO_TABLE_TEXTS = {
         "\n"
         "func use(s *xorm.Session) error { return nil }\n"
         "\n"
+        "// Filtered hands its session to a helper that only adds a\n"
+        "// condition, then counts.\n"
+        "func Filtered() (int64, error) {\n"
+        '\tsess := x.Table("milestone")\n'
+        "\tfilter(sess, 3)\n"
+        "\treturn sess.Count()\n"
+        "}\n"
+        "\n"
+        'func filter(s *xorm.Session, n int) { s.Where("n > ?", n) }\n'
+        "\n"
+        "// Searched hands its session to a helper that reads through it.\n"
+        "func Searched() ([]int64, error) {\n"
+        '\tsess := x.Table("package_version")\n'
+        "\treturn find(sess)\n"
+        "}\n"
+        "\n"
+        "func find(s *xorm.Session) ([]int64, error) {\n"
+        "\tids := make([]int64, 0)\n"
+        "\treturn ids, s.Find(&ids)\n"
+        "}\n"
+        "\n"
+        "// Purged hands its session to a helper that deletes through it.\n"
+        "func Purged() error {\n"
+        '\tsess := x.Table("tmp_row")\n'
+        "\treturn drop(sess)\n"
+        "}\n"
+        "\n"
+        "func drop(s *xorm.Session) error {\n"
+        "\t_, err := s.Delete(struct{}{})\n"
+        "\treturn err\n"
+        "}\n"
+        "\n"
         "// Label names nothing stored.\n"
         'func Label(name string) string { return "label:" + name }\n'
     ),
@@ -9112,15 +9144,18 @@ class GoTableTextTests(unittest.TestCase):
             edges,
             [
                 ("READS", "Count", "audit_log", "table-name-text"),
+                ("READS", "Filtered", "milestone", "table-name-text"),
                 ("READS", "HasRepos", "repository", "table-name-text"),
                 ("READS", "Held", "issue", "table-name-text"),
                 ("READS", "Passed", "label", "table-name-text"),
+                ("READS", "Searched", "package_version", "table-name-text"),
                 ("READS", "Watched", "watch", "table-name-text"),
                 ("WRITES", "Passed", "label", "table-name-text"),
                 ("WRITES", "PurgeStars", "star", "table-name-text"),
+                ("WRITES", "Purged", "tmp_row", "table-name-text"),
             ],
         )
-        self.assertEqual(output.metadata.custom_metrics["name_texts"]["texts"], 6)
+        self.assertEqual(output.metadata.custom_metrics["name_texts"]["texts"], 9)
 
 
 class SqlFileQueryTests(unittest.TestCase):
