@@ -2501,6 +2501,32 @@ class OneCallTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan_steps(None, ["x.go"], None, None)
 
+    def test_step_headers_reach_the_planner(self):
+        # The headers a step gives are what the engine decides its shape
+        # from: they pass through as given, on a call and in steps.
+        from deepthought.graph_mcp import plan_steps
+
+        steps = plan_steps(
+            "change_behaviour",
+            ["a.go:3"],
+            None,
+            [
+                {
+                    "op": "change_behaviour",
+                    "target": "b.ts",
+                    "parts": ["load"],
+                    "signatures": {"load": "function load(id: number): number"},
+                },
+                {"target": "c.py:1", "signature": "def load(key):"},
+            ],
+            signature="func Load(id int) int",
+        )
+        self.assertEqual(steps[0]["signature"], "func Load(id int) int")
+        self.assertEqual(
+            steps[1]["signatures"], {"load": "function load(id: number): number"}
+        )
+        self.assertEqual(steps[2]["signature"], "def load(key):")
+
     def test_decisions_in_one_call_are_grouped_by_reason(self):
         import asyncio
         from unittest import mock
