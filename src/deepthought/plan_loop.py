@@ -3894,7 +3894,24 @@ async def _layer_diff(service, plan, branch):
         return None
 
 
-def final_answer(exported):
+# A reason that restates its own place first ("path:line `name` -- why"),
+# as a checked draft's line recorded as a reason does: the place is named
+# once, by the answer line itself.
+_RESTATED = re.compile(
+    r"^\s*(?:[-*]\s*)?`?[\w./@\[\]()~$+-]+`?(?::\d+)?\s*"
+    r"(?:`[^`]+`(?:\s*,\s*`[^`]+`)*)?\s*(?:\u2014|--|-|:)\s+"
+)
+
+
+def _reason_words(why, file):
+    """``why`` without a restatement of its own place in front."""
+    why = (why or "").strip()
+    if file and why.startswith((file, f"`{file}")):
+        why = _RESTATED.sub("", why, count=1).strip() or why
+    return why
+
+
+def final_answer(exported, *, owners=False, reached_in_file=True):
     """The final answer, written from the plan in the graph alone: what
     changes and why, one line per file and reason. A place is in it when a
     step names it (its target or parts; the reason is the step's note), when
@@ -3927,7 +3944,7 @@ def final_answer(exported):
             step = steps.get(sid) or {}
             words = step.get("note") or step.get("why") or ""
             if words:
-                return str(words).strip()
+                return _reason_words(str(words), x.get("file"))
             if step.get("op"):
                 return f"{step['op'].replace('_', ' ')} ({sid})"
         return "a step of the plan changes it"
@@ -3943,7 +3960,7 @@ def final_answer(exported):
                 continue
             if x.get("verdict") != "change":
                 continue
-            why = (x.get("reason") or "").strip() or why_step(x)
+            why = _reason_words(x.get("reason"), x["file"]) or why_step(x)
             changes.setdefault((x["file"], why), []).append(x)
         elif x.get("auto") == "step":
             changes.setdefault((x["file"], why_step(x)), []).append(x)
@@ -3954,7 +3971,9 @@ def final_answer(exported):
                 (x["file"], f"must change with {why_step(x)}: {how}"), []
             ).append(x)
         elif x.get("verdict") == "open" and (
-            x.get("kind") in _MUST or x["file"] in touched or x.get("only")
+            x.get("kind") in _MUST
+            or (reached_in_file and x["file"] in touched)
+            or x.get("only")
         ):
             if x.get("kind") in _MUST:
                 how = "the change forces it"
@@ -3964,6 +3983,25 @@ def final_answer(exported):
                 how = _only_why(x, why_step)
             open_.setdefault((x["file"], how), []).append(x)
 
+    # A type named beside members of it that change: the members say what
+    # changes, unless a step names the type itself.
+    listed = {}
+    for groups in (changes, open_):
+        for (file, _), xs in groups.items():
+            for x in xs:
+                listed.setdefault(file, set()).add(x.get("name") or "")
+    targets = {str(st.get("target") or "").rpartition("::")[2] for st in steps.values()}
+
+    def owner_only(x):
+        n = x.get("name") or ""
+        return (
+            not owners
+            and n
+            and n not in targets
+            and x.get("auto") != "step"
+            and any(m.startswith(n + ".") for m in listed.get(x["file"], ()))
+        )
+
     def block(groups):
         out = []
         for (file, why), xs in sorted(groups.items(), key=lambda kv: kv[0]):
@@ -3972,7 +4010,7 @@ def final_answer(exported):
                 xs, key=lambda x: (x.get("line") or 0, x.get("name") or "")
             ):
                 n = x.get("name") or ""
-                if not n or n in seen:
+                if not n or n in seen or owner_only(x):
                     continue
                 seen.add(n)
                 names.append(f"`{n}` ({x['line']})" if x.get("line") else f"`{n}`")
