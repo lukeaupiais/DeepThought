@@ -4535,54 +4535,26 @@ def typeorm_target_parameters(tree, content, file, definitions):
     return dict(found)
 
 
-def typeorm_named_call(tree, content, line, column, positions):
-    """(entity name, type node, call node) of the call whose callee is
-    written at ``line`` and UTF-8 byte ``column``: the text string literals
-    give at ``positions`` (one text) and the one type argument written on
-    the call (``f<WorkflowEntity>(id, 'workflow')``), None when it has none.
-    None when the call has no such literal or several type arguments."""
-    point = (line - 1, column)
-    node = tree.root_node.descendant_for_point_range(point, point)
-    while node is not None and node.type != "call_expression":
-        node = node.parent
-    if node is None:
-        return None
-    function = node.child_by_field_name("function")
-    if function is None or not (function.start_point <= point <= function.end_point):
-        return None
-    arguments = node.child_by_field_name("arguments")
-    items = (
-        [
-            a
-            for a in arguments.named_children
-            if a.type not in ("comment", "type_arguments")
-        ]
-        if arguments is not None
-        else []
-    )
-    names = {_script_string(items[i], content) for i in positions if i < len(items)} - {
-        None,
-        "",
-    }
-    if len(names) != 1:
-        return None
-    name = next(iter(names))
-    typed = node.child_by_field_name("type_arguments")
+def typeorm_type_argument(call):
+    """The type node of the one type argument written on a call
+    (``f<WorkflowEntity>(...)``): None when it has none, False when it has
+    several or one that is not a plain or qualified type name."""
+    typed = call.child_by_field_name("type_arguments")
     types = (
         [t for t in typed.named_children if t.type != "comment"]
         if typed is not None
         else []
     )
     if not types:
-        return name, None, node
-    if len(types) != 1:
         return None
+    if len(types) != 1:
+        return False
     written = types[0]
     if written.type == "nested_type_identifier":
         written = written.child_by_field_name("name")
     if written is None or written.type != "type_identifier":
-        return None
-    return name, written, node
+        return False
+    return written
 
 
 @dataclass(frozen=True)

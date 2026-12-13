@@ -35,6 +35,7 @@ from ..gorm_naming import table_names as gorm_table_names
 from ..django_naming import column_names as django_column_names
 from ..typeorm_naming import column_names as typeorm_column_names
 from ..typeorm_naming import project_strategy as typeorm_project_strategy
+from ..name_texts import Family as name_texts_family
 from ..typeorm_naming import table_names as typeorm_table_names
 from ..components import (
     PACKAGE_KINDS,
@@ -85,6 +86,11 @@ from ..data_contracts import (
     XORM_MODULES,
     XORM_READS,
     XORM_WRITES,
+    GORM_CHAIN_READS,
+    GORM_CHAIN_WRITES,
+    GORM_READ_WRITES,
+    TYPEORM_TARGET_SYMBOL,
+    _builder_table,
     GoTableName,
     extract_gorm,
     gorm_column_naming,
@@ -1229,6 +1235,20 @@ TYPEORM_TEXT_RULE = register_rule(
         "(class name) or table of one TypeORM entity, as TypeORM looks it up: "
         "the caller reads (READS) or writes (WRITES) that table, as the "
         "method called on the result says (both when none is).",
+    )
+)
+TABLE_TEXT_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.table-name-text",
+        "resolved",
+        "A table name is given as text where xorm or GORM takes one (the "
+        "first argument of their Table method, resolved through a scip-go "
+        "index), at the call itself or at a call of the project's own "
+        "function whose parameter passes its value on to one (followed "
+        "through any number of helpers, each call resolved through the "
+        "index): the caller reads (READS) or writes (WRITES) that table, as "
+        "the methods chained on the library call say (both when the result "
+        "is held).",
     )
 )
 TYPEORM_CHILD_RULE = register_rule(
@@ -4547,10 +4567,15 @@ class DataContractTool(AnalysisTool):
             typeorm_uses.extend(found[1])
             typeorm_children.extend(found[2])
         # Entities a call names as text (getRepository<E>(id, 'e')).
-        typeorm_named, typeorm_texts, typeorm_named_counts = (
-            _typeorm_named_targets(result, references, script_trees)
-            if any(b"typeorm" in content for _, content, _ in script_trees)
-            else ({}, [], {})
+        # Names of stored data given as text, through the project's own
+        # helpers (deepthought.name_texts).
+        typeorm_named, typeorm_texts, table_texts, typeorm_named_counts = (
+            _name_texts(result, references, script_trees, go_trees)
+            if any(
+                b"typeorm" in content or b"xorm" in content or b"gorm" in content
+                for _, content, _ in [*script_trees, *go_trees]
+            )
+            else ({}, [], [], {})
         )
         # An @Entity without a name: TypeORM's DefaultNamingStrategy at the
         # release the project pins.
@@ -4667,7 +4692,8 @@ class DataContractTool(AnalysisTool):
             typeorm_tables[mapping.table].add(
                 (scope(mapping.file), typeorm_by_model[mapping.model_id])
             )
-        for file, caller, text, method, line, column in typeorm_texts:
+        for found in typeorm_texts:
+            file, text = found.file, found.text
             targets = _nearest(
                 typeorm_targets.get(text, set())
                 | typeorm_tables.get(table_key(text), set()),
@@ -4681,20 +4707,39 @@ class DataContractTool(AnalysisTool):
             typeorm_named_counts["text_linked"] = (
                 typeorm_named_counts.get("text_linked", 0) + 1
             )
-            kinds = ("READS",) * (method not in _TYPEORM_WRITES) + ("WRITES",) * (
-                method not in _TYPEORM_READS
-            )
-            for kind in kinds:
+            for kind in sorted(found.kinds):
                 link(
                     kind,
-                    code(file, caller),
+                    code(file, found.caller_id),
                     next(iter(targets)),
                     TYPEORM_TEXT_RULE,
+                    {"entity_name": text, "line": found.line, "column": found.column},
+                )
+        # A table named as text where xorm or GORM takes one (Table), through
+        # the project's helpers: the caller reads or writes it as the chain
+        # after the library call says.
+        for found in table_texts:
+            name = _builder_table(found.text)
+            if name is None:
+                typeorm_named_counts["table_text_unread"] = (
+                    typeorm_named_counts.get("table_text_unread", 0) + 1
+                )
+                continue
+            typeorm_named_counts["table_text_linked"] = (
+                typeorm_named_counts.get("table_text_linked", 0) + 1
+            )
+            target = table(found.file, table_key(name))
+            for kind in sorted(found.kinds):
+                link(
+                    kind,
+                    code(found.file, found.caller_id),
+                    target,
+                    TABLE_TEXT_RULE,
                     {
-                        "entity_name": text,
-                        "line": line,
-                        "column": column,
-                        **({"method": method} if method else {}),
+                        "library": found.family,
+                        "table_text": found.text,
+                        "line": found.line,
+                        "column": found.column,
                     },
                 )
         # The columns of each entity's properties, through the classes it
@@ -6479,7 +6524,7 @@ class DataContractTool(AnalysisTool):
                     "typeorm_entities": len(typeorm_mappings),
                     "typeorm_naming_unread": len(typeorm_naming_unread),
                     "typeorm_child_entities": typeorm_child_counts,
-                    "typeorm_named_entities": typeorm_named_counts,
+                    "name_texts": typeorm_named_counts,
                     "mongodb_collections": mongodb_counts,
                     "document_collections": dict(document_counts),
                     "knex": knex_counts,
@@ -6556,38 +6601,43 @@ def _script_module_constants(result, script_trees):
     return found
 
 
-def _typeorm_named_targets(result, references, script_trees):
-    """({entity class id: (entity name, file, line, column)}, texts,
-    counts): the classes a call names both as its one type argument and, as
-    text, as the entity TypeORM looks up by name
-    (``getRepository<E>(id, 'e')``); ``texts`` are the calls that give the
-    text without a type argument, as (file, caller id, text, method called
-    on the result or None, line, column).
+def _name_texts(result, references, script_trees, go_trees):
+    """(typeorm classes, typeorm texts, table texts, counts) of the names of
+    stored data the code gives as text (``deepthought.name_texts``):
 
-    The text counts where it reaches TypeORM's getRepository (and its tree
-    and mongo forms) first argument, or a parameter declared with TypeORM's
-    ``EntityTarget`` type (a subclass's own getRepository), directly or
-    through the parameters of the project's functions that pass it on
-    (``CallSite.value_from``), each call resolved through the index. A
-    class named by more than one text gets none."""
-    from ..data_contracts import (
-        TYPEORM_TARGET_SYMBOL,
-        _chained_method,
-        typeorm_named_call,
-        typeorm_target_parameters,
-    )
+    - ``{entity class id: (entity name, file, line, column)}``: classes a
+      call names both as its one type argument and, as text, as the entity
+      TypeORM looks up by name (``getRepository<E>(id, 'e')``); a class
+      named by two texts gets none;
+    - TypeORM texts without a type argument, and xorm and GORM table names
+      (``Table("t")``), as NameTexts."""
+    from ..data_contracts import typeorm_target_parameters, typeorm_type_argument
+    from ..name_texts import name_texts
 
-    counts = {"target_parameters": 0, "calls": 0, "classes": 0, "named_twice": 0}
+    trees = {}
+    for file, content, tree in script_trees:
+        trees[file] = ("typescript", content, tree)
+    for file, content, tree in go_trees:
+        trees[file] = ("go", content, tree)
     definitions = {d.id: d for d in result.definitions}
+    declared = {}
+    for file, content, tree in script_trees:
+        if b"EntityTarget" not in content:
+            continue
+        for owner, positions in typeorm_target_parameters(
+            tree, content, file, result.definitions
+        ).items():
+            d = definitions[owner]
+            declared.setdefault((d.file, d.symbol), {}).setdefault(
+                "typeorm", set()
+            ).update(positions)
+    texts, counts = name_texts(result, references, trees, NAME_TEXT_FAMILIES, declared)
     by_file = defaultdict(list)
     for d in result.definitions:
-        by_file[d.file].append(d)
+        if d.kind == "Class":
+            by_file[d.file].append(d)
 
-    def key(definition_id):
-        d = definitions.get(definition_id)
-        return None if d is None else (d.file, d.symbol)
-
-    def at(file, line, column):
+    def class_at(file, line, column):
         best = None
         for d in by_file.get(file, ()):
             if (d.line, d.column) <= (line, column) <= (d.end_line, d.end_column):
@@ -6596,103 +6646,263 @@ def _typeorm_named_targets(result, references, script_trees):
                     best = (size, d)
         return None if best is None else best[1]
 
-    trees = {file: (content, tree) for file, content, tree in script_trees}
-    targets = defaultdict(set)
-    for file, (content, tree) in trees.items():
-        if b"EntityTarget" not in content:
+    named, typeorm_texts, table_texts = defaultdict(set), [], []
+    for text in texts:
+        if text.family != "typeorm":
+            table_texts.append(text)
             continue
-        for owner, positions in typeorm_target_parameters(
-            tree, content, file, result.definitions
-        ).items():
-            if (k := key(owner)) is not None:
-                targets[k] |= positions
-    counts["target_parameters"] = sum(len(p) for p in targets.values())
-    sites = []
-    for site in result.call_sites:
-        if site.file not in trees or site.callee_at is None:
-            continue
-        line, column = site.callee_at
-        called = references.symbols(site.file, line, column)
-        if called is None:
-            continue
-        library = any(TYPEORM_TARGET_SYMBOL.fullmatch(c) for c in called)
-        callees = set()
-        for place in references.definition_places(site.file, line, column) or ():
-            found = at(*place)
-            if found is not None:
-                callees.add((found.file, found.symbol))
-        if library or callees:
-            sites.append((site, library, callees))
-
-    def positions(library, callees):
-        found = {0} if library else set()
-        for callee in callees:
-            found |= targets.get(callee, set())
-        return found
-
-    # A function passing its own parameter on to a target takes a target
-    # there too.
-    changed = True
-    while changed:
-        changed = False
-        for site, library, callees in sites:
-            caller = key(site.caller_id) if site.caller_id else None
-            if caller is None or not site.value_from:
-                continue
-            wanted = {str(i) for i in positions(library, callees)}
-            for entry in site.value_from:
-                position, _, tokens = entry.partition(":")
-                if position not in wanted:
-                    continue
-                for token in tokens.split(","):
-                    if token[:1] == "p" and token[1:].isdigit():
-                        if int(token[1:]) not in targets[caller]:
-                            targets[caller].add(int(token[1:]))
-                            changed = True
-    named, texts = defaultdict(set), []
-    for site, library, callees in sites:
-        found = positions(library, callees)
-        if not found:
-            continue
-        content, tree = trees[site.file]
-        call = typeorm_named_call(tree, content, *site.callee_at, found)
-        if call is None:
-            continue
-        name, written, node = call
+        written = typeorm_type_argument(text.node)
         if written is None:
-            # No type argument: TypeORM looks the text up among its
-            # entities' names and tables (texts, below).
-            method = _chained_method(node, content)
-            texts.append(
-                (
-                    site.file,
-                    site.caller_id,
-                    name,
-                    method,
-                    node.start_point.row + 1,
-                    node.start_point.column,
-                )
-            )
+            typeorm_texts.append(text)
             continue
+        if written is False:
+            continue  # several type arguments, or one that names no class
         line, column = written.start_point.row + 1, written.start_point.column
         classes = {
             d.id
-            for place in references.definition_places(site.file, line, column) or ()
-            if (d := at(*place)) is not None and d.kind == "Class"
+            for place in references.definition_places(text.file, line, column) or ()
+            if (d := class_at(*place)) is not None
         }
         if len(classes) != 1:
             continue
-        counts["calls"] += 1
-        named[next(iter(classes))].add((name, site.file, line, column))
+        named[next(iter(classes))].add((text.text, text.file, line, column))
     found = {}
+    counts["named_twice"] = 0
     for entity, uses in named.items():
         if len({name for name, *_ in uses}) != 1:
             counts["named_twice"] += 1
             continue
         found[entity] = min(uses)
     counts["classes"] = len(found)
-    counts["texts"] = len(texts)
-    return found, texts, counts
+    return found, typeorm_texts, table_texts, counts
+
+
+def _typeorm_chain(language, content, call, file=None, resolve=None):
+    from ..data_contracts import _chained_method
+
+    method = _chained_method(call, content)
+    if method is None:
+        return ()
+    return ("READS",) * (method not in _TYPEORM_WRITES) + ("WRITES",) * (
+        method not in _TYPEORM_READS
+    )
+
+
+_GO_FUNCTIONS = ("function_declaration", "method_declaration", "func_literal")
+
+
+def _go_parameter_names(function):
+    """The parameter names of a Go function node, in order (receiver
+    left out)."""
+    parameters = function.child_by_field_name("parameters")
+    names = []
+    for declaration in parameters.named_children if parameters else ():
+        if declaration.type not in (
+            "parameter_declaration",
+            "variadic_parameter_declaration",
+        ):
+            continue
+        found = [c for c in declaration.children_by_field_name("name")]
+        names.extend(found or [None])
+    return [n.text if n is not None else None for n in names]
+
+
+def _go_chain(reads, writes, depth=3):
+    """What the code does with the result of a Go library call: the
+    methods chained on it, else those called later on the one variable it
+    is assigned to, followed into the project's functions it is passed to
+    (``resolve``) up to ``depth`` calls deep. Empty when the use is not
+    known (returned, stored, passed to a function no index resolves)."""
+
+    def walk(node):
+        found = set()
+        while (
+            node.parent is not None
+            and node.parent.type == "selector_expression"
+            and node.parent.child_by_field_name("operand") == node
+            and node.parent.parent is not None
+            and node.parent.parent.type == "call_expression"
+        ):
+            field = node.parent.child_by_field_name("field")
+            method = field.text.decode("utf-8", "replace") if field else ""
+            found |= {"READS"} if method in reads else set()
+            found |= {"WRITES"} if method in writes else set()
+            node = node.parent.parent
+        return found, node
+
+    def uses(file, body, name, after, resolve, level):
+        """The kinds of the calls on variable ``name`` in ``body`` after
+        byte ``after``, or None when it is used another way."""
+        found, pending = set(), [body]
+        while pending:
+            current = pending.pop()
+            pending.extend(current.named_children)
+            if (
+                current.type != "identifier"
+                or current.text != name
+                or current.start_byte <= after
+            ):
+                continue
+            up = current.parent
+            if up is not None and up.type == "expression_list":
+                around = up.parent
+                if (
+                    around is not None
+                    and around.type == "assignment_statement"
+                    and around.child_by_field_name("left") == up
+                ):
+                    continue  # sess = sess.Where(...): reassigned, not used
+            if (
+                up is not None
+                and up.type == "selector_expression"
+                and up.child_by_field_name("operand") == current
+            ):
+                found |= walk(current)[0]
+                continue
+            if (
+                up is not None
+                and up.type == "argument_list"
+                and up.parent is not None
+                and up.parent.type == "call_expression"
+                and resolve is not None
+                and level < depth
+            ):
+                passed = passed_to(file, up.parent, current, resolve, level)
+                if passed is None:
+                    return None
+                found |= passed
+                continue
+            return None
+        return found
+
+    def passed_to(file, call, argument, resolve, level):
+        """What the project's function called by ``call`` does with
+        ``argument``: None when it is not resolved or uses it another
+        way."""
+        position = [c for c in call.child_by_field_name("arguments").named_children]
+        if argument not in position:
+            return None
+        position = position.index(argument)
+        function = call.child_by_field_name("function")
+        if function is not None and function.type == "selector_expression":
+            function = function.child_by_field_name("field")
+        if function is None:
+            return None
+        definitions = resolve(file, function)
+        if not definitions:
+            return None
+        found = set()
+        for target_file, definition in definitions:
+            names = _go_parameter_names(definition)
+            if position >= len(names) or names[position] is None:
+                return None
+            body = definition.child_by_field_name("body")
+            if body is None:
+                return None
+            more = uses(
+                target_file, body, names[position], body.start_byte, resolve, level + 1
+            )
+            if more is None:
+                return None
+            found |= more
+        return found
+
+    def held(file, node, resolve):
+        """What later calls on the one variable ``node`` is assigned to
+        do (sess := x.Table("t"); sess.Count()), or None when the variable
+        is used any other way or there is none."""
+        parent = node.parent
+        if parent is not None and parent.type == "expression_statement":
+            # sess.Select("id").Table("t") on its own: the chain changes
+            # the variable it starts from, whose later calls decide.
+            root = node
+            while root is not None and root.type in (
+                "call_expression",
+                "selector_expression",
+            ):
+                root = root.child_by_field_name(
+                    "function" if root.type == "call_expression" else "operand"
+                )
+            body = parent
+            while body is not None and body.type not in _GO_FUNCTIONS:
+                body = body.parent
+            if root is None or root.type != "identifier" or body is None:
+                return None
+            return uses(file, body, root.text, node.end_byte, resolve, 0)
+        if parent is None or parent.type != "expression_list":
+            return None
+        statement = parent.parent
+        if statement is None or statement.type not in (
+            "short_var_declaration",
+            "assignment_statement",
+            "var_spec",
+        ):
+            return None
+        left = statement.child_by_field_name("left") or statement.child_by_field_name(
+            "name"
+        )
+        if left is not None and left.type == "expression_list":
+            names = list(left.named_children)
+        else:
+            names = [left] if left is not None else []
+        if len(names) != 1 or names[0].type != "identifier":
+            return None
+        body = statement
+        while body is not None and body.type not in _GO_FUNCTIONS:
+            body = body.parent
+        if body is None:
+            return None
+        return uses(file, body, names[0].text, names[0].start_byte, resolve, 0)
+
+    def chain(language, content, call, file=None, resolve=None):
+        found, top = walk(call)
+        if not found:
+            found = held(file, top, resolve) or set()
+        return tuple(sorted(found))
+
+    return chain
+
+
+def _symbol_positions(pattern, positions):
+    def match(symbols):
+        return positions if any(pattern.fullmatch(s) for s in symbols) else ()
+
+    return match
+
+
+# Library inputs that take the name of stored data as text
+# (deepthought.name_texts): TypeORM's getRepository (and tree and mongo
+# forms) first argument; xorm's and GORM's Table first argument, with
+# what the chain after each does to the named data.
+NAME_TEXT_FAMILIES = (
+    name_texts_family(
+        "typeorm", _symbol_positions(TYPEORM_TARGET_SYMBOL, {0}), _typeorm_chain
+    ),
+    name_texts_family(
+        "xorm",
+        _symbol_positions(
+            re.compile(
+                r"scip-go gomod (?:xorm\.io/xorm|github\.com/go-xorm/xorm) \S+ "
+                r".*[#/]Table\(\)\."
+            ),
+            {0},
+        ),
+        _go_chain(XORM_READS, XORM_WRITES),
+    ),
+    name_texts_family(
+        "gorm",
+        _symbol_positions(
+            re.compile(
+                r"scip-go gomod (?:gorm\.io/gorm|github\.com/jinzhu/gorm) \S+ "
+                r".*[#/]Table\(\)\."
+            ),
+            {0},
+        ),
+        _go_chain(
+            GORM_CHAIN_READS | GORM_READ_WRITES, GORM_CHAIN_WRITES | GORM_READ_WRITES
+        ),
+    ),
+)
 
 
 def _checked_receivers(root, result, references, calls):

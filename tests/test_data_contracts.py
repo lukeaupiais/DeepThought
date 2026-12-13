@@ -8985,12 +8985,205 @@ class TypeormNamedEntityTests(unittest.TestCase):
                 ("WRITES", "ItemService.keep", "accounts", "typeorm-entity-text"),
             ],
         )
-        named = output.metadata.custom_metrics["typeorm_named_entities"]
+        named = output.metadata.custom_metrics["name_texts"]
         self.assertEqual(named["classes"], 2)
         self.assertEqual(named["linked"], 2)
         # A text no entity has (Nothing) links nothing.
         self.assertEqual(named["text_linked"], 2)
         self.assertEqual(named["text_not_an_entity"], 1)
+
+
+GO_TABLE_TEXTS = {
+    "go.mod": (
+        "module example.com/app\n"
+        "\n"
+        "go 1.22\n"
+        "\n"
+        "require xorm.io/xorm v1.4.1\n"
+        "\n"
+        "replace xorm.io/xorm => ./xorm\n"
+    ),
+    "xorm/go.mod": ("module xorm.io/xorm\n\ngo 1.22\n"),
+    "xorm/xorm.go": (
+        "package xorm\n"
+        "\n"
+        "type Engine struct{}\n"
+        "type Session struct{}\n"
+        "\n"
+        "func (e *Engine) Table(nameOrBean any) *Session { return &Session{} }\n"
+        "func (s *Session) Table(nameOrBean any) *Session { return s }\n"
+        "func (s *Session) Cols(columns ...string) *Session { return s }\n"
+        "func (s *Session) Where(query any, args ...any) *Session { return s }\n"
+        "func (s *Session) Exist(bean ...any) (bool, error) { return false, nil }\n"
+        "func (s *Session) Find(rows any) error { return nil }\n"
+        "func (s *Session) Count(bean ...any) (int64, error) { return 0, nil }\n"
+        "func (s *Session) Delete(bean ...any) (int64, error) { return 0, nil }\n"
+    ),
+    "db/engine.go": (
+        "package db\n"
+        "\n"
+        'import "xorm.io/xorm"\n'
+        "\n"
+        "var x *xorm.Engine\n"
+        "\n"
+        "// IsTableNotEmpty reports whether the table holds a row.\n"
+        "func IsTableNotEmpty(beanOrTableName any) (bool, error) {\n"
+        "\treturn x.Table(beanOrTableName).Exist()\n"
+        "}\n"
+        "\n"
+        "// FindIDs reads the ids of a table.\n"
+        "func FindIDs(tableName, column string) ([]int64, error) {\n"
+        "\tids := make([]int64, 0)\n"
+        "\terr := x.Table(tableName).Cols(column).Find(&ids)\n"
+        "\treturn ids, err\n"
+        "}\n"
+        "\n"
+        "// Wipe deletes every row of a table, through FindIDs's helper.\n"
+        "func Wipe(name string) error {\n"
+        '\t_, err := x.Table(name).Where("1=1").Delete(struct{}{})\n'
+        "\treturn err\n"
+        "}\n"
+        "\n"
+        "// Count counts the rows directly.\n"
+        "func Count() (int64, error) {\n"
+        '\treturn x.Table("audit_log").Count()\n'
+        "}\n"
+        "\n"
+        "// Held counts the rows through a held, reassigned session.\n"
+        "func Held(id int64) (int64, error) {\n"
+        '\tsess := x.Table("issue")\n'
+        "\tif id > 0 {\n"
+        '\t\tsess = sess.Where("id > ?", id)\n'
+        "\t}\n"
+        "\treturn sess.Count()\n"
+        "}\n"
+        "\n"
+        "// Passed hands its session on: unknown use.\n"
+        "func Passed() error {\n"
+        '\tsess := x.Table("label")\n'
+        "\treturn use(sess)\n"
+        "}\n"
+        "\n"
+        "func use(s *xorm.Session) error { return nil }\n"
+        "\n"
+        "// Filtered hands its session to a helper that only adds a\n"
+        "// condition, then counts.\n"
+        "func Filtered() (int64, error) {\n"
+        '\tsess := x.Table("milestone")\n'
+        "\tfilter(sess, 3)\n"
+        "\treturn sess.Count()\n"
+        "}\n"
+        "\n"
+        'func filter(s *xorm.Session, n int) { s.Where("n > ?", n) }\n'
+        "\n"
+        "// Searched hands its session to a helper that reads through it.\n"
+        "func Searched() ([]int64, error) {\n"
+        '\tsess := x.Table("package_version")\n'
+        "\treturn find(sess)\n"
+        "}\n"
+        "\n"
+        "func find(s *xorm.Session) ([]int64, error) {\n"
+        "\tids := make([]int64, 0)\n"
+        "\treturn ids, s.Find(&ids)\n"
+        "}\n"
+        "\n"
+        "// Sized points a session it already holds at a table, then reads.\n"
+        "func Sized() ([]int64, error) {\n"
+        "\tsess := x.Table(nil)\n"
+        '\tsess.Cols("id").Table("lfs_object")\n'
+        "\tids := make([]int64, 0)\n"
+        "\treturn ids, sess.Find(&ids)\n"
+        "}\n"
+        "\n"
+        "// Purged hands its session to a helper that deletes through it.\n"
+        "func Purged() error {\n"
+        '\tsess := x.Table("tmp_row")\n'
+        "\treturn drop(sess)\n"
+        "}\n"
+        "\n"
+        "func drop(s *xorm.Session) error {\n"
+        "\t_, err := s.Delete(struct{}{})\n"
+        "\treturn err\n"
+        "}\n"
+        "\n"
+        "// Label names nothing stored.\n"
+        'func Label(name string) string { return "label:" + name }\n'
+    ),
+    "svc/svc.go": (
+        "package svc\n"
+        "\n"
+        'import "example.com/app/db"\n'
+        "\n"
+        "func HasRepos() bool {\n"
+        '\tok, _ := db.IsTableNotEmpty("repository")\n'
+        "\treturn ok\n"
+        "}\n"
+        "\n"
+        "func Watched() []int64 {\n"
+        '\tids, _ := db.FindIDs("watch", "repo_id")\n'
+        "\treturn ids\n"
+        "}\n"
+        "\n"
+        "func purge(table string) error { return db.Wipe(table) }\n"
+        "\n"
+        'func PurgeStars() error { return purge("star") }\n'
+        "\n"
+        'func Tag() string { return db.Label("nope") }\n'
+    ),
+}
+
+
+class GoTableTextTests(unittest.TestCase):
+    def test_a_table_named_through_helpers_is_read_or_written_by_the_caller(self):
+        # xorm's Table takes a table name: the helpers' parameters pass their
+        # callers' texts on to it (through two helpers for star), and the
+        # chain after Table says whether the table is read or written. A
+        # text that reaches no Table (Label) names nothing.
+        from deepthought import indexers
+        from deepthought.indexers import index_for_analysis
+
+        if not indexers.locate(indexers.INDEXERS["scip-go"]):
+            self.skipTest("Install scip-go")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            write(directory, GO_TABLE_TEXTS)
+            _, indexes = index_for_analysis(
+                directory, scratch, repository_id="r", languages=["go"]
+            )
+            output = asyncio.run(
+                DataContractTool(directory).analyze(
+                    "r", languages=["go"], scip_indexes=indexes
+                )
+            )
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["rule_id"].split(".", 1)[1],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "Count", "audit_log", "table-name-text"),
+                ("READS", "Filtered", "milestone", "table-name-text"),
+                ("READS", "HasRepos", "repository", "table-name-text"),
+                ("READS", "Held", "issue", "table-name-text"),
+                ("READS", "Passed", "label", "table-name-text"),
+                ("READS", "Searched", "package_version", "table-name-text"),
+                ("READS", "Sized", "lfs_object", "table-name-text"),
+                ("READS", "Watched", "watch", "table-name-text"),
+                ("WRITES", "Passed", "label", "table-name-text"),
+                ("WRITES", "PurgeStars", "star", "table-name-text"),
+                ("WRITES", "Purged", "tmp_row", "table-name-text"),
+            ],
+        )
+        self.assertEqual(output.metadata.custom_metrics["name_texts"]["texts"], 10)
 
 
 class SqlFileQueryTests(unittest.TestCase):
