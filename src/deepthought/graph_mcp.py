@@ -112,6 +112,8 @@ _STEP_FIELDS = (
     "parts",
     "note",
     "reach",
+    "signature",
+    "signatures",
 )
 
 
@@ -772,6 +774,8 @@ def create_server(instructions=None):
             parts: list[str] | None = None,
             note: str | None = None,
             reach: int | None = None,
+            signature: str | None = None,
+            signatures: dict[str, str] | None = None,
             remove_step: str | None = None,
             decide: list[str | dict] | None = None,
             steps: list[dict] | None = None,
@@ -885,6 +889,8 @@ def create_server(instructions=None):
                     parts=parts,
                     note=note,
                     reach=reach,
+                    signature=signature,
+                    signatures=signatures,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
