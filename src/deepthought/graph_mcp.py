@@ -114,7 +114,15 @@ _STEP_FIELDS = (
     "reach",
     "signature",
     "signatures",
+    "callers",
+    "reason",
+    "uses",
 )
+
+
+def _kept(k, v):
+    # ``uses`` [] is an answer (nothing new), not a missing field.
+    return bool(v) or (k == "uses" and isinstance(v, list))
 
 
 def plan_steps(op, target, targets, steps, **fields):
@@ -126,7 +134,7 @@ def plan_steps(op, target, targets, steps, **fields):
     if op:
         for one in [t for t in list(target) + list(targets or []) if t] or [None]:
             change = {"op": op, "target": one, **fields}
-            out.append({k: v for k, v in change.items() if v})
+            out.append({k: v for k, v in change.items() if _kept(k, v)})
     elif target or targets or any(fields.get(k) for k in ("name", "to", "links")):
         raise ValueError("a step needs op")
     for one in steps or ():
@@ -137,7 +145,7 @@ def plan_steps(op, target, targets, steps, **fields):
         change["op"] = change["op"] or op
         if not change["op"]:
             raise ValueError(f"a step needs op: {one!r}")
-        out.append({k: v for k, v in change.items() if v})
+        out.append({k: v for k, v in change.items() if _kept(k, v)})
     return out or None
 
 
@@ -776,6 +784,8 @@ def create_server(instructions=None):
             reach: int | None = None,
             signature: str | None = None,
             signatures: dict[str, str] | None = None,
+            callers: str | dict[str, str] | None = None,
+            uses: list[str] | None = None,
             remove_step: str | None = None,
             decide: list[str | dict] | None = None,
             steps: list[dict] | None = None,
@@ -822,8 +832,22 @@ def create_server(instructions=None):
               result or name) makes the step a signature change and its
               users suggested edits; an unchanged header, or one that only
               adds parameters callers may leave out, keeps it a behaviour
-              change. Without the headers such a step is refused, with the
-              current ones listed. A step that changes a check (code
+              change. Such a step also gives ``uses``: the code its new
+              behaviour uses that it does not use today (names, or names the
+              plan adds; [] when nothing new). Without the headers and
+              ``uses`` the step is refused, with the current headers listed.
+              A header change that breaks users says how it treats them:
+              ``callers`` change (all of them change; with a ``reason`` when
+              they span more than one file), optional or default (a header
+              whose new parameters callers may leave out: none change), or
+              beside (the new header under a new name is added beside the
+              old one, which stays); {name: choice} per part. Without it the
+              step is refused with the break counted. A declaration whose
+              shape stays but that does not reach what it now ``uses`` (an
+              instance of the type holding it: not its owner, not in its
+              signature, not a field it or its parameters hold, not used
+              there today) gets a suggested shape change: its owner's
+              constructor takes it, else its users hand it over. A step that changes a check (code
               whose callers act on its answer) lists, past the check's
               direct users, the callers that hand it what it decides on,
               nearest levels first; ``reach`` (a number of caller levels)
@@ -891,6 +915,9 @@ def create_server(instructions=None):
                     reach=reach,
                     signature=signature,
                     signatures=signatures,
+                    callers=callers,
+                    uses=uses,
+                    reason=reason if op else None,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}

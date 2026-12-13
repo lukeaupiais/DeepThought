@@ -13,6 +13,9 @@ from deepthought import blast_radius, call_budget, plan_loop, plan_session
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.storage.graph import WriteCoordinator
 
+# Why a test's shape step changes every user.
+BREAK = "every user must change"
+
 
 # Plans that ask about every reached place (no suggested edits).
 ASKING = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SUGGEST": "off"})
@@ -148,7 +151,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         exported = await plan_loop.export_plan(self.service, plan)
         repo, snapshot = exported["repo"], exported["snapshot"]
@@ -180,7 +190,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py"], verdict="change"
@@ -268,7 +285,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         draft = (
             "- `base.py:5` `helper` takes a flag; `Base.run` passes it.\n"
@@ -299,7 +323,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         # The callers the changed signature forces stay must changes; an
         # answer naming only the changed declaration leaves them out.
@@ -331,7 +362,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         out = await plan_loop.check_plan(
             self.service,
@@ -368,7 +406,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         draft = (
             "## Changes\n"
@@ -407,7 +452,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": "every caller must pass the flag",
+                }
+            ],
         )
         exported = await plan_loop.export_plan(self.service, plan)
         use = [p for p in exported["places"] if p["name"].endswith("use")]
@@ -508,6 +560,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     steps=[
                         {
                             "op": "change_signature",
+                            "callers": "change",
+                            "reason": BREAK,
                             "target": f"{store}:1"
                             if language != "go"
                             else f"{store}:3",
@@ -574,7 +628,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 await plan_loop.edit_plan(
                     self.service,
                     plan=plan,
-                    steps=[{"op": "change_signature", "target": target}],
+                    steps=[
+                        {
+                            "op": "change_signature",
+                            "target": target,
+                            "callers": "change",
+                            "reason": BREAK,
+                        }
+                    ],
                 )
                 exported = await plan_loop.export_plan(self.service, plan)
                 by_name = {
@@ -623,6 +684,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                         "load": "export function load(ctx: string, id: number): number",
                         "other": "export function other(): number",
                     },
+                    "uses": [],
+                    "callers": "change",
                 }
             ],
         )
@@ -673,6 +736,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "target": "store/store.go",
                     "parts": ["Impl.Load"],
                     "signatures": {"Impl.Load": "func (s Impl) Load(id int) int"},
+                    "uses": [],
                 }
             ],
         )
@@ -711,6 +775,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             steps=[
                 {
                     "op": "change_signature",
+                    "callers": "change",
+                    "reason": BREAK,
                     "target": "store/store.go",
                     "parts": ["Cart"],
                 }
@@ -724,6 +790,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             steps=[
                 {
                     "op": "change_signature",
+                    "callers": "change",
+                    "reason": BREAK,
                     "target": "store/store.go:3",
                     "parts": ["Total"],
                 }
@@ -796,7 +864,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(language=language):
                 repo, snapshot, _ = await self.write(files)
                 plans = []
-                for _ in range(4):
+                for _ in range(6):
                     opened = await plan_loop.edit_plan(
                         self.service,
                         intent="Load takes a context",
@@ -816,13 +884,60 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIn("not_added", bare, bare)
                 self.assertIn("signature", bare["not_added"][0]["says"])
+                # A header that breaks users without saying how to treat
+                # them: refused, with the break counted and the narrower
+                # ways offered.
+                asked = await plan_loop.edit_plan(
+                    self.service,
+                    plan=plans[4],
+                    steps=[{**step, "signature": changed, "uses": []}],
+                )
+                self.assertIn("not_added", asked, asked)
+                says = asked["not_added"][0]["says"]
+                self.assertIn("1 user(s) in 1 file(s)", says)
+                self.assertIn("beside", says)
+                # Beside: the old one stays for its users, the new header
+                # is added under a new name.
+                renamed = changed.replace("oad(", "oadWith(", 1)
+                kept = await plan_loop.edit_plan(
+                    self.service,
+                    plan=plans[5],
+                    steps=[
+                        {
+                            **step,
+                            "signature": renamed,
+                            "uses": [],
+                            "callers": "beside",
+                        }
+                    ],
+                )
+                self.assertNotIn("not_added", kept, kept)
+                exported = await plan_loop.export_plan(self.service, plans[5])
+                self.assertIn(
+                    ("add", renamed.split("(")[0].split()[-1]),
+                    [(st["op"], st.get("name")) for st in exported["steps"]],
+                    exported["steps"],
+                )
+                self.assertTrue(
+                    all(p.get("auto") != "suggested" for p in exported["places"]),
+                    exported["places"],
+                )
                 for plan, header, suggested in (
                     (plans[1], changed, True),
                     (plans[2], same, False),
                     (plans[3], compatible, False),
                 ):
                     answer = await plan_loop.edit_plan(
-                        self.service, plan=plan, steps=[{**step, "signature": header}]
+                        self.service,
+                        plan=plan,
+                        steps=[
+                            {
+                                **step,
+                                "signature": header,
+                                "uses": [],
+                                "callers": "change",
+                            }
+                        ],
                     )
                     self.assertNotIn("not_added", answer, answer)
                     self.assertIn("shape", answer, answer)
@@ -841,6 +956,167 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                             all(p.get("auto") != "suggested" for p in show),
                             exported["places"],
                         )
+
+    async def test_a_step_needing_what_its_code_does_not_reach_is_a_shape_change(
+        self,
+    ):
+        # A step whose shape stays but whose new behaviour uses code held by
+        # a type the declaration does not reach today (not its owner, not in
+        # its signature, not a field it holds, not used there yet) is a
+        # likely shape change when the code holds that type on its users'
+        # owners (as a service is): its owner's constructor takes it, or
+        # (no constructor) its users hand it over. Code it reaches already
+        # asks for nothing. The same in every typed focus language.
+        cases = {
+            "go": (
+                {
+                    "go.mod": "module example.com/shop\n\ngo 1.22\n",
+                    "store/store.go": "package store\n\n"
+                    "type Store struct{}\n\n"
+                    "func (s *Store) Get(id int) int { return id }\n\n"
+                    "type Audit struct{}\n\n"
+                    "func (a *Audit) Log(x int) {}\n\n"
+                    "func Total(s *Store, id int) int { return s.Get(id) }\n\n"
+                    "type Billing struct{ a *Audit }\n\n"
+                    "func (b *Billing) Pay() { b.a.Log(1) }\n",
+                    "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
+                    "func Show(s *store.Store) int { return store.Total(s, 1) }\n",
+                },
+                "store/store.go:11",
+                "func Total(s *Store, id int) int",
+                "Store.Get",
+                "Audit.Log",
+                None,
+            ),
+            "typescript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/store.ts": "export class Repo {\n"
+                    "  get(id: number): number {\n    return id;\n  }\n}\n\n"
+                    "export class Audit {\n"
+                    "  log(x: number): void {}\n}\n\n"
+                    "export class Orders {\n"
+                    "  constructor(private readonly repo: Repo) {}\n\n"
+                    "  total(id: number): number {\n"
+                    "    return this.repo.get(id);\n  }\n}\n\n"
+                    "export class Billing {\n"
+                    "  constructor(private readonly audit: Audit) {}\n\n"
+                    "  pay(): void {\n    this.audit.log(1);\n  }\n}\n",
+                    "src/web.ts": 'import { Orders } from "./store";\n\n'
+                    "export function show(o: Orders): number {\n"
+                    "  return o.total(1);\n}\n",
+                },
+                "src/store.ts:14",
+                "total(id: number): number",
+                "Repo.get",
+                "Audit.log",
+                "constructor",
+            ),
+            "javascript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0", "type": "module"}\n',
+                    "src/store.js": "export class Repo {\n"
+                    "  get(id) {\n    return id;\n  }\n}\n\n"
+                    "export class Audit {\n"
+                    "  log(x) {}\n}\n\n"
+                    "export class Billing {\n"
+                    "  /** @param {Audit} audit */\n"
+                    "  constructor(audit) {\n    /** @type {Audit} */\n"
+                    "    this.audit = audit;\n  }\n\n"
+                    "  pay() {\n    this.audit.log(1);\n  }\n}\n\n"
+                    "export class Orders {\n"
+                    "  constructor() {}\n\n"
+                    "  total(id) {\n"
+                    "    return new Repo().get(id);\n  }\n}\n",
+                    "src/web.js": 'import { Orders } from "./store.js";\n\n'
+                    "export function show() {\n"
+                    "  return new Orders().total(1);\n}\n",
+                },
+                "src/store.js:26",
+                "total(id)",
+                "Repo.get",
+                "Audit.log",
+                "constructor",
+            ),
+            "python": (
+                {
+                    "pyproject.toml": '[project]\nname = "shop"\n',
+                    "shop/store.py": "class Repo:\n"
+                    "    def get(self, key):\n        return key\n\n\n"
+                    "class Audit:\n"
+                    "    def log(self, x):\n        return None\n\n\n"
+                    "class Orders:\n"
+                    "    def __init__(self, repo: Repo):\n        self.repo = repo\n\n"
+                    "    def total(self, key):\n"
+                    "        return self.repo.get(key)\n\n\n"
+                    "class Billing:\n"
+                    "    def __init__(self, audit: Audit):\n        self.audit = audit\n\n"
+                    "    def pay(self):\n        return self.audit.log(1)\n",
+                    "shop/web.py": "from shop.store import Orders, Repo\n\n\n"
+                    "def show():\n    return Orders(Repo()).total(1)\n",
+                },
+                "shop/store.py:15",
+                "def total(self, key):",
+                "Repo.get",
+                "Audit.log",
+                "__init__",
+            ),
+        }
+        for language, (files, target, header, reached, missing, ctor) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                plans = []
+                for _ in range(2):
+                    opened = await plan_loop.edit_plan(
+                        self.service,
+                        intent="Audit totals",
+                        repo_url=repo,
+                        snapshot_id=snapshot,
+                    )
+                    plans.append(opened["plan"])
+                    self.addAsyncCleanup(
+                        self.plan_nodes,
+                        opened["plan"],
+                        "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                    )
+                step = {"op": "change_behaviour", "target": target, "signature": header}
+                fine = await plan_loop.edit_plan(
+                    self.service, plan=plans[0], steps=[{**step, "uses": [reached]}]
+                )
+                self.assertNotIn("not_added", fine, fine)
+                self.assertFalse(
+                    any("needs" in line for line in fine.get("shape", [])), fine
+                )
+                needs = await plan_loop.edit_plan(
+                    self.service, plan=plans[1], steps=[{**step, "uses": [missing]}]
+                )
+                self.assertNotIn("not_added", needs, needs)
+                if language == "javascript":
+                    # Untyped fields: the graph cannot tell how the code
+                    # holds a type, so the step is never flagged.
+                    self.assertFalse(
+                        any("needs" in line for line in needs.get("shape", [])),
+                        needs,
+                    )
+                    continue
+                self.assertTrue(
+                    any("needs" in line for line in needs.get("shape", [])), needs
+                )
+                exported = await plan_loop.export_plan(self.service, plans[1])
+                sig = [
+                    st for st in exported["steps"] if st.get("aspect") == "signature"
+                ]
+                self.assertTrue(sig, exported["steps"])
+                if ctor:
+                    self.assertEqual(sig[0].get("parts"), [ctor], exported["steps"])
+                else:
+                    show = [
+                        p
+                        for p in exported["places"]
+                        if p["name"].lower().endswith("show")
+                    ]
+                    self.assertEqual(show[0]["auto"], "suggested", exported["places"])
 
     @AS_TYPED
     async def test_a_behaviour_step_counts_re_tests_without_asking(self):
@@ -871,7 +1147,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         answer = await plan_loop.edit_plan(
             self.service,
@@ -975,7 +1258,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         text = plan_loop.places_text(await plan_loop.export_plan(self.service, plan))
         changes, _, still_open = text.partition("## Places still open")
@@ -990,7 +1280,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         repo = (await plan_loop.export_plan(self.service, plan))["repo"]
         name = f"graph:{plan}"
@@ -1336,7 +1633,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         self.assertIn("commit", answer)
         # Its callers must change and have no decision yet.
@@ -1410,7 +1714,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service,
@@ -1440,7 +1751,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service,
@@ -1627,7 +1945,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         answer = await plan_loop.edit_plan(
             self.service,
@@ -1652,7 +1977,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service,
@@ -1745,7 +2077,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         answer = await plan_loop.edit_plan(
             self.service, plan=plan, decide="app.py:7", verdict="change"
@@ -1788,7 +2127,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py", "base.py"], verdict="change"
@@ -1825,7 +2171,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         # Code inside what a step targets is that step's own work.
         answer = await plan_loop.edit_plan(
@@ -1908,7 +2261,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                         "target": "app.py",
                         "parts": ["top"],
                     },
-                    {"op": "change_signature", "target": names["helper"]},
+                    {
+                        "op": "change_signature",
+                        "target": names["helper"],
+                        "callers": "change",
+                        "reason": BREAK,
+                    },
                 ],
             )
         refused = answer["not_added"][0]
@@ -1947,6 +2305,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "aspect": "signature",
                     "target": "app.py",
                     "parts": ["use"],
+                    "callers": "change",
                 }
             ],
         )
@@ -1996,6 +2355,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "aspect": "signature",
                     "target": names["Store"],
                     "parts": ["load"],
+                    "callers": "change",
                 }
             ],
         )
@@ -2612,11 +2972,26 @@ class OneCallTests(unittest.TestCase):
                     "parts": ["load"],
                     "signatures": {"load": "function load(id: number): number"},
                 },
-                {"target": "c.py:1", "signature": "def load(key):"},
+                {
+                    "target": "c.py:1",
+                    "signature": "def load(key):",
+                    "uses": ["Audit.log"],
+                    "callers": {"load": "beside"},
+                },
             ],
             signature="func Load(id int) int",
+            uses=[],
+            callers="change",
+            reason="every caller passes it",
         )
         self.assertEqual(steps[0]["signature"], "func Load(id int) int")
+        # uses [] (nothing new) is an answer, kept apart from no answer.
+        self.assertEqual(steps[0]["uses"], [])
+        self.assertEqual(steps[0]["callers"], "change")
+        self.assertEqual(steps[0]["reason"], "every caller passes it")
+        self.assertNotIn("uses", steps[1])
+        self.assertEqual(steps[2]["uses"], ["Audit.log"])
+        self.assertEqual(steps[2]["callers"], {"load": "beside"})
         self.assertEqual(
             steps[1]["signatures"], {"load": "function load(id: number): number"}
         )
@@ -2913,7 +3288,14 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service,
@@ -2951,7 +3333,14 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         step = (await plan_loop.export_plan(self.service, plan))["steps"][0]["id"]
         answer = await plan_loop.edit_plan(
