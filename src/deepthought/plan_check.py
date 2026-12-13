@@ -98,6 +98,15 @@ _DIRECT = (
     "RETURN d, 'HOLDS_COPY' AS type, d.start_line AS line, "
     "r.evidence_type AS evidence, r.rule_id AS rule, null AS via "
     "UNION WITH t "
+    # A constructor whose signature changes, or that goes, changes every
+    # instantiation of its class. Where an indexer links an instantiation
+    # to the class rather than to its constructor (Python's __init__), the
+    # class's callers are the constructor's.
+    "MATCH (k:Class)-[:CONTAINS]->(t) "
+    "WHERE ($retypes OR $removes) AND last(split(t.name, '.')) IN $constructors "
+    "MATCH (d)-[r:CALLS]->(k) "
+    "RETURN d, " + _EDGE + ", k.name AS via "
+    "UNION WITH t "
     # Replacing the target with what its other users obtain by constructor
     # injection ($injected, see ``injected_replacement``): a class whose
     # code uses the target must inject the replacement in its constructor

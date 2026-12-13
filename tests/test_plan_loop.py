@@ -14,6 +14,10 @@ from deepthought.analysis_tools import TreeSitterTool
 from deepthought.storage.graph import WriteCoordinator
 
 
+# Plans that ask about every reached place (no suggested edits).
+ASKING = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SUGGEST": "off"})
+
+
 SHOP = {
     "pyproject.toml": '[project]\nname = "shop"\n',
     "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
@@ -165,6 +169,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
             )
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_the_viewer_reads_a_graph_plan_without_writing(self):
         from deepthought.system_view import SystemViews
 
@@ -391,6 +397,215 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app.py: top (6)", back["answer_not_in_plan"])
         self.assertEqual(back["answer_members"], ["base.py: Base: run"], back)
 
+    async def test_a_shape_step_suggests_the_edits_it_forces(self):
+        # A changed signature breaks every resolved caller: each is a
+        # suggested edit, in the plan without a decision, as a refactoring
+        # tool updates every reference.
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertEqual(use[0]["auto"], "suggested", use)
+        self.assertEqual(use[0]["verdict"], "change", use)
+        self.assertFalse(use[0]["decided"])
+        answer = plan_loop.final_answer(exported)
+        self.assertIn("`use`", answer.split("## Reached")[0], answer)
+        self.assertIn("must change with", answer)
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertIn("suggested edit(s)", check["summary"], check)
+        self.assertNotIn("app.py:4", json.dumps(check.get("open") or ""))
+        # A note over its file does not reject it ...
+        noted = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py"],
+            verdict="not_affected",
+            reason="reads only",
+        )
+        self.assertIn("kept_open", noted, noted)
+        # ... its own place with a reason does, and is not contradicted.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[use[0]["place"]],
+            verdict="not_affected",
+            reason="the new parameter has a default",
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertEqual(use[0]["verdict"], "not_affected", use)
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertFalse(check.get("contradicted"), check)
+        self.assertNotIn("`use`", plan_loop.final_answer(exported))
+
+    async def test_suggested_edits_in_every_focus_language(self):
+        # The same rule in Go, TypeScript, JavaScript and Python: the
+        # callers an indexer resolves to a changed signature are suggested
+        # edits; a caller of something else is not in the plan.
+        cases = {
+            "go": {
+                "go.mod": "module example.com/shop\n\ngo 1.22\n",
+                "store/store.go": "package store\n\n"
+                "func Load(id int) int { return id }\n\n"
+                "func Other() int { return 0 }\n",
+                "web/web.go": "package web\n\n"
+                'import "example.com/shop/store"\n\n'
+                "func Show() int { return store.Load(1) }\n\n"
+                "func Count() int { return store.Other() }\n",
+            },
+            "typescript": {
+                "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                "src/store.ts": "export function load(id: number): number {\n"
+                "  return id;\n}\n\n"
+                "export function other(): number {\n  return 0;\n}\n",
+                "src/web.ts": 'import { load, other } from "./store";\n\n'
+                "export function show(): number {\n  return load(1);\n}\n\n"
+                "export function count(): number {\n  return other();\n}\n",
+            },
+            "javascript": {
+                "package.json": '{"name": "shop", "version": "1.0.0", "type": "module"}\n',
+                "src/store.js": "export function load(id) {\n  return id;\n}\n\n"
+                "export function other() {\n  return 0;\n}\n",
+                "src/web.js": 'import { load, other } from "./store.js";\n\n'
+                "export function show() {\n  return load(1);\n}\n\n"
+                "export function count() {\n  return other();\n}\n",
+            },
+            "python": {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "shop/store.py": "def load(key):\n    return key\n\n\n"
+                "def other():\n    return 0\n",
+                "shop/web.py": "from shop.store import load, other\n\n\n"
+                "def show():\n    return load(1)\n\n\n"
+                "def count():\n    return other()\n",
+            },
+        }
+        for language, files in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, names = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Load takes a context",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                store = next(f for f in files if "store" in f)
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[
+                        {
+                            "op": "change_signature",
+                            "target": f"{store}:1"
+                            if language != "go"
+                            else f"{store}:3",
+                        }
+                    ],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                self.assertEqual(
+                    by_name["show"]["auto"], "suggested", exported["places"]
+                )
+                self.assertEqual(by_name["show"]["verdict"], "change")
+                self.assertNotIn("count", by_name, exported["places"])
+
+    async def test_a_changed_constructor_suggests_its_instantiations(self):
+        # A constructor's new signature changes every place that builds its
+        # class, whether the indexer links the instantiation to the
+        # constructor or to the class.
+        cases = {
+            "python": (
+                {
+                    "pyproject.toml": '[project]\nname = "shop"\n',
+                    "shop/cart.py": "class Cart:\n"
+                    "    def __init__(self, owner):\n"
+                    "        self.owner = owner\n",
+                    "shop/web.py": "from shop.cart import Cart\n\n\n"
+                    "def start():\n    return Cart('me')\n\n\n"
+                    "def other():\n    return 0\n",
+                },
+                "shop/cart.py:2",
+            ),
+            "typescript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/cart.ts": "export class Cart {\n"
+                    "  owner: string;\n"
+                    "  constructor(owner: string) {\n"
+                    "    this.owner = owner;\n  }\n}\n",
+                    "src/web.ts": 'import { Cart } from "./cart";\n\n'
+                    'export function start(): Cart {\n  return new Cart("me");\n}\n\n'
+                    "export function other(): number {\n  return 0;\n}\n",
+                },
+                "src/cart.ts:3",
+            ),
+        }
+        for language, (files, target) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="A cart needs its currency",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[{"op": "change_signature", "target": target}],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                self.assertEqual(
+                    by_name["start"]["auto"], "suggested", exported["places"]
+                )
+                self.assertNotIn("other", by_name, exported["places"])
+
+    async def test_a_behaviour_step_counts_re_tests_without_asking(self):
+        # A behaviour change keeps the shape: its users are re-tested and
+        # counted, never a list of places to clear one by one.
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertEqual(use[0]["kind"], "retest", use)
+        self.assertEqual(use[0]["verdict"], "open", use)
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertIn("re-test place(s) counted, not asked about", check["summary"])
+        self.assertIn("0 still without a decision", check["summary"], check)
+        # Asking mode lists the same place as open.
+        with ASKING:
+            asked = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("0 still without a decision", asked["summary"], asked)
+
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -849,6 +1064,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("skips the changed check", reached, target)
             self.assertNotIn("changed check guards", answer["next"], target)
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(
@@ -921,6 +1138,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rows, [{"name": "helper"}])
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_a_plan_is_read_back_from_the_graph_and_merged_by_a_person(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1333,6 +1552,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             [s for s in report.get("stale", []) if "no longer reached" in s], report
         )
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_impact_is_shown_not_cleared_and_shrinking_says_what_it_drops(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1628,6 +1849,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 exported,
             )
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_an_area_note_leaves_code_whose_only_way_in_a_step_changes(self):
         repo, snapshot, names = await self.write(
             {
@@ -1820,6 +2043,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verdicts.get("ok"), "not_affected", exported)
         self.assertNotEqual(verdicts.get("show"), "not_affected", exported)
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_a_report_names_its_long_parts_and_lists_them_on_request(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1858,6 +2083,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("app.py", asked["open"])
         self.assertEqual(asked["parts_not_in_report"], ["nothing"])
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(

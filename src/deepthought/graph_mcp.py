@@ -802,7 +802,14 @@ def create_server(instructions=None):
               CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
               replace (``to`` replaces ``target``). rename, move,
               change_signature, change_behaviour and deprecate are
-              shorthands for modify. A step that changes a check (code
+              shorthands for modify. Say what changes shape: when a name,
+              signature, field, location or the code itself goes, use
+              rename, change_signature, move, remove or replace (with
+              ``parts`` for the members that change). Every place such a
+              step provably breaks becomes a suggested edit, in the plan
+              unless you reject it with a reason, as a refactoring tool
+              updates every reference. change_behaviour keeps the shape:
+              its users are only re-tested and counted, not asked about. A step that changes a check (code
               whose callers act on its answer) lists, past the check's
               direct users, the callers that hand it what it decides on,
               nearest levels first; ``reach`` (a number of caller levels)
