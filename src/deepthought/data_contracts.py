@@ -4442,6 +4442,120 @@ TYPEORM_METHOD_SYMBOL = re.compile(
 )
 
 
+# scip-typescript symbols of TypeORM's repository and entity manager
+# classes, whose methods a project subclass may override.
+TYPEORM_CLASS_SYMBOL = re.compile(
+    r"scip-typescript npm typeorm \S+ .*/"
+    r"(?:Repository|TreeRepository|MongoRepository|EntityManager|MongoEntityManager)#"
+)
+
+
+def library_method_overrides(references, trees, library_class):
+    """{(file, line, UTF-8 column) of a method name: library method symbol}
+    for the methods a project class declares over a library class's
+    (``library_class`` matches the class's index symbol): a class whose
+    ``extends`` names such a class, directly or through project classes,
+    overrides its method of the same name. ``trees`` maps a script file to
+    (content, tree)."""
+    classes = []
+    for file, (content, tree) in sorted(trees.items()):
+        pending = [tree.root_node]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.named_children)
+            if node.type not in (
+                "class_declaration",
+                "class",
+                "abstract_class_declaration",
+            ):
+                continue
+            name, body = (
+                node.child_by_field_name("name"),
+                node.child_by_field_name("body"),
+            )
+            heritage = next(
+                (c for c in node.named_children if c.type == "class_heritage"), None
+            )
+            extends = next(
+                (
+                    c
+                    for c in (heritage.named_children if heritage else ())
+                    if c.type == "extends_clause"
+                ),
+                None,
+            )
+            base = extends.child_by_field_name("value") if extends else None
+            while base is not None and base.type == "member_expression":
+                base = base.child_by_field_name("property")
+            if name is None or body is None or base is None:
+                continue
+            classes.append((file, name, base, body))
+
+    def at(file, node):
+        return (file, node.start_point[0] + 1, node.start_point[1])
+
+    # The library class each project class stands on: from its extends,
+    # resolved through the index, to a fixpoint over project classes.
+    library = {}
+    changed = True
+    while changed:
+        changed = False
+        for file, name, base, body in classes:
+            if at(file, name) in library:
+                continue
+            found = None
+            for symbol in references.symbols(*at(file, base)) or ():
+                if library_class.fullmatch(symbol):
+                    found = symbol
+                    break
+            if found is None:
+                for place in references.definition_places(*at(file, base)) or ():
+                    if place in library:
+                        found = library[place]
+                        break
+            if found is not None:
+                library[at(file, name)] = found
+                changed = True
+    overrides = {}
+    for file, name, base, body in classes:
+        owner = library.get(at(file, name))
+        if owner is None:
+            continue
+        for member in body.named_children:
+            if member.type not in ("method_definition", "method_signature"):
+                continue
+            method = member.child_by_field_name("name")
+            if method is None or method.type != "property_identifier":
+                continue
+            overrides[at(file, method)] = (
+                owner + method.text.decode("utf-8", "replace") + "()."
+            )
+    return overrides
+
+
+class OverridingReferences:
+    """``references`` where a call to a project method that overrides a
+    library method (``library_method_overrides``) also resolves to that
+    library method."""
+
+    def __init__(self, references, overrides):
+        self._references, self._overrides = references, overrides
+
+    def __getattr__(self, name):
+        return getattr(self._references, name)
+
+    def symbols(self, file, line, column):
+        found = self._references.symbols(file, line, column)
+        if not found or not self._overrides:
+            return found
+        extra = {
+            self._overrides[place]
+            for place in self._references.definition_places(file, line, column) or ()
+            if place in self._overrides
+        }
+        return tuple(sorted(set(found) | extra)) if extra else found
+
+
 # scip-typescript symbols of TypeORM's methods that take an entity target
 # (a class, an entity schema or the entity's name as text) first.
 TYPEORM_TARGET_SYMBOL = re.compile(

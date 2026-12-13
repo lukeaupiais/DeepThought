@@ -2594,6 +2594,7 @@ class TypeormScipTests(unittest.TestCase):
                 "builders": 3,
                 "relation_builders": 1,
                 "generic_bindings": 1,
+                "method_overrides": 1,
                 "receiver_packages": "present",
             },
         )
@@ -8870,6 +8871,17 @@ TYPEORM_NAMED = {
         "  }\n"
         "}\n"
     ),
+    "src/scoped-repository.ts": (
+        "import { Repository } from 'typeorm';\n"
+        "export class ScopedRepository<E> extends Repository<E> {\n"
+        "  override async find(): Promise<E[]> { return []; }\n"
+        "  override async save(e: any): Promise<any> { return e; }\n"
+        "}\n"
+        "export class AuditedRepository<E> extends ScopedRepository<E> {\n"
+        "  override async delete(c: any): Promise<any> { return c; }\n"
+        "  async label(): Promise<string> { return 'audited'; }\n"
+        "}\n"
+    ),
     "src/manager.ts": (
         "import { Repository } from 'typeorm';\n"
         "import { ScopedSource } from './scoped-source';\n"
@@ -8891,6 +8903,7 @@ TYPEORM_NAMED = {
         "import { DataSource } from 'typeorm';\n"
         "import { ScopedManager } from './manager';\n"
         "import { ItemEntity, NoteEntity, LoneEntity } from './item.entity';\n"
+        "import { AuditedRepository } from './scoped-repository';\n"
         "export class ItemService {\n"
         "  constructor(private manager: ScopedManager, private ds: DataSource) {}\n"
         "  async list(scope: string) {\n"
@@ -8906,6 +8919,11 @@ TYPEORM_NAMED = {
         "  keep(a: any) { return this.ds.getRepository('accounts').save(a); }\n"
         "  unknown() { return this.ds.getRepository('Nothing').find(); }\n"
         "  lone(scope: string) { return this.manager.label<LoneEntity>(scope, 'lone'); }\n"
+        "  async drafts(repo: AuditedRepository<NoteEntity>) {\n"
+        "    await repo.find();\n"
+        "    await repo.label();\n"
+        "    return repo.delete({});\n"
+        "  }\n"
         "}\n"
     ),
 }
@@ -8960,9 +8978,11 @@ class TypeormNamedEntityTests(unittest.TestCase):
                 ("MAPS_TO", "NoteEntity", "note_record", "typeorm-named-entity"),
                 ("MAPS_TO", "User", "users", "typeorm-entity-name"),
                 ("READS", "ItemService.accounts", "accounts", "typeorm-entity-text"),
+                ("READS", "ItemService.drafts", "note_record", "typeorm-scip"),
                 ("READS", "ItemService.list", "item", "typeorm-scip"),
                 ("READS", "ItemService.notes", "note_record", "typeorm-scip"),
                 ("WRITES", "ItemService.add", "item", "typeorm-scip"),
+                ("WRITES", "ItemService.drafts", "note_record", "typeorm-scip"),
                 ("WRITES", "ItemService.keep", "accounts", "typeorm-entity-text"),
             ],
         )

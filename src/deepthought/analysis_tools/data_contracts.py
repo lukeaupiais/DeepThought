@@ -54,7 +54,10 @@ from ..data_contracts import (
     prisma_columns,
     extract_typeorm_classes,
     typeorm_key_access,
+    TYPEORM_CLASS_SYMBOL,
     TYPEORM_METHOD_SYMBOL,
+    OverridingReferences,
+    library_method_overrides,
     typeorm_columns as typeorm_call_columns,
     prisma_assignments,
     prisma_input_columns,
@@ -5133,15 +5136,22 @@ class DataContractTool(AnalysisTool):
                     tree, content, file, result.definitions
                 )
             ]
+            # A call to the project's own override of a TypeORM repository
+            # method (class X extends Repository) is that method's call.
+            typeorm_overrides = library_method_overrides(
+                references, ts_trees, TYPEORM_CLASS_SYMBOL
+            )
+            typeorm_scip_counts["method_overrides"] = len(typeorm_overrides)
+            typeorm_references = OverridingReferences(references, typeorm_overrides)
             receiver_entities = _checked_receivers(
-                self.repo_path, result, references, candidates
+                self.repo_path, result, typeorm_references, candidates
             )
             typeorm_scip_counts["receiver_packages"] = receiver_entities.packages
             for call in candidates:
                 content, tree = ts_trees[call.file]
                 if call.method == "createQueryBuilder":
                     status, builder = typeorm_builder(
-                        references, ts_trees, call, receiver_entities
+                        typeorm_references, ts_trees, call, receiver_entities
                     )
                     if status != "resolved":
                         typeorm_scip_counts[status] += 1
@@ -5193,7 +5203,7 @@ class DataContractTool(AnalysisTool):
                     )
                     continue
                 status, entities = typeorm_call_entities(
-                    references, ts_trees, call, receiver_entities
+                    typeorm_references, ts_trees, call, receiver_entities
                 )
                 if status != "resolved":
                     typeorm_scip_counts[status] += 1
