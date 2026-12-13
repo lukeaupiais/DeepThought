@@ -1525,7 +1525,7 @@ def _varied(rows, n):
     return out + [r for r in ranked if r not in out][: n - len(out)]
 
 
-def _group_lines(rows, examples=3):
+def _group_lines(rows, examples=3, cap=_GROUPS_SHOWN):
     """``g1a2b3c4d: 12 code places in api, directly through ...: 12 re-test
     place(s) in 5 file(s); e.g. ...``, largest first: one line per impact
     group, decided at once by its id or split by its places."""
@@ -1534,7 +1534,8 @@ def _group_lines(rows, examples=3):
         by.setdefault(r["group"], []).append(r)
     ranked = sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     out = []
-    for gid, rs in ranked[:_GROUPS_SHOWN]:
+    shown = ranked if cap is None else ranked[:cap]
+    for gid, rs in shown:
         files = {r["place"].file for r in rs}
         uses = sorted({r["use"] for r in rs if r.get("use")})
         out.append(
@@ -1544,10 +1545,10 @@ def _group_lines(rows, examples=3):
             + "; e.g. "
             + "; ".join(_evidence(r) for r in _varied(rs, examples))
         )
-    if len(ranked) > _GROUPS_SHOWN:
+    if len(ranked) > len(shown):
         out.append(
-            f"{len(ranked) - _GROUPS_SHOWN} more group(s): "
-            + ", ".join(f"{gid} ({len(rs)})" for gid, rs in ranked[_GROUPS_SHOWN:])
+            f"{len(ranked) - len(shown)} more group(s): "
+            + ", ".join(f"{gid} ({len(rs)})" for gid, rs in ranked[len(shown) :])
         )
     return out
 
@@ -2857,6 +2858,12 @@ async def _check_plan(
     elif shown_open:
         out["open_by_component"] = _components(shown_open)
         out["open"] = _by_file(hand)
+        grouped = [r for r in hand if r.get("group") and r["kind"] == "retest"]
+        if grouped:
+            # The open re-test places by impact group, one line each, so
+            # the planner can decide every group still open before it
+            # answers.
+            out["open_groups"] = _group_lines(grouped, cap=None)
         if tests:
             out["open_tests_and_generated"] = _by_file(tests)
     if shown_flags:
@@ -3026,6 +3033,7 @@ _REPORT_ON_REQUEST = (
     "changes",
     "steps",
     "open",
+    "open_groups",
     "open_tests_and_generated",
     "overlay",
     "noted_not_affected",

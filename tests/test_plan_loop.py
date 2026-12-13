@@ -1360,6 +1360,13 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(lines[0], r"^g[0-9a-f]{8}: ")
         self.assertIn("app.py", lines[0])
         self.assertIn("group(s) use changed code", check["next"])
+        report = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["open_groups"]
+        )
+        self.assertEqual(
+            [x.split(":", 1)[0] for x in report["open_groups"]],
+            [lines[0].split(":", 1)[0]],
+        )
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -2551,3 +2558,15 @@ class ImpactGroupListingTests(unittest.TestCase):
         hint = plan_loop._next(rows, [])
         self.assertIn("2 group(s) and area(s) use changed code", hint)
         self.assertIn("A group's id decides every open place in it", hint)
+
+
+class ReportOpenGroupsTests(unittest.TestCase):
+    def test_every_open_group_is_listed_on_request(self):
+        rows = [
+            ImpactGroupListingTests.row(None, f"svc/{i}.go", "F", f"g{i:08d}")
+            for i in range(45)
+        ]
+        lines = plan_loop._group_lines(rows, cap=None)
+        self.assertEqual(len(lines), 45)
+        self.assertEqual(len(plan_loop._group_lines(rows)), 41)
+        self.assertIn("open_groups", plan_loop._REPORT_ON_REQUEST)
