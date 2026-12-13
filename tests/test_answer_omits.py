@@ -104,6 +104,14 @@ EXPORT = {
             "keeps its signature and behaviour",
         ),
         _place("svc/far.go", "Far", "retest", "open"),
+        # Open, in a file no step changes, but its only way in is code
+        # step e1 changes: e1 keeps or removes it.
+        dict(_place("svc/hook.go", "Hook.Run", "retest", "open"), only=["e1"]),
+        # The same tag on a place a note cleared stays out.
+        dict(
+            _place("svc/hook2.go", "Hook2.Run", "retest", "not_affected", True),
+            only=["e1"],
+        ),
         _place("svc/caller.go", "useIt", "forced", "open"),
         _place("svc/check_test.go", "TestCheck", "retest", "change", True),
     ],
@@ -152,7 +160,19 @@ class FinalAnswerTests(unittest.TestCase):
         # it does not change, held code nobody named, places decided covered
         # or not affected, and test code are left out.
         self.assertIn("`svc/api.go`: `API.listThings` (1)", left)
-        for gone in ("Far", "helperInside", "health", "stillWorks", "TestCheck"):
+        self.assertIn(
+            "`svc/hook.go`: `Hook.Run` (1): only code e1 changes uses it: "
+            "kept or removed with that step (Check tightens)",
+            left,
+        )
+        for gone in (
+            "Far",
+            "helperInside",
+            "health",
+            "stillWorks",
+            "TestCheck",
+            "Hook2",
+        ):
             self.assertNotIn(gone, out)
 
 

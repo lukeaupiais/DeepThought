@@ -3380,6 +3380,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
     await _refresh_holds(record)
     reached = _reached(record)
     await _packages(record, reached)
+    await _only(record, reached)
     decided = _decisions(record)
     places = []
     for anchor, row in sorted(reached.items()):
@@ -3403,6 +3404,9 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 "auto": row["auto"],
                 "steps": sorted(row["steps"]),
                 "uses": sorted(row.get("packages") or ()),
+                # Steps whose changed code is this place's only way in
+                # (tests aside): it is theirs to keep or remove.
+                "only": list(row.get("only") or ()),
             }
         )
     return {
@@ -3456,7 +3460,9 @@ def final_answer(exported):
     a draft checked with ``checkPlan(answer=...)`` records each place it
     names this way, with its line as the reason), or when the change forces
     it or reaches it in a file the plan changes and nothing decided it: it
-    counts as changing until a decision says not affected or covered. Code a
+    counts as changing until a decision says not affected or covered. So
+    does an undecided place whose only way in is code a step changes: that
+    step keeps or removes it. Code a
     step holds that no step names, and places decided covered (a step
     handles them), stay with the step's own line, and test code is left out. Nothing the plan holds depends on
     being retyped."""
@@ -3495,13 +3501,20 @@ def final_answer(exported):
         elif x.get("auto") == "step":
             changes.setdefault((x["file"], why_step(x)), []).append(x)
         elif x.get("verdict") == "open" and (
-            x.get("kind") in _MUST or x["file"] in touched
+            x.get("kind") in _MUST or x["file"] in touched or x.get("only")
         ):
-            how = (
-                "the change forces it"
-                if x.get("kind") in _MUST
-                else "the change reaches it in a file the plan changes"
-            )
+            if x.get("kind") in _MUST:
+                how = "the change forces it"
+            elif x["file"] in touched:
+                how = "the change reaches it in a file the plan changes"
+            else:
+                how = (
+                    "only code "
+                    + ", ".join(x["only"])
+                    + " changes uses it: kept or removed with that step ("
+                    + why_step({"steps": x["only"]})
+                    + ")"
+                )
             open_.setdefault((x["file"], how), []).append(x)
 
     def block(groups):
@@ -3594,6 +3607,8 @@ def places_text(exported):
             noted.setdefault((area, p.get("reason") or ""), []).append(p["file"])
         elif verdict == "open":
             how = "open: " + (p.get("kind") or "reached")
+            if p.get("only"):
+                how += "; only code " + ", ".join(p["only"]) + " changes uses it"
             opened.append(
                 (
                     p["file"],
