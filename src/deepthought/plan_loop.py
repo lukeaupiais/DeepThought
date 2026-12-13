@@ -2492,6 +2492,7 @@ async def _needs(plan, c, decls, steps):
         plan["service"],
         shape.NEEDS,
         decls=[d["qualified_name"] for d in decls],
+        kinds=shape._KINDS,
         used=used,
         type_kinds=shape.TYPE_KINDS,
         constructors=pc.CONSTRUCTORS,

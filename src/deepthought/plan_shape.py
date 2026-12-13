@@ -217,13 +217,33 @@ def break_ask(decl, why):
 
 # What a changed declaration needs to reach the code its new behaviour uses
 # (``uses``). Code a type holds (a member, or the type itself) needs an
-# instance of that type or of a type inheriting from it. The declaration
-# reaches one when its owner is that type, its signature takes or returns
-# one, its owner or one of its signature's types holds a field of that
-# type, or it already uses another member of that type today. Code no type
-# holds (a module's or package's own functions and values) is reachable
-# from anywhere. Read from the graph's CONTAINS, SIGNATURE_USES, USES_TYPE,
-# INHERITS_FROM and call/read links, the same in every focus language.
+# instance of that type or of a type inheriting from it. A declaration
+# reaches one through its shape when its owner is that type, its signature
+# takes or returns one, or its owner or one of its signature's types holds a
+# field of that type; it reaches one already when it uses another member of
+# that type today. Code no type holds (a module's or package's own functions
+# and values) is reachable from anywhere. Whether a declaration that does
+# not reach the type must change its shape to get one is read from how the
+# code gets that type today: when most declarations using its members hold
+# it on their owner (a field of their owner, set by the owner's
+# constructor or when the owner is built, as a service or a store is), a
+# new user is handed it too; when most get it otherwise (passed along as a
+# value, built, or asked of another object), a new user can do the same. Read from the graph's CONTAINS,
+# SIGNATURE_USES, USES_TYPE, INHERITS_FROM and call/read links, the same in
+# every focus language.
+_REACHES = (
+    "EXISTS {{ MATCH (h:Symbol)-[:INHERITS_FROM*0..3]->({t}) "
+    "WHERE (h)-[:CONTAINS]->({d}) OR ({d})-[:SIGNATURE_USES]->(h) "
+    "OR EXISTS {{ MATCH ({d})<-[:CONTAINS]-(:Symbol)-[:CONTAINS]->(:Symbol {{kind: 'Field'}})"
+    "-[:USES_TYPE]->(h) }} "
+    "OR EXISTS {{ MATCH ({d})-[:SIGNATURE_USES]->(:Symbol)-[:CONTAINS]->(:Symbol {{kind: 'Field'}})"
+    "-[:USES_TYPE]->(h) }} }}"
+)
+_HELD = (
+    "EXISTS {{ MATCH (h:Symbol)-[:INHERITS_FROM*0..3]->({t}) "
+    "WHERE EXISTS {{ MATCH ({d})<-[:CONTAINS]-(:Symbol)-[:CONTAINS]->(:Symbol {{kind: 'Field'}})"
+    "-[:USES_TYPE]->(h) }} }}"
+)
 NEEDS = (
     "UNWIND $decls AS dq "
     "MATCH (d:Symbol {qualified_name: dq}) "
@@ -234,18 +254,21 @@ NEEDS = (
     "OPTIONAL MATCH (o:Symbol)-[:CONTAINS]->(x) WHERE o.kind IN $type_kinds "
     "WITH d, x, CASE WHEN x.kind IN $type_kinds THEN x ELSE o END AS t "
     "WHERE t IS NOT NULL AND NOT last(split(x.name, '.')) IN $constructors "
-    "WITH d, x, t, EXISTS { "
-    "  MATCH (h:Symbol)-[:INHERITS_FROM*0..3]->(t) "
-    "  WHERE (h)-[:CONTAINS]->(d) OR (d)-[:SIGNATURE_USES]->(h) "
-    "  OR EXISTS { MATCH (d)<-[:CONTAINS]-(:Symbol)-[:CONTAINS]->(:Symbol)"
-    "-[:USES_TYPE]->(h) } "
-    "  OR EXISTS { MATCH (d)-[:SIGNATURE_USES]->(:Symbol)-[:CONTAINS]->(:Symbol)"
-    "-[:USES_TYPE]->(h) } "
-    "  OR EXISTS { MATCH (d)-[:CALLS|READS_FIELD|WRITES_FIELD|REFERENCES_FUNCTION]"
-    "->(m:Symbol)<-[:CONTAINS]-(h) "
-    "WHERE NOT last(split(m.name, '.')) IN $constructors } "
-    "} AS reached "
-    "WHERE NOT reached "
+    "AND NOT " + _REACHES.format(t="t", d="d") + " "
+    "AND NOT EXISTS { MATCH (h:Symbol)-[:INHERITS_FROM*0..3]->(t) "
+    "MATCH (d)-[:CALLS|READS_FIELD|WRITES_FIELD|REFERENCES_FUNCTION]->(m:Symbol)"
+    "<-[:CONTAINS]-(h) WHERE NOT last(split(m.name, '.')) IN $constructors } "
+    # How the code gets this type today: its other users, and how many of
+    # them reach it through their shape.
+    "CALL (t, d) { "
+    "  OPTIONAL MATCH (t)-[:CONTAINS]->(m:Symbol)<-[:CALLS|READS_FIELD|WRITES_FIELD]-(u:Symbol) "
+    "  WHERE u.kind IN $kinds AND u <> d AND NOT last(split(m.name, '.')) IN $constructors "
+    "  AND NOT (t)-[:CONTAINS]->(u) "
+    "  WITH DISTINCT u WHERE u IS NOT NULL "
+    "  RETURN count(u) AS users, "
+    "  count(CASE WHEN " + _HELD.format(t="t", d="u") + " THEN 1 END) AS handed "
+    "} "
+    "WITH d, x, t, users, handed WHERE handed * 2 > users "
     "OPTIONAL MATCH (own:Symbol)-[:CONTAINS]->(d) WHERE own.kind IN $type_kinds "
     "OPTIONAL MATCH (own)-[:CONTAINS]->(k:Symbol) "
     "WHERE last(split(k.name, '.')) IN $constructors "

@@ -963,9 +963,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # A step whose shape stays but whose new behaviour uses code held by
         # a type the declaration does not reach today (not its owner, not in
         # its signature, not a field it holds, not used there yet) is a
-        # likely shape change: its owner's constructor takes the value, or
+        # likely shape change when the code holds that type on its users'
+        # owners (as a service is): its owner's constructor takes it, or
         # (no constructor) its users hand it over. Code it reaches already
-        # asks for nothing. The same in every focus language.
+        # asks for nothing. The same in every typed focus language.
         cases = {
             "go": (
                 {
@@ -975,7 +976,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "func (s *Store) Get(id int) int { return id }\n\n"
                     "type Audit struct{}\n\n"
                     "func (a *Audit) Log(x int) {}\n\n"
-                    "func Total(s *Store, id int) int { return s.Get(id) }\n",
+                    "func Total(s *Store, id int) int { return s.Get(id) }\n\n"
+                    "type Billing struct{ a *Audit }\n\n"
+                    "func (b *Billing) Pay() { b.a.Log(1) }\n",
                     "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
                     "func Show(s *store.Store) int { return store.Total(s, 1) }\n",
                 },
@@ -996,7 +999,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "export class Orders {\n"
                     "  constructor(private readonly repo: Repo) {}\n\n"
                     "  total(id: number): number {\n"
-                    "    return this.repo.get(id);\n  }\n}\n",
+                    "    return this.repo.get(id);\n  }\n}\n\n"
+                    "export class Billing {\n"
+                    "  constructor(private readonly audit: Audit) {}\n\n"
+                    "  pay(): void {\n    this.audit.log(1);\n  }\n}\n",
                     "src/web.ts": 'import { Orders } from "./store";\n\n'
                     "export function show(o: Orders): number {\n"
                     "  return o.total(1);\n}\n",
@@ -1014,6 +1020,11 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "  get(id) {\n    return id;\n  }\n}\n\n"
                     "export class Audit {\n"
                     "  log(x) {}\n}\n\n"
+                    "export class Billing {\n"
+                    "  /** @param {Audit} audit */\n"
+                    "  constructor(audit) {\n    /** @type {Audit} */\n"
+                    "    this.audit = audit;\n  }\n\n"
+                    "  pay() {\n    this.audit.log(1);\n  }\n}\n\n"
                     "export class Orders {\n"
                     "  constructor() {}\n\n"
                     "  total(id) {\n"
@@ -1022,7 +1033,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "export function show() {\n"
                     "  return new Orders().total(1);\n}\n",
                 },
-                "src/store.js:14",
+                "src/store.js:26",
                 "total(id)",
                 "Repo.get",
                 "Audit.log",
@@ -1038,7 +1049,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "class Orders:\n"
                     "    def __init__(self, repo: Repo):\n        self.repo = repo\n\n"
                     "    def total(self, key):\n"
-                    "        return self.repo.get(key)\n",
+                    "        return self.repo.get(key)\n\n\n"
+                    "class Billing:\n"
+                    "    def __init__(self, audit: Audit):\n        self.audit = audit\n\n"
+                    "    def pay(self):\n        return self.audit.log(1)\n",
                     "shop/web.py": "from shop.store import Orders, Repo\n\n\n"
                     "def show():\n    return Orders(Repo()).total(1)\n",
                 },
@@ -1078,6 +1092,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     self.service, plan=plans[1], steps=[{**step, "uses": [missing]}]
                 )
                 self.assertNotIn("not_added", needs, needs)
+                if language == "javascript":
+                    # Untyped fields: the graph cannot tell how the code
+                    # holds a type, so the step is never flagged.
+                    self.assertFalse(
+                        any("needs" in line for line in needs.get("shape", [])),
+                        needs,
+                    )
+                    continue
                 self.assertTrue(
                     any("needs" in line for line in needs.get("shape", [])), needs
                 )
