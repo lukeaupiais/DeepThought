@@ -3038,6 +3038,10 @@ _REPORT_ON_REQUEST = (
     "overlay",
     "noted_not_affected",
     "documents",
+    # The answer written from the plan alone: what scoring and review read
+    # after the run, never what the planner works from, so it is listed
+    # only when asked for.
+    "final_answer",
 )
 
 
