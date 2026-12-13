@@ -2192,7 +2192,7 @@ async def _shape_step(plan, c, edit, added, earlier):
     root = (state.get("root") or {}).get("qualified_name")
     if not root:
         return {"steps": [c]}
-    parts = [shape.part_name(p) for p in c.get("parts") or ()]
+    parts = list(c.get("parts") or ())
     decls = await _read(
         service,
         shape.SHAPE_DECLS,
@@ -2241,12 +2241,16 @@ async def _shape_step(plan, c, edit, added, earlier):
     if not changed:
         return {"steps": [c], "lines": lines}
     await ps.drop_edit(service, session_id, c["id"])
-    names = sorted({shape.part_name(d["name"]) for d in changed})
+    names = [d["name"] for d in changed]
     sig = {**c, "aspect": "signature", "shape": "inferred"}
     rest = []
     if parts:
-        sig["parts"] = [p for p in c["parts"] if shape.part_name(p) in names]
-        rest = [p for p in c["parts"] if shape.part_name(p) not in names]
+
+        def names_changed(p):
+            return any(n == p or n.endswith("." + p) for n in names)
+
+        sig["parts"] = [p for p in parts if names_changed(p)]
+        rest = [p for p in parts if not names_changed(p)]
     out = []
     for one in [sig] + (
         [{**c, "parts": rest, "id": _bump(sig["id"], plan)}] if rest else []

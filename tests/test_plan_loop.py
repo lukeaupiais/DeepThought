@@ -640,6 +640,45 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_name["show"]["auto"], "suggested", exported["places"])
         self.assertNotEqual(by_name.get("count", {}).get("auto"), "suggested")
 
+    async def test_a_part_named_by_its_owner_asks_only_for_that_header(self):
+        # A part named with its owner (Impl.Load) is that declaration only:
+        # an interface method of the same name in the file is not asked for.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/store.go": "package store\n\n"
+            "type Loader interface {\n\tLoad(id int) int\n}\n\n"
+            "type Impl struct{}\n\n"
+            "func (s Impl) Load(id int) int { return id }\n",
+            "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
+            "func Show(l store.Loader) int { return l.Load(1) }\n\n"
+            "func Direct() int { return store.Impl{}.Load(2) }\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        plan = (
+            await plan_loop.edit_plan(
+                self.service, intent="Load logs", repo_url=repo, snapshot_id=snapshot
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": "store/store.go",
+                    "parts": ["Impl.Load"],
+                    "signatures": {"Impl.Load": "func (s Impl) Load(id int) int"},
+                }
+            ],
+        )
+        self.assertNotIn("not_added", answer, answer)
+        self.assertTrue(any("shape stays" in line for line in answer["shape"]), answer)
+
     async def test_the_engine_decides_a_steps_shape_from_its_header(self):
         # A behaviour step on code used through its signature gives the
         # header it ends with; the engine compares it with the graph's and

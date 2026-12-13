@@ -124,7 +124,10 @@ SHAPE_DECLS = (
     "AND r.repo_url = $repo_url AND r.snapshot_id = $snapshot_id "
     "OPTIONAL MATCH (r)-[:CONTAINS|DEFINES]->(m:Symbol) "
     "WHERE $parts <> [] AND m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
-    "AND (m.name IN $parts OR last(split(m.name, '.')) IN $parts) "
+    # A part names a declaration by its name or by a dotted suffix of it
+    # (``Impl.Put`` is that type's method, ``Put`` every Put the target
+    # holds).
+    "AND any(p IN $parts WHERE m.name = p OR m.name ENDS WITH '.' + p) "
     "WITH r, collect(DISTINCT m) AS members "
     "UNWIND (CASE WHEN $parts = [] THEN [r] ELSE members END) AS d "
     "WITH DISTINCT d WHERE d.kind IN $kinds AND d.signature IS NOT NULL "
@@ -148,7 +151,8 @@ def given_for(step, decl):
     the part's or declaration's name, else ``signature`` for a step on one
     declaration."""
     sigs = step.get("signatures") or {}
-    for key in (decl["name"], part_name(decl["name"])):
-        if key in sigs:
-            return sigs[key]
+    name = decl["name"]
+    for key, header in sigs.items():
+        if key == name or name.endswith("." + key):
+            return header
     return step.get("signature")
