@@ -760,7 +760,14 @@ class Folder:
         if scope is self.root:
             return None
         bindings = self._collect(scope).get(name)
-        if bindings and len(bindings) > 1 and self._guards(scope, name) is not None:
+        if (
+            bindings
+            and len(bindings) > 1
+            and (
+                self._guards(scope, name) is not None
+                or self._self_default(scope, name) is not None
+            )
+        ):
             # Reassigned only to normalise what a call leaves out or gives
             # in another shape (``if (x === undefined) x = ...``): the
             # parameter, where the call's argument settles each guard.
@@ -791,6 +798,52 @@ class Folder:
                 if rest is not None:
                     return scope, index, rest
         return None
+
+    def _self_default(self, scope, name):
+        """The fallback of the one statement of the function's own body that
+        reassigns its JavaScript/TypeScript parameter ``name`` only to fill
+        in a value the call leaves out (``x = x || {}``, ``x = x ?? d``,
+        ``x ||= d``, ``x ??= d``), when no other code reassigns it; else
+        None. A call passing an object or non-empty text keeps it."""
+        bindings = self._collect(scope).get(name) or ()
+        if not any(b[0].type == "formal_parameters" for b in bindings):
+            return None
+        others = [b for b, _ in bindings if b.type != "formal_parameters"]
+        if len(others) != 1:
+            return None
+        binding = others[0]
+        statement = binding.parent
+        body = scope.child_by_field_name("body")
+        if (
+            statement is None
+            or statement.type != "expression_statement"
+            or body is None
+            or statement.parent is None
+            or statement.parent.id != body.id
+        ):
+            return None
+        left = binding.child_by_field_name("left")
+        right = binding.child_by_field_name("right")
+        if left is None or right is None or text(left, self.content) != name:
+            return None
+        if binding.type == "augmented_assignment_expression":
+            operator = binding.child_by_field_name("operator")
+            if operator is None or text(operator, self.content) not in ("||=", "??="):
+                return None
+            return right
+        if binding.type != "assignment_expression" or right.type != "binary_expression":
+            return None
+        operator = right.child_by_field_name("operator")
+        first = right.child_by_field_name("left")
+        if (
+            operator is None
+            or text(operator, self.content) not in ("||", "??")
+            or first is None
+            or first.type != "identifier"
+            or text(first, self.content) != name
+        ):
+            return None
+        return right.child_by_field_name("right")
 
     def _guards(self, scope, name):
         """The conditions of the ``if`` statements whose body reassigns the
@@ -1044,10 +1097,29 @@ class Folder:
                 return None
             default = _pattern_default(function, index, key, self.content)
             return None if default is None else self.argument(default, depth + 1)
+        fallback = self._self_default(function, name)
+        if index in getattr(passed, "undefined", ()) and key is None:
+            # The call passes a value that is undefined (a parameter its own
+            # caller leaves out): as if left out.
+            default = self._default(function, index)
+            if default is None and fallback is not None:
+                default = fallback
+            return None if default is None else self.argument(default, depth + 1)
         if index in passed:
-            return passed[index]
-        # An argument the call leaves out takes the default.
+            given = passed[index]
+            if (
+                fallback is not None
+                and not isinstance(given, Fields)
+                and (not given or PLACEHOLDER in given)
+            ):
+                # Empty or unknown text may be replaced by the fallback.
+                return None
+            return given
+        # An argument the call leaves out takes the default, then the
+        # fallback the body fills it in with.
         default = self._default(function, index)
+        if default is None and fallback is not None:
+            return self.argument(fallback, depth + 1)
         return None if default is None else self.argument(default, depth + 1)
 
     def _omitted(self, node):
@@ -1464,6 +1536,14 @@ class Folder:
             given = [c for c in arguments.named_children if c.type != "comment"]
             if obj is None or method is None or len(given) != 1:
                 return None
+            if self.language in ("javascript", "typescript"):
+                # ``text.match(/re/)``, ``/re/.test(text)``: whether the
+                # regex finds a match in the known text.
+                written = text(method, content)
+                if written == "match" and given[0].type == "regex":
+                    return self._regex_finds(given[0], obj, depth)
+                if written == "test" and obj.type == "regex":
+                    return self._regex_finds(obj, given[0], depth)
             test = _STRING_TESTS.get((self.language == "python", text(method, content)))
             if test is None:
                 return None
@@ -1492,6 +1572,90 @@ class Folder:
                 return None
             return (left == right) == (operator in ("===", "=="))
         return None
+
+    def _regex_finds(self, regex, subject, depth):
+        """Whether the JavaScript regex literal finds a match in the text
+        ``subject`` folds to: True or False, None where the text does not
+        settle it. Text with unknown parts settles only a pattern of plain
+        characters anchored at the start (``/^http/``), by its known
+        start."""
+        compiled = _script_regex(regex, self.content)
+        value = self.evaluate(subject, depth + 1)
+        if compiled is None or not _settled(value):
+            return None
+        pattern = compiled[0]
+        if PLACEHOLDER not in value:
+            return pattern.search(value) is not None
+        known = value.split(PLACEHOLDER, 1)[0]
+        literal = pattern.pattern[1:] if pattern.pattern.startswith("^") else None
+        if (
+            literal is None
+            or pattern.flags & re.IGNORECASE
+            or not re.fullmatch(r"[A-Za-z0-9_/:-]+", literal)
+        ):
+            return None
+        if known.startswith(literal):
+            return True
+        if literal.startswith(known):
+            return None
+        return False
+
+    def _unwritten(self, node, depth):
+        """Whether the JavaScript/TypeScript variable ``node`` reads is still
+        undefined there: declared without a value (``let path;``), and every
+        assignment of it either comes later, sits in a branch the read is
+        not in, or sits under ``if`` conditions the folded values decide
+        against (``if (method === "GET") path = ...`` read with method
+        "POST"). Not in a loop."""
+        if (
+            self.language not in ("javascript", "typescript")
+            or node is None
+            or node.type != "identifier"
+        ):
+            return False
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        bindings = self._collect(scope).get(name) or ()
+        declared = [b for b, _ in bindings if b.type == "variable_declarator"]
+        if len(declared) != 1 or declared[0].child_by_field_name("value") is not None:
+            return False
+        holder = declared[0].parent
+        if holder is None or holder.type not in (
+            "lexical_declaration",
+            "variable_declaration",
+        ):
+            return False
+        position = node.start_byte
+        for binding, _ in bindings:
+            if self._in_loop(binding, scope):
+                return False
+            if binding.type == "variable_declarator":
+                continue
+            if binding.type != "assignment_expression":
+                return False
+            if binding.start_byte >= position:
+                continue
+            statement = self._statement_at(binding, scope, position)
+            if statement is None:
+                continue
+            current = binding
+            skipped = False
+            while current.id != statement.id and not skipped:
+                parent = current.parent
+                if parent.type == "else_clause":
+                    parent, current = parent.parent, parent
+                if parent.type == "if_statement":
+                    taken = self._decided(
+                        parent.child_by_field_name("condition"), depth
+                    )
+                    in_else = current.type == "else_clause"
+                    # An undecided condition may run the write; one further
+                    # out may still decide against it.
+                    skipped = taken is not None and taken == in_else
+                current = parent
+            if not skipped:
+                return False
+        return True
 
     def _name(self, node, depth):
         found = self.binding(node)
@@ -1581,6 +1745,14 @@ class Folder:
                     values = list(alternatives(written))
                     continue
                 ends = self._branch_ends(statement)
+                if ends is not None and len(ends) == 2:
+                    # An ``if``/``else`` whose condition the folded values
+                    # decide runs one branch.
+                    taken = self._decided(
+                        statement.child_by_field_name("condition"), depth + 1
+                    )
+                    if taken is not None:
+                        ends = [ends[0]] if taken else [ends[1]]
                 if ends is not None:
                     found = []
                     for end in ends:
@@ -2373,8 +2545,23 @@ class Folder:
                 if self._key_written(node, key):
                     return None
                 return self.object_field(bound[1], key, depth + 1)
+            rest = self._rest_of(node)
+            if rest is not None:
+                # ``const { headers, ...rest } = options``: the object without
+                # the keys the pattern names.
+                pattern, value = rest
+                if (
+                    key
+                    in _Rest(
+                        k for k, _, _ in _pattern_entries(pattern, self.content)
+                    ).keys
+                ):
+                    return _MISSING
+                return self.object_field(value, key, depth + 1)
             passed = self._passed(node, depth)
             if isinstance(passed, Fields):
+                if self._key_written(node, key):
+                    return None
                 return passed.lookup(key)
             return None
         if node.type == "call_expression":
@@ -2386,6 +2573,31 @@ class Folder:
                 return None
             return inner.object_field(returned, key, depth + 1)
         return None
+
+    def _rest_of(self, node):
+        """(object pattern, value) when the JavaScript/TypeScript identifier
+        ``node`` is the rest element of an object pattern a declaration
+        destructures a value with (``const { a, ...rest } = value``), the
+        name bound only there and not assigned again; None otherwise."""
+        if self.language not in ("javascript", "typescript"):
+            return None
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        bindings = self._collect(scope).get(name)
+        if not bindings or len(bindings) != 1:
+            return None
+        declarator = bindings[0][0]
+        if declarator.type != "variable_declarator":
+            return None
+        pattern = declarator.child_by_field_name("name")
+        value = declarator.child_by_field_name("value")
+        if pattern is None or pattern.type != "object_pattern" or value is None:
+            return None
+        if _pattern_rest(pattern, name, self.content) is None:
+            return None
+        if self._assigned_elsewhere(name, scope) or self._key_written(node, None):
+            return None
+        return pattern, value
 
     def _key_written(self, node, key):
         """Code in the scope binding ``node`` writes its ``key`` property (any
@@ -2700,6 +2912,9 @@ class Folder:
         found = self.instance_field(node)
         if found is not None and found[1] is not None:
             return self._fold(found[0].id, found[1], depth)
+        assigned = self._constructor_assigned(node)
+        if assigned is not None:
+            return self._constructed_field(*assigned, depth)
         unset = self.unset_member(node)
         if unset is None:
             return PLACEHOLDER
@@ -2711,6 +2926,163 @@ class Folder:
             return PLACEHOLDER
         value = self.substitutions[cls.id].get(name)
         return PLACEHOLDER if value is None else value
+
+    def _constructor_assigned(self, node):
+        """The value the constructor gives ``this.NAME`` (``node``), when that
+        is the only assignment of it: one ``this.NAME = value`` statement
+        directly in the body of the enclosing class's constructor, no other
+        ``this.NAME`` assignment or update anywhere in the file, the field
+        declared at most once and without an initializer, and no same-file
+        subclass declaring it again. The constructor runs before any method
+        reads the field, so the value holds there. None otherwise."""
+        name = text(node.child_by_field_name("property"), self.content)
+        cls = self.enclosing_class(node)
+        if cls is None or self._redeclared_below(cls, name):
+            return None
+        fields, parameter = self._fields(cls, name)
+        if parameter is not None or len(fields) > 1:
+            return None
+        if fields and fields[0].child_by_field_name("value") is not None:
+            return None
+        if self._methods(cls, name) or self._accessor(cls, name):
+            return None
+        body = cls.child_by_field_name("body")
+        constructor = next(
+            (
+                m
+                for m in (body.named_children if body is not None else ())
+                if m.type == "method_definition"
+                and text(m.child_by_field_name("name"), self.content) == "constructor"
+            ),
+            None,
+        )
+        block = (
+            constructor.child_by_field_name("body") if constructor is not None else None
+        )
+        if block is None:
+            return None
+        found = []
+        for statement in block.named_children:
+            expression = (
+                statement.named_children[0]
+                if statement.type == "expression_statement" and statement.named_children
+                else None
+            )
+            if expression is None or expression.type != "assignment_expression":
+                continue
+            target = expression.child_by_field_name("left")
+            if (
+                target is not None
+                and target.type == "member_expression"
+                and target.child_by_field_name("object").type == "this"
+                and text(target.child_by_field_name("property"), self.content) == name
+            ):
+                found.append(expression.child_by_field_name("right"))
+        if len(found) != 1 or found[0] is None:
+            return None
+        if self._this_assignments(name) != 1:
+            return None
+        return cls, constructor, found[0]
+
+    def _constructed_field(self, cls, constructor, value, depth):
+        """The value the constructor gives a field (``_constructor_assigned``).
+        Built from the constructor's parameters, it is what the module's own
+        ``new Class(...)`` calls pass, when the module does not export the
+        class (so no other module constructs it) and every such call gives
+        one value; unknown otherwise."""
+        seen, indexes = dict(self.parameters_seen), dict(self.indexes_seen)
+        found = self._fold(value.id, value, depth)
+        if constructor.id not in self.parameters_seen or constructor.id in seen:
+            return found
+        self.parameters_seen, self.indexes_seen = seen, indexes
+        values = set()
+        for arguments in self._own_constructions(cls) or ():
+            folder = self.with_arguments(constructor, arguments)
+            folder._active = set(self._active)
+            folded = folder._fold(value.id, value, depth)
+            if folder.parameters_seen:
+                return PLACEHOLDER
+            values.add(folded)
+        return values.pop() if len(values) == 1 else PLACEHOLDER
+
+    def _own_constructions(self, cls):
+        """[Arguments] of the ``new Class(...)`` calls of the module, when the
+        class is declared at its top level under a name nothing exports and
+        nothing else in the module rebinds; None otherwise (also when a call
+        spreads its arguments)."""
+        named = cls.child_by_field_name("name")
+        if named is None or cls.parent is None or cls.parent.type != "program":
+            return None
+        name = text(named, self.content)
+        found = []
+        stack = [self.root]
+        while stack:
+            current = stack.pop()
+            stack.extend(current.named_children)
+            if current.type == "export_statement":
+                exported = current.child_by_field_name("value")
+                if exported is not None and text(exported, self.content) == name:
+                    return None
+                clause = next(
+                    (c for c in current.named_children if c.type == "export_clause"),
+                    None,
+                )
+                if clause is not None and any(
+                    text(spec.child_by_field_name("name"), self.content) == name
+                    for spec in clause.named_children
+                    if spec.type == "export_specifier"
+                ):
+                    return None
+                continue
+            if current.type != "new_expression":
+                continue
+            called = current.child_by_field_name("constructor")
+            if called is None or called.type != "identifier":
+                continue
+            if text(called, self.content) != name:
+                continue
+            bound = self.binding(called)
+            if bound is not None and bound[1].id != cls.id:
+                continue
+            arguments = Arguments()
+            given = current.child_by_field_name("arguments")
+            for index, item in enumerate(
+                c
+                for c in (given.named_children if given is not None else ())
+                if c.type != "comment"
+            ):
+                if item.type == "spread_element":
+                    return None
+                folded = self.argument(item)
+                arguments[index] = PLACEHOLDER if folded is None else folded
+            found.append(arguments)
+        return found
+
+    def _this_assignments(self, name):
+        """How many assignments and updates of ``this.NAME`` the file has."""
+        count = 0
+        stack = [self.root]
+        while stack:
+            current = stack.pop()
+            stack.extend(current.named_children)
+            target = None
+            if current.type in (
+                "assignment_expression",
+                "augmented_assignment_expression",
+            ):
+                target = current.child_by_field_name("left")
+            elif current.type == "update_expression":
+                target = current.child_by_field_name("argument") or next(
+                    iter(current.named_children), None
+                )
+            if (
+                target is not None
+                and target.type == "member_expression"
+                and target.child_by_field_name("object").type == "this"
+                and text(target.child_by_field_name("property"), self.content) == name
+            ):
+                count += 1
+        return count
 
     def _accessor(self, cls, name):
         """The class body has a getter, setter or method signature ``name``."""
@@ -3139,7 +3511,9 @@ class Folder:
                     # itself, and an empty one is falsy for ||.
                     operand = node.child_by_field_name("left")
                     left = self._field(operand, depth)
-                    if left is None and self._omitted(operand):
+                    if left is None and (
+                        self._omitted(operand) or self._unwritten(operand, depth)
+                    ):
                         left = _MISSING
                     if left is None:
                         left = self.evaluate(operand, depth)

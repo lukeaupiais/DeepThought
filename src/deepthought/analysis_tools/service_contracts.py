@@ -184,6 +184,7 @@ from ..service_contracts.script_constants import (
 )
 from ..service_contracts.web import (
     compose_express_prefixes,
+    script_reexports,
     compose_python_prefixes,
     axios_exports,
     axios_imports,
@@ -866,7 +867,11 @@ ROUTE_RULES = {
             "pattern_matched",
             "A Handle or HandleFunc call (path, handler) on a gorilla/mux "
             "Router declares this path, with the methods of a Methods(...) "
-            "call on the Route it returns (any method without one). "
+            "call on the Route it returns (any method without one); so does "
+            "a Handler or HandlerFunc call on the Route a Path(path) or "
+            "PathPrefix(prefix) call returns, a PathPrefix route matching "
+            "every path under its prefix, with the methods of Methods(...) "
+            "calls on that Route before or after it. "
             "The Go type checker types the receiver as the library's Router, "
             "so the router is known by its type, not its name. Its prefix "
             "follows the router through the variable or struct field it is "
@@ -5748,7 +5753,13 @@ def _express_mounts(sources, references=None, scripts=None):
     }
     if not any(facts[2] for facts in found.values()):
         return {}
-    files = set(found)
+    # Every script module: a mounted router may be imported through one
+    # that only re-exports it.
+    files = {
+        coverage.file
+        for coverage, _, _ in sources
+        if coverage.language in ("javascript", "typescript")
+    }
     compiled = scripts.compiler.modules if scripts is not None else {}
     mounts = {}
     for (file, name), prefixes in compose_express_prefixes(
@@ -5757,6 +5768,13 @@ def _express_mounts(sources, references=None, scripts=None):
         # relative path.
         lambda f, m: compiled.get((f, m)) or resolve_script_module(f, m, files),
         None if references is None else references.definition_sites,
+        {
+            coverage.file: script_reexports(tree, content)
+            for coverage, content, tree in sources
+            if coverage.language in ("javascript", "typescript")
+            and b"export" in content
+            and b"from" in content
+        },
     ).items():
         mounts.setdefault(file, {})[name] = prefixes
     return mounts

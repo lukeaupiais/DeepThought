@@ -143,7 +143,8 @@ _HTTPROUTER = _Framework(
 
 # gorilla/mux: Handle/HandleFunc(path, handler) return a Route, whose
 # Methods(...) call names the methods (any method without one);
-# PathPrefix/Path(prefix).Subrouter() is a router under the prefix.
+# PathPrefix/Path(prefix).Subrouter() is a router under the prefix, and
+# NewRoute() a route with its router's matchers and no path of its own.
 _GORILLA = _Framework(
     "gorilla-mux",
     {},
@@ -151,9 +152,15 @@ _GORILLA = _Framework(
     {},
     0,
     frozenset({"PathPrefix", "Path"}),
-    frozenset({"Subrouter", "Methods", "Name", "Schemes", "Host", "Headers"}),
+    frozenset(
+        {"Subrouter", "NewRoute", "Methods", "Name", "Schemes", "Host", "Headers"}
+    ),
     types=frozenset({"Router", "Route"}),
 )
+
+# gorilla/mux: Handler/HandlerFunc on the Route a Path or PathPrefix call
+# returns give that route its handler.
+_GORILLA_ROUTE_HANDLERS = frozenset({"Handler", "HandlerFunc"})
 
 # A router the module writes itself (a type serving HTTP whose method
 # registers a route, see GoRouters._own_registrars): the handler last.
@@ -1553,6 +1560,8 @@ class GoRouters:
         )
 
     def _route(self, call, framework):
+        if framework is _GORILLA and call.method in _GORILLA_ROUTE_HANDLERS:
+            return self._gorilla_route_handler(call)
         count = len(call.refs)
         register = (
             framework is _FIBER_V3
@@ -1634,6 +1643,67 @@ class GoRouters:
                 if framework in (_FIBER_V2, _FIBER_V3) and len(handlers) > 1
                 else ()
             ),
+            tuple(sorted(middleware, key=repr)),
+        )
+
+    def _gorilla_route_handler(self, call):
+        """A gorilla/mux route made by ``Path(path)`` or ``PathPrefix(prefix)``
+        and given its handler by ``Handler``/``HandlerFunc`` on the Route it
+        returns (``r.PathPrefix("/files").Handler(h).Methods("GET")``). A
+        Path route matches its path; a PathPrefix route every path under its
+        prefix (gorilla/mux documents PathPrefix as a prefix match), written
+        as a trailing rest segment. The methods are a chained Methods(...)
+        call's, any method without one."""
+        operand, before = call.operand, []
+        while True:
+            made = (
+                self.calls.get(operand)
+                if operand is not None and operand[0] == "c"
+                else None
+            )
+            if made is None or self._framework(made) is not _GORILLA:
+                return None
+            if made.method in ("Path", "PathPrefix"):
+                break
+            if made.method not in _GORILLA.same or made.method == "Subrouter":
+                return None
+            # Route settings written before the handler
+            # (``PathPrefix(p).Methods("GET").Handler(h)``).
+            if made.method == "Methods":
+                for index in range(len(made.texts)):
+                    method = self._text(made, index).upper()
+                    if method not in HTTP_METHODS:
+                        return "method_not_literal"
+                    before.append(method)
+            operand = made.operand
+        if not call.refs:
+            return None
+        texts = made.texts[0] if made.texts else None
+        if not texts and self._read(made, 0) is None:
+            return "path_not_literal"
+        methods = self._chained_methods(call)
+        if isinstance(methods, str):
+            return methods
+        methods = sorted(set(methods) | set(before))
+        paths = self.prefixes(operand)
+        if made.method == "PathPrefix":
+            paths = {_joined(p, "{*rest}") for p in paths}
+        middleware = {
+            f
+            for f, file, line in self.middleware(made.operand)
+            if file != call.file or line < call.line
+        }
+        return GoRoute(
+            call.file,
+            call.line,
+            call.column,
+            call.method,
+            _GORILLA.name,
+            tuple(methods or [ANY_METHOD]),
+            tuple(sorted(paths)),
+            self._handler(call, 0),
+            self._literal(call, 0),
+            (),
             tuple(sorted(middleware, key=repr)),
         )
 

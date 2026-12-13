@@ -6201,7 +6201,10 @@ which only client requests are read:
   route path written without a leading slash joins its mount path as
   `/path`. An app that mounts routers with `use` (a Koa or Express app)
   holds them, so the path it is mounted at, with `use` or koa-mount's
-  `mount(path, app)`, prefixes their routes. Plain JavaScript gets these symbols through
+  `mount(path, app)`, prefixes their routes. A mounted router imported
+  through a module that re-exports it (`export { default } from`,
+  `export { default as users } from`, `export * from`) is followed to the
+  module that declares it. Plain JavaScript gets these symbols through
   the DefinitelyTyped packages acquired before indexing. Hono routes (rule
   `hono-route`) are `get`/`post`/.../`all` calls the index resolves to
   Hono's methods, under the app's `basePath` and the paths it is mounted
@@ -6346,9 +6349,14 @@ which only client requests are read:
   is unread, the path not literal). gorilla/mux routes (rule
   `gorilla-mux-route`) are `Handle`/`HandleFunc(path, handler)` on its
   `Router`, with the methods of a `Methods(...)` call on the `Route` they
-  return (any method without one); a `PathPrefix`/`Path(prefix)` route's
-  `Subrouter()` is a router under the prefix, followed through the
-  variables and struct fields it is held in. A route registered through
+  return (any method without one), and `Handler`/`HandlerFunc(handler)` on
+  the `Route` a `Path(path)` or `PathPrefix(prefix)` call returns (a
+  `PathPrefix` route matches every path under the prefix, written as a
+  trailing rest segment; `Methods(...)` before or after the handler names
+  its methods); a `PathPrefix`/`Path(prefix)` route's
+  `Subrouter()` is a router under the prefix (one made from `NewRoute()`,
+  which adds no path, is under its router's prefixes), followed through
+  the variables and struct fields it is held in. A route registered through
   the module's own functions is read where they are called: a function or
   method shaped like a registration (a string parameter, and a func or
   interface parameter or a slice or map of them) whose parameters a router
@@ -6553,7 +6561,9 @@ which only client requests are read:
   this.analytics.router)`), the SCIP index gives the getter or method the
   member names. A mount path may be a constant imported from another module.
   A path that is not literal is matched as if it added no segments,
-  and the route records `base_unknown`. A destructured `require`
+  and the route records `base_unknown`; a segment written right after that
+  unknown text (`webPath + "api"`, the base carrying its own trailing `/`)
+  starts the route's path, as it does for a request. A destructured `require`
   (`const { Router } = require('express')`) binds each name to the module's
   export.
 - **Requests.** Python `requests` and `httpx` module calls (`get`, ...,
@@ -9353,7 +9363,22 @@ instead, each value a call of that function passes:
   {...copy, headers}`). A part that is not known leaves the method unknown
   rather than `GET`. An options object bound to a name before the call
   (`const request = {method: 'post', body}; this.doFetch(url, request)`)
-  passes its literal like an inline one. A
+  passes its literal like an inline one. With the SCIP index, a field
+  holding a function (`post = (path, data) => this.fetch(path, 'POST')`)
+  also takes the calls on instances elsewhere (`client.post(...)` in another
+  module), as a method does. A function bound to a name inside another
+  function (`const apiCall = async (url, options) => ...`, also given first
+  to a callback wrapper such as `useCallback(fn, deps)`, whose result calls
+  it with the same arguments) takes its calls in that function and, through
+  the index, the calls of the object property it is handed out as (`{
+  apiCall }` given to a React context or returned by a hook, called after
+  `const { apiCall } = useAuth()`). A call of a wrapper's result or of a
+  conditional (`(again ? retry(send) : send)(url, init)`) is a call of the
+  function the wrapper is given first, and of each branch. Options a helper
+  fills in (`opts = opts || {}`, `??`, `||=`, `??=` as a statement of its
+  own body) keep what the caller passes, and the fallback when the caller
+  leaves them out; options copied without some keys (`const { headers,
+  ...rest } = opts; fetch(url, { ...rest })`) keep the other keys. A
   function reached any other way (a subclass or another object calling the
   method, a default-exported object's member, a value passed around) is not
   followed.
@@ -9366,6 +9391,22 @@ instead, each value a call of that function passes:
   `options.method ?? 'GET'`). A destructured parameter (`send({ method,
   path })`) takes the literal's property, or the pattern's default. A
   parameter written without parentheses (`url => ...`) is a parameter too.
+- **Values the helper's own code settles.** A field the class constructor
+  assigns once (`this.baseUrl = options.baseUrl || '/api'`, assigned nowhere
+  else and declared without an initializer) holds that value; built from
+  the constructor's parameters, it takes what the module's own `new
+  Client(...)` calls pass, when the module does not export the class (so
+  nothing else constructs it) and they all give one value. A parameter a
+  call passes as undefined (one its own caller leaves out) takes its
+  default. A variable declared without a value (`let modifiedPath;`) is
+  still undefined where every assignment before the read sits in a branch
+  the read is not in, or under an `if` the folded values decide against
+  (`if (method === 'GET')` with the method `POST`), so `modifiedPath ||
+  path` is the path. An `if`/`else` whose condition the folded values
+  decide runs one branch: a known string compared, tested with
+  `startsWith`/`endsWith`/`includes`, or matched by a regex literal
+  (`path.match(/^http/)`, `/re/.test(path)`; text with unknown parts only
+  for a plain pattern anchored at the start, by its known start).
 - **Levels.** An argument that is itself built from parameters of one
   function around the call takes, in turn, what calls of that function pass,
   up to three levels (`api.get('articles')` → `get(path)` →

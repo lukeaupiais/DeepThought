@@ -318,6 +318,39 @@ def _unwrapped(node):
 _callee = script_callee
 
 
+def _forwarded(callee):
+    """The names a call of ``callee`` calls with its own arguments: the
+    name itself (``f(x)``), the function a wrapper call is given first
+    (``retry(f)(x)``, as ``useCallback(fn, deps)`` and ``debounce(fn)``
+    return a function that calls it with the same arguments), and either
+    branch of a conditional (``(again ? retry(f) : f)(x)``)."""
+    callee = _unwrapped(callee)
+    if callee is None:
+        return []
+    if callee.type == "identifier":
+        return [callee]
+    if callee.type == "ternary_expression":
+        return [
+            name
+            for branch in ("consequence", "alternative")
+            for name in _forwarded(callee.child_by_field_name(branch))
+        ]
+    if callee.type == "call_expression":
+        given = callee.child_by_field_name("arguments")
+        first = next(
+            (
+                c
+                for c in (given.named_children if given is not None else ())
+                if c.type != "comment"
+            ),
+            None,
+        )
+        first = _unwrapped(first)
+        if first is not None and first.type == "identifier":
+            return [first]
+    return []
+
+
 def _this_is_class(node, body):
     """``this`` at ``node`` is an instance of the class whose body is
     ``body``: no ordinary function or other class lies in between."""
@@ -551,7 +584,18 @@ class ScriptCalls:
                 )
                 self._found[key] = found or self._subclass_values(file, name, method)
             elif method is not None and _local_function(method):
-                self._found[key] = self._local_calls(file, name, method, depth)
+                self._found[key] = self._local_calls(
+                    file, name, method, depth
+                ) + self._indexed_value_calls(file, method, depth)
+            elif (
+                method is not None
+                and method.type in _SCRIPT_VALUES
+                and method.parent is not None
+                and method.parent.type == "arguments"
+            ):
+                # A function value given to a wrapper call whose result a
+                # name holds (``const get = useCallback((url) => ..., [])``).
+                self._found[key] = self._indexed_value_calls(file, method, depth)
             elif method is not None:
                 self._found[key] = self._method_calls(file, name, method, depth)
             else:
@@ -832,13 +876,49 @@ class ScriptCalls:
             stack.extend(node.named_children)
             if node.type != "call_expression":
                 continue
-            callee = _callee(node)
-            if callee.type != "identifier" or text(callee, content) != name:
-                continue
-            bound = folder.binding(callee)
-            if bound is None or bound[1] != function:
+            if not any(
+                text(called, content) == name
+                and (bound := folder.binding(called)) is not None
+                and bound[1] == function
+                for called in _forwarded(_callee(node))
+            ):
                 continue
             found.extend(self._call(folder, node, file, depth))
+        return found
+
+    def _indexed_value_calls(self, file, function, depth):
+        """Calls of a function value bound to a name inside a function
+        (``const get = (url) => ...``, ``const get = useCallback((url) =>
+        ..., deps)``) that the index resolves to that name outside its own
+        scope: through the properties of the objects it is given as
+        (``{ get }`` held by a context or returned), called as
+        ``api.get(...)`` or after ``const { get } = useApi()``. None without
+        an index; the calls ``_local_calls`` finds are left out."""
+        if self.indexed is None:
+            return []
+        named = script_function_name(function)
+        if named is None or named.type != "identifier":
+            return []
+        declarator = named.parent
+        if declarator is None or declarator.type != "variable_declarator":
+            return []
+        tree, content, _ = self.constants.sources[file]
+        folder = self._folder(file)
+        scope = folder.scope_of(declarator)
+        site = (file, named.start_point.row + 1, named.start_point.column)
+        found = []
+        for caller, call, resolved in self.indexed._callers(text(named, content), site):
+            if not resolved:
+                continue
+            if caller == file and scope.start_byte <= call.start_byte < scope.end_byte:
+                callee = _callee(call)
+                if callee is not None and callee.type == "identifier":
+                    continue  # a call of the name itself: ``_local_calls``
+            if caller in self.indexed.tests and file not in self.indexed.tests:
+                continue
+            if caller not in self.constants.sources:
+                continue
+            found.extend(self._call(self._folder(caller), call, caller, depth))
         return found
 
     def _method_calls(self, file, name, method, depth=0):
@@ -872,9 +952,17 @@ class ScriptCalls:
         ``this.name(...)`` calls: those the index resolves to the method
         (``instance.name(...)``, ``make().name(...)``), with their arguments
         folded as ``_call`` folds them; none without an index."""
-        if self.indexed is None or method.type != "method_definition":
+        # A method, or a class field holding the function (``post = (path)
+        # => ...``), which instances call the same way.
+        if self.indexed is None or method.type not in (
+            "method_definition",
+            "public_field_definition",
+            "field_definition",
+        ):
             return []
-        named = method.child_by_field_name("name")
+        named = method.child_by_field_name("name") or method.child_by_field_name(
+            "property"
+        )
         if named is None:
             return []
         site = (file, named.start_point.row + 1, named.start_point.column)

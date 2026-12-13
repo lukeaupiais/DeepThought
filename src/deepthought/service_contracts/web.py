@@ -375,9 +375,16 @@ def _walk(node):
 
 
 def _unknown_base(path):
-    """A route path that starts with unknown text (a base path variable)."""
-    if path.startswith(PLACEHOLDER) and path.lstrip(PLACEHOLDER).startswith("/"):
-        return path.lstrip(PLACEHOLDER), True
+    """A route path that starts with unknown text (a base path variable).
+    A path segment written right after it (``webPath + "api/users"``, the
+    base ending with its own ``/``) starts the path, as a request's does
+    (``http.request_target``)."""
+    if path.startswith(PLACEHOLDER):
+        rest = path.lstrip(PLACEHOLDER)
+        if rest.startswith("/"):
+            return rest, True
+        if re.match(r"[A-Za-z0-9_]", rest):
+            return "/" + rest, True
     return path, False
 
 
@@ -2042,7 +2049,38 @@ def _parameter_keys(function, folder, content):
     return keys
 
 
-def compose_express_prefixes(found, resolve, define=None):
+def script_reexports(tree, content):
+    """({exported name: (module specifier, its name)}, [specifiers of
+    ``export *``]) of the names a script module re-exports from others
+    (``export { default } from './documents'``, ``export { a as b } from
+    './m'``, ``export * from './m'``)."""
+    named, stars = {}, []
+    for node in tree.root_node.named_children:
+        source = (
+            node.child_by_field_name("source")
+            if node.type == "export_statement"
+            else None
+        )
+        if source is None:
+            continue
+        module = text(source, content)[1:-1]
+        clause = next(
+            (c for c in node.named_children if c.type == "export_clause"), None
+        )
+        if clause is None:
+            if not any(c.type == "namespace_export" for c in node.children):
+                stars.append(module)
+            continue
+        for spec in clause.named_children:
+            if spec.type != "export_specifier":
+                continue
+            name = text(spec.child_by_field_name("name"), content)
+            alias = spec.child_by_field_name("alias")
+            named[text(alias, content) if alias else name] = (module, name)
+    return named, stars
+
+
+def compose_express_prefixes(found, resolve, define=None, reexports=None):
     """Full prefixes of Express routers mounted with ``use``.
 
     ``found`` maps each script file to its ``express_routers`` result and
@@ -2056,7 +2094,27 @@ def compose_express_prefixes(found, resolve, define=None):
     builds is that router. A call of an imported function is followed to
     the module's export first. A router given to a function
     (``registerRoutes(router)``) is mounted at the router's prefixes as the
-    function's parameter."""
+    function's parameter. ``reexports`` ({file: ``script_reexports``})
+    follows a name a module re-exports from another to the module that
+    declares it."""
+
+    def declared(other, export, depth=0):
+        """(file, export name) of the module that declares the ``export``
+        of ``other``, through re-exports; None when none of ``found``."""
+        if depth > 4 or other is None:
+            return None
+        if other in found and export in found[other][1]:
+            return other, export
+        named, stars = (reexports or {}).get(other, ({}, []))
+        if export in named:
+            module, name = named[export]
+            return declared(resolve(other, module), name, depth + 1)
+        if export != "default":
+            for module in stars:
+                hit = declared(resolve(other, module), export, depth + 1)
+                if hit is not None:
+                    return hit
+        return None
 
     def exported(file, module):
         """(file, export name) a module specifier imported in ``file``
@@ -2095,9 +2153,10 @@ def compose_express_prefixes(found, resolve, define=None):
         module, export = value, "default"
         if resolve(file, module) is None and "." in module.rpartition("/")[2]:
             module, _, export = module.rpartition(".")
-        other = resolve(file, module)
-        if other is None or other not in found:
+        hit = declared(resolve(file, module), export)
+        if hit is None:
             return None
+        other, export = hit
         name = found[other][1].get(export)
         return target(other, "local", name, depth + 1) if name else None
 

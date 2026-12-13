@@ -1341,6 +1341,7 @@ func (r *Router) HandleFunc(path string, f func(http.ResponseWriter, *http.Reque
 }
 func (r *Router) PathPrefix(tpl string) *Route { return &Route{} }
 func (r *Router) Path(tpl string) *Route { return &Route{} }
+func (r *Router) NewRoute() *Route { return &Route{} }
 func (r *Router) Methods(methods ...string) *Route { return &Route{} }
 func (r *Router) Use(mwf ...func(http.Handler) http.Handler) {}
 
