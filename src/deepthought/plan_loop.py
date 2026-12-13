@@ -4198,11 +4198,18 @@ async def export_markdown(service, plan, branch="draft"):
 
 async def conform_plan(service, plan, after_snapshot, branch="draft"):
     """The merge gate: compare the code after the change (a newer snapshot
-    of the same repository) with the plan's proposed code."""
+    of the same repository) with the plan's proposed code, and every place
+    the plan holds a verdict on with what happened to its code
+    (``plan_verify``)."""
+    from .plan_verify import check_decisions
+
     record = await _load(service, plan, branch)
-    return await ov.conform(
+    out = await ov.conform(
         service, {**record, "overlay": _overlay(record)}, after_snapshot
     )
+    exported = await export_plan(service, plan, branch)
+    out["decisions"] = await check_decisions(service, exported, after_snapshot)
+    return out
 
 
 async def log_plan(service, plan, branch="draft"):
