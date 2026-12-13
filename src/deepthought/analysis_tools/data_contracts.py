@@ -54,10 +54,9 @@ from ..data_contracts import (
     prisma_columns,
     extract_typeorm_classes,
     typeorm_key_access,
-    TYPEORM_CLASS_SYMBOL,
     TYPEORM_METHOD_SYMBOL,
+    _TYPEORM_BUILDER_START,
     OverridingReferences,
-    library_method_overrides,
     typeorm_columns as typeorm_call_columns,
     prisma_assignments,
     prisma_input_columns,
@@ -5138,11 +5137,12 @@ class DataContractTool(AnalysisTool):
             ]
             # A call to the project's own override of a TypeORM repository
             # method (class X extends Repository) is that method's call.
-            typeorm_overrides = library_method_overrides(
-                references, ts_trees, TYPEORM_CLASS_SYMBOL
+            typeorm_references = OverridingReferences(
+                references,
+                re.compile(
+                    f"{TYPEORM_METHOD_SYMBOL.pattern}|{_TYPEORM_BUILDER_START.pattern}"
+                ),
             )
-            typeorm_scip_counts["method_overrides"] = len(typeorm_overrides)
-            typeorm_references = OverridingReferences(references, typeorm_overrides)
             receiver_entities = _checked_receivers(
                 self.repo_path, result, typeorm_references, candidates
             )

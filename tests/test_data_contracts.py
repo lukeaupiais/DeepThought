@@ -2594,7 +2594,6 @@ class TypeormScipTests(unittest.TestCase):
                 "builders": 3,
                 "relation_builders": 1,
                 "generic_bindings": 1,
-                "method_overrides": 1,
                 "receiver_packages": "present",
             },
         )

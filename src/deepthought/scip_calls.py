@@ -626,6 +626,27 @@ class ScipReferences:
                     stack.append(_key(d.file, d.native_id))
         return tuple(sorted(sites))
 
+    def implemented(self, file, line, column):
+        """The SCIP symbols that the definitions of the symbols referenced
+        at ``line`` and UTF-8 byte ``column`` of ``file`` implement or
+        override, directly or through others (``is_implementation``
+        relationships): None when no index covers the file, else a tuple."""
+        view = self.covering.get(file)
+        if view is None:
+            return None
+        found, seen = set(), set()
+        stack = [_key(file, n) for n in self.symbols(file, line, column)]
+        while stack:
+            key = stack.pop()
+            if key in seen:
+                continue
+            seen.add(key)
+            for d in view.definitions.get(key, ()):
+                for native in d.implements or ():
+                    found.add(native)
+                    stack.append(_key(d.file, native))
+        return tuple(sorted(found))
+
     def defined(self, file, line, column):
         """The SCIP symbols the index defines at ``line`` and UTF-8 byte
         ``column`` of ``file``: None when no index covers the file, else a
