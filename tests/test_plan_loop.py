@@ -522,6 +522,67 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(by_name["show"]["verdict"], "change")
                 self.assertNotIn("count", by_name, exported["places"])
 
+    async def test_a_changed_constructor_suggests_its_instantiations(self):
+        # A constructor's new signature changes every place that builds its
+        # class, whether the indexer links the instantiation to the
+        # constructor or to the class.
+        cases = {
+            "python": (
+                {
+                    "pyproject.toml": '[project]\nname = "shop"\n',
+                    "shop/cart.py": "class Cart:\n"
+                    "    def __init__(self, owner):\n"
+                    "        self.owner = owner\n",
+                    "shop/web.py": "from shop.cart import Cart\n\n\n"
+                    "def start():\n    return Cart('me')\n\n\n"
+                    "def other():\n    return 0\n",
+                },
+                "shop/cart.py:2",
+            ),
+            "typescript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/cart.ts": "export class Cart {\n"
+                    "  owner: string;\n"
+                    "  constructor(owner: string) {\n"
+                    "    this.owner = owner;\n  }\n}\n",
+                    "src/web.ts": 'import { Cart } from "./cart";\n\n'
+                    'export function start(): Cart {\n  return new Cart("me");\n}\n\n'
+                    "export function other(): number {\n  return 0;\n}\n",
+                },
+                "src/cart.ts:3",
+            ),
+        }
+        for language, (files, target) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="A cart needs its currency",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[{"op": "change_signature", "target": target}],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                self.assertEqual(
+                    by_name["start"]["auto"], "suggested", exported["places"]
+                )
+                self.assertNotIn("other", by_name, exported["places"])
+
     async def test_a_behaviour_step_counts_re_tests_without_asking(self):
         # A behaviour change keeps the shape: its users are re-tested and
         # counted, never a list of places to clear one by one.
