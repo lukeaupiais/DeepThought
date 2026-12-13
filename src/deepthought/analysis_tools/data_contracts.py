@@ -6802,6 +6802,23 @@ def _go_chain(reads, writes, depth=3):
         do (sess := x.Table("t"); sess.Count()), or None when the variable
         is used any other way or there is none."""
         parent = node.parent
+        if parent is not None and parent.type == "expression_statement":
+            # sess.Select("id").Table("t") on its own: the chain changes
+            # the variable it starts from, whose later calls decide.
+            root = node
+            while root is not None and root.type in (
+                "call_expression",
+                "selector_expression",
+            ):
+                root = root.child_by_field_name(
+                    "function" if root.type == "call_expression" else "operand"
+                )
+            body = parent
+            while body is not None and body.type not in _GO_FUNCTIONS:
+                body = body.parent
+            if root is None or root.type != "identifier" or body is None:
+                return None
+            return uses(file, body, root.text, node.end_byte, resolve, 0)
         if parent is None or parent.type != "expression_list":
             return None
         statement = parent.parent

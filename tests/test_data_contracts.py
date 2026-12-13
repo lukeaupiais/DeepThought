@@ -9068,6 +9068,14 @@ GO_TABLE_TEXTS = {
         "\treturn ids, s.Find(&ids)\n"
         "}\n"
         "\n"
+        "// Sized points a session it already holds at a table, then reads.\n"
+        "func Sized() ([]int64, error) {\n"
+        "\tsess := x.Table(nil)\n"
+        '\tsess.Cols("id").Table("lfs_object")\n'
+        "\tids := make([]int64, 0)\n"
+        "\treturn ids, sess.Find(&ids)\n"
+        "}\n"
+        "\n"
         "// Purged hands its session to a helper that deletes through it.\n"
         "func Purged() error {\n"
         '\tsess := x.Table("tmp_row")\n'
@@ -9149,13 +9157,14 @@ class GoTableTextTests(unittest.TestCase):
                 ("READS", "Held", "issue", "table-name-text"),
                 ("READS", "Passed", "label", "table-name-text"),
                 ("READS", "Searched", "package_version", "table-name-text"),
+                ("READS", "Sized", "lfs_object", "table-name-text"),
                 ("READS", "Watched", "watch", "table-name-text"),
                 ("WRITES", "Passed", "label", "table-name-text"),
                 ("WRITES", "PurgeStars", "star", "table-name-text"),
                 ("WRITES", "Purged", "tmp_row", "table-name-text"),
             ],
         )
-        self.assertEqual(output.metadata.custom_metrics["name_texts"]["texts"], 9)
+        self.assertEqual(output.metadata.custom_metrics["name_texts"]["texts"], 10)
 
 
 class SqlFileQueryTests(unittest.TestCase):
