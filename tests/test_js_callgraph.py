@@ -9,6 +9,7 @@ import shutil
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from deepthought import js_callgraph
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
@@ -164,6 +165,28 @@ class PointsToTests(unittest.TestCase):
         self.assertEqual(
             (metrics["sites"], metrics["edges"], metrics["error"]), (2, 3, None)
         )
+
+
+class MemoryTests(unittest.TestCase):
+    def test_heap_limit_follows_free_memory(self):
+        # Jelly's heap gets a share of the memory free when it starts, so a
+        # project too large ends Jelly with a heap error, not the system
+        # killing it.
+        with mock.patch.object(js_callgraph, "_available_mb", return_value=10000):
+            environ = js_callgraph.jelly_environment({"NODE_OPTIONS": "--trace-gc"})
+        self.assertEqual(
+            environ["NODE_OPTIONS"], "--trace-gc --max-old-space-size=6000"
+        )
+        with mock.patch.object(js_callgraph, "_available_mb", return_value=100):
+            environ = js_callgraph.jelly_environment({})
+        self.assertEqual(environ["NODE_OPTIONS"], "--max-old-space-size=512")
+
+    def test_a_heap_limit_given_is_kept(self):
+        given = {"NODE_OPTIONS": "--max-old-space-size=2048"}
+        with mock.patch.object(js_callgraph, "_available_mb", return_value=100):
+            self.assertEqual(js_callgraph.jelly_environment(given), given)
+        with mock.patch.object(js_callgraph, "_available_mb", return_value=None):
+            self.assertEqual(js_callgraph.jelly_environment({"A": "b"}), {"A": "b"})
 
 
 if __name__ == "__main__":

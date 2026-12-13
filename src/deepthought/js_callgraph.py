@@ -44,6 +44,61 @@ _SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
 _DECLARATIONS = (".d.ts", ".d.mts", ".d.cts")
 
 
+# Share of the memory free when Jelly starts that its heap may take; the
+# rest covers Node's own memory beside the heap and the processes already
+# running (the analysis itself).
+JELLY_MEMORY_SHARE = 0.6
+_MINIMUM_HEAP_MB = 512
+
+
+def _available_mb():
+    """Megabytes this process can still allocate: the kernel's
+    MemAvailable, lowered to the room left under a cgroup v2 memory limit
+    (a container's); None where neither is known."""
+    found = []
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                found.append(int(line.split()[1]) // 1024)
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        used = Path("/sys/fs/cgroup/memory.current").read_text().strip()
+        if limit != "max":
+            found.append((int(limit) - int(used)) // 1048576)
+    except (OSError, ValueError):
+        pass
+    return min(found) if found else None
+
+
+def jelly_environment(environ=None):
+    """The environment Jelly runs in: Node's heap limit set to a share of
+    the memory free now, so a project too large for the machine ends Jelly
+    with a heap error (a ``jelly_failed`` warning) instead of the system
+    killing it or the analysis around it. A heap limit already in
+    NODE_OPTIONS is kept."""
+    environ = dict(os.environ if environ is None else environ)
+    options = environ.get("NODE_OPTIONS", "")
+    if "--max-old-space-size" in options:
+        return environ
+    available = _available_mb()
+    if available is None:
+        return environ
+    heap = max(_MINIMUM_HEAP_MB, int(available * JELLY_MEMORY_SHARE))
+    environ["NODE_OPTIONS"] = f"{options} --max-old-space-size={heap}".strip()
+    return environ
+
+
+def _failure(completed, log):
+    """Why a Jelly run failed: running out of its heap in one line, else
+    what it printed."""
+    printed = completed.stderr or log or completed.stdout
+    if "heap out of memory" in printed or "Reached heap limit" in printed:
+        return "Jelly ran out of memory (its Node heap limit)"
+    return "Jelly failed: " + printed
+
+
 class JellyUnavailable(RuntimeError):
     """The pinned Jelly cannot be run."""
 
@@ -168,7 +223,7 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
             capture_output=True,
             text=True,
             timeout=timeout + 300,
-            env={**(os.environ if environ is None else environ)},
+            env=jelly_environment(environ),
         )
         log = (
             (Path(scratch) / "jelly.log").read_text("utf-8", "replace")
@@ -176,9 +231,7 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
             else ""
         )
         if completed.returncode or not output.is_file():
-            raise RuntimeError(
-                "Jelly failed: " + (completed.stderr or log or completed.stdout)
-            )
+            raise RuntimeError(_failure(completed, log))
         if "Time limit reached" in log:
             raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
         graph = json.loads(output.read_text("utf-8"))
@@ -301,7 +354,7 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
             capture_output=True,
             text=True,
             timeout=timeout + 300,
-            env={**(os.environ if environ is None else environ)},
+            env=jelly_environment(environ),
         )
         log = (
             (Path(scratch) / "jelly.log").read_text("utf-8", "replace")
@@ -309,9 +362,7 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
             else ""
         )
     if completed.returncode:
-        raise RuntimeError(
-            "Jelly failed: " + (completed.stderr or log or completed.stdout)
-        )
+        raise RuntimeError(_failure(completed, log))
     if "Time limit reached" in log:
         raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
     from .scip_calls import _Lines, _to_utf8

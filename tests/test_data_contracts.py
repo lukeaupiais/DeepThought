@@ -286,6 +286,35 @@ class DdlTests(unittest.TestCase):
         )
         self.assertIsNone(extract_ddl("bad.sql", b"\xff\xfe"))
 
+    def test_a_file_only_another_warehouse_tokenizes(self):
+        # Snowflake's stage names (@stage, file:// URLs) are no token of the
+        # DDL dialects; another sqlglot dialect splits the file, and its
+        # CREATE TABLE statements are read as usual.
+        text = b"""CREATE TABLE pages (user_id VARCHAR(8), path VARCHAR(32));
+PUT file:///tmp/csv/*.csv @csv_staging auto_compress=true;
+COPY INTO pages from @csv_staging/pages.csv.gz on_error = 'skip_file';
+remove @csv_staging pattern='.*.csv.gz';
+"""
+        found = extract_ddl("load.sql", text)
+        self.assertEqual([(d.line, d.name) for d in found], [(1, "pages")])
+
+    def test_an_unreadable_sql_file_is_named_and_the_run_completes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, {"db/schema.sql": "CREATE TABLE orders (id INT);\n"})
+            (Path(directory) / "db/latin1.sql").write_bytes(b"-- caf\xe9\n")
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        metrics = output.metadata.custom_metrics
+        self.assertEqual(metrics["analysis_status"], "succeeded")
+        self.assertIn(
+            "sql_file_unread: db/latin1.sql: not UTF-8 text, or no sqlglot "
+            "dialect tokenizes it",
+            output.metadata.warnings,
+        )
+        # Publishing takes the run; the warning stays on it.
+        _combine([output], "r", None, WriteCoordinatorConfig())
+
     def test_a_database_dump_reads_around_its_copied_rows(self):
         # pg_dump writes each table's rows after a psql COPY ... FROM stdin,
         # up to a line holding \\.; the rows are data, with quotes that
