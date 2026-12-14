@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from .grpc import GrpcCall, _enclosing
+from .grpc import _GRPC_PB, STUB_CALL, GrpcCall, _enclosing
 from ..syntax import adjacent_decorators, identifier
 
 CONNECT_CALL = "service-contracts.grpc-connect-client-call"
@@ -47,6 +47,14 @@ NEST_CONTROLLER = "service-contracts.grpc-nest-controller-methods"
 class _NestService(str):
     """A service name ClientGrpc.getService gave: the simple (or full)
     name as written, marked so its calls carry ``NEST_CALL``."""
+
+
+class _GeneratedClient(str):
+    """The simple service name of a client class imported from a generated
+    client module (``XServiceClient`` from protoc-gen-grpc-web's
+    ``x_grpc_web_pb`` or ``XServiceClientPb``, grpc-tools' ``x_grpc_pb``),
+    marked so its calls carry the stub-call rule. The module need not be in
+    the repository: generated code is often built, not committed."""
 
 
 def _text(node, content):
@@ -470,6 +478,18 @@ class Scripts:
             )
         )
 
+    def _generated_client(self, file, name):
+        """The simple service of a client class ``name`` imports from a
+        generated client module, else None."""
+        found = self.imports[file].get(name)
+        if found is None or found[1] is None or not _GRPC_PB.search(found[0]):
+            return None
+        export = found[1]
+        for suffix in ("PromiseClient", "Client"):
+            if export.endswith(suffix) and len(export) > len(suffix):
+                return _GeneratedClient(export[: -len(suffix)])
+        return None
+
     def _lookup(self, table, file, node, content):
         """table[file][name] of a local or imported name, or of ``ns.name``
         for a namespace import."""
@@ -480,7 +500,10 @@ class Scripts:
             if name in table.get(file, ()):
                 return table[file][name]
             origin = self.origin(file, name)
-            return None if origin is None else self.exported_from(table, *origin)
+            found = None if origin is None else self.exported_from(table, *origin)
+            if found is None and table in (self.types, self.constructors):
+                found = self._generated_client(file, name)
+            return found
         if node.type in ("member_expression", "nested_type_identifier"):
             owner = node.named_children[0]
             last = node.named_children[-1]
@@ -995,7 +1018,9 @@ def extract(scripts, repository_id, definitions):
                     method=_text(method, content),
                     rule=NEST_CALL
                     if isinstance(service, _NestService)
-                    else (CONNECT_CALL),
+                    else STUB_CALL
+                    if isinstance(service, _GeneratedClient)
+                    else CONNECT_CALL,
                 )
             )
     return calls
