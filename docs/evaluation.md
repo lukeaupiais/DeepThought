@@ -21,6 +21,20 @@ writer credentials, grading material and query logs outside the actor namespace.
 Use database-enforced read-only access for the agent's query service after import.
 See [graph setup and scope](graph-port.md).
 
+A fresh, empty database can be loaded offline instead of through transactions,
+which is several times faster for a large graph. Set
+`DEEPTHOUGHT_NEO4J_BULK_IMPORT` to a command that stops the server, runs
+`neo4j-admin database import full @<directory>/import.args <database>` from the
+directory it is given and starts the server again; the engine appends the
+directory and the database name. For a Neo4j container use
+`DEEPTHOUGHT_NEO4J_BULK_IMPORT="tools/neo4j_bulk_import.sh <container>"` (it
+runs the import from the container's own image and volumes). The engine uses it
+only when the database holds no nodes at all, writes the snapshot's `complete`
+marker in the same import, reinstalls the schema and checks the stored counts;
+the evaluation readback then compares every record as before. Data without an
+exact CSV form (a property name with `:` in it, for example) is written through
+transactions.
+
 ```sh
 pip install '.[python,typescript,neo4j,mcp]'
 deepthought-eval prepare \

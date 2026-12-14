@@ -192,6 +192,9 @@ jobs:
       DEEPTHOUGHT_NEO4J_USER: neo4j
       DEEPTHOUGHT_NEO4J_PASSWORD: deepthought-test-only
       DEEPTHOUGHT_NEO4J_DATABASE: neo4j
+      # The bulk-import round trip starts a container of its own from the
+      # image the service already pulled.
+      DEEPTHOUGHT_TEST_NEO4J_IMAGE: neo4j@sha256:249a1ec6e3c52d82101a5ed33d6ed2b5ed5b0017b21a28c0bfebc335e87fb177
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

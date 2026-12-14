@@ -153,25 +153,30 @@ def prepare_neo4j(
             WriteCoordinator,
             setup_schema,
         )
-        from ..storage.graph.writer import _prepare
 
         started = time.monotonic()
-        expected, fingerprint = _prepare(output, repo, snapshot)
-        # Only the digests are kept for the readback check, not a second
-        # copy of the graph beside the one the writer prepares.
-        expected_nodes = sorted(_digest(row) for row in expected["nodes"])
-        expected_edges = sorted(
-            _digest(
-                {
-                    "source": row["source"],
-                    "target": row["target"],
-                    "type": row["type"],
-                    "properties": {**row["properties"], "_dt_edge_id": row["edge_id"]},
-                }
+        expected = {}
+
+        def keep_digests(payload, fingerprint):
+            # Only the digests are kept for the readback check, not a second
+            # copy of the graph beside the one the writer prepares.
+            expected["fingerprint"] = fingerprint
+            expected["nodes"] = sorted(_digest(row) for row in payload["nodes"])
+            expected["edges"] = sorted(
+                _digest(
+                    {
+                        "source": row["source"],
+                        "target": row["target"],
+                        "type": row["type"],
+                        "properties": {
+                            **row["properties"],
+                            "_dt_edge_id": row["edge_id"],
+                        },
+                    }
+                )
+                for row in payload["relationships"]
             )
-            for row in expected["relationships"]
-        )
-        del expected
+
         manager = Neo4jConnectionManager(**settings)
         database = manager.database
         async with manager:
@@ -189,12 +194,11 @@ def prepare_neo4j(
                     )
             await setup_schema(manager.driver, database=database)
             coordinator = WriteCoordinator(manager.driver, database=database)
-            result = (
-                await coordinator.write_outputs(outputs, repo, snapshot_id=snapshot)
-                if additional_tools
-                else await coordinator.write_tool_output(
-                    output.metadata.tool_name, output, repo
-                )
+            # Several tools' outputs were combined above into ``output``
+            # (under the revision ``snapshot``); it is written as it is, not
+            # combined a second time.
+            result = await coordinator.write_tool_output(
+                output.metadata.tool_name, output, repo, on_prepared=keep_digests
             )
             if not result.success:
                 raise ValueError(
@@ -209,6 +213,7 @@ def prepare_neo4j(
                         scope,
                     )
                     marker = await rows.single(strict=True)
+                    fingerprint = expected["fingerprint"]
                     if marker["hash"] != fingerprint:
                         raise ValueError(
                             "Neo4j publication does not match extracted facts"
@@ -246,9 +251,9 @@ def prepare_neo4j(
                     actual_edges.sort()
                 finally:
                     await tx.rollback()
-            if actual_nodes != expected_nodes:
+            if actual_nodes != expected["nodes"]:
                 raise ValueError("Neo4j node readback differs from extracted facts")
-            if actual_edges != expected_edges:
+            if actual_edges != expected["edges"]:
                 raise ValueError(
                     "Neo4j relationship readback differs from extracted facts"
                 )
