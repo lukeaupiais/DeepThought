@@ -324,7 +324,7 @@ _VALUE_OUT = (
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind, "
     "r.line AS line, r.value_from AS value_from, r.evidence_type AS evidence, "
     "r.receiver_from AS receiver_from, t.return_sources AS returns, "
-    "t.field_store_lines AS stores, "
+    "t.field_store_lines AS stores, t.field_store_sources AS store_sources, "
     "r.column AS column, r.lines AS lines, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
@@ -2197,6 +2197,9 @@ async def _value_rows(
     # The lines a call takes the value as an argument on: a field write on
     # such a line puts it into the object the field holds
     # (``subject.next(v)``, ``signal.set(v)``), whose readers get it.
+    # So does a field store whose stored value takes it (``this.all =
+    # [...mapped]``, ``self.rows = rows``), by the sources the index
+    # recorded for it (``field_store_sources``).
     putting = {
         target: {
             row["line"]
@@ -2207,6 +2210,11 @@ async def _value_rows(
                 _carries(entry, lines.get(target, set()), received.get(target, set()))
                 for entry in row["value_from"] or ()
             )
+        }
+        | {
+            int(entry.partition(":")[0])
+            for entry in next(iter(out.get(target, ())), {}).get("store_sources") or ()
+            if _carries(entry, lines.get(target, set()), received.get(target, set()))
         }
         for target in ids
     }

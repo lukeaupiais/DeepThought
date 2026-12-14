@@ -3891,6 +3891,52 @@ def _return_sources(function, content, sources):
     return found or ["0:"]
 
 
+def _field_store_sources(function, content, sources):
+    """``"line:tokens"`` for each line of ``function``'s body (closures in
+    it too) that stores into a field or element of an object (``o.f = v``,
+    ``o[k] = v``), as ``CallSite.value_from`` gives an argument's: the
+    lines whose values reach what it stores and ``pN`` for the function's
+    own parameters (``_value_sources``); None when there is none."""
+    body = function.child_by_field_name("body")
+    if body is None:
+        return None
+    scope = getattr(sources, "scope", None)
+    found = defaultdict(set)
+    stack = [body]
+    while stack:
+        current = stack.pop()
+        stack.extend(current.named_children)
+        fields = _VALUE_ASSIGNMENTS.get(current.type)
+        if fields is None or current.type in _LOOP_ASSIGNMENTS:
+            continue
+        right = current.child_by_field_name(fields[1])
+        if right is None:
+            continue
+        stored = [
+            item
+            for item in current.children_by_field_name(fields[0])
+            for item in (
+                item.named_children
+                if item.type in {"expression_list", "pattern_list", "tuple_pattern"}
+                else [item]
+            )
+            if item.type in _VALUE_PARTS
+        ]
+        if not stored:
+            continue
+        tokens = set(_value_lines(right))
+        for name in _value_names(right, content, scope):
+            tokens |= _held_of(sources, name)
+        for item in stored:
+            found[item.start_point.row + 1] |= tokens
+    if not found:
+        return None
+    return [
+        f"{line}:" + ",".join(str(t) for t in _listed(found[line]))
+        for line in sorted(found)
+    ]
+
+
 def _held_of(sources, name):
     return sources.of(name) if isinstance(sources, _Held) else sources.get(name, set())
 
@@ -8743,18 +8789,20 @@ def declaration_sources(
         function = declared_node
         if function.type not in _FUNCTION_NODES:
             function = function.child_by_field_name("value")
-        used = parts = returned = stores = None
+        used = parts = returned = stores = stored = None
         if function is not None and function.type in _FUNCTION_NODES:
             held = _value_sources(function, content)
             used = _parameter_lines(function, content, held)
             parts = _parameter_lines(function, content, held, parts=True)
             returned = _return_sources(function, content, held)
             stores = _field_store_lines(function, content, held)
+            stored = _field_store_sources(function, content, held)
         sources[definition_id] = {
             **({"parameter_lines": used} if used else {}),
             **({"parameter_part_lines": parts} if parts else {}),
             **({"return_sources": returned} if returned else {}),
             **({"field_store_lines": stores} if stores else {}),
+            **({"field_store_sources": stored} if stored else {}),
             # Where the declaration starts after its decorators, in characters.
             "signature": _signature(
                 head,
