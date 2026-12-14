@@ -212,13 +212,18 @@ class RenderTests(unittest.TestCase):
         }
         text = render({**FACTS, "go_dynamic_calls": metric})
         self.assertIn(
-            "Go calls through interfaces and function values (call graph "
+            "INCOMPLETE GO CALL GRAPH: Go calls through interfaces and function "
+            "values (call graph "
             "analysis): 6 edges at 5 sites; 1 of 3 packages not loaded, so their "
             "dynamic calls are missing: search those as text (svc/api; first "
             "error: panic: unexpected expr: *ast.KeyValueExpr).",
             text,
         )
         self.assertNotIn("not loaded", render({**FACTS, "go_dynamic_calls": None}))
+        self.assertNotIn(
+            "INCOMPLETE GO CALL GRAPH",
+            render({**FACTS, "go_dynamic_calls": {**metric, "failed_packages": {}}}),
+        )
 
     def test_instructions_point_to_the_tools(self):
         text = instructions([FACTS], query_tool=False, more=["https://x.test/y"])
