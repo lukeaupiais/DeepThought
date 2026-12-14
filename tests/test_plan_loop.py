@@ -1634,6 +1634,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # The part the step names is the step's own change, named with it.
         self.assertIn("`load` (", out["final_answer"])
         self.assertIn("questions lists", out["next"])
+        # The summary says how much was asked of the agent.
+        self.assertIn("Asked of you: 3 place(s) in 1 file(s)", out["summary"])
+        self.assertNotIn("counted, not asked", out["summary"])
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -2840,6 +2843,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app.py:4 use [re-test]: calls helper", line)
         self.assertNotIn("`use`", out["final_answer"])
         self.assertIn("group_questions lists", out["next"])
+        self.assertIn("1 group(s) outside them.", out["summary"])
         group = line.split(":", 1)[0]
         await plan_loop.edit_plan(
             self.service,
