@@ -11,12 +11,12 @@ ambiguous and links nothing.
 from collections import defaultdict
 import dataclasses
 from dataclasses import dataclass, replace
-from fnmatch import fnmatchcase
 from hashlib import sha256
 import os
 from pathlib import Path
 import re
 
+from ..path_patterns import matches_any
 from ..syntax import identifier, make_parser
 from .web import _js_modules
 
@@ -1078,9 +1078,7 @@ def proto_files(root, include=("*",), exclude=()):
             if not name.endswith(".proto"):
                 continue
             relative = (Path(directory) / name).relative_to(root).as_posix()
-            if any(fnmatchcase(relative, p) for p in include) and not any(
-                fnmatchcase(relative, p) for p in exclude
-            ):
+            if matches_any(relative, include) and not matches_any(relative, exclude):
                 found.append(relative)
     return sorted(found)
 

@@ -32,6 +32,7 @@ import signal
 import subprocess
 import sys
 
+from .path_patterns import matches_any
 from .go_facts import (
     _cache_directory,
     _environment,
@@ -1076,7 +1077,6 @@ def workspace_packages(root, include=("*",), exclude=()):
     (``include``/``exclude`` glob patterns over workspace-relative paths):
     each go.mod's directory a module, each directory of .go files outside
     ``testdata`` a package of the innermost module above it."""
-    from fnmatch import fnmatchcase
 
     from .engine import kept_directories
 
@@ -1088,9 +1088,7 @@ def workspace_packages(root, include=("*",), exclude=()):
             if name != "go.mod" and not name.endswith(".go"):
                 continue
             relative = (Path(directory) / name).relative_to(root).as_posix()
-            if not any(fnmatchcase(relative, p) for p in include) or any(
-                fnmatchcase(relative, p) for p in exclude
-            ):
+            if not matches_any(relative, include) or matches_any(relative, exclude):
                 continue
             parent = os.path.dirname(relative)
             if name == "go.mod":

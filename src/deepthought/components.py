@@ -13,10 +13,10 @@ import re
 import stat
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
+from .path_patterns import matches_any
 from . import deploy_facts
 from .models import is_relative_file
 from .repo_files import LinkOutsideRepository, open_repository_file
@@ -322,9 +322,7 @@ def scan_components(
                 if not other_yaml:
                     continue
             relative = (Path(directory) / name).relative_to(root).as_posix()
-            if not any(fnmatchcase(relative, p) for p in include) or any(
-                fnmatchcase(relative, p) for p in exclude
-            ):
+            if not matches_any(relative, include) or matches_any(relative, exclude):
                 continue
             if not is_relative_file(relative):
                 diagnostics.append((relative, "Manifest path is not portable"))
@@ -453,8 +451,7 @@ def scan_components(
         go_objects = {
             manifest: items
             for manifest, items in go_objects.items()
-            if any(fnmatchcase(manifest, p) for p in include)
-            and not any(fnmatchcase(manifest, p) for p in exclude)
+            if matches_any(manifest, include) and not matches_any(manifest, exclude)
         }
         diagnostics.extend(go_diagnostics)
         for manifest, items in sorted(go_objects.items()):

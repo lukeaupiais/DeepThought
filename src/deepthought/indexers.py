@@ -25,6 +25,7 @@ import subprocess
 import tempfile
 import time
 
+from .path_patterns import matches_any
 from . import scratch as scratch_directories
 from .components import is_go_vendor
 from .go_callgraph import early_call_graph_running, wait_early
@@ -2730,7 +2731,6 @@ def index_for_analysis(
     requested language has an indexer. Raises ``IndexerFailure`` when an
     indexer is missing, failed or wrong. A file no compiler can index keeps an
     uncovered entry with its reason and the parser's call rules."""
-    from fnmatch import fnmatchcase
 
     requested = LANGUAGE_INDEXERS if languages is None else languages
     chosen = tuple(sorted(set(requested) & set(LANGUAGE_INDEXERS)))
@@ -2744,9 +2744,9 @@ def index_for_analysis(
     wait_early(workspace)
 
     def analyzed(path):
-        return any(
-            fnmatchcase(path, pattern) for pattern in include or ("*",)
-        ) and not any(fnmatchcase(path, pattern) for pattern in exclude or ())
+        return matches_any(path, include or ("*",)) and not matches_any(
+            path, exclude or ()
+        )
 
     report["coverage"] = {
         path: entry for path, entry in report["coverage"].items() if analyzed(path)
