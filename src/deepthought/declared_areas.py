@@ -36,10 +36,10 @@ from __future__ import annotations
 
 import os
 from collections import Counter
-from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
+from .path_patterns import matches_any
 from . import codeowners
 from .analysis_tools.contracts import NodeData, RelationshipData
 from .analysis_tools.evidence import EvidenceRule, register_rule
@@ -117,9 +117,7 @@ def _package_files(root, components, include, exclude):
             continue
         for name in names:
             path = f"{relative_dir}/{name}" if relative_dir else name
-            if not any(fnmatchcase(path, p) for p in include) or any(
-                fnmatchcase(path, p) for p in exclude
-            ):
+            if not matches_any(path, include) or matches_any(path, exclude):
                 continue
             by_root[nearest].append(path)
     return roots, by_root
