@@ -1185,7 +1185,10 @@ def facts_key(directory, go, binary, toolchain, modfile, environment):
     and every package its packages and tests load (``go list -deps
     -test``), a directory outside the module cache and the toolchain by the
     bytes of its files, one inside them by its path (which names a
-    version); None when the go command cannot list them all."""
+    version). A package the go command cannot load is named by its import
+    path and the errors it reports: with every download done and the module
+    cache read-only, those follow from the files the key already covers.
+    None when the go command cannot run."""
     try:
         listed = subprocess.run(
             [
@@ -1195,7 +1198,9 @@ def facts_key(directory, go, binary, toolchain, modfile, environment):
                 "-deps",
                 "-test",
                 "-f",
-                "{{.Dir}}\t{{if .Error}}error{{end}}{{if .DepsErrors}}error{{end}}",
+                '{{.Dir}}\t{{if .Error}}\x1f{{printf "%q" .Error.Err}}{{end}}'
+                '{{range .DepsErrors}}\x1f{{printf "%q" .Err}}{{end}}'
+                "\t{{.ImportPath}}",
                 "./...",
             ],
             cwd=directory,
@@ -1225,11 +1230,12 @@ def facts_key(directory, go, binary, toolchain, modfile, environment):
         ):
             digest.update(part.encode() + b"\0")
         goroot, modcache = Path(settings[0]), Path(settings[1])
-        directories = set()
+        directories, errors = set(), set()
         for line in listed.splitlines():
-            found, _, error = line.partition("\t")
+            found, error, package = (line.split("\t", 2) + ["", ""])[:3]
             if error:
-                return None
+                # The go command lists a package's errors in no fixed order.
+                errors.add(f"{package}\t" + "\t".join(sorted(set(error.split("\x1f")))))
             if found:
                 directories.add(found)
         for found in sorted(directories):
@@ -1242,6 +1248,8 @@ def facts_key(directory, go, binary, toolchain, modfile, environment):
                 where = os.path.relpath(path, directory)
                 identity = f"src:{where}:{directory_digest(path)}"
             digest.update(identity.encode() + b"\0")
+        for error in sorted(errors):
+            digest.update(f"error:{error}".encode() + b"\0")
     except (OSError, subprocess.SubprocessError, IndexError):
         return None
     return digest.hexdigest()

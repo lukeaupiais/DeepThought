@@ -672,8 +672,10 @@ def _dynamic_calls(
             )
         return found
 
-    closures = {}
-    keys = program_keys(root, packages, binary, go, environment, modfiles, closures)
+    closures, failing = {}, set()
+    keys = program_keys(
+        root, packages, binary, go, environment, modfiles, closures, failing
+    )
 
     def kept(program, result):
         # Kept as soon as it finishes, so a run stopped part way through
@@ -681,6 +683,10 @@ def _dynamic_calls(
         # it has already analyzed.
         if result[0] == 0:
             _store(keys.get(program), result[1])
+        elif result[0] > 0 and not result[3] and program in failing:
+            # A program whose packages do not load fails the same way each
+            # time its inputs are the same.
+            _store_failure(keys.get(program), result[0], result[2])
         return result
 
     def analyze(program):
@@ -848,17 +854,28 @@ def program_batches(programs, closures, workers):
 
 
 def program_keys(
-    root, packages, binary, go="go", environment=None, modfiles=None, closures=None
+    root,
+    packages,
+    binary,
+    go="go",
+    environment=None,
+    modfiles=None,
+    closures=None,
+    failing=None,
 ):
     """{(module, package): key} naming each program's edges by what decides
     them: the tool binary, the toolchain and build settings, and every
     package the program loads (``go list -deps -test``), a directory under
     ``root`` (or outside the module cache and the toolchain) by the bytes of
     its files, one in the module cache or the toolchain by its path, which
-    names a version. A program the go command cannot list has no key and is
-    always analyzed. ``closures`` (a dict, when given) gets {(module,
-    package): the import paths of the packages it loads} for each keyed
-    program."""
+    names a version. A package the go command lists with errors is named by
+    them too: with the module's downloads done and the module cache
+    read-only, they follow from the files the key covers. A program whose
+    packages the go command does not all list has no key and is always
+    analyzed. ``closures`` (a dict, when given) gets {(module, package): the
+    import paths of the packages it loads} for each keyed program that loads
+    without errors; ``failing`` (a set, when given) gets the keyed programs
+    that load with errors, whose failed runs are kept too."""
     root = Path(root).resolve()
     environment = environment if environment is not None else _environment(go)
     try:
@@ -915,7 +932,8 @@ def program_keys(
                     "-tags=",
                     "-f",
                     '{{.ImportPath}}\t{{.ForTest}}\t{{.Dir}}\t{{join .Deps ","}}'
-                    "\t{{if .Error}}error{{end}}{{if .DepsErrors}}error{{end}}",
+                    '\t{{if .Error}}\x1f{{printf "%q" .Error.Err}}{{end}}'
+                    '{{range .DepsErrors}}\x1f{{printf "%q" .Err}}{{end}}',
                     "--",
                     *names,
                 ],
@@ -934,7 +952,9 @@ def program_keys(
             if len(fields) != 5:
                 continue
             path, for_test, directory, deps, error = fields
-            entries[path] = (for_test, directory, deps.split(","), bool(error))
+            # The go command lists a package's errors in no fixed order.
+            errors = "\t".join(sorted(set(error.split("\x1f")) - {""}))
+            entries[path] = (for_test, directory, deps.split(","), errors)
             if not for_test and not path.endswith(".test") and directory:
                 by_directory[os.path.normpath(directory)] = path
         for package in packages[module]:
@@ -949,17 +969,24 @@ def program_keys(
             closure = set(roots)
             for name in roots:
                 closure.update(d for d in entries[name][2] if d)
-            if any(n not in entries or entries[n][3] for n in closure):
+            if any(n not in entries for n in closure):
                 continue
+            errored = any(entries[n][3] for n in closure)
+            # A package the go command could not find has no directory.
             listing = sorted(
-                f"{name}\t{identity(entries[name][1])}" for name in closure
+                f"{name}\t{identity(entries[name][1]) if entries[name][1] else ''}"
+                + (f"\terrors\t{entries[name][3]}" if entries[name][3] else "")
+                for name in closure
             )
             digest = hashlib.sha256()
             toolchain = [] if command == go else [command]
             for part in [*common, *toolchain, module, package, *listing]:
                 digest.update(part.encode() + b"\0")
             keys[(module, package)] = digest.hexdigest()
-            if closures is not None:
+            if errored:
+                if failing is not None:
+                    failing.add((module, package))
+            elif closures is not None:
                 closures[(module, package)] = frozenset(closure)
     return keys
 
@@ -974,19 +1001,29 @@ def _cached(key):
         return None
     try:
         rows = json.loads(_results_path(key).read_text())
+        if isinstance(rows, dict):
+            return int(rows["status"]), set(), str(rows["errors"]), False
         return 0, {DynamicCall(*row) for row in rows}, "", False
     except (OSError, ValueError, TypeError):
         return None
 
 
 def _store(key, edges):
+    _write_result(key, sorted(tuple(vars(e).values()) for e in edges))
+
+
+def _store_failure(key, status, errors):
+    _write_result(key, {"status": status, "errors": errors})
+
+
+def _write_result(key, value):
     if key is None:
         return
     path = _results_path(key)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(f".{os.getpid()}.tmp")
-        temporary.write_text(json.dumps(sorted(tuple(vars(e).values()) for e in edges)))
+        temporary.write_text(json.dumps(value))
         os.replace(temporary, path)
     except OSError:
         pass
