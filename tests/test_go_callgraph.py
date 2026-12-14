@@ -129,6 +129,21 @@ class LocateTests(unittest.TestCase):
                 }
             )
 
+    def test_a_binary_built_by_an_older_go_than_the_one_it_runs_with_is_refused(self):
+        # go/types refuses source newer than the Go it was built with, the
+        # standard library's included, so every package would fail.
+        for built, running, reads in (
+            ("go1.26.9", "go1.27.3", False),
+            ("go1.27.3", "go1.27.0", True),
+            ("go1.28.0", "go1.27.3", True),
+            ("", "go1.27.3", False),
+        ):
+            answer = mock.Mock(stdout=running + "\n")
+            with mock.patch.object(go_callgraph.subprocess, "run", return_value=answer):
+                self.assertEqual(
+                    go_callgraph._reads_toolchain(built, "go", {}), reads, built
+                )
+
     @unittest.skipUnless(
         os.environ.get(GO_CALLGRAPH_ENVIRONMENT_VARIABLE), "No configured tool"
     )
