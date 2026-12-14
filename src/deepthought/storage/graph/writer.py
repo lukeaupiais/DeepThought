@@ -85,9 +85,17 @@ class BatchConfig:
             )
 
 
+# Labels and types already checked (a graph uses a few dozen, each many
+# thousand times).
+_IDENTIFIERS = set()
+
+
 def identifier(value):
+    if type(value) is str and value in _IDENTIFIERS:
+        return value
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
         raise ValueError("Graph labels/types must be simple Cypher identifiers")
+    _IDENTIFIERS.add(value)
     return value
 
 

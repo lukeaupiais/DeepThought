@@ -154,6 +154,8 @@ def prepare_neo4j(
             setup_schema,
         )
 
+        from .readback import ranges, read_digests
+
         started = time.monotonic()
         expected = {}
 
@@ -161,6 +163,11 @@ def prepare_neo4j(
             # Only the digests are kept for the readback check, not a second
             # copy of the graph beside the one the writer prepares.
             expected["fingerprint"] = fingerprint
+            # The prepared nodes are sorted by qualified_name.
+            expected["ranges"] = ranges(
+                [row["properties"]["qualified_name"] for row in payload["nodes"]],
+                len(payload["nodes"]) + len(payload["relationships"]),
+            )
             expected["nodes"] = sorted(_digest(row) for row in payload["nodes"])
             expected["edges"] = sorted(
                 _digest(
@@ -206,51 +213,24 @@ def prepare_neo4j(
                 )
             scope = {"repo_url": repo, "snapshot_id": snapshot}
             async with manager.driver.session(database=database) as session:
-                tx = await session.begin_transaction(timeout=verification_timeout)
-                try:
-                    rows = await tx.run(
-                        "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,status:'complete'}) RETURN s.content_hash AS hash",
-                        scope,
-                    )
-                    marker = await rows.single(strict=True)
-                    fingerprint = expected["fingerprint"]
-                    if marker["hash"] != fingerprint:
-                        raise ValueError(
-                            "Neo4j publication does not match extracted facts"
-                        )
-                    rows = await tx.run(
-                        "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) RETURN labels(n) AS labels, properties(n) AS properties",
-                        scope,
-                    )
-                    actual_nodes = sorted(
-                        [
-                            _digest(
-                                {
-                                    "labels": sorted(row["labels"]),
-                                    "properties": dict(row["properties"]),
-                                }
-                            )
-                            async for row in rows
-                        ]
-                    )
-                    rows = await tx.run(
-                        "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->(b) RETURN a.qualified_name AS source,b.qualified_name AS target,type(r) AS type,properties(r) AS properties,b.repo_url AS target_repo,b.snapshot_id AS target_snapshot",
-                        scope,
-                    )
-                    actual_edges = []
-                    async for record in rows:
-                        row = dict(record)
-                        if (
-                            row.pop("target_repo") != repo
-                            or row.pop("target_snapshot") != snapshot
-                        ):
-                            raise ValueError(
-                                "Neo4j relationship escapes the prepared graph"
-                            )
-                        actual_edges.append(_digest(row))
-                    actual_edges.sort()
-                finally:
-                    await tx.rollback()
+                rows = await session.run(
+                    "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,status:'complete'}) RETURN s.content_hash AS hash",
+                    scope,
+                )
+                marker = await rows.single(strict=True)
+            fingerprint = expected["fingerprint"]
+            if marker["hash"] != fingerprint:
+                raise ValueError("Neo4j publication does not match extracted facts")
+            # Every stored record is read back and digested, in worker
+            # processes that each read one range of the nodes.
+            actual_nodes, actual_edges = await asyncio.to_thread(
+                read_digests,
+                {**settings, "database": database},
+                repo,
+                snapshot,
+                expected["ranges"],
+                verification_timeout,
+            )
             if actual_nodes != expected["nodes"]:
                 raise ValueError("Neo4j node readback differs from extracted facts")
             if actual_edges != expected["edges"]:
