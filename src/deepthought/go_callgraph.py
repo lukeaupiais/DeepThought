@@ -20,6 +20,7 @@ runs give (on utask's 61 programs and shiori's 24, byte-identical in about
 half the time).
 """
 
+import atexit
 from collections import defaultdict
 from dataclasses import dataclass
 import hashlib
@@ -1174,6 +1175,13 @@ def start_early(root, include=("*",), exclude=(), scratch=None):
     process.stdin.write(json.dumps(packages))
     process.stdin.close()
     _EARLY[str(root)] = (os.getpid(), process, packages, output)
+    # Processes forked from this one may still read the output after this
+    # one has: it goes when this process ends.
+    atexit.register(_remove_output, output)
+
+
+def _remove_output(output):
+    Path(output).unlink(missing_ok=True)
 
 
 def early_call_graph_running(root):
@@ -1224,7 +1232,6 @@ def early_result(root, packages):
             return None
         found = json.loads(text)
         _EARLY.pop(str(Path(root).resolve()), None)
-        Path(output).unlink(missing_ok=True)
         return (
             [DynamicCall(*row) for row in found["calls"]],
             found["failures"],

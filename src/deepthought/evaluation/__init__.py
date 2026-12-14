@@ -335,7 +335,19 @@ def _index_scip(scenario, workspace, directory, repository):
 SCIP_TOOLS = frozenset({"tree-sitter", "data-contracts", "service-contracts"})
 
 
-def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
+# Tools that take the Go call graph (go_callgraph.analyzed_calls).
+CALL_GRAPH_TOOLS = frozenset({"tree-sitter", "service-contracts"})
+
+
+def prepare(
+    scenario,
+    workspace,
+    *,
+    registry=None,
+    tool_access=None,
+    scip=None,
+    on_indexed=None,
+):
     """Run a registered tool and prepare separate actor contexts plus private oracle.
 
     The returned preparation contains private grading material. Give actors ONLY
@@ -345,6 +357,8 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
     this harness neither executes the descriptor nor verifies service contents.
     ``scip``, a dict, keeps the ingested SCIP indexes for later calls on the
     same scenario: tools contributing to one graph are indexed once.
+    ``on_indexed``, when given, is called once the indexes are ingested,
+    before the tool runs (so other tools can start beside it).
     """
     scenario = (
         load_scenario(scenario)
@@ -373,11 +387,21 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
         elif scip is not None and "indexes" in scip:
             indexed, scip_indexes = scip["indexes"]
         else:
+            if scenario["tool"] in CALL_GRAPH_TOOLS and "go" in scenario["languages"]:
+                # The Go call graph needs only the packages: its programs run
+                # beside the indexers instead of after them.
+                from deepthought import go_callgraph
+
+                go_callgraph.start_early(
+                    before["workspace"], tuple(scenario["source"]["files"])
+                )
             indexed, scip_indexes = _index_scip(
                 scenario, before["workspace"], scratch, repository
             )
             if scip is not None:
                 scip["indexes"] = (indexed, scip_indexes)
+        if on_indexed is not None:
+            on_indexed()
 
         async def run_tool():
             try:
