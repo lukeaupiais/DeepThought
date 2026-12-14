@@ -20,14 +20,21 @@ import them without vendoring them. An rpc's ``google.api.http`` option (the
 HTTP mapping that grpc-gateway and Kratos serve) is read from the
 descriptor as ``HttpBinding`` records, with its ``additional_bindings``.
 
-A file protoc cannot compile (an import that is not in the repository or
-the include directories, or a syntax error) has no descriptor here; the
-caller counts it as unread. Nothing else reads .proto files.
+An import that is neither in the repository nor in the include
+directories (a dependency a build tool such as buf fetches before it
+generates code) does not stop the file from being read: protoc compiles a
+copy without that import and without the custom options whose extension
+no readable file declares. Those options annotate a declaration (field
+validation, documentation, generator settings); they do not change which
+services, rpcs, messages and fields the file declares, and the copy keeps
+every line where it was. A file that still does not compile (a type from
+a missing import, or a syntax error) has no descriptor here; the caller
+counts it as unread. Nothing else reads .proto files.
 """
 
 from dataclasses import dataclass
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -420,6 +427,168 @@ def _types(descriptor, path):
     return found
 
 
+_PACKAGE = re.compile(r"(?m)^\s*package\s+([\w.]+)\s*;")
+_WORD = re.compile(r"\.?[A-Za-z_][\w.]*")
+_OPEN, _CLOSE = set("([{<"), set(")]}>")
+
+
+def _tokens(text):
+    """(kind, start, end) of a .proto text's tokens: a word, a string
+    (kind "str") or one punctuation character; comments are skipped."""
+    tokens, at, size = [], 0, len(text)
+    while at < size:
+        char = text[at]
+        if text.startswith("//", at):
+            end = text.find("\n", at)
+            at = size if end < 0 else end
+        elif text.startswith("/*", at):
+            end = text.find("*/", at + 2)
+            at = size if end < 0 else end + 2
+        elif char in "\"'":
+            end = at + 1
+            while end < size and text[end] != char:
+                end += 2 if text[end] == "\\" else 1
+            tokens.append(("str", at, min(end + 1, size)))
+            at = end + 1
+        elif char.isspace():
+            at += 1
+        else:
+            word = _WORD.match(text, at)
+            if word and (char != "." or not tokens or tokens[-1][0] != "word"):
+                tokens.append(("word", at, word.end()))
+                at = word.end()
+            else:
+                tokens.append((char, at, at + 1))
+                at += 1
+    return tokens
+
+
+def _option_name(text, tokens, at):
+    """(name, next index) of the custom option name in parentheses that
+    starts at ``tokens[at]`` (an ``(``)."""
+    parts, at = [], at + 1
+    while at < len(tokens) and tokens[at][0] != ")":
+        parts.append(text[tokens[at][1] : tokens[at][2]])
+        at += 1
+    return "".join(parts).lstrip("."), at + 1
+
+
+def _close(tokens, at, stops):
+    """The index of the first token at depth 0 from ``at`` whose kind is in
+    ``stops`` (len(tokens) when there is none)."""
+    depth = 0
+    while at < len(tokens):
+        kind = tokens[at][0]
+        if depth == 0 and kind in stops:
+            return at
+        if kind in _OPEN:
+            depth += 1
+        elif kind in _CLOSE:
+            depth -= 1
+        at += 1
+    return at
+
+
+def _blank(text, spans):
+    """``text`` with the spans' characters (but not their line breaks)
+    turned to spaces, so every line stays where it was."""
+    chars = list(text)
+    for start, end in spans:
+        for at in range(start, end):
+            if chars[at] != "\n":
+                chars[at] = " "
+    return "".join(chars)
+
+
+def without_unread(text, missing, known):
+    """``text`` without its imports of ``missing`` paths and without the
+    custom options (``option (x.y) = ...;`` statements and ``[(x.y) = ...]``
+    entries) whose name no package in ``known`` declares."""
+    tokens, spans = _tokens(text), []
+
+    def unknown(name):
+        return not any(name == p or name.startswith(p + ".") for p in known)
+
+    at = 0
+    while at < len(tokens):
+        kind, start, end = tokens[at]
+        word = text[start:end] if kind == "word" else None
+        if word == "import":
+            stop = _close(tokens, at, {";"})
+            path = next(
+                (text[s + 1 : e - 1] for k, s, e in tokens[at:stop] if k == "str"),
+                None,
+            )
+            if path in missing and stop < len(tokens):
+                spans.append((start, tokens[stop][2]))
+            at = stop + 1
+        elif word == "option" and at + 1 < len(tokens) and tokens[at + 1][0] == "(":
+            name, _ = _option_name(text, tokens, at + 1)
+            stop = _close(tokens, at + 1, {";"})
+            if unknown(name) and stop < len(tokens):
+                spans.append((start, tokens[stop][2]))
+            at = stop + 1
+        elif kind == "[":
+            close = _close(tokens, at + 1, {"]"})
+            entries, entry = [], at + 1
+            while entry < close:
+                stop = _close(tokens, entry, {",", "]"})
+                entries.append((entry, stop))
+                entry = stop + 1
+            kept = [
+                (first, stop)
+                for first, stop in entries
+                if tokens[first][0] != "("
+                or not unknown(_option_name(text, tokens, first)[0])
+            ]
+            if len(kept) == len(entries):
+                pass
+            elif not kept and close < len(tokens):
+                spans.append((start, tokens[close][2]))
+            else:
+                # Drop the other entries and every comma that no longer
+                # separates two kept entries.
+                for first, stop in entries:
+                    if (first, stop) not in kept:
+                        spans.append((tokens[first][1], tokens[stop - 1][2]))
+                    last_kept = (first, stop) == kept[-1]
+                    if stop < close and ((first, stop) not in kept or last_kept):
+                        spans.append((tokens[stop][1], tokens[stop][2]))
+            at = close + 1
+        else:
+            at += 1
+    return _blank(text, spans)
+
+
+def _include_packages(includes):
+    """The packages the .proto files under the include directories declare."""
+    packages = set()
+    for include in includes:
+        for directory, _, names in os.walk(include):
+            for name in names:
+                if not name.endswith(".proto"):
+                    continue
+                try:
+                    with open(os.path.join(directory, name), errors="replace") as f:
+                        packages.update(_PACKAGE.findall(f.read()))
+                except OSError:
+                    continue
+    return packages
+
+
+def _missing_imports(protos, texts, includes):
+    """{path: imports found neither among ``protos`` nor in ``includes``}."""
+    missing = {}
+    for path in protos:
+        for imported in _IMPORT.findall(texts[path]):
+            if any(p == imported or p.endswith("/" + imported) for p in protos):
+                continue
+            if any(os.path.exists(os.path.join(i, imported)) for i in includes):
+                continue
+            missing.setdefault(path, set()).add(imported)
+    return missing
+
+
 def read_protos(root, protos, texts):
     """{path: (package, [ProtoMethod], [HttpBinding], [ProtoMessage |
     ProtoEnum])} of the .proto files
@@ -434,6 +603,24 @@ def read_protos(root, protos, texts):
             "grpcio-tools and protobuf are required to read .proto files; "
             "install deepthought with its dependencies"
         )
+    missing = _missing_imports(protos, texts, well_known)
+    if missing:
+        with tempfile.TemporaryDirectory() as mirror:
+            known = {p for path in protos for p in _PACKAGE.findall(texts[path])}
+            known |= _include_packages(well_known)
+            for path in protos:
+                text = texts[path]
+                if path in missing:
+                    text = without_unread(text, missing[path], known)
+                target = os.path.join(mirror, path)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "w") as handle:
+                    handle.write(text)
+            return _read(Path(mirror), protos, texts, well_known)
+    return _read(root, protos, texts, well_known)
+
+
+def _read(root, protos, texts, well_known):
     roots = _roots(protos, texts)
     # Files under the same own root compile in one protoc run, with every
     # root their imports need (``_split`` isolates the files that fail).

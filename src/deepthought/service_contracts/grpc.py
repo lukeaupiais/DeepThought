@@ -200,7 +200,9 @@ def _callee_name(node, language, content):
     return None if found is None else found[1]
 
 
-_GRPC_PB = re.compile(r"_grpc_pb(?:\.[cm]?[jt]s)?$")
+# grpc-tools' ``x_grpc_pb`` and protoc-gen-grpc-web's ``x_grpc_web_pb``
+# (commonjs) or ``XServiceClientPb`` (typescript) client modules.
+_GRPC_PB = re.compile(r"(?:_grpc_pb|_grpc_web_pb|ServiceClientPb)(?:\.[cm]?[jt]s)?$")
 
 
 def generated_js_names(root, content):
@@ -237,6 +239,9 @@ def _generated_export(node, content, generated, suffix):
         export = members.get(_text(node, content))
     else:
         return None
+    if suffix == "Client" and export and export.endswith("PromiseClient"):
+        # protoc-gen-grpc-web also declares XPromiseClient.
+        suffix = "PromiseClient"
     if export and export.endswith(suffix) and len(export) > len(suffix):
         return export[: -len(suffix)]
     return None
@@ -667,6 +672,42 @@ def go_struct_types(tree, content):
     return names
 
 
+def _go_declared_type(node, name, content):
+    """The local type a Go function declares ``name`` with, as its receiver
+    or a parameter (``func (s *Server) Register(...)``), when the type is a
+    plain or pointer type name; else None."""
+    function = node.parent
+    while function is not None and function.type not in (
+        "function_declaration",
+        "method_declaration",
+        "func_literal",
+    ):
+        function = function.parent
+    if function is None:
+        return None
+    lists = [function.child_by_field_name("parameters")]
+    if function.type == "method_declaration":
+        lists.insert(0, function.child_by_field_name("receiver"))
+    for parameters in lists:
+        if parameters is None:
+            continue
+        for parameter in parameters.named_children:
+            if parameter.type != "parameter_declaration":
+                continue
+            names = [
+                _text(c, content) for c in parameter.children_by_field_name("name")
+            ]
+            if name not in names:
+                continue
+            kind = parameter.child_by_field_name("type")
+            if kind is not None and kind.type == "pointer_type":
+                kind = kind.named_children[0] if kind.named_children else None
+            if kind is not None and kind.type == "type_identifier":
+                return _text(kind, content)
+            return None
+    return None
+
+
 def go_registrations(tree, content, constructors=None):
     """(service, implementation type, rule, line) of
     ``pb.RegisterXServer(s, impl)``.
@@ -693,10 +734,15 @@ def go_registrations(tree, content, constructors=None):
         if len(arguments) != 2:
             continue
         implementation = _unwrap(arguments[1])
+        declared = None
         if implementation.type == "identifier":
-            assigned = values.get(_text(implementation, content), [])
+            name = _text(implementation, content)
+            assigned = values.get(name, [])
+            declared = _go_declared_type(node, name, content) if not assigned else None
             implementation = assigned[0] if len(assigned) == 1 else None
         type_name, rule = None, GO_REGISTER
+        if declared is not None:
+            type_name = declared
         if implementation is not None and implementation.type == "composite_literal":
             type_name = _text(implementation.child_by_field_name("type"), content)
         elif implementation is not None and implementation.type == "call_expression":
