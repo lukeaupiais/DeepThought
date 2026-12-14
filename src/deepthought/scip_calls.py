@@ -20,6 +20,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
 import re
+import weakref
 
 from .calls import (
     CALL_IMPORTED_NAME,
@@ -848,27 +849,55 @@ class _IndexView:
         self.left_out = frozenset(
             d.message for d in index.diagnostics if d.code == "dependency_left_out"
         )
-        self.references, self.encodings = defaultdict(list), defaultdict(set)
-        for r in index.references:
-            self.references[(r.file, r.line, r.column)].append(r)
-            self.encodings[r.file].add(self.encoding(r))
-        self.definitions = defaultdict(list)
-        for d in index.definitions:
-            if d.native_id is not None:
-                self.definitions[_key(d.file, d.native_id)].append(d)
-        # scip-python classes by qualified name (``a.b.C``), from their
-        # symbols' descriptors (`` `a.b`/C# ``).
-        self.python_classes = defaultdict(list)
-        if tool.startswith("scip-python@"):
-            for d in index.definitions:
-                qualified = _python_class_name(d.native_id or "")
-                if qualified is not None:
-                    self.python_classes[qualified].append(d)
+        (
+            self.references,
+            self.encodings,
+            self.definitions,
+            self.python_classes,
+        ) = _index_tables(index, tool, self.encoding)
 
     def encoding(self, fact):
         """The encoding of a fact's columns."""
         found = fact.coordinate_encoding
         return self.unspecified if found == "unspecified" else found
+
+
+# Each index's lookup tables, built once and shared by the views of it
+# (binding calls, imports, uses and signature types each take a view).
+# Views only read them; a view's ``definitions`` is replaced, never changed.
+_TABLES = {}
+
+
+def _index_tables(index, tool, encoding):
+    """An index's references by position, encodings by file, definitions by
+    symbol, and scip-python classes by qualified name."""
+    key = (id(index), tool)
+    found = _TABLES.get(key)
+    if found is not None and found[0]() is index:
+        return found[1]
+    references, encodings = defaultdict(list), defaultdict(set)
+    for r in index.references:
+        references[(r.file, r.line, r.column)].append(r)
+        encodings[r.file].add(encoding(r))
+    definitions = defaultdict(list)
+    for d in index.definitions:
+        if d.native_id is not None:
+            definitions[_key(d.file, d.native_id)].append(d)
+    # scip-python classes by qualified name (``a.b.C``), from their
+    # symbols' descriptors (`` `a.b`/C# ``).
+    python_classes = defaultdict(list)
+    if tool.startswith("scip-python@"):
+        for d in index.definitions:
+            qualified = _python_class_name(d.native_id or "")
+            if qualified is not None:
+                python_classes[qualified].append(d)
+    tables = (references, encodings, definitions, python_classes)
+    try:
+        held = weakref.ref(index, lambda _, key=key: _TABLES.pop(key, None))
+    except TypeError:
+        return tables
+    _TABLES[key] = (held, tables)
+    return tables
 
 
 def _python_class_name(native):
