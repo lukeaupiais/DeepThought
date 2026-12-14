@@ -2823,6 +2823,42 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(asked["parts_not_in_report"], ["nothing"])
 
     @AS_TYPED
+    async def test_a_report_asks_about_groups_reached_outside_the_plans_files(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        out = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["final_answer"]
+        )
+        # The caller in another file is reached but no one is asked about it
+        # place by place: the report asks once for its impact group, and the
+        # answer leaves it out until a decision says it changes.
+        (line,) = out["group_questions"]
+        self.assertIn("app.py:4 use [re-test]: calls helper", line)
+        self.assertNotIn("`use`", out["final_answer"])
+        self.assertIn("group_questions lists", out["next"])
+        group = line.split(":", 1)[0]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {
+                    "places": [group],
+                    "verdict": "change",
+                    "reason": "passes the flag on to its callers",
+                }
+            ],
+        )
+        again = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["final_answer"]
+        )
+        self.assertNotIn("group_questions", again)
+        self.assertIn("`use` (4): passes the flag on", again["final_answer"])
+
+    @AS_TYPED
     async def test_the_engine_writes_the_answer_and_the_agent_changes_the_plan(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
