@@ -680,7 +680,8 @@ export function listing(transport: any) {
 }
 
 
-@unittest.skipUnless(READY, "tree-sitter and grpc_tools needed")
+@unittest.skipUnless(READY, "tree-sitter grammars or grpcio-tools are missing")
+@needs_typescript
 class GeneratedDescriptorTests(unittest.TestCase):
     """A descriptor module built from the protos, not committed, and a
     client made through a function that returns the client factory."""
