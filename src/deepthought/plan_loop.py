@@ -1622,15 +1622,12 @@ def _group_lines(rows, examples=3, cap=_GROUPS_SHOWN):
     return out
 
 
-def _questions(reached, decided):
-    """``file: the plan changes A, B; also reached here, undecided: ...``:
-    one question per file the plan changes, naming the other places the
-    change reaches there that nothing decided. The answer counts them as
-    changing until a decision says otherwise, so they are the places where
-    the agent's reading decides the answer: each is listed with the link
-    that ties it to the change and, where the graph holds it, the line that
-    uses it. Places the change forces, and places whose only way in is
-    changed code, are not asked: the plan already settles them."""
+_CHANGED = "\0changed"
+
+
+def _asked_by_file(reached, decided):
+    """The undecided places ``_questions`` asks about, by file, for files the
+    plan changes; under ``_CHANGED`` the names the plan changes per file."""
     changed, asked = {}, {}
     for a, r in reached.items():
         p = r["place"]
@@ -1646,6 +1643,22 @@ def _questions(reached, decided):
             and not r.get("only")
         ):
             asked.setdefault(p.file, []).append(r)
+    out = {f: asked[f] for f in set(asked) & set(changed)}
+    out[_CHANGED] = changed
+    return out
+
+
+def _questions(reached, decided):
+    """``file: the plan changes A, B; also reached here, undecided: ...``:
+    one question per file the plan changes, naming the other places the
+    change reaches there that nothing decided. The answer counts them as
+    changing until a decision says otherwise, so they are the places where
+    the agent's reading decides the answer: each is listed with the link
+    that ties it to the change and, where the graph holds it, the line that
+    uses it. Places the change forces, and places whose only way in is
+    changed code, are not asked: the plan already settles them."""
+    asked = _asked_by_file(reached, decided)
+    changed = asked.pop(_CHANGED)
     out = []
     for file in sorted(set(asked) & set(changed)):
         names = ", ".join(sorted(set(changed[file]) - {file})[:6]) or "this file"
@@ -1659,6 +1672,24 @@ def _questions(reached, decided):
     return out
 
 
+def _group_question_rows(reached, decided):
+    """The re-test places ``_group_questions`` asks about: outside the files
+    the plan changes, not tests, not generated."""
+    changed = {
+        r["place"].file
+        for a, r in reached.items()
+        if r["auto"] == "step"
+        or decided.get(a, {}).get("verdict") in ("change", "covered")
+    }
+    return [
+        r
+        for r in _unasked(reached, decided).values()
+        if r["place"].file not in changed
+        and not r["place"].test
+        and not r["place"].generated
+    ]
+
+
 def _group_questions(reached, decided):
     """The places the change reaches outside the files the plan changes that
     no one is asked about (see ``_unasked``), by impact group (else by
@@ -1666,19 +1697,7 @@ def _group_questions(reached, decided):
     out until a decision says they change, so only the groups that do need
     an answer: decided change by the group's id, or split by deciding its
     places."""
-    changed = {
-        r["place"].file
-        for a, r in reached.items()
-        if r["auto"] == "step"
-        or decided.get(a, {}).get("verdict") in ("change", "covered")
-    }
-    rows = [
-        r
-        for r in _unasked(reached, decided).values()
-        if r["place"].file not in changed
-        and not r["place"].test
-        and not r["place"].generated
-    ]
+    rows = _group_question_rows(reached, decided)
     # Two varied examples per group: a plan reaching far lists hundreds of
     # groups, most of which stay, so each line is kept short.
     grouped = [r for r in rows if r.get("group")]
@@ -1790,7 +1809,23 @@ def _summary(plan, reached, decided):
     suggested = sum(
         1 for a, r in reached.items() if r["auto"] == "suggested" and a not in decided
     )
-    unasked = len(_unasked(reached, decided))
+    # In the engine-answer mode a report asks about the undecided places in
+    # files the plan changes (``_questions``): they are asked, not counted.
+    asked_files = asked_places = asked_groups = 0
+    asked_rows = set()
+    if _engine_answer():
+        by_file = _asked_by_file(reached, decided)
+        by_file.pop(_CHANGED)
+        asked_files = len(by_file)
+        asked_rows = {id(r) for rows in by_file.values() for r in rows}
+        asked_places = len(asked_rows)
+        grouped = _group_question_rows(reached, decided)
+        asked_groups = len({r["group"] for r in grouped if r.get("group")}) + len(
+            {_area(r["place"]) for r in grouped if not r.get("group")}
+        )
+    unasked = sum(
+        1 for r in _unasked(reached, decided).values() if id(r) not in asked_rows
+    )
     # Who settled each reached place: the engine (a step's own code, a
     # follow-on edit it proves, a re-test it counts), the agent (a decision),
     # or no one yet. How far the engine carries a change shows here, for
@@ -1812,6 +1847,11 @@ def _summary(plan, reached, decided):
         + f". Settled by the engine: {by_engine}; by your decisions: {by_agent}; "
         f"open: {len(open_)}."
     )
+    if _engine_answer():
+        text += (
+            f" Asked of you: {asked_places} place(s) in {asked_files} file(s) "
+            f"the plan changes, {asked_groups} group(s) outside them."
+        )
     return {
         "steps": len(_steps(plan)),
         "reached": len(reached),
@@ -1822,6 +1862,9 @@ def _summary(plan, reached, decided):
         "retest_not_asked": unasked,
         "settled_by_engine": by_engine,
         "settled_by_agent": by_agent,
+        "asked_places": asked_places,
+        "asked_files": asked_files,
+        "asked_groups": asked_groups,
         "text": text,
     }
 
