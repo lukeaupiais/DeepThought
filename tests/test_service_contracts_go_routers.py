@@ -759,6 +759,59 @@ class FiberRouterTests(unittest.TestCase):
             ],
         )
 
+    def test_gorilla_route_handlers(self):
+        # Handler/HandlerFunc on the Route a Path or PathPrefix call returns:
+        # Path matches its path, PathPrefix every path under the prefix;
+        # Methods(...) before or after the handler names the methods.
+        found = self.routes(
+            {
+                "svc/go.mod": go_mod("example.com/svc", "github.com/gorilla/mux"),
+                "svc/main.go": GORILLA_ROUTES,
+            }
+        )
+        self.assertEqual(
+            found,
+            [
+                (16, "gorilla-mux", ("GET",), "/api/files/{*rest}", False, "files"),
+                (17, "gorilla-mux", ("DELETE",), "/api/files/{*rest}", False, "drop"),
+                (18, "gorilla-mux", ("*",), "/api/health", False, "health"),
+                # A base path variable ending in "/" before "api": the
+                # route is read under an unknown base.
+                (24, "gorilla-mux", ("GET",), "/api/ping", True, "health"),
+                # NewRoute() adds no path: its Subrouter keeps the prefix.
+                (26, "gorilla-mux", ("GET",), "/api/status", True, "health"),
+            ],
+        )
+
+
+GORILLA_ROUTES = """package main
+
+import (
+\t"net/http"
+
+\t"github.com/gorilla/mux"
+)
+
+func files(w http.ResponseWriter, r *http.Request)  {}
+func drop(w http.ResponseWriter, r *http.Request)   {}
+func health(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tr := mux.NewRouter()
+\tapi := r.PathPrefix("/api").Subrouter()
+\tapi.PathPrefix("/files").HandlerFunc(files).Methods("GET")
+\tapi.PathPrefix("/files").Methods("DELETE").Handler(http.HandlerFunc(drop))
+\tapi.Path("/health").HandlerFunc(health)
+\thttp.ListenAndServe(":8080", r)
+}
+
+func mounted(r *mux.Router, webPath string) {
+\tunder := r.PathPrefix(webPath + "api").Subrouter()
+\tunder.HandleFunc("/ping", health).Methods("GET")
+\tsystem := under.NewRoute().Subrouter()
+\tsystem.Path("/status").HandlerFunc(health).Methods("GET")
+}
+"""
 
 CHI_BASE_URL = """package main
 
