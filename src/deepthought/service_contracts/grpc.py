@@ -709,10 +709,10 @@ def _go_declared_type(node, name, content):
 
 
 def _go_connect_packages(root, content):
-    """The names a Go file imports protoc-gen-connect-go packages under:
-    the generator names each package for its proto package with a
-    ``connect`` suffix (``.../session/v2/sessionconnect``)."""
-    names = set()
+    """{name: import path} of the protoc-gen-connect-go packages a Go file
+    imports: the generator names each package for its proto package with
+    a ``connect`` suffix (``.../session/v2/sessionconnect``)."""
+    names = {}
     stack = [root]
     while stack:
         node = stack.pop()
@@ -722,17 +722,49 @@ def _go_connect_packages(root, content):
         path = node.child_by_field_name("path")
         if path is None:
             continue
-        last = _text(path, content).strip('"`').rpartition("/")[2]
+        imported = _text(path, content).strip('"`')
+        last = imported.rpartition("/")[2]
         alias = node.child_by_field_name("name")
         name = _text(alias, content) if alias is not None else last
         if last.endswith("connect") and name not in ("_", "."):
-            names.add(name)
+            names[name] = imported
     return names
 
 
+def _service_of_package(index, simple, generated):
+    """The service named ``simple`` whose .proto file sits in the
+    directory the generated Go package's own directory ends as (the
+    connect package ``.../session/v2/sessionconnect`` belongs to the
+    package ``.../session/v2``): the one with the longest such match,
+    when several proto packages declare the name; None otherwise."""
+    found = sorted(index.by_simple.get(simple, ()))
+    if generated is None or len(found) < 2:
+        return None
+    parts = generated.split("/")[:-1]
+
+    def shared(service):
+        method = next(
+            m for (s, _), ms in index.methods.items() if s == service for m in ms
+        )
+        directory = method.file.split("/")[:-1]
+        count = 0
+        while (
+            count < min(len(parts), len(directory))
+            and parts[-1 - count] == directory[-1 - count]
+        ):
+            count += 1
+        return count
+
+    scored = sorted(((shared(s), s) for s in found), reverse=True)
+    if scored[0][0] == 0 or scored[0][0] == scored[1][0]:
+        return None
+    return scored[0][1]
+
+
 def go_registrations(tree, content, constructors=None):
-    """(service, implementation type, rule, line) of
-    ``pb.RegisterXServer(s, impl)``.
+    """(service, implementation type, rule, line, generated package) of
+    ``pb.RegisterXServer(s, impl)`` and ``xconnect.NewXHandler(impl)`` (the
+    import path of ``xconnect``; None for the former).
 
     ``constructors`` maps the functions of the package to the type they
     return (None when several files declare the name), so that
@@ -751,7 +783,7 @@ def go_registrations(tree, content, constructors=None):
         stack.extend(node.named_children)
         name = _callee_name(node, "go", content)
         match = re.fullmatch(r"Register(\w+)Server", name or "")
-        position = 1
+        position, package = 1, None
         if not match:
             # protoc-gen-connect-go's xconnect.NewXHandler(impl, opts...),
             # read here where the type checker could not (the generated
@@ -767,6 +799,7 @@ def go_registrations(tree, content, constructors=None):
             ):
                 continue
             position = 0
+            package = generated[_text(function.child_by_field_name("operand"), content)]
         arguments = node.child_by_field_name("arguments").named_children
         if len(arguments) != 2 if position else not arguments:
             continue
@@ -790,7 +823,9 @@ def go_registrations(tree, content, constructors=None):
                 type_name = _text(args[0], content) if len(args) == 1 else None
             elif function.type == "identifier" and called in constructors:
                 type_name, rule = constructors[called], GO_REGISTER_CONSTRUCTOR
-        found.append((match.group(1), type_name, rule, node.start_point.row + 1))
+        found.append(
+            (match.group(1), type_name, rule, node.start_point.row + 1, package)
+        )
     return found
 
 
@@ -982,11 +1017,17 @@ def server_handlers(
             and not is_test(d.file)
         ]
         package = (constructors or {}).get(directory, {})
-        for simple, type_name, rule, line in go_registrations(tree, content, package):
+        for simple, type_name, rule, line, generated in go_registrations(
+            tree, content, package
+        ):
             if type_name is None:
                 unread.append((line, "implementation_not_read"))
                 continue
-            service, names = rpcs(simple, line)
+            service = _service_of_package(index, simple, generated)
+            if service is not None:
+                names = sorted({m for s, m in index.methods if s == service})
+            else:
+                service, names = rpcs(simple, line)
             for rpc in names:
                 found = [d for d in local if d.symbol == f"{type_name}.{rpc}"]
                 if len(found) == 1:
