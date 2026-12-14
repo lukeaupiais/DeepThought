@@ -1209,6 +1209,26 @@ def script_resolver(root, files):
                 aliases[path.rpartition("/")[0]] = found
     linked = workspace_links(manifests)
     cache = {}
+    unbuilt = []
+
+    def unbuilt_entry(module):
+        # A workspace package whose entry points at a build output that
+        # was never built (a bundle under dist/): the entry's one source
+        # module (``js_dependencies.unbuilt_entries``).
+        if not unbuilt:
+            from ..js_dependencies import unbuilt_entries
+
+            found = {}
+            for name, source in unbuilt_entries(root).items():
+                try:
+                    found[name] = Path(source).relative_to(Path(root).resolve())
+                except ValueError:
+                    continue
+            unbuilt.append(found)
+        source = unbuilt[0].get(module)
+        if source is None or source.as_posix() not in files:
+            return None
+        return source.as_posix()
 
     def resolve(file, module):
         key = (file, module)
@@ -1219,6 +1239,7 @@ def script_resolver(root, files):
                 or resolve_workspace_module(
                     file, module, files, packages, outputs, linked
                 )
+                or (unbuilt_entry(module) if not module.startswith(".") else None)
             )
         return cache[key]
 
