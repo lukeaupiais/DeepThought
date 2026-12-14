@@ -256,6 +256,10 @@ def _reached(plan):
             row["steps"] |= steps
         if row.get("inside") and is_named(row, row["node"], row["inside"]):
             row["named"] = True
+            # A part the step names is the step's own change, as its
+            # target is: the answer names it with the step.
+            if row["auto"] == "covered":
+                row["auto"] = "step"
     # Every declaration a step holds is a place of the plan, whether or not
     # another step reaches it: the step's own code, listed so the plan
     # says which of it the change touches.
@@ -285,6 +289,7 @@ def _reached(plan):
             }
             if is_named(out[key], node, [ident]):
                 out[key]["named"] = True
+                out[key]["auto"] = "step"
     return out
 
 
