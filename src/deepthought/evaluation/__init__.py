@@ -327,6 +327,14 @@ def _index_scip(scenario, workspace, directory, repository):
             if entry["status"] != "covered"
         ),
     }
+    from deepthought.indexers import _dependencies_complete
+
+    while len(_INDEXED_COMPLETE) >= 8:
+        _INDEXED_COMPLETE.pop(next(iter(_INDEXED_COMPLETE)))
+    _INDEXED_COMPLETE[id(receipts)] = (
+        receipts,
+        all(_dependencies_complete(run.get("dependencies")) for run in report["runs"]),
+    )
     return receipts, indexes
 
 
@@ -364,6 +372,32 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
         raise ValueError("Scenario requests an unsupported tool language")
     started = time.monotonic()
     repository = scenario["source"].get("repository", "synthetic://" + scenario["id"])
+    kept_key = _kept_key(scenario, before, tool)
+    kept = _kept_output(kept_key)
+    if kept is not None:
+        indexed, data = kept
+    else:
+        indexed, data, recorded = _run_prepared_tool(
+            scenario, before, tool, repository, scip
+        )
+        _keep_output(kept_key, indexed, data, recorded)
+    # Refuses what is not canonical JSON, as _json would, without its text.
+    data_sha256 = _digest(data)
+    after = _verify_source(scenario, workspace)
+    if before != after:
+        raise ValueError("Source changed during tool preparation")
+    return _prepared(
+        scenario, before, tool, access, indexed, data, data_sha256, started
+    )
+
+
+def _run_prepared_tool(scenario, before, tool, repository, scip):
+    """(SCIP receipts, tool output dict, what code produced them) for one
+    tool's run on the verified workspace."""
+    from ..code_trace import Trace, trace
+
+    recorded = Trace()
+    recorded.complete = True
     scratch = tempfile.mkdtemp(prefix="deepthought-scip-")
     try:
         # The tree-sitter tool binds calls from the pinned SCIP indexers, as
@@ -372,12 +406,17 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
             indexed, scip_indexes = None, []
         elif scip is not None and "indexes" in scip:
             indexed, scip_indexes = scip["indexes"]
+            # The code that made the shared indexes made this output too.
+            _merge_trace(recorded, scip.get("trace"))
         else:
-            indexed, scip_indexes = _index_scip(
-                scenario, before["workspace"], scratch, repository
-            )
+            with trace() as indexing:
+                indexed, scip_indexes = _index_scip(
+                    scenario, before["workspace"], scratch, repository
+                )
+            _merge_trace(recorded, indexing)
             if scip is not None:
                 scip["indexes"] = (indexed, scip_indexes)
+                scip["trace"] = indexing
 
         async def run_tool():
             try:
@@ -392,16 +431,169 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
             finally:
                 await tool.cleanup()
 
-        output = asyncio.run(run_tool())
+        with trace() as running:
+            output = asyncio.run(run_tool())
+        _merge_trace(recorded, running)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     data = output.to_dict()
     del output
-    # Refuses what is not canonical JSON, as _json would, without its text.
-    data_sha256 = _digest(data)
-    after = _verify_source(scenario, workspace)
-    if before != after:
-        raise ValueError("Source changed during tool preparation")
+    return indexed, data, recorded
+
+
+def _merge_trace(into, recorded):
+    if recorded is None or not recorded.complete:
+        into.complete = False
+        return
+    into.functions |= recorded.functions
+    into.programs |= recorded.programs
+
+
+# Set to 1 to reuse a tool's kept output when nothing that decides it
+# changed (``_kept_key``, ``deepthought.code_trace``).
+REUSE_VARIABLE = "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS"
+# Bumped when what a kept output means changes.
+KEPT_OUTPUT_VERSION = 1
+# Environment variables that do not decide a tool's output.
+_UNDECIDING = (
+    "DEEPTHOUGHT_CODE_TRACE",
+    "DEEPTHOUGHT_NEO4J_",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "TERM",
+    "SSH_",
+    "TMUX",
+    "COLUMNS",
+    "LINES",
+)
+
+
+def _kept_key(scenario, before, tool):
+    """The name of a tool's kept output for this scenario and workspace
+    state, or None when outputs are not reused here: the scenario, the
+    pinned revision and the files outside it the workspace holds (changed or
+    untracked, ignored files aside), the tool and the environment. Which
+    code ran is checked when the output is read (``code_trace``)."""
+    import os
+
+    if os.environ.get(REUSE_VARIABLE) != "1" or before.get("revision") is None:
+        return None
+    try:
+        status = subprocess.run(
+            [
+                "git",
+                "--no-optional-locks",
+                "-C",
+                before["workspace"],
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
+            capture_output=True,
+            timeout=300,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    local = []
+    for entry in status.split(b"\0"):
+        if len(entry) > 3:
+            path = Path(before["workspace"]) / os.fsdecode(entry[3:])
+            try:
+                content = sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                content = None
+            local.append([os.fsdecode(entry), content])
+    environment = sorted(
+        [name, value]
+        for name, value in os.environ.items()
+        if not name.startswith(_UNDECIDING)
+    )
+    return _digest(
+        {
+            "version": KEPT_OUTPUT_VERSION,
+            "scenario": _digest(scenario),
+            "source": before,
+            "local": local,
+            "tool": [tool.metadata.name, tool.metadata.version],
+            "environment": _digest(environment),
+        }
+    )
+
+
+def _kept_path(key):
+    from ..go_facts import _cache_directory
+
+    return _cache_directory() / "tool-outputs" / key[:2] / key
+
+
+def _kept_output(key):
+    """(SCIP receipts, tool output) kept under ``key`` by a run of the same
+    code, or None."""
+    import pickle
+
+    from ..code_trace import unchanged
+
+    if key is None:
+        return None
+    directory = _kept_path(key)
+    try:
+        if not unchanged(json.loads((directory / "code.json").read_text())):
+            return None
+        with open(directory / "output.pickle", "rb") as stream:
+            return pickle.load(stream)
+    except (OSError, ValueError, EOFError, pickle.UnpicklingError):
+        return None
+
+
+def _keep_output(key, indexed, data, recorded):
+    """Keep a successful output whose code was fully traced, made from
+    indexes whose dependencies were all installed."""
+    import os
+    import pickle
+
+    from ..code_trace import fingerprint
+
+    if key is None or not recorded.complete:
+        return
+    metrics = data.get("metadata", {}).get("custom_metrics", {})
+    if metrics.get("analysis_status") != "succeeded" or data["metadata"].get("errors"):
+        return
+    if not _scip_dependencies_complete(indexed):
+        return
+    directory = _kept_path(key)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        staged = directory / f".output.{os.getpid()}"
+        with open(staged, "wb") as stream:
+            pickle.dump((indexed, data), stream, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(staged, directory / "output.pickle")
+        staged = directory / f".code.{os.getpid()}"
+        staged.write_text(json.dumps(fingerprint(recorded)))
+        os.replace(staged, directory / "code.json")
+    except OSError:
+        pass
+
+
+def _scip_dependencies_complete(indexed):
+    """Whether every SCIP run behind these receipts installed all it needed
+    (``indexers._dependencies_complete``): an output made while an install
+    failed is made again next time."""
+    if indexed is None:
+        return True
+    found = _INDEXED_COMPLETE.get(id(indexed))
+    return found is not None and found[0] is indexed and found[1]
+
+
+# {id(receipts): (receipts, whether their runs' installs were complete)} for
+# the last indexes ``_index_scip`` made.
+_INDEXED_COMPLETE = {}
+
+
+def _prepared(scenario, before, tool, access, indexed, data, data_sha256, started):
     metrics = data.get("metadata", {}).get("custom_metrics", {})
     status = metrics.get("analysis_status", "unknown")
     model_tokens = metrics.get("model_tokens")

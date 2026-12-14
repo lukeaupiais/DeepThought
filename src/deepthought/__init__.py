@@ -1,5 +1,18 @@
 """Local source analysis. Importing the SDK does not load analyzer dependencies."""
 
+import os as _os
+
+if _os.environ.get("DEEPTHOUGHT_CODE_TRACE"):
+    # A process the engine started while tracing what code a step runs.
+    from .code_trace import trace_child as _trace_child
+
+    _trace_child()
+elif _os.environ.get("DEEPTHOUGHT_REUSE_TOOL_OUTPUTS") == "1":
+    # Kept outputs name all the code this process runs, from import on.
+    from .code_trace import record_process as _record_process
+
+    _record_process()
+
 from .consistency import SourceConsistency, check_source_consistency
 from .engine import analyze_repository
 from .models import AnalysisResult
