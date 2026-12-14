@@ -98,7 +98,11 @@ def _merge_properties(previous, incoming, config):
 
 
 # Warnings that never make a run partial: left out of a rejection's reasons.
+# An index made without some dependencies is named on the run (and on the
+# startup map's call-graph line) but never decides its status.
 _SETTLED_WARNINGS = (
+    "dependencies_unavailable:",
+    "dependency_left_out:",
     "grammar_gap:",
     "generated_file_skipped:",
     "outside_focus_syntax_error:",
