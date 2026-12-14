@@ -1659,6 +1659,34 @@ def _questions(reached, decided):
     return out
 
 
+def _group_questions(reached, decided):
+    """The places the change reaches outside the files the plan changes that
+    no one is asked about (see ``_unasked``), by impact group (else by
+    area), largest first, each with varied examples. The answer leaves them
+    out until a decision says they change, so only the groups that do need
+    an answer: decided change by the group's id, or split by deciding its
+    places."""
+    changed = {
+        r["place"].file
+        for a, r in reached.items()
+        if r["auto"] == "step"
+        or decided.get(a, {}).get("verdict") in ("change", "covered")
+    }
+    rows = [
+        r
+        for r in _unasked(reached, decided).values()
+        if r["place"].file not in changed
+        and not r["place"].test
+        and not r["place"].generated
+    ]
+    # Two varied examples per group: a plan reaching far lists hundreds of
+    # groups, most of which stay, so each line is kept short.
+    grouped = [r for r in rows if r.get("group")]
+    return _group_lines(grouped, examples=2, cap=None) + _areas(
+        [r for r in rows if not r.get("group")]
+    )
+
+
 def _exit_lines(rows):
     """Places that skip the changed check, each with where it sends the
     data: places that read the same data without the same check are
@@ -2934,7 +2962,11 @@ async def _edit_plan(
         anchors, unknown, kept = [], [], {}
         too_wide, shared_alone, shared_noted = [], [], []
         for spec in specs:
-            hit = _resolve(str(spec), before, before_open)
+            # Places no one is asked about can still be decided, by group
+            # or area too (a report lists them as group questions).
+            hit = _resolve(
+                str(spec), before, {**_unasked(before, decided), **before_open}
+            )
             areas = {_area(before[a]["place"]) for a in hit}
             if verdict == "not_affected" and len(areas) > 1:
                 # A component or a directory tree is too coarse for one
@@ -3504,11 +3536,16 @@ async def _check_plan(
         questions = _questions(reached, decided)
         if questions:
             out["questions"] = questions
+        group_questions = _group_questions(reached, decided)
+        if group_questions:
+            out["group_questions"] = group_questions
         out["final_answer"] = final_answer(await export_plan(service, plan, branch))
         if not open_rows and not contradicted and not uncovered:
             out["next"] = _ANSWER_NEXT
         if questions and not contradicted:
             out["next"] += _QUESTIONS_NEXT
+        if group_questions and not contradicted:
+            out["next"] += _GROUP_QUESTIONS_NEXT
     out = json.loads(json.dumps(out, default=str))
     if report:
         out = _report_parts(out, full, parts, record)
@@ -3534,6 +3571,14 @@ _QUESTIONS_NEXT = (
     '(editPlan decide=[{"places": [file:line, ...], "verdict": "change" or '
     '"not_affected", "reason": ...}]), a whole file at once when one reason '
     "fits, then ask for the report again."
+)
+_GROUP_QUESTIONS_NEXT = (
+    " group_questions lists, by impact group, the places the change also "
+    "reaches outside the files the plan changes; final_answer leaves them "
+    "out. Decide change for each group whose examples show it changes "
+    '(editPlan decide=[{"places": [group id, ...], "verdict": "change", '
+    '"reason": ...}]); for a mixed group, decide its places that change. '
+    "Groups that stay as they are need no answer."
 )
 _ANSWER_NEXT = (
     "Nothing reached is undecided. final_answer is the plan's answer, written "
@@ -3600,7 +3645,7 @@ def _report_lines(value):
 _REPORT_SMALL = ("plan", "summary", "intent", "proposed_code")
 # Parts every report gives that list places: once given, a later report
 # gives only their new lines.
-_REPORT_LISTED = ("plan_places", "questions")
+_REPORT_LISTED = ("plan_places", "questions", "group_questions")
 
 
 def _report_parts(out, full, parts, record=None):
