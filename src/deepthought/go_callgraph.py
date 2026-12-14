@@ -1241,15 +1241,61 @@ def analyzed_calls(result, root, packages=None):
         packages = analyzed_packages(result)
     if not packages:
         return [], {}, {}
-    # The run started these programs before anything else, when it could.
-    early = early_result(root, packages)
-    if early is not None:
-        return early
-    without_tests = {}
-    calls, failures = dynamic_calls(
-        root, packages, locate_go_callgraph(), without_tests=without_tests
+    key = _analyzed_key(result, root, packages)
+    found = _ANALYZED.get(key)
+    if found is None:
+        # The run started these programs before anything else, when it could.
+        found = early_result(root, packages)
+        if found is None:
+            without_tests = {}
+            calls, failures = dynamic_calls(
+                root, packages, locate_go_callgraph(), without_tests=without_tests
+            )
+            found = calls, failures, without_tests
+        _ANALYZED.clear()
+        _ANALYZED[key] = found
+    calls, failures, without_tests = found
+    return list(calls), dict(failures), dict(without_tests)
+
+
+# The last call graph this process found, by what decides it
+# (``_analyzed_key``): the tools of one index that ask for the same Go
+# packages of an unchanged tree (tree-sitter, then service-contracts) get
+# it again instead of running every program a second time. The results
+# cache of ``_dynamic_calls`` cannot stand in: a program whose packages do
+# not all list cleanly has no key there and always runs.
+_ANALYZED = {}
+
+
+def _analyzed_key(result, root, packages):
+    """What decides ``analyzed_calls``: the root, the packages, the bytes of
+    every analyzed Go file and go.mod (their digests in ``result``), the
+    bytes of each module's go.sum, go.work and go.work.sum, and the go
+    command's environment."""
+    root = Path(root).resolve()
+    digest = hashlib.sha256()
+    parts = [str(root), json.dumps(packages, sort_keys=True)]
+    parts += sorted(
+        f"{c.file}\t{c.digest}" for c in result.coverage if c.language == "go"
     )
-    return calls, failures, without_tests
+    for module in sorted(packages):
+        for name in ("go.sum", "go.work", "go.work.sum"):
+            try:
+                content = (root / module / name).read_bytes()
+            except OSError:
+                content = None
+            parts.append(
+                f"{module}/{name}\t"
+                + ("-" if content is None else hashlib.sha256(content).hexdigest())
+            )
+    parts += sorted(
+        f"{name}={value}"
+        for name, value in os.environ.items()
+        if name.startswith("GO") or name in ("PATH", "CGO_ENABLED")
+    )
+    for part in parts:
+        digest.update(part.encode() + b"\0")
+    return digest.hexdigest()
 
 
 def _running(pid):
