@@ -3530,7 +3530,11 @@ _ANSWER_NEXT = (
     "Nothing reached is undecided. final_answer is the plan's answer, written "
     "from the plan: give it as your final answer as it is. If a line is wrong "
     "or a change is missing, change the plan (a step, or a decision with its "
-    "reason) and ask for the report again; do not rewrite the text."
+    "reason) and ask for the report again; do not rewrite the text. Every "
+    "place you found that changes and final_answer does not name goes in "
+    'the plan first: editPlan decide=[{"places": [file:line, ...], '
+    '"verdict": "change", "reason": ...}] for places the graph reached, a '
+    "step for code it did not."
 )
 
 
@@ -4047,6 +4051,11 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
                 # Covered by the step that is its only way in: the step
                 # keeps or removes it, so it is named with that step.
                 changes.setdefault((x["file"], _only_why(x, why_step)), []).append(x)
+                continue
+            if x.get("verdict") == "covered" and x.get("kind") == "member":
+                # A member of code a step removes, moves or replaces: the
+                # step covers it by changing it, so it is named with it.
+                changes.setdefault((x["file"], why_step(x)), []).append(x)
                 continue
             if x.get("verdict") != "change":
                 continue

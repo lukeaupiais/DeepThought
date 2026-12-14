@@ -2816,6 +2816,51 @@ class OneCallTests(unittest.TestCase):
     """Fewer, shorter answers: several decisions per call, reports that do
     not repeat what an earlier report gave."""
 
+    def test_the_answer_names_members_a_removing_step_covers(self):
+        # Members of code a step removes are covered by that step: it
+        # changes them, so the answer names each with the step's line.
+        # Code a step merely holds is left to the step's own line.
+        exported = {
+            "steps": [{"id": "e1", "op": "remove", "note": "drop the old store"}],
+            "places": [
+                {
+                    "file": "store.go",
+                    "line": 3,
+                    "name": "Store",
+                    "kind": "step",
+                    "auto": "step",
+                    "verdict": "change",
+                    "decided": False,
+                    "steps": ["e1"],
+                },
+                {
+                    "file": "store.go",
+                    "line": 9,
+                    "name": "Store.Get",
+                    "kind": "member",
+                    "auto": None,
+                    "verdict": "covered",
+                    "decided": True,
+                    "reason": "removed with it",
+                    "steps": ["e1"],
+                },
+                {
+                    "file": "store.go",
+                    "line": 20,
+                    "name": "helper",
+                    "kind": "step",
+                    "auto": "covered",
+                    "verdict": "covered",
+                    "decided": False,
+                    "steps": ["e1"],
+                },
+            ],
+        }
+        answer = plan_loop.final_answer(exported)
+        self.assertIn("`Store.Get` (9)", answer)
+        self.assertIn("drop the old store", answer)
+        self.assertNotIn("`helper`", answer)
+
     def test_places_skipping_a_check_say_what_they_share_once(self):
         from deepthought import answer_format as fmt
 
