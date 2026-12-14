@@ -435,10 +435,6 @@ def _read_file(job):
     return found
 
 
-def _read_files(jobs):
-    return [_read_file(job) for job in jobs]
-
-
 class _Pending:
     """A file's place in the walk's fact lists while a worker reads it."""
 
@@ -463,8 +459,9 @@ class _ParallelReader:
 
     CHUNK = 16
 
-    def __init__(self, workers):
+    def __init__(self, workers, function=_read_file):
         self.workers = workers
+        self.function = function
         self.waiting = []
         self.queue = None
         self.threads = []
@@ -472,7 +469,7 @@ class _ParallelReader:
         self.error = None
 
     @classmethod
-    def wanted(cls):
+    def wanted(cls, function=_read_file):
         try:
             workers = int(os.environ.get(_PARSE_WORKERS_VARIABLE, "0"))
         except ValueError:
@@ -483,19 +480,35 @@ class _ParallelReader:
                 if hasattr(os, "sched_getaffinity")
                 else os.cpu_count() or 1
             )
-        return cls(workers) if workers > 1 else None
+        return cls(workers, function) if workers > 1 else None
 
-    def add(self, job, lists):
+    def put(self, job):
+        """Queue a job; its result lands in the returned ``_Pending``."""
         pending = _Pending()
         pending.read = None
+        self.waiting.append((job, pending))
+        if self.queue is not None or len(self.waiting) >= _SERIAL_FILES:
+            while len(self.waiting) >= self.CHUNK:
+                self._submit(self.waiting[: self.CHUNK])
+                del self.waiting[: self.CHUNK]
+        return pending
+
+    def complete(self):
+        """Wait until every queued job has its result."""
+        if self.queue is None:
+            for job, pending in self.waiting:
+                pending.read = self.function(job)
+        elif self.waiting:
+            self._submit(self.waiting)
+        self.waiting = []
+        self._stop()
+        if self.error is not None:
+            raise self.error
+
+    def add(self, job, lists):
+        pending = self.put(job)
         for name in _Read.__slots__:
             lists[name].append(pending)
-        self.waiting.append((job, pending))
-        if self.queue is None and len(self.waiting) < _SERIAL_FILES:
-            return
-        while len(self.waiting) >= self.CHUNK:
-            self._submit(self.waiting[: self.CHUNK])
-            del self.waiting[: self.CHUNK]
 
     def _start(self):
         import queue
@@ -525,7 +538,7 @@ class _ParallelReader:
             if self.error is not None:
                 continue
             try:
-                pickle.dump(chunk, process.stdin)
+                pickle.dump((self.function, chunk), process.stdin)
                 process.stdin.flush()
                 status, value = pickle.load(process.stdout)
             except (OSError, EOFError, pickle.UnpicklingError) as exc:
@@ -543,15 +556,7 @@ class _ParallelReader:
         self.queue.put(([job for job, _ in chunk], [pending for _, pending in chunk]))
 
     def finish(self, lists):
-        if self.queue is None:
-            for job, pending in self.waiting:
-                pending.read = _read_file(job)
-        elif self.waiting:
-            self._submit(self.waiting)
-        self.waiting = []
-        self._stop()
-        if self.error is not None:
-            raise self.error
+        self.complete()
         for name, items in lists.items():
             items[:] = [
                 part
@@ -593,6 +598,23 @@ class _ParallelReader:
         self.processes = []
 
 
+def map_in_workers(function, jobs):
+    """``[function(job) for job in jobs]``, in order, computed by the file
+    reader workers (see ``_ParallelReader``) when there are enough jobs.
+
+    ``function`` must be a module-level function, and jobs and results must
+    pickle."""
+    reader = _ParallelReader.wanted(function)
+    if reader is None:
+        return [function(job) for job in jobs]
+    try:
+        places = [reader.put(job) for job in jobs]
+        reader.complete()
+        return [pending.read for pending in places]
+    finally:
+        reader.close()
+
+
 # A file reader worker: takes this process's import path, then serves.
 _WORKER_PROGRAM = (
     "import pickle, sys\n"
@@ -612,11 +634,11 @@ def _serve():
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     while True:
         try:
-            jobs = pickle.load(source)
+            function, jobs = pickle.load(source)
         except EOFError:
             return
         try:
-            answer = ("ok", _read_files(jobs))
+            answer = ("ok", [function(job) for job in jobs])
         except Exception:
             answer = ("error", traceback.format_exc())
         pickle.dump(answer, answers)
