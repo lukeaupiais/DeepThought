@@ -1679,7 +1679,10 @@ def _group_questions(reached, decided):
         and not r["place"].test
         and not r["place"].generated
     ]
-    return _group_lines([r for r in rows if r.get("group")], cap=None) + _areas(
+    # Two varied examples per group: a plan reaching far lists hundreds of
+    # groups, most of which stay, so each line is kept short.
+    grouped = [r for r in rows if r.get("group")]
+    return _group_lines(grouped, examples=2, cap=None) + _areas(
         [r for r in rows if not r.get("group")]
     )
 
