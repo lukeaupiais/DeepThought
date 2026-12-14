@@ -25,6 +25,7 @@ import subprocess
 import tempfile
 import time
 
+from .path_patterns import matches_any
 from . import scratch as scratch_directories
 from .components import is_go_vendor
 from .go_callgraph import early_call_graph_running, wait_early
@@ -813,6 +814,10 @@ class IndexRun:
     # {package: {descriptors: [[name, where]]}}. Kept in the receipt, not
     # the report.
     library_env: dict | None = None
+    # scip-typescript: the installed packages' method symbols the index
+    # names that put their argument into the object they are called on
+    # (``scip_uses.put_methods``). Kept in the receipt, not the report.
+    put_methods: list | None = None
     # Files left out of the index because the indexer crashed on them.
     crashed: tuple = ()
 
@@ -1242,6 +1247,12 @@ def run_indexer(
             run.library_env = _library_env(
                 spec, parsed, dependencies, [base, indexed_root]
             )
+        if spec.name == "scip-typescript":
+            from .scip_uses import put_methods
+
+            # Read now: the copy the packages were installed in is gone
+            # when the uses are bound.
+            run.put_methods = put_methods(parsed, indexed_root)
         # The indexers record the workspace's absolute URI; documents are
         # relative to it, and nothing reads it, so it is fixed to keep the
         # index the same wherever the workspace lives.
@@ -1303,6 +1314,14 @@ def run_indexer(
                         "library_env_version": LIBRARY_ENV_VERSION,
                     }
                     if run.library_env is not None
+                    else {}
+                ),
+                **(
+                    {
+                        "put_methods": run.put_methods,
+                        "put_methods_version": PUT_METHODS_VERSION,
+                    }
+                    if run.put_methods is not None
                     else {}
                 ),
                 **({"crashed": list(crashed)} if crashed else {}),
@@ -1462,6 +1481,8 @@ def _probe_fixtures(
 LIBRARY_ENV_INDEXERS = {"scip-python": "python", "scip-typescript": "npm"}
 # Raised when what is read changes: a kept index is then made again.
 LIBRARY_ENV_VERSION = 5
+# Raised when what ``scip_uses.put_methods`` reads changes.
+PUT_METHODS_VERSION = 1
 
 
 def _library_env(spec, parsed, dependencies, directories):
@@ -1591,6 +1612,10 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
                 spec.name in LIBRARY_ENV_INDEXERS
                 and producer.get("library_env_version") != LIBRARY_ENV_VERSION
             )
+            or (
+                spec.name == "scip-typescript"
+                and producer.get("put_methods_version") != PUT_METHODS_VERSION
+            )
         ):
             return False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -1603,6 +1628,7 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
     if "dependencies" in producer:
         run.dependencies = producer["dependencies"]
     run.library_env = producer.get("library_env")
+    run.put_methods = producer.get("put_methods")
     return True
 
 
@@ -2485,6 +2511,9 @@ def ingest_indexed(report, repository_id, workspace=None):
         library_env = _receipt_library_env(run["index"])
         if library_env:
             ingested = dataclasses.replace(ingested, library_env=library_env)
+        put = _receipt_put_methods(run["index"])
+        if put is not None:
+            ingested = dataclasses.replace(ingested, put_methods=put)
         sources.append((ingested, run["receipt_sha256"]))
     return unify_workspace_versions(sources)
 
@@ -2569,6 +2598,18 @@ def unify_workspace_versions(sources):
 # without some of the project's dependencies: a reference into one of them
 # has no symbol, so the call binds nowhere (``scip_calls``).
 DEPENDENCIES_UNAVAILABLE = "dependencies_unavailable"
+
+
+def _receipt_put_methods(index):
+    """The method symbols an index's receipt keeps as putting their
+    argument into the object they are called on, or None when it kept
+    none (another indexer, or made before they were read)."""
+    try:
+        receipt = json.loads(Path(str(index) + ".sources.json").read_text())
+        found = receipt["producer"].get("put_methods")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return None if found is None else frozenset(found)
 
 
 def _receipt_library_env(index):
@@ -2730,7 +2771,6 @@ def index_for_analysis(
     requested language has an indexer. Raises ``IndexerFailure`` when an
     indexer is missing, failed or wrong. A file no compiler can index keeps an
     uncovered entry with its reason and the parser's call rules."""
-    from fnmatch import fnmatchcase
 
     requested = LANGUAGE_INDEXERS if languages is None else languages
     chosen = tuple(sorted(set(requested) & set(LANGUAGE_INDEXERS)))
@@ -2744,9 +2784,9 @@ def index_for_analysis(
     wait_early(workspace)
 
     def analyzed(path):
-        return any(
-            fnmatchcase(path, pattern) for pattern in include or ("*",)
-        ) and not any(fnmatchcase(path, pattern) for pattern in exclude or ())
+        return matches_any(path, include or ("*",)) and not matches_any(
+            path, exclude or ()
+        )
 
     report["coverage"] = {
         path: entry for path, entry in report["coverage"].items() if analyzed(path)

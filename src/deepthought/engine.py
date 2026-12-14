@@ -1,7 +1,6 @@
 """Local full-snapshot extraction, independent of storage and host platforms."""
 
 from hashlib import sha256
-from fnmatch import fnmatchcase
 from importlib.metadata import version
 import json
 import os
@@ -15,6 +14,7 @@ from threading import Event
 
 from dataclasses import dataclass
 
+from .path_patterns import matches_any
 from .components import kept_directories
 from .repo_files import LINK_OUTSIDE, LinkOutsideRepository, open_repository_file
 from .models import (
@@ -126,8 +126,8 @@ def _rust_item_macros(root, include, exclude, max_file_bytes):
             relative = (Path(directory) / name).relative_to(root).as_posix()
             if (
                 not name.endswith(".rs")
-                or not any(fnmatchcase(relative, pattern) for pattern in include)
-                or any(fnmatchcase(relative, pattern) for pattern in exclude)
+                or not matches_any(relative, include)
+                or matches_any(relative, exclude)
             ):
                 continue
             try:
@@ -264,9 +264,7 @@ def source_languages(root, include=("*",), exclude=()):
         dirs[:] = kept_directories(directory, dirs)
         for name in names:
             relative = (Path(directory) / name).relative_to(root).as_posix()
-            if not any(fnmatchcase(relative, pattern) for pattern in include) or any(
-                fnmatchcase(relative, pattern) for pattern in exclude
-            ):
+            if not matches_any(relative, include) or matches_any(relative, exclude):
                 continue
             language = _source_language(name, languages)
             if language is not None:
@@ -726,9 +724,7 @@ def analyze_repository(
                     cancelled = True
                     break
                 relative = (Path(directory) / name).relative_to(root).as_posix()
-                if not any(
-                    fnmatchcase(relative, pattern) for pattern in include
-                ) or any(fnmatchcase(relative, pattern) for pattern in exclude):
+                if not matches_any(relative, include) or matches_any(relative, exclude):
                     continue
                 suffix = Path(name).suffix
                 language = _source_language(name, languages)

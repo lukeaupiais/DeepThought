@@ -10,7 +10,6 @@ document occurrences, checked against the bound source files.
 
 from copy import deepcopy
 from dataclasses import replace
-from fnmatch import fnmatchcase
 from hashlib import sha256
 import importlib.util
 import json
@@ -18,6 +17,7 @@ import re
 from pathlib import Path
 import time
 
+from ..path_patterns import matches_any
 from .._version import __version__
 from ..graph import compose_graph
 from ..scip import ingest_scip
@@ -242,6 +242,9 @@ class ScipAnalysisTool(AnalysisTool):
             for receipt in receipts
         ]
         sources, owner = [], {}
+        # Kept as tuples: each file is checked against them (matches_any).
+        included = None if file_patterns is None else tuple(file_patterns)
+        skipped = tuple(skip_patterns or ())
         for path, receipt in zip(self.index_paths, receipts):
             # The receipt vouches for the index's digest, so it is read whole:
             # a size cap would refuse a big repository's index (lobe-chat's
@@ -277,13 +280,8 @@ class ScipAnalysisTool(AnalysisTool):
                 return (
                     language in wanted
                     and language in _receipt_languages(receipt)
-                    and (
-                        file_patterns is None
-                        or any(fnmatchcase(file, pattern) for pattern in file_patterns)
-                    )
-                    and not any(
-                        fnmatchcase(file, pattern) for pattern in (skip_patterns or ())
-                    )
+                    and (included is None or matches_any(file, included))
+                    and not matches_any(file, skipped)
                 )
 
             source = replace(
