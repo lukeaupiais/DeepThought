@@ -14,6 +14,18 @@ exported clients are followed through imports (relative paths, tsconfig
 ``paths`` and workspace packages) into the files that use them; a method
 called on a name bound in a file only to clients of one service is a call
 of that service's rpc.
+
+protoc-gen-es (v2) declares a descriptor as ``export const XService:
+GenService<...> = serviceDesc(file_x, 0)``, which names the service only
+through the encoded file, and the ``x_pb`` module is often built, not
+committed. A name imported from ``.../x_pb`` that no file of the
+repository declares a descriptor for is the service of that simple name
+in the proto file ``x.proto`` whose path shares the longest unique tail
+with the module's. A repository function that returns a function making
+a client on its first parameter (``createClientFor(X)`` returning
+``(transport) => createClient(X, transport)``) makes, when called on a
+descriptor, a maker: a call of the maker, or a value declared
+``ReturnType<typeof maker>``, is a client of that service.
 """
 
 from __future__ import annotations
@@ -32,6 +44,8 @@ FACTORIES = frozenset(
 _TEST_FILE = re.compile(
     r"(?:^|/)__tests__/|\.(?:spec|test)(?:\.[\w-]+)?\.[cm]?[jt]sx?$"
 )
+# protoc-gen-es writes the descriptors of ``x.proto`` to ``x_pb.(js|ts)``.
+_PB = re.compile(r"_pb(?:\.[cm]?[jt]s|\.d\.ts)?$")
 _FULL_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 CLIENT_TYPES = frozenset({"PromiseClient", "Client", "CallbackClient"})
 # NestJS's gRPC transport: ClientGrpc.getService(name) makes a client of
@@ -246,9 +260,10 @@ def _callee(call, content):
 
 
 def wrappers(root, content):
-    """Names of the file's top-level functions that return a factory call
-    on their first parameter (directly or inside the returned expression)."""
-    found = set()
+    """{name: curried} of the file's top-level functions that return a
+    factory call on their first parameter (directly or inside the returned
+    expression); curried when what they return is itself a function."""
+    found = {}
     for name, value, declaration, _ in _exported(root):
         function = declaration if declaration.type == "function_declaration" else value
         if name is None or function is None:
@@ -285,7 +300,11 @@ def wrappers(root, content):
                 and _text(argument, content) == first
                 for n in _walk(expression)
             ):
-                found.add(_text(name, content))
+                found[_text(name, content)] = expression.type in (
+                    "arrow_function",
+                    "function_expression",
+                    "function",
+                )
                 break
     return found
 
@@ -383,9 +402,11 @@ def _return_types(root, content):
 class Scripts:
     """Per-file facts of the repository's scripts, and import resolution."""
 
-    def __init__(self, trees, resolve):
+    def __init__(self, trees, resolve, services=None):
         self.trees = trees  # {path: (content, tree)}
         self.resolve = resolve  # (file, module) -> path or None
+        # {proto file path: {simple service name: full name}}
+        self.services = services or {}
         self.imports, self.descriptors, self.types, self.wrappers = {}, {}, {}, {}
         self.implementations, self.returns = {}, {}
         self.constructors = {}
@@ -417,6 +438,29 @@ class Scripts:
         self._wrapper_table = {
             p: dict.fromkeys(w, True) for p, w in self.wrappers.items()
         }
+        self._curried_table = {
+            p: {name: True for name, curried in w.items() if curried}
+            for p, w in self.wrappers.items()
+        }
+        # {path: {name: full service}} of top-level values a curried
+        # wrapper made on a descriptor.
+        self.makers = {}
+        for path, (content, tree) in trees.items():
+            self.makers[path] = {}
+            for name, value, _, _ in _exported(tree.root_node):
+                made = _strip(value)
+                if name is None or made is None or made.type != "call_expression":
+                    continue
+                if not self._lookup(
+                    self._curried_table,
+                    path,
+                    made.child_by_field_name("function"),
+                    content,
+                ):
+                    continue
+                service = self.descriptor(path, _first_argument(made), content)
+                if service is not None:
+                    self.makers[path][_text(name, content)] = service
 
     def nest(self, file):
         """{local name: export} of the names a file imports from
@@ -490,6 +534,34 @@ class Scripts:
                 return _GeneratedClient(export[: -len(suffix)])
         return None
 
+    def _generated_descriptor(self, module, export):
+        """The full name of service ``export`` of the proto file a
+        generated descriptor module ``module`` (``.../x_pb``) was made
+        from: of the proto files declaring a service of that simple name,
+        the one whose path shares the longest tail with the module's,
+        when one does."""
+        if export is None or not _PB.search(module):
+            return None
+        stem = _PB.sub("", module).split("/")
+        stem[-1] += ".proto"
+        best, ties = 0, []
+        for proto, names in self.services.items():
+            full = names.get(export)
+            if full is None:
+                continue
+            parts = proto.split("/")
+            shared = 0
+            while (
+                shared < min(len(parts), len(stem))
+                and parts[-1 - shared] == stem[-1 - shared]
+            ):
+                shared += 1
+            if shared > best:
+                best, ties = shared, [full]
+            elif shared == best and shared:
+                ties.append(full)
+        return ties[0] if len(set(ties)) == 1 else None
+
     def _lookup(self, table, file, node, content):
         """table[file][name] of a local or imported name, or of ``ns.name``
         for a namespace import."""
@@ -503,6 +575,10 @@ class Scripts:
             found = None if origin is None else self.exported_from(table, *origin)
             if found is None and table in (self.types, self.constructors):
                 found = self._generated_client(file, name)
+            if found is None and table is self.descriptors:
+                found = self._generated_descriptor(
+                    *self.imports[file].get(name, ("", None))
+                )
             return found
         if node.type in ("member_expression", "nested_type_identifier"):
             owner = node.named_children[0]
@@ -513,11 +589,14 @@ class Scripts:
             if found is None or found[1] is not None:
                 return None
             target = self.resolve(file, found[0])
-            return (
+            made = (
                 None
                 if target is None
                 else self.exported_from(table, target, _text(last, content))
             )
+            if made is None and table is self.descriptors:
+                made = self._generated_descriptor(found[0], _text(last, content))
+            return made
         return None
 
     def exported_from(self, table, path, name, depth=0):
@@ -612,17 +691,20 @@ class Scripts:
             service = self.typed(path, kind, self.trees[path][0])
             if service is not None:
                 return service
+        # A call of a maker (``createXClient(transport)``).
+        made = self._lookup(self.makers, file, function, content)
+        if made is not None:
+            return made
         service = self.descriptor(file, _first_argument(node), content)
         if service is None:
             return None
         name = _callee(node, content)
         if name in FACTORIES:
             return service
-        if function is not None and self._lookup(
-            self._wrapper_table,
-            file,
-            function,
-            content,
+        if (
+            function is not None
+            and self._lookup(self._wrapper_table, file, function, content)
+            and not self._lookup(self._curried_table, file, function, content)
         ):
             return service
         return None
@@ -670,9 +752,24 @@ class Scripts:
         if type_node.type == "generic_type":
             name = type_node.child_by_field_name("name")
             arguments = type_node.child_by_field_name("type_arguments")
+            written = "" if name is None else _text(name, content)
+            # ReturnType<typeof maker>
+            if (
+                written == "ReturnType"
+                and arguments is not None
+                and len(arguments.named_children) == 1
+                and arguments.named_children[0].type == "type_query"
+                and arguments.named_children[0].named_children
+            ):
+                return self._lookup(
+                    self.makers,
+                    file,
+                    arguments.named_children[0].named_children[0],
+                    content,
+                )
             if (
                 name is not None
-                and _text(name, content).rpartition(".")[2] in CLIENT_TYPES
+                and written.rpartition(".")[2] in CLIENT_TYPES
                 and arguments is not None
                 and len(arguments.named_children) == 1
                 and arguments.named_children[0].type == "type_query"
