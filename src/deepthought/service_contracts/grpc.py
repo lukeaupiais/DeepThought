@@ -708,6 +708,28 @@ def _go_declared_type(node, name, content):
     return None
 
 
+def _go_connect_packages(root, content):
+    """The names a Go file imports protoc-gen-connect-go packages under:
+    the generator names each package for its proto package with a
+    ``connect`` suffix (``.../session/v2/sessionconnect``)."""
+    names = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type != "import_spec":
+            stack.extend(node.named_children)
+            continue
+        path = node.child_by_field_name("path")
+        if path is None:
+            continue
+        last = _text(path, content).strip('"`').rpartition("/")[2]
+        alias = node.child_by_field_name("name")
+        name = _text(alias, content) if alias is not None else last
+        if last.endswith("connect") and name not in ("_", "."):
+            names.add(name)
+    return names
+
+
 def go_registrations(tree, content, constructors=None):
     """(service, implementation type, rule, line) of
     ``pb.RegisterXServer(s, impl)``.
@@ -721,6 +743,7 @@ def go_registrations(tree, content, constructors=None):
     values = {}
     for name, value in _bindings(root, "go", content):
         values.setdefault(name, []).append(_unwrap(value))
+    generated = _go_connect_packages(root, content)
     found = []
     stack = [root]
     while stack:
@@ -728,19 +751,33 @@ def go_registrations(tree, content, constructors=None):
         stack.extend(node.named_children)
         name = _callee_name(node, "go", content)
         match = re.fullmatch(r"Register(\w+)Server", name or "")
+        position = 1
         if not match:
-            continue
+            # protoc-gen-connect-go's xconnect.NewXHandler(impl, opts...),
+            # read here where the type checker could not (the generated
+            # package is built, not committed).
+            match = re.fullmatch(r"New(\w+)Handler", name or "")
+            function = node.child_by_field_name("function")
+            if (
+                not match
+                or function is None
+                or function.type != "selector_expression"
+                or _text(function.child_by_field_name("operand"), content)
+                not in generated
+            ):
+                continue
+            position = 0
         arguments = node.child_by_field_name("arguments").named_children
-        if len(arguments) != 2:
+        if len(arguments) != 2 if position else not arguments:
             continue
-        implementation = _unwrap(arguments[1])
+        implementation = _unwrap(arguments[position])
         declared = None
         if implementation.type == "identifier":
             name = _text(implementation, content)
             assigned = values.get(name, [])
             declared = _go_declared_type(node, name, content) if not assigned else None
             implementation = assigned[0] if len(assigned) == 1 else None
-        type_name, rule = None, GO_REGISTER
+        type_name, rule = None, GO_REGISTER if position else GO_CONNECT_HANDLER
         if declared is not None:
             type_name = declared
         if implementation is not None and implementation.type == "composite_literal":
