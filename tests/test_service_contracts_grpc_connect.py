@@ -615,5 +615,110 @@ class NestGrpcTests(unittest.TestCase):
         )
 
 
+# protoc-gen-es v2 descriptors, built from the protos and not committed; the
+# same simple service name in two versions of the API.
+ES_PROTOS = {
+    "proto/acme/session/v2/session_service.proto": """\
+syntax = "proto3";
+package acme.session.v2;
+message R {}
+service SessionService { rpc ListSessions (R) returns (R); }
+""",
+    "proto/acme/session/v2beta/session_service.proto": """\
+syntax = "proto3";
+package acme.session.v2beta;
+message R {}
+service SessionService { rpc ListSessions (R) returns (R); }
+""",
+}
+
+ES_CLIENT_PACKAGE = {
+    "packages/client/src/helpers.ts": """\
+import type { DescService } from "@bufbuild/protobuf";
+import { createClient, Transport } from "@connectrpc/connect";
+
+export function createClientFor<T extends DescService>(service: T) {
+  return (transport: Transport) => createClient(service, transport);
+}
+""",
+    "packages/client/src/v2.ts": """\
+import { SessionService } from "@acme/proto/acme/session/v2/session_service_pb.js";
+import { createClientFor } from "./helpers";
+
+export const createSessionServiceClient = createClientFor(SessionService);
+""",
+    "web/src/grpc.service.ts": """\
+import { createSessionServiceClient } from "../../packages/client/src/v2";
+
+export class GrpcService {
+  public session!: ReturnType<typeof createSessionServiceClient>;
+
+  start(transport: any) {
+    this.session = createSessionServiceClient(transport);
+  }
+}
+""",
+    "web/src/session.service.ts": """\
+import { GrpcService } from "./grpc.service";
+
+export class SessionService {
+  constructor(private readonly grpcService: GrpcService) {}
+
+  list() {
+    return this.grpcService.session.listSessions({});
+  }
+}
+""",
+    "web/src/direct.ts": """\
+import { createSessionServiceClient } from "../../packages/client/src/v2";
+
+export function listing(transport: any) {
+  const client = createSessionServiceClient(transport);
+  return client.listSessions({});
+}
+""",
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars or grpcio-tools are missing")
+@needs_typescript
+class GeneratedDescriptorTests(unittest.TestCase):
+    """A descriptor module built from the protos, not committed, and a
+    client made through a function that returns the client factory."""
+
+    def test_requests_through_uncommitted_descriptors_and_makers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in {**ES_PROTOS, **ES_CLIENT_PACKAGE}.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "REQUESTS" and r.target_labels == ["GrpcMethod", "Contract"]
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "web/src/direct.ts",
+                    "acme.session.v2.SessionService/ListSessions",
+                    CONNECT_CALL,
+                ),
+                (
+                    "web/src/session.service.ts",
+                    "acme.session.v2.SessionService/ListSessions",
+                    CONNECT_CALL,
+                ),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1543,7 +1543,13 @@ def collect(
             providers,
         )
 
-        read = Scripts(scripts, script_resolver(root, scripts))
+        services = {}
+        for (service, _), found in index.methods.items():
+            for method in found:
+                services.setdefault(method.file, {})[service.rpartition(".")[2]] = (
+                    service
+                )
+        read = Scripts(scripts, script_resolver(root, scripts), services)
         handlers.update(providers(read, definitions, index))
         handlers.update(nest_handlers(read, definitions, index))
         seen = {(c.file, c.line, c.column) for c in calls}
