@@ -719,6 +719,40 @@ class GeneratedDescriptorTests(unittest.TestCase):
             ],
         )
 
+    def test_requests_through_an_unbuilt_workspace_package(self):
+        # The client package is imported by name, and its package.json
+        # points at a bundle that was never built: the import resolves to
+        # the entry's source.
+        files = dict(ES_CLIENT_PACKAGE)
+        files["packages/client/package.json"] = """\
+{
+  "name": "@acme/client",
+  "exports": {
+    "./v2": {"types": "./dist/v2.d.ts", "import": "./dist/v2.js"}
+  }
+}
+"""
+        for name in ("web/src/grpc.service.ts", "web/src/direct.ts"):
+            files[name] = files[name].replace(
+                '"../../packages/client/src/v2"', '"@acme/client/v2"'
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in {**ES_PROTOS, **files}.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        self.assertEqual(
+            sorted(
+                r.source_match["qualified_name"].split("::")[1]
+                for r in output.relationships
+                if r.type == "REQUESTS"
+                and r.target_labels == ["GrpcMethod", "Contract"]
+            ),
+            ["web/src/direct.ts", "web/src/session.service.ts"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
