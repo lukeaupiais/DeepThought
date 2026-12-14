@@ -371,6 +371,9 @@ def _go_dynamic_lines(metric):
             + (f"; first error: {reason[0][:160]}" if reason else "")
             + ")"
         )
+        # Marked as the indexer's untyped calls are: a reader (or a gate)
+        # must not take the Go call graph as whole.
+        text = "INCOMPLETE GO CALL GRAPH: " + text
     return [text + "."]
 
 
