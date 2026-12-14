@@ -105,8 +105,9 @@ REPORT_BY_AGENT = (
 )
 # Step 5 when the engine writes the answer from the plan (the default).
 REPORT_BY_ENGINE = (
-    "5. Call checkPlan(report=true): its final_answer is the plan's answer, "
-    "written from the plan. Give it as your final answer as it is. If a "
+    '5. Call checkPlan(report=true, parts=["final_answer"]): final_answer '
+    "is the plan's answer, written from the plan (other reports name it "
+    "without its text). Give it as your final answer as it is. If a "
     "line is wrong or a change is missing, change the plan (a step, or a "
     "decision with its reason) and ask for the report again; do not "
     "rewrite the text."
@@ -991,9 +992,10 @@ def create_server(instructions=None):
             in ``more_parts``: ``parts=["open", ...]`` lists those,
             ``full=true`` every part; ask for ``changes`` before writing
             the answer. Unless the server runs with
-            ``DEEPTHOUGHT_PLAN_ANSWER=agent``, every report gives
+            ``DEEPTHOUGHT_PLAN_ANSWER=agent``, every report names
             ``final_answer`` (the answer written from the plan, to hand in
-            as it is) and names ``plan_places`` in ``more_parts`` instead:
+            as it is; ``parts=["final_answer"]`` gives it whole) and
+            ``plan_places`` in ``more_parts``:
             a wrong or missing line is fixed in the plan, not the text. A
             part an earlier report gave and that has not
             changed since is named in ``same_as_last_report`` instead of
