@@ -24,7 +24,7 @@ from .. import imports as import_rules
 from .. import go_interfaces
 from .. import grammar_gaps
 from .. import inheritance as base_rules
-from ..engine import RUST_ITEM_MACROS, analyze_repository
+from ..engine import RUST_ITEM_MACROS, analyze_repository, map_in_workers
 from ..generated_files import generated_files
 from .. import js_callgraph, python_value_calls, scip_calls, ts_modules
 from ..pyright_calls import PyrightDefinitions
@@ -599,46 +599,58 @@ def _declaration_sources(root, result):
 
     Each analyzed file is read again; it contributes only if its digest equals
     the one the analysis recorded, so stored text always matches the facts.
+    Files are read in the analysis's file reader workers.
     """
-    sources, changed, parsers = {}, [], {}
-    item_macros = [
+    item_macros = tuple(
         name
         for name in dict(result.analyzer_versions).get(RUST_ITEM_MACROS, "").split(",")
         if name
+    )
+    jobs = [
+        (str(root), item.file, item.language, item.digest, result.repository_id)
+        + (item_macros,)
+        for item in result.coverage
+        if item.status in {"analyzed", "partial"}
+        and item.digest is not None
+        and Path(item.file).suffix in LANGUAGES.get(item.language, ((),))[0]
     ]
-    for item in result.coverage:
-        suffix = Path(item.file).suffix
-        if (
-            item.status not in {"analyzed", "partial"}
-            or item.digest is None
-            or suffix not in LANGUAGES.get(item.language, ((),))[0]
-        ):
-            continue
-        try:
-            content = (Path(root) / item.file).read_bytes()
-        except OSError:
-            content = None
-        if content is None or sha256(content).hexdigest() != item.digest:
-            changed.append(item.file)
-            continue
-        # A Vue component is read as its script blocks.
-        suffix, content = script_source(item.file, content)
-        key = (item.language, suffix)
-        if key not in parsers:
-            parsers[key] = make_parser(item.language, suffix)
-        sources.update(
-            declaration_sources(
-                parse_source(parsers[key], item.language, suffix, content),
-                content,
-                result.repository_id,
-                item.file,
-                expander=RustExpander(content, item_macros)
-                if item.language == "rust"
-                else None,
-                language=item.language,
-            )
-        )
+    sources, changed = {}, []
+    for job, found in zip(jobs, map_in_workers(_file_declaration_sources, jobs)):
+        if found is None:
+            changed.append(job[1])
+        else:
+            sources.update(found)
     return sources, sorted(changed)
+
+
+_DECLARATION_PARSERS = {}
+
+
+def _file_declaration_sources(job):
+    """One file's declaration sources, or None when its bytes no longer
+    have the analyzed digest."""
+    root, file, language, digest, repository_id, item_macros = job
+    try:
+        content = (Path(root) / file).read_bytes()
+    except OSError:
+        return None
+    if sha256(content).hexdigest() != digest:
+        return None
+    # A Vue component is read as its script blocks.
+    suffix, content = script_source(file, content)
+    key = (language, suffix)
+    if key not in _DECLARATION_PARSERS:
+        _DECLARATION_PARSERS[key] = make_parser(language, suffix)
+    return declaration_sources(
+        parse_source(_DECLARATION_PARSERS[key], language, suffix, content),
+        content,
+        repository_id,
+        file,
+        expander=RustExpander(content, list(item_macros))
+        if language == "rust"
+        else None,
+        language=language,
+    )
 
 
 _CALL_RULE_TEXT = {
