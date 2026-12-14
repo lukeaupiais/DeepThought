@@ -410,6 +410,150 @@ _STORING = re.compile(
 )
 
 
+class _Puts(_Writes):
+    """The position (line, UTF-8 column) of the method name when a field
+    named at a position is the receiver of a method call with arguments
+    (``this.items.next(v)``), else None: whether the call puts its value
+    into the object the field holds is the called method's declaration's
+    to say (``_PutsValue``)."""
+
+    def __call__(self, file, line, column):
+        language, tree = self._tree(file)
+        if tree is None or language not in ("typescript", "javascript"):
+            return None
+        point = (line - 1, column)
+        node = tree.root_node.named_descendant_for_point_range(point, point)
+        if node is None or node.type not in ("property_identifier", "identifier"):
+            return None
+        access = node.parent
+        if access is not None and access.type == "member_expression":
+            if access.child_by_field_name("property") != node:
+                return None
+        else:
+            access = node
+        receiver = access
+        while receiver.parent is not None and receiver.parent.type in (
+            "non_null_expression",
+            "parenthesized_expression",
+        ):
+            receiver = receiver.parent
+        method = receiver.parent
+        if method is None or method.type != "member_expression":
+            return None
+        if method.child_by_field_name("object") != receiver:
+            return None
+        call = method.parent
+        if call is None or call.type != "call_expression":
+            return None
+        if call.child_by_field_name("function") != method:
+            return None
+        arguments = call.child_by_field_name("arguments")
+        if arguments is None or not arguments.named_children:
+            return None
+        name = method.child_by_field_name("property")
+        if name is None:
+            return None
+        return (name.start_point.row + 1, name.start_point.column)
+
+
+# A scip-typescript method symbol: package, version, the declaring file's
+# path (names with dots in backticks), the declaring type and the method.
+_TS_METHOD = re.compile(
+    r"^scip-typescript npm (\S+) \S+ ((?:[^/ ]+/)*)`?([^/`]+)`?/(\w+)#(\w+)\(\)\.$"
+)
+
+
+class _PutsValue:
+    """Whether a method a scip-typescript symbol names puts its argument
+    into the object it is called on: the type declaring it (in the
+    repository or a package under node_modules) takes a type parameter,
+    the method's first parameter has exactly that type, and it returns
+    void, as a stream's ``next(value: T): void`` or a signal's
+    ``set(value: T): void`` does. The compiler's declaration file decides,
+    not the method's name: a collection's ``push`` returns a number and
+    ``indexOf`` reads, so neither counts."""
+
+    def __init__(self, root):
+        self.root, self.found, self.parser = root, {}, None
+
+    def _package(self, package, near):
+        directory = (self.root / near).parent
+        while True:
+            candidate = directory / "node_modules" / package
+            if candidate.is_dir():
+                return candidate
+            if directory == self.root or directory == directory.parent:
+                return None
+            directory = directory.parent
+
+    def __call__(self, symbol, near):
+        match = _TS_METHOD.match(symbol)
+        if match is None:
+            return False
+        package, folders, name, owner, method = match.groups()
+        key = (package, folders, name, owner, method)
+        if key in self.found:
+            return self.found[key]
+        found = False
+        base = self.root if package == "." else self._package(package, near)
+        path = None if base is None else base / folders / name
+        if path is not None and path.is_file():
+            try:
+                found = self._declares(path.read_bytes(), owner, method)
+            except (OSError, ValueError):
+                found = False
+        self.found[key] = found
+        return found
+
+    def _declares(self, content, owner, method):
+        if self.parser is None:
+            self.parser = make_parser("typescript", ".ts")
+        tree = parse_source(self.parser, "typescript", ".ts", content)
+        text = lambda n: content[n.start_byte : n.end_byte].decode("utf-8")  # noqa: E731
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            stack.extend(node.named_children)
+            if node.type not in (
+                "class_declaration",
+                "abstract_class_declaration",
+                "interface_declaration",
+            ):
+                continue
+            named = node.child_by_field_name("name")
+            if named is None or text(named) != owner:
+                continue
+            parameters = node.child_by_field_name("type_parameters")
+            generic = {
+                text(p.child_by_field_name("name"))
+                for p in (parameters.named_children if parameters else ())
+                if p.child_by_field_name("name") is not None
+            }
+            if not generic:
+                return False
+            body = node.child_by_field_name("body")
+            for member in body.named_children if body is not None else ():
+                if member.type not in ("method_signature", "method_definition"):
+                    continue
+                called = member.child_by_field_name("name")
+                if called is None or text(called) != method:
+                    continue
+                returned = member.child_by_field_name("return_type")
+                if returned is None or text(returned).lstrip(": ").strip() != "void":
+                    continue
+                listed = member.child_by_field_name("parameters")
+                first = (
+                    listed.named_children[0]
+                    if listed and listed.named_children
+                    else None
+                )
+                kind = first.child_by_field_name("type") if first is not None else None
+                if kind is not None and text(kind).lstrip(": ").strip() in generic:
+                    return True
+            return False
+        return False
+
+
 class _Holders(_Writes):
     """Where a function or type named at a position is stored into a
     container: an argument of a standard collection's storing method on the
@@ -841,6 +985,8 @@ def bind_uses(result: AnalysisResult, indexes, root):
     writes = _Writes(root)
     copies = _Copies(root, writes)
     holders = _Holders(root, writes)
+    puts = _Puts(root, writes)
+    puts_value = _PutsValue(root)
     returns = _Returns(root, writes)
     keyed = _Keyed(root, writes)
     # Field reads by position, and field writes with the position their
@@ -986,6 +1132,18 @@ def bind_uses(result: AnalysisResult, indexes, root):
                         if writes(reference.file, reference.line, column)
                         else read
                     )
+                    method_at = (
+                        puts(reference.file, reference.line, column)
+                        if target_kind == READS_FIELD
+                        else None
+                    )
+                    if method_at is not None and any(
+                        puts_value(r.native_id, reference.file)
+                        for r in references_at(reference.file, method_at, view)
+                    ):
+                        # ``this.items.next(v)``: the value goes into what
+                        # the field holds, and the field's readers get it.
+                        target_kind = WRITES_FIELD
                     target = found.id
                 else:
                     continue

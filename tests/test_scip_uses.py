@@ -966,6 +966,65 @@ class GoEnvironmentTagTest(unittest.TestCase):
         self.assertIn(("describe", "Config.Class"), edges("READS_FIELD"))
 
 
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-typescript"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-typescript and the scip extra",
+)
+class PutValueTest(unittest.TestCase):
+    def test_a_value_put_into_a_held_object_writes_the_field(self):
+        files = {
+            "package.json": '{"name": "app", "dependencies": {"streams": "1.0.0"}}',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+            "node_modules/streams/package.json": (
+                '{"name": "streams", "version": "1.0.0", "types": "index.d.ts"}'
+            ),
+            "node_modules/streams/index.d.ts": (
+                "export declare class Stream<T> {\n"
+                "  constructor(initial: T);\n"
+                "  emit(value: T): void;\n"
+                "  find(value: T): boolean;\n"
+                "  watch(listener: (value: T) => void): void;\n"
+                "}\n"
+            ),
+            "app.ts": (
+                'import { Stream } from "streams";\n'
+                "export class Store {\n"
+                "  public items: Stream<string[]> = new Stream<string[]>([]);\n"
+                "  public load(found: string[]): void {\n"
+                "    this.items.emit(found);\n"
+                "  }\n"
+                "  public has(name: string[]): boolean {\n"
+                "    return this.items.find(name);\n"
+                "  }\n"
+                "}\n"
+                "export class View {\n"
+                "  constructor(private readonly store: Store) {}\n"
+                "  public show(): void {\n"
+                "    this.store.items.watch((v) => console.log(v));\n"
+                "  }\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            _, edges = _edges(root, ("typescript",))
+        kinds = {
+            (kind, source)
+            for kind, source, target in edges
+            if target == "Store.items" and kind in ("READS_FIELD", "WRITES_FIELD")
+        }
+        self.assertIn(("WRITES_FIELD", "Store.load"), kinds)
+        self.assertIn(("READS_FIELD", "Store.has"), kinds)
+        self.assertNotIn(("WRITES_FIELD", "Store.has"), kinds)
+        # A listener is not a value of the held type.
+        self.assertIn(("READS_FIELD", "View.show"), kinds)
+        self.assertNotIn(("WRITES_FIELD", "View.show"), kinds)
+
+
 if __name__ == "__main__":
     unittest.main()
 
