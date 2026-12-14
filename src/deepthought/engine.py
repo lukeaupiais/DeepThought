@@ -57,6 +57,11 @@ from ._version import __version__
 # Diagnostics a parsed file can produce; any other diagnostic for a recorded
 # file means the file was not fully parsed, so its facts are not reused.
 _PARSE_DIAGNOSTICS = {"syntax_error"}
+# The last analysis of this process, by (resolved root, repository id).
+# Several tools of one index read the same tree (tree-sitter, then the
+# service and data contracts); each later read reuses the facts of files
+# whose bytes did not change (reusable_files) instead of parsing them again.
+_LAST_ANALYSIS = {}
 _SCRIPT_MANIFESTS = frozenset({"tsconfig.json", "jsconfig.json", "package.json"})
 # A whole repository by default: a large monorepo can hold tens of
 # thousands of source files.
@@ -324,6 +329,10 @@ def analyze_repository(
         except ImportError:
             pass  # The grammar is missing: each Rust file reports it.
     item_macros = [m for m in versions.get(RUST_ITEM_MACROS, "").split(",") if m]
+    if previous is None:
+        # Another tool of this run read the same tree: its facts stand in
+        # for files whose bytes are unchanged, as an explicit previous does.
+        previous = _LAST_ANALYSIS.get((root, repository_id))
     reusable, rejected = reusable_files(previous, repository_id)
     stats = {"reused": 0, "parsed": 0, "previous_rejected": rejected}
     cancelled = False
@@ -695,7 +704,7 @@ def analyze_repository(
     snapshot = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
     if reuse is not None:
         reuse.update(stats)
-    return AnalysisResult(
+    result = AnalysisResult(
         repository_id,
         snapshot,
         status,
@@ -712,3 +721,7 @@ def analyze_repository(
         packages=tuple(packages),
         impls=tuple(impls),
     )
+    if not cancelled:
+        _LAST_ANALYSIS.clear()
+        _LAST_ANALYSIS[(root, repository_id)] = result
+    return result
