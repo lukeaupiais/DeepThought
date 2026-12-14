@@ -283,7 +283,7 @@ def _without_rollback(text):
 def _ddl_statements(content: bytes):
     """(text, statements) of a SQL file, each statement a list of sqlglot
     tokens split at semicolons, or None when the file is not UTF-8 or no
-    dialect of DDL_DIALECTS tokenizes it. The rows of a psql COPY ... FROM
+    sqlglot dialect tokenizes it. The rows of a psql COPY ... FROM
     STDIN (a pg_dump file) and the undo sections of a migration file
     (_without_rollback) are blank lines in ``text``."""
     import sqlglot
@@ -295,7 +295,12 @@ def _ddl_statements(content: bytes):
     except UnicodeDecodeError:
         return None
     tokens = None
-    for dialect in DDL_DIALECTS:
+    # Splitting needs only tokens: when none of DDL_DIALECTS tokenizes the
+    # file (another warehouse's syntax, such as Snowflake's stage names in
+    # a COPY or PUT), every other dialect sqlglot ships is tried, in name
+    # order; the statements are still parsed with DDL_DIALECTS.
+    others = sorted(str(d.value) for d in sqlglot.Dialects if d.value)
+    for dialect in (*DDL_DIALECTS, *(d for d in others if d not in DDL_DIALECTS)):
         try:
             tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(text)
         except (SqlglotError, ValueError):

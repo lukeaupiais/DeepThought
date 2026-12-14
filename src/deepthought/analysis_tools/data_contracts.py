@@ -6352,8 +6352,7 @@ class DataContractTool(AnalysisTool):
         )
         status = (
             "partial"
-            if unreadable
-            or kysely_unindexed
+            if kysely_unindexed
             or gorm_naming_unread
             or typeorm_naming_unread
             or django_unread
@@ -6362,8 +6361,11 @@ class DataContractTool(AnalysisTool):
             or result.status != "succeeded"
             else "succeeded"
         )
+        # A schema file no reader takes is a parse gap like a syntax error
+        # outside the focus languages: named, but the run stays complete.
         warnings = [
-            f"{path}: not read: not UTF-8 text, or no sqlglot dialect tokenizes it"
+            f"sql_file_unread: {path}: not UTF-8 text, or no sqlglot dialect "
+            "tokenizes it"
             for path in unreadable
         ]
         warnings += [
