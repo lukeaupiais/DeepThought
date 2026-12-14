@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import posixpath
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -85,17 +86,46 @@ def _built_from_pin(binary, go, environ):
     except (OSError, subprocess.SubprocessError) as error:
         raise GoCallgraphUnavailable(f"go cannot be run: {error}") from None
     fields = [line.split() for line in built.splitlines()]
-    return ["path", GO_CALLGRAPH_PROGRAM] in (f[:2] for f in fields) and (
-        GO_CALLGRAPH_MODULE,
-        GO_CALLGRAPH_VERSION,
-    ) in {tuple(f[1:3]) for f in fields if f[:1] in (["mod"], ["dep"])}
+    return (
+        ["path", GO_CALLGRAPH_PROGRAM] in (f[:2] for f in fields)
+        and (GO_CALLGRAPH_MODULE, GO_CALLGRAPH_VERSION)
+        in {tuple(f[1:3]) for f in fields if f[:1] in (["mod"], ["dep"])}
+        and _reads_toolchain(fields[0][-1] if fields and fields[0] else "", go, environ)
+    )
+
+
+def _language_version(text):
+    """(major, minor) of a Go version such as "go1.27.3", or None."""
+    match = re.match(r"go(\d+)\.(\d+)", text or "")
+    return (int(match[1]), int(match[2])) if match else None
+
+
+def _reads_toolchain(built_with, go, environ):
+    """Whether a tool built with Go ``built_with`` can type-check what
+    ``go`` lists: go/types refuses source of a newer language version
+    than its own ("package requires newer Go version go1.27 (application
+    built with go1.26)"), the standard library's included, so every
+    package would fail to load."""
+    try:
+        running = subprocess.run(
+            [go, "env", "GOVERSION"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**environ},
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise GoCallgraphUnavailable(f"go cannot be run: {error}") from None
+    built, needed = _language_version(built_with), _language_version(running)
+    return built is not None and (needed is None or built >= needed)
 
 
 def locate_go_callgraph(environ=None, go="go"):
     """The gocallgraph binary: ``$DEEPTHOUGHT_GO_CALLGRAPH`` if set, else
     ``deepthought-gocallgraph`` on PATH (``go install`` in its directory, as
     offline hosts need) if built from this source's module with the pinned
-    ``golang.org/x/tools`` (as ``go version -m`` reports), else gocallgraph
+    ``golang.org/x/tools`` (as ``go version -m`` reports) by a Go no older
+    than the ``go`` it runs with (``_reads_toolchain``), else gocallgraph
     built into the cache, which downloads its pinned modules once. Raises
     ``GoCallgraphUnavailable`` when none can be had."""
     from .go_facts import build
@@ -128,7 +158,8 @@ def locate_go_callgraph(environ=None, go="go"):
     if not _built_from_pin(found, go, environ):
         raise GoCallgraphUnavailable(
             f"{found} is not built from {GO_CALLGRAPH_PROGRAM} with "
-            f"{GO_CALLGRAPH_MODULE} {GO_CALLGRAPH_VERSION}"
+            f"{GO_CALLGRAPH_MODULE} {GO_CALLGRAPH_VERSION} by a Go at least "
+            "as new as the go command it runs with"
         )
     return found
 
