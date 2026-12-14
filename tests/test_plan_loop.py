@@ -1625,10 +1625,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # counted as changing until decided; the report asks about them,
         # each with the line that uses the changed code.
         (question,) = out["questions"]
-        self.assertTrue(question.startswith("app/api.py: the plan changes this file"))
+        self.assertTrue(question.startswith("app/api.py: the plan changes load;"))
         self.assertIn("app/api.py:33 digest [re-test]: calls load", question)
         self.assertIn("L33: account = load(conn, 1)", question)
         self.assertIn("`digest` (33)", out["final_answer"])
+        # The part the step names is the step's own change, named with it.
+        self.assertIn("`load` (", out["final_answer"])
         self.assertIn("questions lists", out["next"])
         await plan_loop.edit_plan(
             self.service,
