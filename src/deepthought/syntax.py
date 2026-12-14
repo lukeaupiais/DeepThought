@@ -10,6 +10,7 @@ import json
 import posixpath
 from pathlib import PurePosixPath
 import re
+import threading
 
 from .models import CallSite, Definition, ImplBlock, Import, PackageClause, Supertype
 
@@ -3112,6 +3113,25 @@ def _redeclared(function, content, names):
     """Of ``names``, those a declaration in ``function``'s body declares
     again (a Go ``:=`` or ``var``, a JavaScript ``let``, ``const`` or
     ``var``), outside functions nested in it."""
+    return _local_declarations(function, content) & names
+
+
+# The names each function body declares, kept for the file being read:
+# every call in a function asks about the same body, and walking it again
+# per call made reading a file quadratic in its function sizes.
+_DECLARATIONS_SEEN = threading.local()
+
+
+def _local_declarations(function, content):
+    """Every name a declaration in ``function``'s body declares (see
+    ``_redeclared``), outside functions nested in it."""
+    seen = _DECLARATIONS_SEEN
+    if getattr(seen, "content", None) is not content:
+        seen.content, seen.names = content, {}
+    key = (function.start_byte, function.end_byte, function.type)
+    found = seen.names.get(key)
+    if found is not None:
+        return found
     found = set()
     body = function.child_by_field_name("body")
     stack = [] if body is None else [body]
@@ -3125,11 +3145,13 @@ def _redeclared(function, content, names):
                 stack_names = [target]
                 while stack_names:
                     n = stack_names.pop()
-                    if n.type == "identifier" and _text(n, content) in names:
+                    if n.type == "identifier":
                         found.add(_text(n, content))
                     elif n.type == "expression_list":
                         stack_names.extend(n.named_children)
         stack.extend(node.named_children)
+    found = frozenset(found)
+    seen.names[key] = found
     return found
 
 
