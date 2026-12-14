@@ -155,9 +155,10 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
     )
     if not isinstance(revision, str) or not revision.strip():
         raise ValueError("Graph revision snapshot_id must be nonempty")
-    # Single output follows the same batch admission path without changing its semantic fingerprint.
+    # Single output follows the same batch admission path without changing its
+    # semantic fingerprint. It is not copied: the writer only reads it.
     if len(outputs) == 1 and snapshot_id is None:
-        return deepcopy(outputs[0]), revision
+        return outputs[0], revision
     nodes, edges = {}, {}
     for output in outputs:
         source_snapshot = output.metadata.custom_metrics["snapshot_id"]
@@ -338,7 +339,7 @@ class WriteCoordinator:
         )
         self._write_history = []
 
-    async def write_tool_output(self, tool_name, output, repo_url):
+    async def write_tool_output(self, tool_name, output, repo_url, *, on_prepared=None):
         """Compatibility entry point; single contributions use batch publication."""
         if output.metadata.tool_name != tool_name:
             stats = WriteStats(
@@ -354,7 +355,7 @@ class WriteCoordinator:
             )
             self._write_history.append(result)
             return result
-        return await self.write_outputs([output], repo_url)
+        return await self.write_outputs([output], repo_url, on_prepared=on_prepared)
 
     async def write_outputs(
         self,
@@ -364,6 +365,7 @@ class WriteCoordinator:
         snapshot_id=None,
         failed_tools=(),
         distinct_on_conflict=False,
+        on_prepared=None,
     ):
         """Atomically publish ordered primary/supplemental outputs as one graph.
 
@@ -373,6 +375,7 @@ class WriteCoordinator:
         ([{"tool", "error"}]) names tools that crashed before giving an
         output; the snapshot records them. ``distinct_on_conflict``: see
         ``GraphWriter.write``; the result names the identity published.
+        ``on_prepared``: see ``GraphWriter.write``.
         """
         outputs = list(outputs)
         revision = snapshot_id
@@ -386,6 +389,7 @@ class WriteCoordinator:
                 repo_url=repo_url,
                 snapshot_id=revision,
                 distinct_on_conflict=distinct_on_conflict,
+                on_prepared=on_prepared,
             )
             revision = stats.snapshot_id or revision
         except (ValueError, TypeError, KeyError) as exc:
