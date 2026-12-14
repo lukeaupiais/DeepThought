@@ -31,6 +31,11 @@ GENERATED_BY_LINGUIST = "linguist"
 # not the project's own, so, like generated code, skipped when oversize.
 VENDORED_BY_LINGUIST = "linguist-vendored"
 GENERATED_BY_ATTRIBUTES = "gitattributes"
+# The package manager release a repository checks in and its configuration
+# runs: Yarn's ``yarnPath`` in ``.yarnrc.yml`` names it, wherever it is kept
+# (``yarn/releases/yarn-4.12.0.cjs`` as well as Linguist's
+# ``.yarn/releases/``). Third-party code, like a vendored package.
+VENDORED_BY_CONFIGURATION = "package-manager-release"
 
 
 def _go():
@@ -123,11 +128,40 @@ def _attributes(root, paths, timeout):
     return values
 
 
+def _configured_releases(root, paths):
+    """The ``paths`` that a ``.yarnrc.yml`` in one of their directories or
+    above names as its ``yarnPath`` (relative to that file)."""
+    import yaml
+
+    found = set()
+    read = {}
+    for path in paths:
+        parts = path.split("/")
+        for depth in range(len(parts) - 1, -1, -1):
+            folder = "/".join(parts[:depth])
+            config = f"{folder}/.yarnrc.yml" if folder else ".yarnrc.yml"
+            if config not in read:
+                try:
+                    loaded = yaml.safe_load((root / config).read_text("utf-8"))
+                except (OSError, UnicodeDecodeError, yaml.YAMLError):
+                    loaded = None
+                named = loaded.get("yarnPath") if isinstance(loaded, dict) else None
+                read[config] = (
+                    os.path.normpath(os.path.join(folder, named)).replace(os.sep, "/")
+                    if isinstance(named, str) and not os.path.isabs(named)
+                    else None
+                )
+            if read[config] == path:
+                found.add(path)
+                break
+    return found
+
+
 def generated_files(root, paths, *, timeout=300, vendored=False):
     """{path: how it was decided} for the generated or vendored ``paths``
     (relative, forward slashes) of ``root``: ``"linguist"`` (generated),
-    ``"linguist-vendored"`` (only with ``vendored``) or
-    ``"gitattributes"``."""
+    ``"linguist-vendored"`` or ``"package-manager-release"`` (only with
+    ``vendored``) or ``"gitattributes"``."""
     root = Path(root)
     paths = sorted(set(paths))
     if not paths:
@@ -137,6 +171,9 @@ def generated_files(root, paths, *, timeout=300, vendored=False):
         for path, how in _linguist(root, paths, timeout).items()
         if vendored or how == GENERATED_BY_LINGUIST
     }
+    if vendored:
+        for path in _configured_releases(root, paths):
+            decided.setdefault(path, VENDORED_BY_CONFIGURATION)
     for path, generated in _attributes(root, paths, timeout).items():
         if generated:
             decided[path] = GENERATED_BY_ATTRIBUTES

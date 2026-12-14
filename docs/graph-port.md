@@ -82,6 +82,9 @@ generated or vendored, with a `generated_file_skipped` warning, instead of
 counting the run `partial`: Gitpod's protoc output `WorkspaceOuterClass.java`
 (2.7 MB) made every contract run there unpublishable, and twenty's vendored
 Yarn release `.yarn/releases/yarn-4.13.0.cjs` every tree-sitter run. The
+release a `.yarnrc.yml` names as its `yarnPath` (relative to that file) is
+vendored wherever it is kept, as mlflow keeps `yarn/releases/yarn-4.12.0.cjs`
+outside the path Linguist knows. The
 tree-sitter and contract tools read up to 250,000 source files and 1 GB by
 default (twenty has 26,918). Every source diagnostic a tool reports
 as a warning names its file (`syntax_error: a/b.go: ...`).

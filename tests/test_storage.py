@@ -213,6 +213,9 @@ class StorageAdmissionTests(unittest.TestCase):
         # A partial run's warnings say why; settled ones are left out.
         secondary.metadata.warnings[:] = [
             "grammar_gap: a.go: settled",
+            # Named on the run, never why it is partial.
+            "dependencies_unavailable: scip-python: dependencies partial: "
+            "crcmod==1.7; calls into them bind nowhere",
             "syntax_error: b.rb: Source contains syntax errors",
         ]
         result = asyncio.run(
