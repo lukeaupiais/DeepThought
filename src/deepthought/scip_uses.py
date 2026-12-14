@@ -463,6 +463,24 @@ _TS_METHOD = re.compile(
 )
 
 
+def put_methods(parsed, root):
+    """The scip-typescript method symbols an index references that put
+    their argument into the object they are called on (``_PutsValue``),
+    read while the packages are installed under ``root`` (the copy of the
+    workspace they were installed into, when the workspace had none): the
+    receipt keeps them, as the copy is gone when the uses are bound."""
+    from pathlib import Path
+
+    puts_value = _PutsValue(Path(root))
+    found = set()
+    for document in parsed.documents:
+        for occurrence in document.occurrences:
+            symbol = occurrence.symbol
+            if symbol not in found and puts_value(symbol, document.relative_path):
+                found.add(symbol)
+    return sorted(found)
+
+
 class _PutsValue:
     """Whether a method a scip-typescript symbol names puts its argument
     into the object it is called on: the type declaring it (in the
@@ -471,7 +489,9 @@ class _PutsValue:
     void, as a stream's ``next(value: T): void`` or a signal's
     ``set(value: T): void`` does. The compiler's declaration file decides,
     not the method's name: a collection's ``push`` returns a number and
-    ``indexOf`` reads, so neither counts."""
+    ``indexOf`` reads, so neither counts. An index whose receipt kept the
+    answers (``put_methods``, read where the packages were installed)
+    answers from them."""
 
     def __init__(self, root):
         self.root, self.found, self.parser = root, {}, None
@@ -1138,7 +1158,9 @@ def bind_uses(result: AnalysisResult, indexes, root):
                         else None
                     )
                     if method_at is not None and any(
-                        puts_value(r.native_id, reference.file)
+                        r.native_id in view.put_methods
+                        if view.put_methods is not None
+                        else puts_value(r.native_id, reference.file)
                         for r in references_at(reference.file, method_at, view)
                     ):
                         # ``this.items.next(v)``: the value goes into what

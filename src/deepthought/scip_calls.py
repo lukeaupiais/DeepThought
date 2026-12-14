@@ -832,6 +832,9 @@ class _IndexView:
 
     def __init__(self, index, tool, receipt):
         self.tool, self.receipt = tool, receipt
+        # The method symbols the index's receipt keeps as putting their
+        # argument into the object they are called on (scip_uses).
+        self.put_methods = getattr(index, "put_methods", None)
         # (scheme, manager, name) of the packages defined beside it
         # (bind_calls fills it in).
         self.defined_packages = set()
