@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from copy import deepcopy
 from dataclasses import dataclass
@@ -218,18 +219,7 @@ def _verify_source(scenario, workspace):
         if revision != scenario["source"]["revision"]:
             raise ValueError("Public checkout revision differs from pinned scenario")
         try:
-            committed_bytes = 0
-            for name, expected in scenario["source"]["files"].items():
-                object_name = revision + ":" + name
-                size = int(git("cat-file", "-s", object_name))
-                committed_bytes += size
-                if size > 4_000_000 or committed_bytes > 100_000_000:
-                    raise ValueError("Pinned source exceeds file or aggregate budget")
-                content = git("cat-file", "blob", object_name, binary=True)
-                if len(content) != size or sha256(content).hexdigest() != expected:
-                    raise ValueError(
-                        "Public source bytes differ from pinned commit: " + name
-                    )
+            _verify_committed(root, revision, scenario["source"]["files"])
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError(
                 "Selected public file is not a blob in the pinned commit"
@@ -239,6 +229,55 @@ def _verify_source(scenario, workspace):
         "files_sha256": _digest(scenario["source"]["files"]),
         "revision": revision,
     }
+
+
+def _verify_committed(root, revision, files):
+    """Check each manifest file's bytes against the blob the pinned commit
+    holds, through one ``git cat-file --batch`` (one process for the whole
+    manifest instead of two per file). Raises ValueError for a budget or
+    byte mismatch and SubprocessError when a name is not a blob there."""
+    names = list(files)
+    if any("\n" in name for name in names):
+        # The batch protocol is line based: such a name cannot be asked.
+        raise subprocess.SubprocessError("Manifest name holds a line break")
+    process = subprocess.Popen(
+        ["git", "--no-optional-locks", "-C", str(root), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    asked = "".join(revision + ":" + name + "\n" for name in names).encode()
+    writer = threading.Thread(target=_write_all, args=(process.stdin, asked))
+    writer.start()
+    try:
+        committed_bytes = 0
+        for name in names:
+            header = process.stdout.readline().split()
+            if len(header) != 3 or header[1] != b"blob":
+                raise subprocess.SubprocessError("Not a blob: " + name)
+            size = int(header[2])
+            committed_bytes += size
+            if size > 4_000_000 or committed_bytes > 100_000_000:
+                raise ValueError("Pinned source exceeds file or aggregate budget")
+            content = process.stdout.read(size)
+            process.stdout.read(1)  # the line break after each object
+            if len(content) != size or sha256(content).hexdigest() != files[name]:
+                raise ValueError(
+                    "Public source bytes differ from pinned commit: " + name
+                )
+    finally:
+        process.kill()
+        writer.join()
+        process.stdout.close()
+        process.wait()
+
+
+def _write_all(stream, data):
+    try:
+        stream.write(data)
+        stream.close()
+    except (BrokenPipeError, ValueError):
+        pass  # The reader stopped early; it reports why.
 
 
 def _tool_access(value):
