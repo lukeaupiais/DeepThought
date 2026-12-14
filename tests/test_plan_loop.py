@@ -1620,7 +1620,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 {"op": "change_behaviour", "target": "app/api.py", "parts": ["load"]}
             ],
         )
-        out = await plan_loop.check_plan(self.service, plan, report=True)
+        out = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["final_answer"]
+        )
         # The callers of the changed code in the file the plan changes are
         # counted as changing until decided; the report asks about them,
         # each with the line that uses the changed code.
@@ -1641,7 +1643,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-        again = await plan_loop.check_plan(self.service, plan, report=True)
+        again = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["final_answer"]
+        )
         # Answered: no longer asked, and no longer in the answer.
         self.assertNotIn("digest", json.dumps(again.get("questions")))
         self.assertNotIn("digest", again["final_answer"])
@@ -2825,9 +2829,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             steps=[{"op": "change_signature", "target": names["helper"]}],
         )
         out = await plan_loop.check_plan(self.service, plan, report=True)
-        # Every report carries the answer written from the plan; the
-        # places it is written from are listed only when asked for.
-        self.assertIn("final_answer", out)
+        # Every report names the answer written from the plan, and gives
+        # its text whole when asked for, as often as asked; the places it
+        # is written from are listed only when asked for.
+        self.assertNotIn("final_answer", out)
+        self.assertIn("final_answer (", out["more_parts"])
+        for _ in range(2):
+            given = await plan_loop.check_plan(
+                self.service, plan, report=True, parts=["final_answer"]
+            )
+            self.assertTrue(given["final_answer"].startswith("# "), given)
         self.assertNotIn("plan_places", out)
         self.assertIn("plan_places (", out["more_parts"])
         # It says how much the engine settled and how much the agent did.

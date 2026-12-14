@@ -3532,7 +3532,8 @@ _QUESTIONS_NEXT = (
 )
 _ANSWER_NEXT = (
     "Nothing reached is undecided. final_answer is the plan's answer, written "
-    "from the plan: give it as your final answer as it is. If a line is wrong "
+    'from the plan: checkPlan(report=true, parts=["final_answer"]) gives it '
+    "whole; give it as your final answer as it is. If a line is wrong "
     "or a change is missing, change the plan (a step, or a decision with its "
     "reason) and ask for the report again; do not rewrite the text. Every "
     "place you found that changes and final_answer does not name goes in "
@@ -3613,7 +3614,12 @@ def _report_parts(out, full, parts, record=None):
     shown, named, same = {}, [], []
     for key, value in out.items():
         digest = json.dumps(value, sort_keys=True)
-        if full and key not in _REPORT_SMALL and last.get(key) == digest:
+        if key == "final_answer" and _engine_answer() and key in asked:
+            # The text to hand in: always whole when asked for, so it is
+            # handed in as written, never pieced together.
+            shown[key] = value
+            given[key] = digest
+        elif full and key not in _REPORT_SMALL and last.get(key) == digest:
             # A full report repeats nothing an earlier report gave whole:
             # reports stay in the conversation, so a part given again is
             # read again at every later step.
@@ -3623,9 +3629,7 @@ def _report_parts(out, full, parts, record=None):
             shown[key] = _since(value, lines, seen.get(key))
             given[key] = digest
             lines_given[key] = lines
-        elif key in _REPORT_ON_REQUEST + _engine_on_request() and not (
-            key == "final_answer" and _engine_answer()
-        ):
+        elif key in _REPORT_ON_REQUEST + _engine_on_request():
             named.append(f"{key} ({len(_report_lines(value))} line(s))")
         elif key not in _REPORT_SMALL and last.get(key) == digest:
             same.append(f"{key} ({len(_report_lines(value))} line(s))")
