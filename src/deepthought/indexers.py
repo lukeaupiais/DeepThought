@@ -944,7 +944,9 @@ def run_indexer(
     before = capture_inputs(root, spec, excluded=(output, receipt_path))
     slot = _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name)
     toolchain = _toolchain(spec, base, environ, platform)
-    if _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run):
+    if spec.name not in _KEPT_AFTER_INSTALL and _reuse(
+        slot, spec, executable, toolchain, before, output, receipt_path, run
+    ):
         run.wall_seconds = time.monotonic() - started
         return run
     with scratch_directories.temporary_directory("deepthought-scip-") as scratch:
@@ -1079,6 +1081,19 @@ def run_indexer(
                     "provided",
                 )
             }
+            if _reuse(
+                slot,
+                spec,
+                executable,
+                toolchain,
+                before,
+                output,
+                receipt_path,
+                run,
+                installed=_without_logs(run.dependencies),
+            ):
+                run.wall_seconds = time.monotonic() - started
+                return run
         env = _environment(spec, root, environ, platform, dependencies, base, tags)
         if "--yarn-workspaces" in argv:
             # scip-typescript runs `yarn workspaces info`: the pinned Yarn,
@@ -1341,7 +1356,13 @@ def run_indexer(
             "dropped_outside_workspace": len(outside),
         }
         _write_pair(output, data, receipt_path, receipt)
-        _keep(slot, output, receipt_path, run.dependencies)
+        _keep(
+            slot,
+            output,
+            receipt_path,
+            run.dependencies,
+            spec.name not in _KEPT_AFTER_INSTALL,
+        )
     run.status, run.index = "indexed", str(output)
     run.receipt_sha256 = _digest(receipt)
     run.position_encoding = spec.position_encoding
@@ -1533,9 +1554,13 @@ def _link_protocols(parsed, cwd, env, environ, scratch, timeout):
 # Indexers whose last index of a run is kept in the engine's cache, one per
 # workspace directory and run (module, platform, chosen files): a run whose
 # inputs, indexer and toolchain are all unchanged reads it instead of running
-# again. scip-python is not: the interpreter and packages it resolves against
-# are not in its receipt.
-_KEPT_INDEXERS = {"scip-go", "scip-typescript"}
+# again. scip-python resolves imports against the interpreter and the packages
+# installed for the run: its kept index is read only once the install is done
+# and gave the same interpreter version and the same pinned packages.
+_KEPT_INDEXERS = {"scip-go", "scip-typescript", "scip-python"}
+# The indexers whose kept index is checked after their dependencies are
+# installed, against what was installed.
+_KEPT_AFTER_INSTALL = {"scip-python"}
 
 
 # The engine's code that installs or fetches what each indexer's runs read
@@ -1588,10 +1613,14 @@ def _toolchain(spec, base, environ, platform):
     ).strip()
 
 
-def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run):
+def _reuse(
+    slot, spec, executable, toolchain, before, output, receipt_path, run, installed=None
+):
     """Copy the kept index of this run to ``output`` and fill ``run`` from its
     receipt when it was built from these inputs by this indexer and
-    toolchain; False otherwise."""
+    toolchain, and, for an indexer kept after its install, with these
+    ``installed`` dependencies (interpreter version and pinned packages);
+    False otherwise."""
     if slot is None:
         return False
     try:
@@ -1606,7 +1635,17 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
             != (spec.name, spec.version)
             or producer.get("executable_sha256") != _hash(executable.resolve())
             or (spec.name == "scip-go" and producer.get("go_version") != toolchain)
-            or not _dependencies_complete(producer.get("dependencies"))
+            or (
+                spec.name in _KEPT_AFTER_INSTALL
+                and (installed is None or producer.get("dependencies") != installed)
+            )
+            # An index kept after its install matches what this run
+            # installed, partial or not; another is used only when its
+            # install was complete, so a partial one is installed again.
+            or (
+                spec.name not in _KEPT_AFTER_INSTALL
+                and not _dependencies_complete(producer.get("dependencies"))
+            )
             # Kept before the packages' reads were: made again to read them.
             or (
                 spec.name in LIBRARY_ENV_INDEXERS
@@ -1629,6 +1668,9 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
         run.dependencies = producer["dependencies"]
     run.library_env = producer.get("library_env")
     run.put_methods = producer.get("put_methods")
+    run.fixture_probes = producer.get("fixture_probes")
+    run.protocols = producer.get("protocols")
+    run.crashed = tuple(producer.get("crashed", ()))
     return True
 
 
@@ -1647,9 +1689,10 @@ def _dependencies_complete(dependencies):
     )
 
 
-def _keep(slot, output, receipt_path, dependencies=None):
-    """Keep a fresh index as its run's slot, replacing the one before."""
-    if slot is None or not _dependencies_complete(dependencies):
+def _keep(slot, output, receipt_path, dependencies=None, complete_only=True):
+    """Keep a fresh index as its run's slot, replacing the one before; with
+    ``complete_only``, only when its dependencies were all installed."""
+    if slot is None or (complete_only and not _dependencies_complete(dependencies)):
         return
     try:
         slot.mkdir(parents=True, exist_ok=True)
