@@ -1815,6 +1815,59 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @needs_go
     @unittest.skipUnless(SCIP_READY, "Provision the scip extra")
+    async def test_a_changed_functions_result_reaches_the_field_it_is_stored_in(
+        self,
+    ):
+        # load stores total's result in a field: the field holds the changed
+        # value, so show, reading it, changes too; fetch hands the result
+        # back to its callers.
+        from deepthought import indexers
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "app.py": "def total():\n    return 3\n\n\n"
+            "class Report:\n"
+            "    def __init__(self):\n        self.count = 0\n\n"
+            "    def load(self):\n        self.count = total()\n\n"
+            "    def show(self):\n"
+            '        return "count: %d" % self.count\n\n\n'
+            "def fetch():\n    return total()\n\n\n"
+            "def page():\n    return fetch() + 1\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).write_text(content)
+            report = indexers.index_workspace(
+                Path(directory), Path(directory) / ".out", languages=("python",)
+            )
+            indexes = indexers.ingest_indexed(report, repo, Path(directory))
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages=("python",), scip_indexes=indexes
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (subject,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("name") == "total"
+        ]
+        radius = await self.service.get_blast_radius(
+            subject, repo, snapshot_id=snapshot, failure=False
+        )
+        reached = {
+            place.split(" ")[1].rstrip(":")
+            for component in radius["by_component"]
+            for place in component["places"]
+        }
+        self.assertEqual(
+            reached, {"Report.load", "Report.count", "Report.show", "fetch", "page"}
+        )
+
+    @unittest.skipUnless(SCIP_READY, "Provision the scip extra")
     async def test_blast_radius_follows_a_variable_from_its_setter_to_its_readers(
         self,
     ):
@@ -1951,8 +2004,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 if "chain" in e
             ),
             [
-                "Run > API.GetWorkspace > [JsonRpcMethod getWorkspace] > "
-                "Server.getWorkspace",
+                "Run > API.GetWorkspace (receives value from) "
+                "[JsonRpcMethod getWorkspace] > Server.getWorkspace",
             ],
         )
 

@@ -1458,6 +1458,33 @@ _MUTATOR = re.compile(r"(set|clear|has|add)[A-Z]")
 _WHOLE_HOPS = ("CALLS", PASSES_VALUE, RECEIVES_VALUE, "DISPATCHES_TO")
 
 
+# The lines a function declaration spans.
+_FUNCTION_SPANS = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "RETURN id, n.start_line AS start, n.end_line AS end"
+)
+_FUNCTION_KINDS = ("Function", "Method")
+
+# The files of the code generated from the messages a contract carries.
+_GENERATED_LANGUAGES = (
+    "UNWIND $ids AS id MATCH (c) WHERE elementId(c) = id "
+    "OPTIONAL MATCH (c)-[:CARRIES]->(:ProtoMessage)<-[:GENERATED_FROM]-(s:Symbol) "
+    "RETURN id, collect(DISTINCT s.file_path) AS files"
+)
+
+
+def _script_language(file):
+    """The language family a source file's generated code is read in:
+    TypeScript and JavaScript share one, as a client in either reads the
+    other's generated code."""
+    if not file:
+        return None
+    suffix = file.rpartition(".")[2].lower()
+    if suffix in ("ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"):
+        return "script"
+    return suffix or None
+
+
 def _answers_with(rows, carrying, read, received):
     """Whether a handler holding the value (on the ``carrying`` lines)
     answers with it: a return statement takes it, or a call that carries
@@ -2160,6 +2187,29 @@ async def _value_rows(
     for start in range(0, len(ids), 2000):
         for row in await _rows(tx, _VALUE_OUT, ids=ids[start : start + 2000], **scope):
             out[row["target"]].append(row)
+    by_field = state.get("by_field", set()) & answering
+    generated = {}
+    if by_field:
+        for row in await _rows(tx, _GENERATED_LANGUAGES, ids=sorted(by_field)):
+            generated[row["id"]] = {_script_language(file) for file in row["files"]} - {
+                None
+            }
+    # The lines a call takes the value as an argument on: a field write on
+    # such a line puts it into the object the field holds
+    # (``subject.next(v)``, ``signal.set(v)``), whose readers get it.
+    putting = {
+        target: {
+            row["line"]
+            for row in out.get(target, ())
+            if row["kind"] in ("CALLS", "HAS_UNRESOLVED_CALL")
+            and isinstance(row["line"], int)
+            and any(
+                _carries(entry, lines.get(target, set()), received.get(target, set()))
+                for entry in row["value_from"] or ()
+            )
+        }
+        for target in ids
+    }
     # Whose object each field write puts the value in: a new or local one
     # carries it on by the code's own flow, a parameter's back to the
     # callers that handed it, the declaration's own object to its type's
@@ -2174,6 +2224,7 @@ async def _value_rows(
             and (
                 row["line"] in lines.get(target, ())
                 or row["line"] in stored.get(target, ())
+                or row["line"] in putting[target]
             )
         ],
         scope_ids,
@@ -2186,8 +2237,19 @@ async def _value_rows(
                     found.append((row, RECEIVES_VALUE, ("*",)))
             continue
         if target in answering:
+            # A contract whose handler put the value in a field of its
+            # response message: a client whose language has that message's
+            # generated code reads the field there (SAME_FIELD); one without
+            # it (the code is generated at build time, not committed) cannot
+            # be told apart by field, so it gets the whole response.
+            typed = generated.get(target) if target in by_field else None
             for row in rows:
                 if row["kind"] == "REQUESTED_BY" and not row["node"].get("contract"):
+                    if (
+                        typed is not None
+                        and _script_language(row["node"].get("file")) in typed
+                    ):
+                        continue
                     found.append((row, RECEIVES_RESPONSE, ()))
             continue
         if target in fields:
@@ -2238,7 +2300,9 @@ async def _value_rows(
             if row["kind"] == "REQUESTS" and row["line"] in carrying:
                 found.append((row, SENDS_VALUE, ()))
             elif row["kind"] == "WRITES_FIELD" and (
-                row["line"] in read or row["line"] in stored.get(target, ())
+                row["line"] in read
+                or row["line"] in stored.get(target, ())
+                or row["line"] in putting[target]
             ):
                 stores, positions = writes.get(
                     (target, row["dependent"]), ("all", set())
@@ -2269,7 +2333,13 @@ async def _value_rows(
         if target in fielded:
             # A handler that puts the value in a field (of its response
             # message) answers with it there: the field's readers get it,
-            # not everything a client does with the whole response.
+            # not everything a client does with the whole response; clients
+            # without the message's generated code get the whole response
+            # (``by_field``).
+            for row in rows:
+                if row["kind"] == "SERVES" and row["node"].get("contract"):
+                    found.append((row, RESPONDS_VALUE, ()))
+                    state.setdefault("by_field", set()).add(row["dependent"])
             continue
         if not read or not _answers_with(rows, carrying, read, got):
             continue
@@ -3658,7 +3728,23 @@ async def _walk(
     # Declarations a value hop leaves: they pass the value on.
     passed_on = set()
     received = {}
-    carriers = {}
+    # A changed function returns a changed value: a caller taking its
+    # result holds that value from the call on (``_returning``).
+    carriers = {
+        row["id"]: set(range(row["start"], row["end"] + 1))
+        for row in await _rows(
+            tx,
+            _FUNCTION_SPANS,
+            ids=sorted(
+                id for id, node in seeds.items() if node.get("kind") in _FUNCTION_KINDS
+            ),
+        )
+        if isinstance(row["start"], int) and isinstance(row["end"], int)
+    }
+    # Code reached as code depending on the changed code (a caller, a
+    # contract's client), not only as code receiving its value: its own
+    # dependents change with it, even where a value hop reached it first.
+    plainly = set(seeds)
     sinks = {}
     responding, fielded = set(), set()
     # Where the value leaves the code the walk holds it in (``_OUTLETS``):
@@ -3763,6 +3849,21 @@ async def _walk(
                 row["line"] if isinstance(row["line"], int) else -1,
             )
         )
+        # Clients that get the value back from their request and return it:
+        # every caller taking their result gets it, as a changed function's
+        # callers do. (A function the value is passed to returns it only to
+        # the caller that passed it.)
+        handing_back = await _returning(
+            tx,
+            {
+                node
+                for node in frontier
+                if parent.get(node, (None, None))[1] == RECEIVES_RESPONSE
+                and carriers.get(node)
+            },
+            carriers,
+            {},
+        )
         found = []
         batch = rows
         while True:
@@ -3828,9 +3929,17 @@ async def _walk(
                 )
                 if within is False:
                     continue
-                if parent.get(target, (None, None))[1] in VALUE_HOPS and row[
-                    "type"
-                ] not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE, FILLS_VALUE):
+                if (
+                    parent.get(target, (None, None))[1] in VALUE_HOPS
+                    and row["type"]
+                    not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE, FILLS_VALUE)
+                    and target not in plainly
+                    and not (
+                        row["type"] == "CALLS"
+                        and target in handing_back
+                        and row.get("result_use") not in (None, "dropped")
+                    )
+                ):
                     # What receives the value changes with it; its callers, a
                     # contract's other clients, do not.
                     continue
@@ -3920,6 +4029,11 @@ async def _walk(
                         # Tests left out are not counted as guarded either.
                         stopped.setdefault(dependent, (target, row["node"]))
                     continue
+                if target in plainly and row["type"] not in VALUE_HOPS + (
+                    STORES_VALUE,
+                    FILLS_VALUE,
+                ):
+                    plainly.add(dependent)
                 if dependent in depth and row["type"] == FILLS_VALUE:
                     # Code reached before holds the value now in what it
                     # handed the callee: its value hops are walked again.
