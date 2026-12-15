@@ -6,12 +6,15 @@ import math
 
 def encode_properties(properties):
     """Keep queryable scalar fields native; preserve nested JSON and explicit nulls."""
-    if not isinstance(properties, dict) or any(
-        not isinstance(k, str) or k.startswith("_dt_") for k in properties
-    ):
+    if not isinstance(properties, dict):
         raise ValueError(
             "Property keys must be strings outside reserved _dt_ namespace"
         )
+    for k in properties:
+        if not isinstance(k, str) or k.startswith("_dt_"):
+            raise ValueError(
+                "Property keys must be strings outside reserved _dt_ namespace"
+            )
     # Every value is checked as JSON where it is encoded below: scalars and
     # lists by type (floats finite), anything else by json.dumps itself.
     result, encoded, nulls = {}, [], []
