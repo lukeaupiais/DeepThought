@@ -426,6 +426,22 @@ _COPY_TARGETS = (
     "RETURN elementId(t) AS type, members"
 )
 
+# The other side of the contracts the code a step forces to change serves:
+# a route's or RPC's clients, a destination's consumers. They observe the
+# forced change as they would a step's own (``plan_check._DIRECT``), so
+# they are re-tested. Read from HANDLES/PUBLISHES and REQUESTS/CONSUMES, the
+# same for every contract kind and focus language.
+_OBSERVERS = (
+    "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
+    "MATCH (t)-[:HANDLES|PUBLISHES]->(c:Contract)<-[r:REQUESTS|CONSUMES]-(d) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "RETURN elementId(t) AS target, t.qualified_name AS changed, "
+    "elementId(d) AS dependent, type(r) AS type, r.line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, c.name AS via, "
+    + _DEPENDENT
+    + " AS node ORDER BY dependent, line"
+)
+
 # How many records deep a member added to a record is followed through the
 # copies built from it.
 _COPY_DEPTH = 3
@@ -977,6 +993,23 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     repo_url,
                     snapshot_id,
                 )
+            # Code a step forces to change is changed code too: where it
+            # serves a contract, the other side observes the change.
+            forced_now = found if edit["op"] in BREAKING else copiers
+            observed = {
+                k: v
+                for k, v in _sites(
+                    await _rows(
+                        tx,
+                        _OBSERVERS,
+                        ids=sorted(set(forced_now) - set(seeds)),
+                        contract_kinds=_CONTRACT_KINDS,
+                        **_scope(repo_url, snapshot_id),
+                    ),
+                    edit["id"],
+                ).items()
+                if k not in found and k not in seeds and k not in copiers
+            }
             copies = []
             if edit["op"] in _CHANGES_DATUM:
                 made = await _rows(
@@ -1047,9 +1080,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         # after a behaviour change.
         "forced": found if edit["op"] in BREAKING else copiers,
         "retest": (
-            {}
+            dict(observed)
             if edit["op"] in BREAKING
-            else {k: v for k, v in found.items() if k not in copiers}
+            else {k: v for k, v in found.items() if k not in copiers} | observed
         ),
         # The existing declaration an add at a place puts its code in.
         "inside": _short(root) if inside else None,

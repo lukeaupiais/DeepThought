@@ -832,6 +832,54 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     by_name.get("label", {}).get("kind"), "forced", exported
                 )
 
+    async def test_clients_of_a_handler_a_step_forces_to_change_are_retested(self):
+        # A helper's signature changes, so the route handler calling it must
+        # change; the client of that route, in another service, observes the
+        # handler's change and is re-tested.
+        files = {
+            "orders/limits.py": "def page(size):\n    return size\n",
+            "orders/main.py": "from fastapi import FastAPI\n"
+            "from limits import page\n\n"
+            "app = FastAPI()\n\n"
+            '@app.get("/api/items")\n'
+            "def items():\n"
+            "    return page(10)\n",
+            "web/clients.py": "import requests\n\n"
+            "def fetch():\n"
+            '    return requests.get("http://orders/api/items")\n',
+        }
+        repo, snapshot, _ = await self.write(files, contracts=True)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Pages take a default size",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": "orders/limits.py:1",
+                    "signature": "def page(size, default)",
+                    "callers": "change",
+                    "uses": [],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        by_name = {p["name"].rsplit(".", 1)[-1]: p for p in exported["places"]}
+        self.assertEqual(by_name.get("items", {}).get("kind"), "forced", exported)
+        self.assertIn("fetch", by_name, exported["places"])
+        self.assertNotEqual(by_name["fetch"].get("kind"), "forced", by_name["fetch"])
+
     async def test_a_type_header_listing_a_new_member_adds_it(self):
         # A step on a type that gives its header with a member the type does
         # not hold adds that member, whatever the step calls itself: the code
