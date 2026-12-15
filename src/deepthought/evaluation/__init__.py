@@ -6,6 +6,7 @@ when reporting model performance. Scripted controls validate the harness only.
 """
 
 import asyncio
+import atexit
 import gc
 import json
 import logging
@@ -734,6 +735,7 @@ def _kept_output(key):
 
     if key is None:
         return None
+    _wait_for_writers()
     directory = _kept_path(key)
     try:
         if not unchanged(json.loads((directory / "code.json").read_text())):
@@ -751,9 +753,6 @@ def _keep_output(key, indexed, output, data, recorded):
     """Keep a successful output whose code was fully traced, made from
     indexes whose dependencies were all installed."""
     import os
-    import pickle
-
-    from ..code_trace import fingerprint
 
     if key is None or not recorded.complete:
         return
@@ -763,6 +762,47 @@ def _keep_output(key, indexed, output, data, recorded):
     if not _scip_dependencies_complete(indexed):
         return
     directory = _kept_path(key)
+    # Writing pays off only on a later run: a child process writes it while
+    # this one goes on, when memory holds a copy of this process.
+    from ..tool_processes import affordable_children
+
+    _wait_for_writers()
+    if affordable_children(1):
+        pid = os.fork()
+        if pid:
+            _WRITERS.append(pid)
+            return
+        try:
+            # The collector would visit every object, copying its page.
+            gc.disable()
+            _write_kept(directory, indexed, output, recorded)
+        finally:
+            os._exit(0)
+    _write_kept(directory, indexed, output, recorded)
+
+
+# Processes writing kept outputs (_keep_output); waited for before a kept
+# output is read, and before this process exits.
+_WRITERS = []
+atexit.register(lambda: _wait_for_writers())
+
+
+def _wait_for_writers():
+    import os
+
+    while _WRITERS:
+        try:
+            os.waitpid(_WRITERS.pop(), 0)
+        except ChildProcessError:
+            pass
+
+
+def _write_kept(directory, indexed, output, recorded):
+    import os
+    import pickle
+
+    from ..code_trace import fingerprint
+
     try:
         directory.mkdir(parents=True, exist_ok=True)
         staged = directory / f".output.{os.getpid()}"

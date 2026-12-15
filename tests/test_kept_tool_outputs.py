@@ -130,6 +130,23 @@ class KeptToolOutputTests(unittest.TestCase):
         self.assertEqual(first["contexts"], second["contexts"])
         self.assertEqual(first["provenance"], second["provenance"])
 
+    def test_the_output_is_kept_by_a_child_or_here_when_memory_is_short(self):
+        from deepthought import evaluation, tool_processes
+
+        for room in (1, 0):
+            with self.subTest(room=room):
+                CALLS.clear()
+                self.cache = tempfile.mkdtemp()
+                with patch.object(
+                    tool_processes, "affordable_children", lambda wanted: room
+                ):
+                    self.prepared()
+                    self.assertEqual(bool(evaluation._WRITERS), bool(room))
+                    second = self.prepared()
+                self.assertEqual(evaluation._WRITERS, [])
+                self.assertEqual(len(CALLS), 1)
+                self.assertTrue(second["contexts"])
+
     def test_session_variables_and_path_do_not_decide_reuse(self):
         self.prepared()
         with patch.dict(
