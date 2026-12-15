@@ -19,6 +19,7 @@ version raises ``TypeScriptUnavailable``.
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -188,10 +189,45 @@ def compiler_imports(root, files, environ=None, timeout=1800):
     return compiler_modules(root, files, environ, timeout)[0]
 
 
+# Answers of compiler_modules kept while a caller shares them (sharing()).
+_SHARED = None
+
+
+@contextmanager
+def sharing():
+    """Within this block, compiler_modules answers a repeated question (the
+    same root, files and environment) from its first answer, here and in
+    processes forked here after it: for a caller whose sources do not change
+    meanwhile, as one index's tools read one verified tree."""
+    global _SHARED
+    outer = _SHARED
+    if outer is None:
+        _SHARED = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            _SHARED = None
+
+
 def compiler_modules(root, files, environ=None, timeout=1800):
     """(``compiler_imports``, every name each of ``files`` exports, with
     its declarations: CompilerExport rows, and the NestJS injections the
     compiler resolves: CompilerInjection rows)."""
+    if _SHARED is None:
+        return _compiler_modules(root, files, environ, timeout)
+    key = (
+        str(Path(root).resolve()),
+        tuple(sorted(files)),
+        None if environ is None else tuple(sorted(environ.items())),
+    )
+    if key not in _SHARED:
+        _SHARED[key] = _compiler_modules(root, files, environ, timeout)
+    imports, exports, injections = _SHARED[key]
+    return list(imports), list(exports), type(injections)(injections)
+
+
+def _compiler_modules(root, files, environ, timeout):
     node, typescript = locate_typescript(environ)
     root = Path(root).resolve()
     completed = subprocess.run(
