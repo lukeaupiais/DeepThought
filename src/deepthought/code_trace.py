@@ -120,6 +120,16 @@ def _stop():
         sys.monitoring.set_events(_TOOL, 0)
 
 
+def forked():
+    """In a child forked while a trace was open: that trace stays the
+    parent's, and the child's own traces record afresh (with what the
+    process ran before, its history, as any trace does)."""
+    _stop()
+    _ACTIVE["trace"] = _ACTIVE["directory"] = None
+    if _LOCK.locked():
+        _LOCK.release()
+
+
 def record_process():
     """Record from now on every package function this process runs: called
     at import when outputs may be reused, so code run at import counts."""

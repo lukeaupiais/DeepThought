@@ -232,6 +232,8 @@ class CombinedPreparationTests(unittest.TestCase):
         with (
             patch.object(evaluation, "_index_scip", counted),
             patch.object(DataContractTool, "analyze", recorded),
+            # One process, so the recorded calls are this process's.
+            patch.dict(os.environ, {"DEEPTHOUGHT_TOOL_PROCESSES": "1"}),
         ):
             prepared = prepare_neo4j(
                 self.scenario(),
@@ -244,6 +246,58 @@ class CombinedPreparationTests(unittest.TestCase):
         self.assertEqual(runs, ["tree-sitter"])
         self.assertEqual(len(given), 1)
         self.assertTrue(given[0])
+
+
+class SideBySideToolTests(unittest.TestCase):
+    def test_additional_tools_beside_the_first_prepare_what_one_by_one_does(self):
+        from deepthought import engine, tool_processes
+        from deepthought.evaluation.neo4j import _prepare_tools
+
+        scenario = CombinedPreparationTests.scenario(self)
+        access = reference_tool_access("tree")
+        tools = ("data-contracts", "components")
+
+        def outputs(processes):
+            forks = []
+            fork = tool_processes.fork_analysis
+
+            def counted(analyze):
+                # Forked once the first tool's analysis is kept for reuse.
+                forks.append(bool(engine._LAST_ANALYSIS))
+                return fork(analyze)
+
+            with (
+                patch.dict(os.environ, {"DEEPTHOUGHT_TOOL_PROCESSES": processes}),
+                patch.object(tool_processes, "fork_analysis", counted),
+                # Room for every child, whatever this machine has free.
+                patch.object(
+                    tool_processes, "affordable_children", lambda wanted: wanted
+                ),
+            ):
+                engine._LAST_ANALYSIS.clear()
+                first, extras, kept = _prepare_tools(
+                    scenario, FIXTURE, None, access, tools
+                )
+            prepared = [first, *extras]
+            for item in prepared:
+                item.pop("preparation")
+                metadata = item["private_tool_output"]["metadata"]
+                metadata.pop("timestamp")
+                metadata.pop("execution_time_seconds")
+                item["provenance"].pop("tool_output_sha256")
+                item.pop("input_id")
+            names = [output.metadata.tool_name for output in kept]
+            return prepared, names, forks
+
+        serial, serial_names, serial_forks = outputs("1")
+        side_by_side, names, forks = outputs("3")
+        self.assertEqual((serial_forks, forks), ([], [True, True]))
+        self.assertEqual(names, serial_names)
+        self.assertEqual(
+            [p["provenance"]["tool"]["name"] for p in side_by_side],
+            ["tree-sitter", "data-contracts", "components"],
+        )
+        self.assertEqual(serial, side_by_side)
 
 
 class GoEarlyTests(unittest.TestCase):
