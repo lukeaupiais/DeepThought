@@ -28,7 +28,9 @@
 // column (its name) and the callee's name. Only edges whose call site and
 // callee are both in files under ROOT are printed, sorted and without
 // repeats. A package that does not load or type-check prints its errors and
-// exits with status 1, as callgraph does.
+// exits with status 1, as callgraph does. With GOCALLGRAPH_EACH=1 such a
+// program fails alone: its section holds those errors, each line after
+// "#! ", and the run's other programs are analyzed.
 //
 // Each package's syntax trees and type-checker maps are freed once its SSA
 // form is built, and memory goes back to the system between phases. On
@@ -147,14 +149,42 @@ func run(root string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if packages.PrintErrors(initial) > 0 {
-		return fmt.Errorf("packages contain errors")
-	}
 	var programs []program
-	if os.Getenv("GOCALLGRAPH_EACH") == "1" {
+	out := bufio.NewWriter(os.Stdout)
+	if os.Getenv("GOCALLGRAPH_EACH") != "1" {
+		if packages.PrintErrors(initial) > 0 {
+			return fmt.Errorf("packages contain errors")
+		}
+	} else {
 		programs, err = eachProgram(initial, args)
 		if err != nil {
 			return err
+		}
+		// A program whose packages do not load or type-check fails alone,
+		// with the errors a run of it alone prints, and the others are
+		// analyzed: one broken program no longer fails the whole run (and
+		// sends each of its programs to a run of its own, every one of
+		// them loading what they share again).
+		var kept []program
+		initial = nil
+		for _, program := range programs {
+			text := loadErrors(program.members)
+			if text == "" {
+				kept = append(kept, program)
+				initial = append(initial, program.members...)
+				continue
+			}
+			fmt.Fprintf(out, "## %s\n", program.pattern)
+			for _, line := range strings.Split(text+"gocallgraph: packages contain errors", "\n") {
+				fmt.Fprintf(out, "#! %s\n", line)
+			}
+		}
+		if err := out.Flush(); err != nil {
+			return err
+		}
+		programs = kept
+		if len(programs) == 0 {
+			return nil
 		}
 	}
 	prog, pkgs := ssautil.AllPackages(initial, ssa.InstantiateGenerics)
@@ -197,7 +227,6 @@ func run(root string, args []string) error {
 	debug.FreeOSMemory()
 
 	inside := underRoot(root)
-	out := bufio.NewWriter(os.Stdout)
 	if programs == nil {
 		for _, line := range programEdges(prog, pkgs, ssautil.AllFunctions(prog), inside) {
 			out.WriteString(line)
@@ -583,8 +612,28 @@ func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, want map[edge]bool) 
 // it loads.
 type program struct {
 	pattern string
+	members []*packages.Package
 	initial []*types.Package
 	closure map[*types.Package]bool
+}
+
+// loadErrors is what packages.PrintErrors prints for a run of the program
+// whose initial packages are members alone: each error of a package it
+// loads, dependencies first, and each module error once; "" when it has
+// none.
+func loadErrors(members []*packages.Package) string {
+	var text strings.Builder
+	modules := map[*packages.Module]bool{}
+	for p := range packages.Postorder(members) {
+		for _, err := range p.Errors {
+			fmt.Fprintln(&text, err)
+		}
+		if m := p.Module; m != nil && m.Error != nil && !modules[m] {
+			modules[m] = true
+			fmt.Fprintln(&text, m.Error.Err)
+		}
+	}
+	return text.String()
 }
 
 // eachProgram groups the initial packages of one load of several patterns
@@ -621,7 +670,7 @@ func eachProgram(initial []*packages.Package, patterns []string) ([]program, err
 		if err != nil || !ok {
 			return nil, fmt.Errorf("no package loaded for %s", pattern)
 		}
-		found := program{pattern: pattern, closure: map[*types.Package]bool{}}
+		found := program{pattern: pattern, members: members[key], closure: map[*types.Package]bool{}}
 		for _, p := range members[key] {
 			found.initial = append(found.initial, p.Types)
 		}
