@@ -1115,9 +1115,7 @@ def _checker_dispatches(root, result, members=None):
             name = (d.symbol or "").rpartition(".")[2]
             methods.setdefault((d.file, d.line, name), []).append(d.id)
     try:
-        found = (
-            _checker_members(root, result) if members is None else members.result()
-        )
+        found = _checker_members(root, result) if members is None else members.result()
     except ts_modules.TypeScriptUnavailable:
         return [], {}
     pairs = {}
