@@ -7386,15 +7386,16 @@ def _go_fields(node, content):
     return tuple(found) or None
 
 
-def _go_declarations(function, name, content):
-    """Each declaration of ``name`` in a Go function and the functions
-    nested in it, as (scope node, visible from, type or None, value or
-    None): parameters, receivers and named results are visible in the whole
-    function; any other declaration is visible after it, in the innermost
-    scope around it. The type is the one the declaration writes; without
-    one, the value is the expression it takes its type from, with ``[]``
-    for an element of a ``range`` over it."""
-    found = []
+def _go_declarations(function, content):
+    """{name: each declaration of the name in a Go function and the
+    functions nested in it}, read in one walk, as (scope node, visible
+    from, type or None, value or None): parameters, receivers and named
+    results are visible in the whole function; any other declaration is
+    visible after it, in the innermost scope around it. The type is the
+    one the declaration writes; without one, the value is the expression
+    it takes its type from, with ``[]`` for an element of a ``range`` over
+    it."""
+    found = {}
     stack = [function]
     while stack:
         node = stack.pop()
@@ -7410,8 +7411,9 @@ def _go_declarations(function, name, content):
             if kind is not None and node.type == "variadic_parameter_declaration":
                 kind = "[]" + kind
             for declared in names:
-                if _text(declared, content) == name:
-                    found.append((owner, (0, 0), kind, None))
+                found.setdefault(_text(declared, content), []).append(
+                    (owner, (0, 0), kind, None)
+                )
             continue
         if node.type in {"var_spec", "const_spec"}:
             names = node.children_by_field_name("name")
@@ -7435,8 +7437,6 @@ def _go_declarations(function, name, content):
         else:
             continue
         for index, declared in enumerate(names):
-            if _text(declared, content) != name:
-                continue
             value = None
             if len(values) == len(names):
                 value = values[index]
@@ -7455,7 +7455,9 @@ def _go_declarations(function, name, content):
                 if node.type in {"range_clause", "type_switch_statement"}
                 else (node.end_point.row, node.end_point.column)
             )
-            found.append((scope, visible, kind, value))
+            found.setdefault(_text(declared, content), []).append(
+                (scope, visible, kind, value)
+            )
     return found
 
 
@@ -7509,12 +7511,12 @@ def _go_variable_type(name, node, outer, content, cache, depth):
 def _go_visible(name, node, outer, content, cache):
     """(type, value) of the innermost declaration of ``name`` in ``outer``
     that the Go expression ``node`` sees; None when it sees none."""
-    key = (outer.id, name)
+    key = ("declarations", outer.id)
     if key not in cache:
-        cache[key] = _go_declarations(outer, name, content)
+        cache[key] = _go_declarations(outer, content)
     at = (node.start_point.row, node.start_point.column)
     best, depth_seen = None, -1
-    for scope, visible, kind, value in cache[key]:
+    for scope, visible, kind, value in cache[key].get(name, ()):
         if not (
             scope.start_byte <= node.start_byte and node.end_byte <= scope.end_byte
         ):
