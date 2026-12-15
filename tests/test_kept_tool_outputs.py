@@ -73,8 +73,17 @@ def git(directory, *args):
     ).stdout.strip()
 
 
+def forget_earlier_code():
+    """Start this test's process history afresh: programs an earlier test
+    ran and then deleted would make every output look changed."""
+    code_trace._HISTORY["functions"].clear()
+    code_trace._HISTORY["programs"].clear()
+    code_trace._HISTORY["complete"] = True
+
+
 class KeptToolOutputTests(unittest.TestCase):
     def setUp(self):
+        forget_earlier_code()
         CALLS.clear()
         self.workspace = Path(tempfile.mkdtemp())
         self.cache = tempfile.mkdtemp()
@@ -139,10 +148,32 @@ class KeptToolOutputTests(unittest.TestCase):
             self.prepared()
         self.assertEqual(len(CALLS), 2)
 
-    def test_outputs_are_reused_only_when_asked(self):
+    def test_outputs_are_reused_unless_turned_off(self):
         self.prepared(reuse="0")
         self.prepared(reuse="0")
         self.assertEqual(len(CALLS), 2)
+        with patch.dict(os.environ, {"DEEPTHOUGHT_CACHE": self.cache}):
+            os.environ.pop("DEEPTHOUGHT_REUSE_TOOL_OUTPUTS", None)
+            code_trace.record_process()
+            prepare(self.scenario(), self.workspace, registry=self.registry)
+            prepare(self.scenario(), self.workspace, registry=self.registry)
+        self.assertEqual(len(CALLS), 3)
+
+    def test_least_recently_used_outputs_go_past_the_byte_budget(self):
+        from deepthought.evaluation import _prune_kept
+
+        root = Path(self.cache) / "tool-outputs"
+        for age, name in enumerate(["aa/old", "bb/mid", "cc/new"]):
+            directory = root / name
+            directory.mkdir(parents=True)
+            (directory / "output.pickle").write_bytes(b"x" * 100)
+            os.utime(directory / "output.pickle", (1000 + age, 1000 + age))
+        with patch.dict(os.environ, {"DEEPTHOUGHT_KEPT_OUTPUT_BYTES": "250"}):
+            _prune_kept(root)
+        self.assertEqual(
+            sorted(p.parent.name + "/" + p.name for p in root.glob("*/*")),
+            ["bb/mid", "cc/new"],
+        )
 
     def test_an_untracked_file_in_the_workspace_runs_the_tool_again(self):
         self.prepared()
@@ -158,6 +189,9 @@ class KeptToolOutputTests(unittest.TestCase):
 
 
 class FingerprintTests(unittest.TestCase):
+    def setUp(self):
+        forget_earlier_code()
+
     def test_a_fingerprint_names_the_functions_that_ran_as_they_are_now(self):
         code_trace.record_process()
         with code_trace.trace() as recorded:
@@ -182,6 +216,36 @@ class FingerprintTests(unittest.TestCase):
             pass
         self.assertTrue(later.complete)
         self.assertIn(("code_trace.py", "package_digest"), later.functions)
+
+    def test_a_killed_child_process_has_recorded_what_it_ran(self):
+        import signal
+        import sys
+
+        code_trace.record_process()
+        program = (
+            "import os, time\n"
+            "import deepthought.code_trace as t\n"
+            "t.package_digest()\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        with code_trace.trace() as recorded:
+            child = subprocess.Popen(
+                [sys.executable, "-c", program],
+                stdout=subprocess.PIPE,
+                text=True,
+                env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+            )
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            child.send_signal(signal.SIGKILL)
+            child.wait()
+            child.stdout.close()
+        self.assertTrue(recorded.complete)
+        self.assertIn(("code_trace.py", "_without_bodies"), recorded.functions)
+        # A later step may use what the child computed: it names that code.
+        with code_trace.trace() as later:
+            pass
+        self.assertIn(("code_trace.py", "_without_bodies"), later.functions)
 
     def test_module_level_code_is_named_without_function_bodies(self):
         import ast
