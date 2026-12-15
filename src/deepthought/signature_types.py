@@ -86,9 +86,26 @@ def signature_spans(root, file, definitions):
         return {}
     # A Vue component is read as its script blocks.
     suffix, content = script_source(file, content)
-    tree = parse_source(make_parser(language, suffix), language, suffix, content)
+    tree = parse_source(_parser(language, suffix), language, suffix, content)
     spans = {}
-    stack = [tree.root_node]
+    root_node = tree.root_node
+    for found in wanted.values():
+        start = (found.line - 1, found.column)
+        end = (found.end_line - 1, found.end_column)
+        # The innermost named node with the declaration's span: a function
+        # that is a block's only statement shares the block's span.
+        node = root_node.named_descendant_for_point_range(start, end)
+        if node is None or (node.start_point, node.end_point) != (start, end):
+            # The lookup can stop at a node that holds the span with more
+            # around it: walk the tree as a whole for that file.
+            return _walked_spans(root_node, wanted)
+        spans[found.id] = _span(node)
+    return spans
+
+
+def _walked_spans(root_node, wanted):
+    spans = {}
+    stack = [root_node]
     while stack:
         node = stack.pop()
         stack.extend(node.named_children)
@@ -101,28 +118,41 @@ def signature_spans(root, file, definitions):
         ):
             continue
         # A node's children are visited after it, so the innermost node
-        # with the declaration's span wins: a function that is a block's
-        # only statement shares the block's span.
-        holder = node
-        if node.type == "variable_declarator":
-            holder = node.child_by_field_name("value") or node
-        body = holder.child_by_field_name("body")
-        end = body.start_point if body is not None else node.end_point
-        parts = tuple(
-            (
-                role,
-                (part.start_point.row + 1, part.start_point.column),
-                (part.end_point.row + 1, part.end_point.column),
-            )
-            for field, role in _PART_FIELDS
-            if (part := holder.child_by_field_name(field)) is not None
-        )
-        spans[found.id] = (
-            (node.start_point.row + 1, node.start_point.column),
-            (end.row + 1, end.column),
-            parts,
-        )
+        # with the declaration's span wins.
+        spans[found.id] = _span(node)
     return spans
+
+
+_PARSERS = {}
+
+
+def _parser(language, suffix):
+    if (language, suffix) not in _PARSERS:
+        _PARSERS[(language, suffix)] = make_parser(language, suffix)
+    return _PARSERS[(language, suffix)]
+
+
+def _span(node):
+    """(start, end, parts) of the signature a declaration's node holds."""
+    holder = node
+    if node.type == "variable_declarator":
+        holder = node.child_by_field_name("value") or node
+    body = holder.child_by_field_name("body")
+    end = body.start_point if body is not None else node.end_point
+    parts = tuple(
+        (
+            role,
+            (part.start_point.row + 1, part.start_point.column),
+            (part.end_point.row + 1, part.end_point.column),
+        )
+        for field, role in _PART_FIELDS
+        if (part := holder.child_by_field_name(field)) is not None
+    )
+    return (
+        (node.start_point.row + 1, node.start_point.column),
+        (end.row + 1, end.column),
+        parts,
+    )
 
 
 def signature_types(result, indexes, root):

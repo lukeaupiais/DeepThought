@@ -904,11 +904,22 @@ def bind_uses(result: AnalysisResult, indexes, root):
             declarations[key] = found
         return found[1]
 
+    # The declarations of a file whose lines hold a line, in file order:
+    # references on one line share them.
+    on_line = {}
+
     def innermost(file, line, column, kinds=None):
         point = (line, column)
+        spanning = on_line.get((file, line))
+        if spanning is None:
+            if len(on_line) > 100_000:
+                on_line.clear()
+            spanning = on_line[(file, line)] = [
+                d for d in in_file.get(file, ()) if d.line <= line <= d.end_line
+            ]
         holding = [
             d
-            for d in in_file.get(file, ())
+            for d in spanning
             if (d.line, d.column) <= point <= (d.end_line, d.end_column)
             and (kinds is None or d.kind in kinds)
         ]
