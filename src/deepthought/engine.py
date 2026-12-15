@@ -702,6 +702,7 @@ def analyze_repository(
     previous: AnalysisResult | None = None,
     reuse: dict | None = None,
     sources: dict | None = None,
+    announce: bool = True,
 ) -> AnalysisResult:
     """Extract named declarations; cancellation is cooperative between files.
 
@@ -713,7 +714,9 @@ def analyze_repository(
     ``sources``, when given, receives {file: its declarations' sources
     (syntax.declaration_sources)} for each source file this run parsed,
     read from the same tree as its facts; files whose facts were reused
-    are not in it.
+    are not in it. ``announce=False`` leaves the AFTER_ANALYSIS callbacks
+    for the caller to run (announce_analysis) once it has added what later
+    tools reuse too.
     """
     root = Path(path).resolve(strict=True)
     if not root.is_dir():
@@ -1093,8 +1096,15 @@ def analyze_repository(
     if not cancelled:
         _LAST_ANALYSIS.clear()
         _LAST_ANALYSIS[(root, repository_id)] = result
-        waiting = AFTER_ANALYSIS[:]
-        AFTER_ANALYSIS.clear()
-        for call in waiting:
-            call()
+        if announce:
+            announce_analysis()
     return result
+
+
+def announce_analysis():
+    """Run, then forget, the AFTER_ANALYSIS callbacks: the last analysis is
+    ready for later tools to reuse."""
+    waiting = AFTER_ANALYSIS[:]
+    AFTER_ANALYSIS.clear()
+    for call in waiting:
+        call()

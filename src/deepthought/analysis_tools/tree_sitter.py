@@ -24,7 +24,12 @@ from .. import imports as import_rules
 from .. import go_interfaces
 from .. import grammar_gaps
 from .. import inheritance as base_rules
-from ..engine import RUST_ITEM_MACROS, analyze_repository, map_in_workers
+from ..engine import (
+    RUST_ITEM_MACROS,
+    analyze_repository,
+    announce_analysis,
+    map_in_workers,
+)
 from ..generated_files import generated_files
 from .. import js_callgraph, python_value_calls, scip_calls, ts_modules
 from ..pyright_calls import PyrightDefinitions
@@ -1470,6 +1475,7 @@ class TreeSitterTool(AnalysisTool):
         previous,
         reuse,
         sources,
+        announce=True,
     ):
         return analyze_repository(
             self.repo_path,
@@ -1482,6 +1488,7 @@ class TreeSitterTool(AnalysisTool):
             previous=previous,
             reuse=reuse,
             sources=sources,
+            announce=announce,
         )
 
     async def analyze(
@@ -1528,10 +1535,14 @@ class TreeSitterTool(AnalysisTool):
             previous,
             self.last_reuse,
             read_sources,
+            announce=False,
         )
         # JavaScript and TypeScript imports, and the calls bound through
         # them, are the TypeScript compiler's.
         result = ts_modules.with_compiler_modules(result, self.repo_path)
+        # Tools started now reuse the analysis and the compiler's answer
+        # (ts_modules.sharing) instead of asking again.
+        announce_analysis()
         # A syntax error in source the language's own parser accepts is the
         # grammar's gap, not broken source.
         result, grammar_gaps_found = grammar_gaps.settled(result, self.repo_path)

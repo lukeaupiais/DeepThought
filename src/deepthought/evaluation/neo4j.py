@@ -89,37 +89,42 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
         if forked:
             gc.unfreeze()
 
-    try:
-        prepared = prepare(
-            scenario,
-            workspace,
-            registry=registry,
-            tool_access=access,
-            scip=scip,
-            # The tools' own outputs are written; private_tool_output holds
-            # the same records (rebuilding outputs from it took as long as
-            # the write).
-            outputs=kept,
-            # Combined outputs are digested once, as a whole.
-            digest_output=not additional_tools,
-            on_analysed=start_others if additional_tools else None,
-            verified=before,
-        )
-        extras = []
-        for name in additional_tools:
-            found = forked[name].result() if name in forked else None
-            if found is None:
-                # Not forked, or stopped by a signal (most likely the
-                # kernel, for memory): run here, alone.
-                extras.append(supplemental(name, kept))
-            else:
-                extras.append(found[0])
-                kept.append(found[1])
-        if _verify_source(scenario, workspace) != before:
-            raise ValueError("Source changed during tool preparation")
-    finally:
-        for child in forked.values():
-            child.stop()
+    from .. import ts_modules
+
+    # The tools ask the TypeScript compiler the same question of one tree:
+    # the forked ones take the first tool's answer.
+    with ts_modules.sharing():
+        try:
+            prepared = prepare(
+                scenario,
+                workspace,
+                registry=registry,
+                tool_access=access,
+                scip=scip,
+                # The tools' own outputs are written; private_tool_output holds
+                # the same records (rebuilding outputs from it took as long as
+                # the write).
+                outputs=kept,
+                # Combined outputs are digested once, as a whole.
+                digest_output=not additional_tools,
+                on_analysed=start_others if additional_tools else None,
+                verified=before,
+            )
+            extras = []
+            for name in additional_tools:
+                found = forked[name].result() if name in forked else None
+                if found is None:
+                    # Not forked, or stopped by a signal (most likely the
+                    # kernel, for memory): run here, alone.
+                    extras.append(supplemental(name, kept))
+                else:
+                    extras.append(found[0])
+                    kept.append(found[1])
+            if _verify_source(scenario, workspace) != before:
+                raise ValueError("Source changed during tool preparation")
+        finally:
+            for child in forked.values():
+                child.stop()
     return prepared, extras, kept
 
 
