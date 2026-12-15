@@ -221,6 +221,62 @@ class GeneratedConfigTest(unittest.TestCase):
             # The workspace itself is left as it was.
             self.assertFalse((root / "web" / ".svelte-kit").exists())
 
+    def test_aliases_the_generated_config_would_carry_are_read_from_imports(self):
+        # The generated configuration also maps the project's path aliases,
+        # written by running the framework's config file. The project's own
+        # imports show them: "~/..." names files under app/ every time, while
+        # "kit/..." is a declared package and "#virtual/..." names no file.
+        from deepthought._scip import scip_pb2
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root, out = Path(scratch) / "work", Path(scratch) / "out"
+            write(
+                root,
+                {
+                    "web/package.json": json.dumps(
+                        {"name": "web", "dependencies": {"kit": "1.0.0"}}
+                    ),
+                    "web/tsconfig.json": json.dumps(
+                        {"extends": "./.generated/tsconfig.json"}
+                    ),
+                    "web/app/lib/api.ts": "export function load() { return 1; }\n",
+                    "web/app/lib/types.ts": "export type Row = { id: number };\n",
+                    "web/app/util/index.ts": "export const pad = (s: string) => s;\n",
+                    "web/app/page.ts": 'import { load } from "~/lib/api";\n'
+                    'import type { Row } from "~/lib/types";\n'
+                    'import { pad } from "~/util";\n'
+                    'import { mount } from "kit/dom";\n'
+                    'import { a } from "#virtual/a";\n'
+                    'import { b } from "#virtual/b";\n'
+                    'import { c } from "#virtual/c";\n'
+                    "export const row: Row = { id: load() };\n"
+                    "export const name = pad('x');\n",
+                },
+            )
+            self.assertEqual(
+                indexers._inferred_import_aliases(root / "web", root),
+                {"~/*": [f"{(root / 'web' / 'app').resolve()}/*"]},
+            )
+            report = indexers.index_workspace(root, out, languages=("typescript",))
+            (run,) = [r for r in report["runs"] if r.get("module") == "web"]
+            self.assertEqual(
+                run["dependencies"]["inferred_import_aliases"],
+                {"web/.generated/tsconfig.json": {"~/*": ["web/app/*"]}},
+            )
+            index = scip_pb2.Index()
+            index.ParseFromString(Path(run["index"]).read_bytes())
+            documents = {d.relative_path: d for d in index.documents}
+            defined = {
+                o.symbol
+                for o in documents["web/app/lib/api.ts"].occurrences
+                if o.symbol_roles & 1
+            }
+            used = {o.symbol for o in documents["web/app/page.ts"].occurrences}
+            self.assertTrue(
+                any(s.endswith("load().") for s in defined & used), defined & used
+            )
+            self.assertFalse((root / "web" / ".generated").exists())
+
     def test_projects_extending_a_package_nothing_installed_still_index(self):
         # An example app outside the workspace extends a framework's base
         # config that is never installed for it, and a package extends a
