@@ -12,7 +12,7 @@ TypeScript-only v1 profile.
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 import dataclasses
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -25,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 from .path_patterns import matches_any
@@ -1177,19 +1178,21 @@ def run_indexer(
                 env.update(_corepack_environment(env))
                 env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         rerun_after_call_graph = True
+        alone = False
         crashed = []
         while True:
             try:
-                result = subprocess.run(
-                    [str(executable), *argv],
-                    cwd=cwd,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                    check=False,
-                    env=env,
-                    preexec_fn=_before_the_analysis,
-                )
+                with _running_alone() if alone else _running_beside_others():
+                    result = subprocess.run(
+                        [str(executable), *argv],
+                        cwd=cwd,
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                        check=False,
+                        env=env,
+                        preexec_fn=_before_the_analysis,
+                    )
             except subprocess.TimeoutExpired:
                 run.reason = "indexer_timeout"
                 run.detail = timeout_detail(timeout)
@@ -1207,6 +1210,31 @@ def run_indexer(
                 wait_early(root)
                 run.dependencies["rerun_after_call_graph"] = True
                 continue
+            if (
+                result.returncode
+                and not alone
+                and spec.name in NODE_INDEXERS
+                and HEAP_EXHAUSTED in result.stdout + result.stderr
+            ):
+                # Node's heap limit, not the machine, stopped it: run it
+                # again alone, once the other indexers and the call graph
+                # are done, with the heap a share of the memory free then.
+                if early_call_graph_running(root):
+                    wait_early(root)
+                with _running_alone():
+                    limit = _node_heap_limit_mb(env)
+                    heap = _indexer_heap_mb()
+                if heap is not None and limit is not None and heap > limit:
+                    alone = True
+                    env = _with_heap(env, heap)
+                    run.dependencies["rerun_with_heap_mb"] = heap
+                    continue
+                log += (
+                    f"\nNode's heap limit ({limit} MB) was too small for this"
+                    f" workspace, and {INDEXER_HEAP_SHARE:.0%} of the memory"
+                    f" free ({heap} MB) is no more than that."
+                )
+                break
             crash = (
                 _crashed_file(result.stdout + result.stderr, cwd, root, before)
                 if spec.name == "scip-python" and result.returncode
@@ -1760,6 +1788,101 @@ def _keep(slot, output, receipt_path, dependencies=None, complete_only=True):
             os.replace(staged, slot / name)
     except OSError:
         pass
+
+
+# Indexers that run on Node, whose heap V8 limits to a fixed size (about
+# 4-8 GB, whatever the machine has) unless NODE_OPTIONS sets one.
+NODE_INDEXERS = frozenset({"scip-typescript", "scip-python"})
+HEAP_EXHAUSTED = "JavaScript heap out of memory"
+# The share of the memory free that a Node indexer run alone may use as its
+# heap; the rest is for what Node holds outside it and for this process.
+INDEXER_HEAP_SHARE = 0.75
+_HEAP_FLAG = re.compile(r"--max-old-space-size=(\d+)")
+_DEFAULT_HEAPS = {}
+_RUNNING = threading.Condition()
+_RUNNING_STATE = {"running": 0, "alone": False}
+
+
+@contextmanager
+def _running_beside_others():
+    """Count an indexer process as running while it does, after any run
+    that must be alone (``_running_alone``) has finished."""
+    with _RUNNING:
+        _RUNNING.wait_for(lambda: not _RUNNING_STATE["alone"])
+        _RUNNING_STATE["running"] += 1
+    try:
+        yield
+    finally:
+        with _RUNNING:
+            _RUNNING_STATE["running"] -= 1
+            _RUNNING.notify_all()
+
+
+@contextmanager
+def _running_alone():
+    """Hold off other indexer processes until none runs, and keep them off
+    for the block."""
+    with _RUNNING:
+        _RUNNING.wait_for(
+            lambda: not _RUNNING_STATE["alone"] and not _RUNNING_STATE["running"]
+        )
+        _RUNNING_STATE["alone"] = True
+    try:
+        yield
+    finally:
+        with _RUNNING:
+            _RUNNING_STATE["alone"] = False
+            _RUNNING.notify_all()
+
+
+def _node_heap_limit_mb(env):
+    """The heap limit, in megabytes, of Node run with ``env``: the one
+    NODE_OPTIONS sets, else V8's own for this machine; None when Node
+    cannot be asked."""
+    found = _HEAP_FLAG.findall(env.get("NODE_OPTIONS", ""))
+    if found:
+        return int(found[-1])
+    node = shutil.which("node", path=env.get("PATH"))
+    if node is None:
+        return None
+    if node not in _DEFAULT_HEAPS:
+        try:
+            completed = subprocess.run(
+                [
+                    node,
+                    "-p",
+                    "Math.floor(require('v8').getHeapStatistics()"
+                    ".heap_size_limit / 1048576)",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+                env={**env, "NODE_OPTIONS": ""},
+            )
+            _DEFAULT_HEAPS[node] = int(completed.stdout.strip())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            _DEFAULT_HEAPS[node] = None
+    return _DEFAULT_HEAPS[node]
+
+
+def _indexer_heap_mb():
+    """The heap a Node indexer run alone gets: a share of the memory free
+    now (see js_callgraph._available_mb), or None when that is unknown."""
+    from .js_callgraph import _available_mb
+
+    available = _available_mb()
+    return None if available is None else int(available * INDEXER_HEAP_SHARE)
+
+
+def _with_heap(env, heap):
+    """``env`` with Node's heap limit set to ``heap`` megabytes, in place
+    of any limit NODE_OPTIONS set."""
+    options = _HEAP_FLAG.sub("", env.get("NODE_OPTIONS", "")).split()
+    return {
+        **env,
+        "NODE_OPTIONS": " ".join([*options, f"--max-old-space-size={heap}"]),
+    }
 
 
 def _without_logs(value):

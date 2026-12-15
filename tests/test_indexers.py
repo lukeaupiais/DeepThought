@@ -36,6 +36,13 @@ FAKE = textwrap.dedent(
         open(os.environ["FAKE_KILLED_ONCE"], "w").close()
         import signal
         os.kill(os.getpid(), signal.SIGKILL)
+    if os.environ.get("FAKE_HEAP_MB") and "--max-old-space-size" not in os.environ.get("NODE_OPTIONS", ""):
+        # As Node stops when the workspace needs more than V8's own heap limit.
+        sys.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n")
+        sys.exit(134)
+    if os.environ.get("FAKE_HEAP_LOG"):
+        with open(os.environ["FAKE_HEAP_LOG"], "a") as log:
+            log.write(os.environ.get("NODE_OPTIONS", "") + "\\n")
     output = argv[argv.index("--output") + 1]
     if "--infer-tsconfig" in argv:
         # As scip-typescript does: the inferred config lands in the workspace.
@@ -184,6 +191,73 @@ class IndexersTest(unittest.TestCase):
         )
         # Files inside a virtual environment are not workspace sources.
         self.assertNotIn("env/site.py", report["coverage"])
+
+    def test_an_indexer_out_of_node_heap_runs_again_alone_with_more(self):
+        self.fake("scip-python")
+        log = Path(self.out) / "heap"
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=4096),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=9000),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("python",),
+                environ=self.environ(
+                    FAKE_HEAP_MB="1", FAKE_HEAP_LOG=str(log), NODE_OPTIONS="--x"
+                ),
+            )
+        run = report["runs"][0]
+        self.assertEqual(run["status"], "indexed", run)
+        self.assertEqual(run["dependencies"]["rerun_with_heap_mb"], 9000)
+        self.assertEqual(
+            log.read_text().split("\n")[0], "--x --max-old-space-size=9000"
+        )
+        # No more memory free than the heap it had: it fails, saying so.
+        (Path(self.out) / "again").mkdir()
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                Path(self.out) / "again",
+                languages=("python",),
+                environ=self.environ(FAKE_HEAP_MB="1"),
+            )
+        run = report["runs"][0]
+        self.assertEqual(run["reason"], "indexer_failed", run)
+        self.assertIn("heap limit (8192 MB) was too small", run["detail"])
+
+    def test_heap_limit_set_replaces_one_already_given(self):
+        env = indexers._with_heap({"NODE_OPTIONS": "--a --max-old-space-size=100"}, 7)
+        self.assertEqual(env["NODE_OPTIONS"], "--a --max-old-space-size=7")
+        self.assertEqual(indexers._node_heap_limit_mb(env), 7)
+
+    def test_a_run_alone_waits_for_the_others_and_holds_them_off(self):
+        order = []
+        beside = threading.Event()
+        done = threading.Event()
+
+        def other():
+            with indexers._running_beside_others():
+                beside.set()
+                time.sleep(0.3)
+                order.append("other")
+            done.wait()
+            with indexers._running_beside_others():
+                order.append("later")
+
+        thread = threading.Thread(target=other)
+        thread.start()
+        beside.wait()
+        with indexers._running_alone():
+            order.append("alone")
+            done.set()
+            time.sleep(0.2)
+            order.append("alone end")
+        thread.join()
+        self.assertEqual(order, ["other", "alone", "alone end", "later"])
 
     def test_an_indexer_killed_beside_the_call_graph_runs_again_after_it(self):
         from deepthought import go_callgraph
