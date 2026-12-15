@@ -48,7 +48,13 @@ _ACTIVE = {
 # value the process computed earlier (an analysis kept in memory, a cached
 # function's result, a table built at import) can stand in for code that
 # then does not run again.
-_HISTORY = {"functions": set(), "programs": set(), "since_import": False}
+_HISTORY = {
+    "functions": set(),
+    "programs": set(),
+    "since_import": False,
+    # False once a child process's record could not be read.
+    "complete": True,
+}
 _TOOL = None
 
 
@@ -187,12 +193,17 @@ def trace():
                 os.environ.pop(TRACE_VARIABLE, None)
             else:
                 os.environ[TRACE_VARIABLE] = previous
-            if not _read_children(directory, recorded.functions, recorded.programs):
-                recorded.complete = False
-            # Child processes keep nothing between runs; this one does.
+            # What child processes ran is part of this process's history
+            # too: their results (a parsed repository) stay in memory, and a
+            # later step can use them without starting the children again.
+            children = (set(), set())
+            if not _read_children(directory, *children):
+                _HISTORY["complete"] = False
+            _HISTORY["functions"] |= children[0]
+            _HISTORY["programs"] |= children[1]
             recorded.functions |= _HISTORY["functions"]
             recorded.programs |= _HISTORY["programs"]
-            if not _HISTORY["since_import"]:
+            if not (_HISTORY["since_import"] and _HISTORY["complete"]):
                 recorded.complete = False
     finally:
         shutil.rmtree(directory, ignore_errors=True)

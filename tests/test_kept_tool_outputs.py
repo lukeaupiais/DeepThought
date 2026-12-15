@@ -78,6 +78,7 @@ def forget_earlier_code():
     ran and then deleted would make every output look changed."""
     code_trace._HISTORY["functions"].clear()
     code_trace._HISTORY["programs"].clear()
+    code_trace._HISTORY["complete"] = True
 
 
 class KeptToolOutputTests(unittest.TestCase):
@@ -241,6 +242,10 @@ class FingerprintTests(unittest.TestCase):
             child.stdout.close()
         self.assertTrue(recorded.complete)
         self.assertIn(("code_trace.py", "_without_bodies"), recorded.functions)
+        # A later step may use what the child computed: it names that code.
+        with code_trace.trace() as later:
+            pass
+        self.assertIn(("code_trace.py", "_without_bodies"), later.functions)
 
     def test_module_level_code_is_named_without_function_bodies(self):
         import ast
