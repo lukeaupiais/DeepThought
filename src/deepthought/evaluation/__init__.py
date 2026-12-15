@@ -6,6 +6,7 @@ when reporting model performance. Scripted controls validate the harness only.
 """
 
 import asyncio
+import gc
 import json
 import logging
 import math
@@ -391,6 +392,24 @@ def _check_go_early(scenario, workspace):
     return thread
 
 
+def _shared_dict(output):
+    """``output.to_dict()`` without copying the records: the dict holds the
+    output's own labels, properties and matches. Nothing here changes them,
+    and copying a large graph took longer than every check made on it."""
+    # Fresh acyclic dicts only: a collection pass would walk the whole output.
+    paused = gc.isenabled()
+    gc.disable()
+    try:
+        return {
+            "nodes": [vars(node).copy() for node in output.nodes],
+            "relationships": [vars(rel).copy() for rel in output.relationships],
+            "metadata": output.metadata.to_dict(),
+        }
+    finally:
+        if paused:
+            gc.enable()
+
+
 def prepare(
     scenario,
     workspace,
@@ -398,6 +417,8 @@ def prepare(
     registry=None,
     tool_access=None,
     scip=None,
+    outputs=None,
+    digest_output=True,
 ):
     """Run a registered tool and prepare separate actor contexts plus private oracle.
 
@@ -408,6 +429,10 @@ def prepare(
     this harness neither executes the descriptor nor verifies service contents.
     ``scip``, a dict, keeps the ingested SCIP indexes for later calls on the
     same scenario: tools contributing to one graph are indexed once.
+    ``outputs``, a list, receives the tool's StandardizedOutput (it shares its
+    records with ``private_tool_output``). ``digest_output=False`` leaves
+    ``tool_output_sha256`` None for a caller that combines several outputs
+    and digests the combination instead.
     """
     scenario = (
         load_scenario(scenario)
@@ -465,10 +490,12 @@ def prepare(
         output = asyncio.run(run_tool())
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    data = output.to_dict()
+    data = _shared_dict(output)
+    if outputs is not None:
+        outputs.append(output)
     del output
     # Refuses what is not canonical JSON, as _json would, without its text.
-    data_sha256 = _digest(data)
+    data_sha256 = _digest(data) if digest_output else None
     after = _verify_source(scenario, workspace)
     if before != after:
         raise ValueError("Source changed during tool preparation")

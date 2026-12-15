@@ -7,7 +7,6 @@ reads to the prepared graph; they are not signed remote attestations.
 
 import asyncio
 from copy import deepcopy
-from datetime import datetime
 import json
 import math
 import re
@@ -16,27 +15,10 @@ from threading import Lock
 import time
 from uuid import uuid4
 
-from . import _digest, prepare
+from . import _digest, _shared_dict, prepare
 
 
 INTERFACE = "deepthought.graph_queries.GraphQueryService"
-
-
-def _output(data):
-    from ..analysis_tools import (
-        NodeData,
-        RelationshipData,
-        StandardizedOutput,
-        ToolExecutionMetadata,
-    )
-
-    metadata = deepcopy(data["metadata"])
-    metadata["timestamp"] = datetime.fromisoformat(metadata["timestamp"])
-    return StandardizedOutput(
-        [NodeData(**row) for row in data["nodes"]],
-        [RelationshipData(**row) for row in data["relationships"]],
-        ToolExecutionMetadata(**metadata),
-    )
 
 
 def prepare_neo4j(
@@ -80,14 +62,24 @@ def prepare_neo4j(
     )
     # Every contributing tool resolves names through the same SCIP indexes.
     scip = {}
+    # The tools' own outputs are written; private_tool_output holds the same
+    # records (rebuilding outputs from it took as long as the write).
+    kept = []
     prepared = prepare(
-        scenario, workspace, registry=registry, tool_access=access, scip=scip
+        scenario,
+        workspace,
+        registry=registry,
+        tool_access=access,
+        scip=scip,
+        outputs=kept,
+        # Combined outputs are digested once, as a whole, below.
+        digest_output=not additional_tools,
     )
     if not isinstance(additional_tools, (list, tuple)) or any(
         not isinstance(name, str) or not name for name in additional_tools
     ):
         raise ValueError("Additional evaluation tools require a sequence of names")
-    output = _output(prepared["private_tool_output"])
+    output = kept[0]
     outputs = [output]
     if additional_tools:
         from ..storage.graph.write_coordinator import _combine, WriteCoordinatorConfig
@@ -106,12 +98,14 @@ def prepare_neo4j(
                 registry=registry,
                 tool_access=access,
                 scip=scip,
+                outputs=kept,
+                digest_output=False,
             )
             if extra["provenance"]["source"] != prepared["provenance"]["source"]:
                 raise ValueError(
                     "Evaluation tool contributions have different source inputs"
                 )
-            outputs.append(_output(extra["private_tool_output"]))
+            outputs.append(kept[-1])
             prepared["preparation"]["wall_seconds"] += extra["preparation"][
                 "wall_seconds"
             ]
@@ -126,7 +120,7 @@ def prepare_neo4j(
             revision,
             WriteCoordinatorConfig(),
         )
-        prepared["private_tool_output"] = output.to_dict()
+        prepared["private_tool_output"] = _shared_dict(output)
         prepared["provenance"].update(
             tool_output_sha256=_digest(prepared["private_tool_output"]),
             tool_status=output.metadata.custom_metrics["analysis_status"],
