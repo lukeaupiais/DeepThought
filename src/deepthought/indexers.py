@@ -19,6 +19,7 @@ from hashlib import sha256
 import json
 import math
 import os
+import posixpath
 import re
 from pathlib import Path
 import shutil
@@ -869,6 +870,9 @@ class IndexRun:
     put_methods: list | None = None
     # Files left out of the index because the indexer crashed on them.
     crashed: tuple = ()
+    # Node's heap limit stopped it, with no room for a larger one: the
+    # workspace-wide run is then indexed in parts (``_index_in_parts``).
+    heap_exhausted: bool = False
 
     def to_dict(self):
         return {
@@ -887,6 +891,7 @@ class IndexRun:
             **({"module": self.module} if self.module is not None else {}),
             **({"platform": self.platform} if self.platform is not None else {}),
             **({"tags": list(self.tags)} if self.tags else {}),
+            **({"heap_exhausted": True} if self.heap_exhausted else {}),
             **(
                 {"dependencies": self.dependencies}
                 if self.dependencies is not None
@@ -930,6 +935,8 @@ def run_indexer(
     dependencies_dir=None,
     exclude_dirs=(),
     tags=(),
+    part=None,
+    installed=None,
 ):
     """Run one pinned indexer; return an IndexRun, never raise for tool failures.
 
@@ -942,8 +949,25 @@ def run_indexer(
     ``files`` (scip-typescript only) indexes just those workspace files, as one
     project that extends the workspace's root tsconfig.json: the pass for
     files no tsconfig of the workspace includes.
+
+    ``part`` (with ``files``) indexes one part of the workspace-wide run, for
+    a workspace too large for the indexer's heap in one run: scip-python
+    checks only the files under ``part`` (a directory or a file), with the
+    import path of the whole run; scip-typescript compiles ``files`` with
+    the options of the tsconfig.json in directory ``part`` (the project the
+    whole run compiled them in). Either keeps only ``files``.
+    ``installed`` (scip-python) is the workspace's installed environment
+    (``python_dependencies.install``) the parts share, installed once.
     """
-    if files is not None and spec.name not in {"scip-typescript", "scip-go"}:
+    if part is not None and (
+        files is None or spec.name not in {"scip-typescript", "scip-python"}
+    ):
+        raise ValueError("Only scip-typescript and scip-python index a part")
+    if (
+        files is not None
+        and part is None
+        and spec.name not in {"scip-typescript", "scip-go"}
+    ):
         raise ValueError("Only scip-typescript and scip-go index chosen files")
     if (platform is not None or tags) and spec.name != "scip-go":
         raise ValueError("Only scip-go indexes for another platform or build tags")
@@ -1030,6 +1054,8 @@ def run_indexer(
             cwd = indexed_root
             if module not in (None, "."):
                 argv += ["--target-only", module]
+            elif part is not None:
+                argv += ["--target-only", part]
         project = None
         if files is not None and spec.name == "scip-go":
             # The packages of the chosen files, named one by one: the go
@@ -1043,7 +1069,11 @@ def run_indexer(
                 }
             )
         if files is not None and spec.name == "scip-typescript":
-            project = _uncovered_project(root, files)
+            project = (
+                _uncovered_project(root, files)
+                if part is None
+                else _part_project(root, files, part)
+            )
             config = Path(scratch) / "tsconfig.json"
             config.write_text(
                 json.dumps(
@@ -1109,7 +1139,7 @@ def run_indexer(
 
             # A nested project's own declarations, not the whole workspace's;
             # the workspace's own packages are read from its source.
-            dependencies = install(
+            dependencies = installed or install(
                 base,
                 scratch,
                 environ=environ,
@@ -1281,6 +1311,10 @@ def run_indexer(
                 run.dependencies["placeholder_configs"] = placeholders
         if result.returncode or not temporary.is_file():
             run.reason, run.detail = "indexer_failed", log
+            run.heap_exhausted = (
+                spec.name in NODE_INDEXERS
+                and HEAP_EXHAUSTED in result.stdout + result.stderr
+            )
             run.wall_seconds = time.monotonic() - started
             return run
         if capture_inputs(root, spec, excluded=(output, receipt_path)) != before:
@@ -1289,6 +1323,15 @@ def run_indexer(
             return run
         parsed = scip_pb2.Index()
         parsed.ParseFromString(temporary.read_bytes())
+        if part is not None and spec.name == "scip-python":
+            # scip-python writes paths relative to its --target-only.
+            for document in parsed.documents:
+                relative = document.relative_path
+                document.relative_path = (
+                    posixpath.normpath(posixpath.join(part, relative))
+                    if relative
+                    else part
+                )
         # scip-go also indexes test mains it generates in the Go build cache;
         # those paths leave the workspace and name the machine, so drop them.
         outside = [d for d in parsed.documents if not is_relative_file(d.relative_path)]
@@ -2124,6 +2167,141 @@ def _javascript_project(root):
     return project
 
 
+# A workspace-wide run too large for Node's heap is split into about this
+# many parts (at least PART_FLOOR files each); a part still too large is
+# split again, PART_DEPTH times at most.
+PARTS = 8
+PART_FLOOR = 200
+PART_DEPTH = 3
+
+
+def _parts(files, most, directories_only):
+    """``files`` (workspace-relative paths) in groups of at most ``most``,
+    each ``(part, files)`` with ``part`` the directory (or file) holding
+    them: a directory's subdirectories are split off until each fits. With
+    ``directories_only`` (scip-python, which checks what lies under one
+    path) a directory's own files are parts of one file each, or one part
+    of the directory's whole tree when it has many."""
+    parts = []
+
+    def split(prefix, group, force=False):
+        if len(group) <= most and not force:
+            parts.append((prefix or ".", group))
+            return
+        children, direct = {}, []
+        for path in group:
+            rest = path[len(prefix) + 1 :] if prefix else path
+            head, separator, _ = rest.partition("/")
+            if separator:
+                children.setdefault(head, []).append(path)
+            else:
+                direct.append(path)
+        for head in sorted(children):
+            split(f"{prefix}/{head}" if prefix else head, children[head])
+        if not direct:
+            return
+        if not directories_only:
+            for start in range(0, len(direct), most):
+                parts.append((prefix or ".", direct[start : start + most]))
+        elif len(direct) <= PART_FILES_ALONE:
+            parts.extend((path, [path]) for path in direct)
+        else:
+            parts.append((prefix or ".", direct))
+
+    split("", sorted(files), force=True)
+    return parts
+
+
+# A directory with more files of its own than this is one scip-python part.
+PART_FILES_ALONE = 16
+
+
+def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **options):
+    """IndexRuns over ``files`` in parts (``_parts``), each part that Node's
+    heap still could not hold split again."""
+    most = max(
+        1 if depth else PART_FLOOR, math.ceil(len(files) / (PARTS if not depth else 4))
+    )
+    plan = _parts(files, most, spec.name == "scip-python")
+    if depth and len(plan) < 2:
+        # Nothing smaller to index: the part that failed stays failed.
+        return []
+    with scratch_directories.temporary_directory("deepthought-parts-") as scratch:
+        if spec.name == "scip-python" and "installed" not in options:
+            # The parts share one installed environment.
+            from .python_dependencies import install, workspace_distributions
+
+            options["installed"] = install(
+                root,
+                scratch,
+                environ=options.get("environ"),
+                timeout=install_timeout(
+                    options.get("timeout", 600), options.get("environ")
+                ),
+                provided=workspace_distributions(root),
+            )
+        runs = []
+        for part, chosen in plan:
+            name = sha256(json.dumps([part, chosen]).encode()).hexdigest()[:16]
+            extra = run_indexer(
+                spec,
+                root,
+                Path(directory) / f"{spec.name}-part-{name}.scip",
+                files=chosen,
+                part=project if spec.name == "scip-typescript" else part,
+                **options,
+            )
+            runs.append(extra)
+            if extra.heap_exhausted and len(chosen) > 1 and depth < PART_DEPTH:
+                runs += _index_in_parts(
+                    spec,
+                    root,
+                    directory,
+                    chosen,
+                    depth=depth + 1,
+                    project=project,
+                    **options,
+                )
+    return runs
+
+
+def _part_project(root, files, directory="."):
+    """The project a scip-typescript part of the workspace-wide run compiles:
+    ``files``, with the options of the project ``directory`` holds (its
+    tsconfig.json, else the JavaScript project the whole run inferred
+    there) and nothing that project includes."""
+    if (Path(root) / directory / "tsconfig.json").is_file():
+        project = {"extends": posixpath.join(directory, "tsconfig.json")}
+    else:
+        inferred = _javascript_project(Path(root) / directory)
+        project = {"compilerOptions": inferred["compilerOptions"]}
+        if "extends" in inferred:
+            project["extends"] = posixpath.join(directory, inferred["extends"])
+    return {**project, "files": sorted(files), "include": []}
+
+
+def _project_directories(root, files):
+    """{file: the directory of the project a workspace-wide scip-typescript
+    run compiles it in}: in a pnpm or Yarn workspace each package's own
+    (the nearest directory above the file with a tsconfig.json), else the
+    workspace root's."""
+    if not (pnpm_workspace(root) or _yarn_workspaces(root)):
+        return dict.fromkeys(files, ".")
+    nearest = {}
+
+    def project_of(directory):
+        if directory not in nearest:
+            if not directory:
+                nearest[directory] = "."
+            elif (Path(root) / directory / "tsconfig.json").is_file():
+                nearest[directory] = directory
+            else:
+                nearest[directory] = project_of(posixpath.dirname(directory))
+        return nearest[directory]
+
+    return {file: project_of(posixpath.dirname(file)) for file in files}
+
+
 def _uncovered_project(root, files):
     """The project a scip-typescript pass over ``files`` indexes, with paths
     relative to the workspace: those files, allowing JavaScript and imports
@@ -2429,18 +2607,52 @@ def _index_workspace(
     }
     # Second passes, for files the first leaves out: path -> (run, fields).
     passes = {}
+    # A workspace-wide run Node's heap could not hold, with no room for a
+    # larger heap, is indexed in parts instead.
+    for run in [r for r in runs if r.module is None and r.heap_exhausted]:
+        spec = INDEXERS[run.indexer]
+        nested = list(
+            typescript_runs if spec.name == "scip-typescript" else python_runs
+        )
+        wanted = sorted(
+            path
+            for path, language in sources.items()
+            if language in spec.languages and go_module_of(path, nested) is None
+        )
+        groups = {".": wanted}
+        if spec.name == "scip-typescript":
+            groups = {}
+            for path, project in _project_directories(root, wanted).items():
+                groups.setdefault(project, []).append(path)
+        for project, chosen in sorted(groups.items()):
+            for extra in _index_in_parts(
+                spec,
+                root,
+                directory,
+                chosen,
+                project=project,
+                project_name=project_name,
+                timeout=timeout,
+                environ=environ,
+                dependencies_dir=packages,
+            ):
+                runs.append(extra)
+                for path in extra.documents:
+                    passes[path] = (extra, {"pass": "part"})
     # Files outside every tsconfig of the workspace get a scip-typescript
     # pass of their own, so they are compiled too.
     typescript = next(
         (r for r in runs if r.indexer == "scip-typescript" and r.module is None), None
     )
     second = None
-    if typescript is not None and typescript.status == "indexed":
+    if typescript is not None and (
+        typescript.status == "indexed" or typescript.heap_exhausted
+    ):
         indexed = {
             path
             for run in [typescript, *typescript_runs.values()]
             for path in run.documents
-        }
+        } | set(passes)
         # A file a failed project run left out is that run's failure, not a
         # file outside every tsconfig.
         failed_projects = [
