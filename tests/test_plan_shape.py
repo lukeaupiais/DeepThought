@@ -3,6 +3,7 @@ header the graph holds, the same in every focus language."""
 
 import unittest
 
+from deepthought import plan_shape
 from deepthought.plan_shape import compare
 
 
@@ -100,3 +101,39 @@ class ShapeCompareTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeaderMembersTest(unittest.TestCase):
+    def test_members_a_type_header_lists(self):
+        cases = {
+            "type F = { id: string; label?: string; nested?: { a: number } };": [
+                "id",
+                "label",
+                "nested",
+            ],
+            "interface X { readonly a: number; get b(): string; c(x: number): void; [k: string]: any }": [
+                "a",
+                "b",
+                "c",
+            ],
+            'type F struct {\n\tID string\n\tA, B int `json:"a"`\n\tio.Reader\n}': [
+                "ID",
+                "A",
+                "B",
+            ],
+            "class F:\n    id: str\n    target: str = ''\n    def label(self) -> str: ...": [
+                "id",
+                "target",
+                "label",
+            ],
+        }
+        for header, names in cases.items():
+            with self.subTest(header=header):
+                self.assertEqual(plan_shape.header_members(header), names)
+
+    def test_added_members_are_those_the_type_does_not_hold(self):
+        header = "type F = { id: string; value: string; target?: string; ...rest };"
+        self.assertEqual(
+            plan_shape.added_members(header, ["F.id", "F.value"]), ["target"]
+        )
+        self.assertEqual(plan_shape.added_members("type F = string", ["F.id"]), [])

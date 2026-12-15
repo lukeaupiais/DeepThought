@@ -180,8 +180,152 @@ WHOLE_TYPES = (
     "WITH DISTINCT d WHERE d.kind IN $kinds "
     "MATCH (d)-[:CONTAINS]->(x:Symbol) "
     "WITH d, x ORDER BY x.start_line "
-    "RETURN d.name AS name, collect(x.name)[0..25] AS members ORDER BY name"
+    "WITH d, collect(x.name) AS all "
+    "RETURN d.name AS name, d.qualified_name AS qualified_name, "
+    "all[0..25] AS members, all AS all_members ORDER BY name"
 )
+
+
+# Words that may stand before a member's name in a type's header without
+# being the name: TypeScript/JavaScript modifiers, Python's ``def`` and
+# ``async``, Go's ``func``.
+_MODIFIERS = {
+    "readonly",
+    "public",
+    "private",
+    "protected",
+    "static",
+    "declare",
+    "abstract",
+    "override",
+    "async",
+    "def",
+    "get",
+    "set",
+    "func",
+}
+_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+
+
+def _body(header):
+    """The member list of a type's header: the outermost lines of a Python
+    class's body (docstrings left out), else what its outermost braces hold
+    (a TypeScript/JavaScript type literal, interface or class, a Go struct
+    or interface)."""
+    lines = header.splitlines()
+    first = lines[0].rstrip() if lines else ""
+    if first.endswith(":") and "{" not in first:
+        # A Python class: the members are its body's outermost lines.
+        body = [x for x in lines[1:] if x.strip()]
+        if not body:
+            return None
+        indent = min(len(x) - len(x.lstrip()) for x in body)
+        return "\n".join(
+            x
+            for x in body
+            if len(x) - len(x.lstrip()) == indent and x.strip()[0] not in "'\""
+        )
+    start = header.find("{")
+    if start >= 0:
+        depth = 0
+        for i in range(start, len(header)):
+            if header[i] in _OPEN:
+                depth += 1
+            elif header[i] in _CLOSE:
+                depth -= 1
+                if depth == 0:
+                    return header[start + 1 : i]
+        return None
+    return None
+
+
+def _entries(body):
+    """``body`` split into its members: at ``;``, ``,`` and line ends outside
+    brackets, strings and comments (the ``>`` of an arrow, ``=>`` or ``->``,
+    closes nothing). Each member comes with whether a comma ended it."""
+    out, depth, cur, quote, i = [], 0, [], None, 0
+    while i < len(body):
+        ch = body[i]
+        if quote:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < len(body):
+                cur.append(body[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+            cur.append(ch)
+        elif body.startswith("/*", i):
+            end = body.find("*/", i + 2)
+            i = len(body) if end < 0 else end + 2
+            continue
+        elif body.startswith("//", i) or (ch == "#" and depth == 0):
+            while i < len(body) and body[i] != "\n":
+                i += 1
+            continue
+        elif ch in _OPEN:
+            depth += 1
+            cur.append(ch)
+        elif ch in _CLOSE and not (ch == ">" and i and body[i - 1] in "=-"):
+            depth -= 1
+            cur.append(ch)
+        elif ch in ";,\n" and depth <= 0:
+            out.append(("".join(cur), ch == ","))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    out.append(("".join(cur), False))
+    return [(e.strip(), comma) for e, comma in out if e.strip()]
+
+
+def _unquote(name):
+    return name.strip("'\"`")
+
+
+def header_members(header):
+    """The member names a type's header lists, in order, or None when it
+    lists none it can read. An entry's name is its first identifier (or
+    quoted or numeric key) after any modifier; spreads, index signatures,
+    comments and decorators name no member."""
+    body = _body(header or "")
+    if body is None:
+        return None
+    names = []
+    for part, comma in _entries(body):
+        if part[0] in "[.@/*}…|&" or part.startswith("..."):
+            continue
+        if not comma and re.fullmatch(r"\*?[\w$]+", part):
+            # A bare type name: a Go struct or interface embedding it (a
+            # bare name before a comma is one of several sharing a type).
+            continue
+        if part[0] in "'\"`":
+            end = part.find(part[0], 1)
+            name = part[1:end] if end > 0 else None
+        elif part[0].isdigit():
+            name = re.match(r"[\w.]+", part).group(0)
+        elif re.match(r"[\w$]+\.", part):
+            # A Go struct embedding a type from another package.
+            continue
+        else:
+            words = _IDENT.findall(part.split(":", 1)[0].split("(", 1)[0])
+            while len(words) > 1 and words[0] in _MODIFIERS:
+                words = words[1:]
+            name = words[0] if words else None
+        if name and name not in names:
+            names.append(name)
+    return names or None
+
+
+def added_members(header, members):
+    """The names a type's new header lists that the type does not hold
+    today (``members``: the graph's member names): members the step adds."""
+    listed = header_members(header)
+    if not listed or not members:
+        return []
+    held = {_unquote(part_name(m)) for m in members}
+    return [n for n in listed if _unquote(n) not in held]
 
 
 def choice_for(step, decl):
