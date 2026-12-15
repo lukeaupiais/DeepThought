@@ -623,29 +623,38 @@ def _dynamic_calls(
             return status, found, errors.read()[-4000:], expired.is_set()
 
     def each_edges(lines, named):
-        """{program: its edges} from a run of several: each program's edges
-        follow a ``## pattern`` line naming it."""
+        """{program: its result} from a run of several: each program's edges
+        follow a ``## pattern`` line naming it; a program that did not load
+        has instead the errors a run of it alone prints, each line after
+        ``#! ``, and fails with them."""
         found, state = {}, {"next": None, "ended": False}
 
-        def section():
+        def section(failed):
             for line in lines:
                 if line.startswith("## "):
                     state["next"] = line[3:].rstrip("\n")
                     return
+                if line.startswith("#! "):
+                    failed.append(line[3:])
+                    continue
                 yield line
             state["ended"] = True
 
         while not state["ended"]:
             program = named.get(state["next"])
-            got = edges(section())
+            failed = []
+            got = edges(section(failed))
             if program is None:
                 continue
-            found[program] = got
+            if failed:
+                found[program] = (1, set(), "".join(failed)[-4000:], False)
+                continue
+            found[program] = (0, got, "", False)
             # A section is whole once the next begins, and kept then, so a
             # run stopped part way keeps the programs it finished. The last
             # is whole only when the run ended well (``batched``).
             if not state["ended"]:
-                kept(program, (0, got, "", False))
+                kept(program, found[program])
         found["last"] = program
         return found
 
@@ -700,13 +709,11 @@ def _dynamic_calls(
             finished()
         last = found.pop("last", None)
         if status != 0:
-            found.pop(last, None)
-        elif last is not None:
-            kept(last, (0, found[last], "", False))
-        return (
-            {program: (0, edges_, "", False) for program, edges_ in found.items()},
-            status < 0 and not timed_out,
-        )
+            if last in found and found[last][0] == 0:
+                found.pop(last)
+        elif last in found:
+            kept(last, found[last])
+        return found, status < 0 and not timed_out
 
     results = [_cached(keys.get(program)) for program in programs]
     pending = [n for n, result in enumerate(results) if result is None]
@@ -817,8 +824,11 @@ def program_batches(programs, closures, workers):
     """The programs to analyze together, each batch one module's, in one run
     that loads and builds what they import once: programs in order, a batch
     taking the next while the packages they load together stay within
-    ``BATCH_GROWTH`` and ``BATCH_SLACK`` of its largest program's, and while it holds no more
-    than its share of the module's programs over ``workers`` runs. A program
+    ``BATCH_GROWTH`` and ``BATCH_SLACK`` of its largest program's. The
+    batches do not depend on ``workers``: split to fill the cores, each
+    batch loaded and analyzed again what the others share (zitadel, 4
+    cores: 4 batches of 100 programs instead of 1 of 405), and a program's
+    edges depended on the machine's core count. A program
     without a known closure, or alone, runs by itself, as every program does
     when ``$DEEPTHOUGHT_GO_CALLGRAPH_BATCH`` is "0"."""
     batches = []
@@ -830,14 +840,12 @@ def program_batches(programs, closures, workers):
             by_module[program[0]].append(program)
     for module in sorted(by_module):
         members = by_module[module]
-        share = max(2, -(-len(members) // max(1, workers)))
         batch, union, largest = [], set(), 0
         for program in members:
             closure = closures[program]
             grown = union | closure
             if batch and (
-                len(batch) >= share
-                or len(grown) > BATCH_GROWTH * max(largest, len(closure)) + BATCH_SLACK
+                len(grown) > BATCH_GROWTH * max(largest, len(closure)) + BATCH_SLACK
             ):
                 batches.append(batch)
                 batch, union, largest, grown = [], set(), 0, set(closure)
@@ -950,6 +958,12 @@ def program_keys(
             for name in roots:
                 closure.update(d for d in entries[name][2] if d)
             if any(n not in entries or entries[n][3] for n in closure):
+                # Not keyed (it fails, and failures are not kept), but
+                # batched still: a program that fails to load fails alone
+                # in a batch, without a run of its own loading what the
+                # module's programs share.
+                if closures is not None:
+                    closures[(module, package)] = frozenset(closure)
                 continue
             listing = sorted(
                 f"{name}\t{identity(entries[name][1])}" for name in closure

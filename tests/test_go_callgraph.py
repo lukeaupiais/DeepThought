@@ -270,6 +270,51 @@ class FailureTests(unittest.TestCase):
         self.assertEqual([run.split()[1:] for run in runs], [["./a", "./b"], ["./b"]])
 
     @unittest.skipUnless(GO_READY, "Provision Go")
+    def test_a_program_that_does_not_load_fails_alone_in_its_batch(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/m\n\ngo 1.21\n",
+                "a/a.go": "package a\n",
+                "b/b.go": "package b\n",
+            },
+        )
+        binary = Path(root) / "gocallgraph"
+        # b does not load: the batch prints its errors in its section and
+        # analyzes a; nothing runs again alone.
+        binary.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$0.runs"\n'
+            'echo "## ./b"\n'
+            'echo "#! b/b.go:1:1: undefined: x"\n'
+            'echo "#! gocallgraph: packages contain errors"\n'
+            'echo "## ./a"\n'
+            f'printf "{root}/a/a.go\\t1\\t2\\t{root}/a/a.go\\t3\\t4\\tA\\n"\n'
+        )
+        binary.chmod(0o755)
+        environ = {"DEEPTHOUGHT_CACHE": tempfile.mkdtemp()}
+        self.addCleanup(shutil.rmtree, environ["DEEPTHOUGHT_CACHE"])
+        with mock.patch.dict(os.environ, environ):
+            calls, failures = dynamic_calls(root, {"": ["a", "b"]}, binary)
+        self.assertEqual(calls, [DynamicCall("a/a.go", 1, 1, "a/a.go", 3, 3, "A")])
+        self.assertEqual(
+            failures,
+            {"b": "b/b.go:1:1: undefined: x\ngocallgraph: packages contain errors"},
+        )
+        runs = Path(str(binary) + ".runs").read_text().splitlines()
+        self.assertEqual([run.split()[1:] for run in runs], [["./a", "./b"]])
+
+    def test_batches_do_not_depend_on_the_core_count(self):
+        programs = [("", p) for p in "abcd"]
+        closures = {program: frozenset({"std", program[1]}) for program in programs}
+        for workers in (1, 2, 64):
+            self.assertEqual(
+                go_callgraph.program_batches(programs, closures, workers), [programs]
+            )
+
+    @unittest.skipUnless(GO_READY, "Provision Go")
     def test_a_killed_batch_runs_its_unfinished_programs_together_again(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
