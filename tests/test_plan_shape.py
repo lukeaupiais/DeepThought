@@ -95,6 +95,31 @@ class ShapeCompareTests(unittest.TestCase):
             ]
         )
 
+    def test_a_renamed_parameter_keeps_the_shape_where_callers_pass_by_position(self):
+        self.assertEqual(
+            compare(
+                "func f(s Svc, a, b string, ok bool) int",
+                "func f(s Svc, a, b string, seen bool) int",
+            )[0],
+            "compatible",
+        )
+        self.assertEqual(
+            compare("function f(a: number)", "function f(n: number)")[0], "compatible"
+        )
+        # Python callers may pass a parameter by its name.
+        self.assertEqual(compare("def f(a, b)", "def f(a, c)")[0], "changed")
+        self.assertEqual(
+            compare("function f(a: number)", "function f(a: string)")[0], "changed"
+        )
+
+    def test_writing_down_an_inferred_result_keeps_the_shape(self):
+        self.assertEqual(
+            compare("function f(x)", "function f(x): Promise<number>")[0], "compatible"
+        )
+        self.assertEqual(compare("def f(x)", "def f(x) -> int")[0], "compatible")
+        # A Go header without a result returns nothing.
+        self.assertEqual(compare("func f(x int)", "func f(x int) error")[0], "changed")
+
     def test_no_parameter_list_is_unknown(self):
         self.assertEqual(compare("const LIMIT", "const LIMIT")[0], "unknown")
 
@@ -120,6 +145,11 @@ class HeaderMembersTest(unittest.TestCase):
                 "ID",
                 "A",
                 "B",
+            ],
+            "export class F {\n  @Prop({ type: () => File })\n  photo?: File;\n\n"
+            "  @Transform(({ value }) => value.trim())\n  email?: string;\n}": [
+                "photo",
+                "email",
             ],
             "class F:\n    id: str\n    target: str = ''\n    def label(self) -> str: ...": [
                 "id",

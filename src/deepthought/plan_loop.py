@@ -33,6 +33,7 @@ import asyncio
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 import functools
+import hashlib
 import json
 import os
 import re
@@ -47,7 +48,9 @@ from . import plan_docs as docs_
 from . import plan_layer as pl
 from . import plan_overlay as ov
 from . import plan_shape as shape
+from . import plan_statements as st
 from . import plan_session as ps
+from . import result_use as result_use_mod
 from .result_use import result_use
 
 VERDICTS = ("change", "covered", "not_affected")
@@ -198,6 +201,29 @@ def _reached(plan):
                 )
             ),
         )
+    for r in (plan.get("stated") or {}).get("rows") or ():
+        place = fmt.Place(
+            file=r["file"],
+            line=r.get("line"),
+            name=r.get("name") or r["file"],
+            mechanism=f"step {r['step']} {_statement_words(r['statement'])}"
+            + (f" (via {r['via']})" if r.get("via") else "")
+            + (f"; {r['use']} at line {r['line']}" if r.get("use") else ""),
+            test=ps._is_test(r["file"]),
+        )
+        put(r["id"], place, "stated", [r["step"]])
+        row = out.get(_anchor(place))
+        if row is not None and row["kind"] == "stated":
+            gkey = json.dumps(
+                [r["step"], r["statement"]["kind"], r.get("via") or "", _area(place)],
+                default=str,
+            )
+            row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
+            row["group_label"] = (
+                f"step {r['step']} {_statement_words(r['statement'])}"
+                + (f", via {r['via']}" if r.get("via") else "")
+                + f", in {_area(place)}"
+            )
     for h in plan.get("holds", {}).get("rows") or ():
         put(
             h["id"],
@@ -316,6 +342,142 @@ async def _refresh_holds(plan):
         except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
             rows = []
     plan["holds"] = {"key": key, "rows": rows}
+    await _refresh_stated(plan)
+
+
+def _statement_words(x):
+    words = {
+        "users": "changes what it uses",
+        "range": "says what it returns or answers changes",
+        "check": "says a check it makes changes",
+        "input": "says it needs more from what it is given",
+        "every": "says the change applies to every user of",
+    }[x["kind"]]
+    if x["kind"] == "every":
+        words += f" {x.get('of')}"
+    return words
+
+
+async def _refresh_stated(plan):
+    """The places the plan's statements reach (``plan_statements``), read
+    again only when the statements, their steps or the snapshot change.
+    Each row is one place, with the step, the statement and the link it is
+    reached through (``via``)."""
+    if not _exact() or "session_id" not in plan:
+        plan["stated"] = {"key": None, "rows": []}
+        return
+    session = ps._session(plan["service"], plan["session_id"])
+    wanted = []
+    for c in _changes(plan):
+        try:
+            said = st.parse(c.get("exactly"))
+        except ValueError:
+            continue
+        state = session["edits"].get(c["id"])
+        if not state:
+            continue
+        if c.get("op") == "modify" and c.get("aspect") == "behaviour":
+            # The graph, not the step, answers who sees a difference.
+            said = [{"kind": "users"}, *said]
+        for x in said:
+            if x["kind"] in st.REACHING:
+                wanted.append((c["id"], x, sorted(state.get("seeds") or ())))
+    key = json.dumps(
+        [plan["snapshot_id"], [[i, x, ids] for i, x, ids in wanted]],
+        sort_keys=True,
+        default=str,
+    )
+    cached = plan.get("stated") or {}
+    if cached.get("key") == key:
+        return
+    rows = []
+    service, repo, snap = plan["service"], plan["repo_url"], plan["snapshot_id"]
+    for ident, x, ids in wanted:
+        try:
+            if x.get("part"):
+                facts = await _seam_facts(plan, ids)
+                part = str(x["part"]).rsplit(".", 1)[-1]
+                ids = [
+                    f["id"]
+                    for f in facts
+                    if (f["name"] or "") == part
+                    or (f["name"] or "").endswith("." + part)
+                ] or ids
+            of_ids = []
+            if x["kind"] == "every":
+                _, of_ids = await ov.lookup(service, str(x["of"]), repo, snap)
+                if not of_ids:
+                    continue
+            async with service.driver.session(
+                database=service.database, default_access_mode="READ"
+            ) as s:
+                found = await st.reached(s, x, ids, of_ids, repo, snap)
+            if x["kind"] == "users":
+                found = await _sorted_users(plan, found, ids)
+        except Exception:  # noqa: BLE001 - a statement's reach, never a failure
+            continue
+        for r in found:
+            if not r.get("file") or r["id"] in ids:
+                continue
+            rows.append({**r, "step": ident, "statement": x})
+    plan["stated"] = {"key": key, "rows": rows}
+
+
+_USE_WORDS = {
+    result_use_mod.USES: "acts on the result",
+    result_use_mod.RETURNS: "hands the result on",
+}
+
+
+async def _sorted_users(plan, rows, ids):
+    """Sort the users a behaviour step reaches by what each does with the
+    changed call, read from its own syntax (``result_use``): a caller that
+    ignores the result cannot see a different answer and is left out (a
+    changed side effect reaches the readers of what it writes instead); a
+    caller that only returns it hands the change on, so its own callers are
+    reached in its place, as many calls up as ``input`` follows; a caller
+    that acts on it, and every user that is not a plain call, stays to
+    decide. Each kept row says what it does (``use``)."""
+    service = plan["service"]
+    scope = {"repo_url": plan["repo_url"], "snapshot_id": plan["snapshot_id"]}
+    out, seen = [], set(ids)
+    frontier = list(rows)
+    for depth in range(st._INPUT_DEPTH + 1):
+        calls = sorted({r["id"] for r in frontier if r.get("link") == "CALLS"})
+        found = await _read(service, _SOURCES, ids=calls) if calls else []
+        code = {f["id"]: (f["code"], f["start"]) for f in found}
+        onward = {}
+        for r in frontier:
+            key = (r["id"], r.get("via"))
+            if key in seen or r["id"] in seen:
+                continue
+            seen.add(key)
+            use = None
+            if r.get("link") == "CALLS" and r.get("line") and r.get("via"):
+                source, start = code.get(r["id"], (None, None))
+                use = result_use(r["file"], source, start, [r["line"]], [r["via"]])
+            if use == result_use_mod.IGNORES:
+                continue
+            if use == result_use_mod.RETURNS and depth < st._INPUT_DEPTH:
+                onward[r["id"]] = r
+                continue
+            out.append({**r, "use": _USE_WORDS.get(use)})
+        if not onward:
+            break
+        seen |= set(onward)
+        async with service.driver.session(
+            database=service.database, default_access_mode="READ"
+        ) as s:
+            frontier = await st._rows(s, st._CALLERS, ids=sorted(onward), **scope)
+        # Code that hands the answer on and that nothing calls is where it
+        # leaves: it stays to decide.
+        called = {r.get("callee") for r in frontier}
+        out += [
+            {**r, "use": _USE_WORDS[result_use_mod.RETURNS]}
+            for i, r in onward.items()
+            if i not in called
+        ]
+    return out
 
 
 _SOURCES = """
@@ -501,6 +663,8 @@ async def _groups(plan, reached):
     await asyncio.gather(*(walk(m) for m in sorted(set(targets) - set(cache))))
     walks = {ident: cache[memo] for ident, memo in memos.items()}
     for row in reached.values():
+        if row["kind"] == "stated":
+            continue
         row.pop("group", None)
         if row["kind"] != "retest" or not row["node"]:
             continue
@@ -894,6 +1058,25 @@ def _follow(reached, decided, prints=None, twins=()):
     return out
 
 
+def _not_green(reached, decided):
+    """What keeps a plan from green: places a statement reaches and
+    must-change places with no decision or step."""
+    open_ = _open(reached, decided)
+    stated = [
+        r for r in open_.values() if r["kind"] == "stated" and not r["place"].test
+    ]
+    must = [r for r in open_.values() if r["kind"] in _MUST and not r["place"].test]
+    out = []
+    if stated:
+        groups = {r.get("group") for r in stated}
+        out.append(
+            f"{len(stated)} place(s) in {len(groups)} statement group(s) undecided"
+        )
+    if must:
+        out.append(f"{len(must)} must-change place(s) with no step or decision")
+    return out
+
+
 def _open(reached, decided):
     asks_retest = not _suggesting()
     return {
@@ -977,6 +1160,16 @@ def _shaping():
     return os.environ.get("DEEPTHOUGHT_PLAN_SHAPE", "on") != "off"
 
 
+def _exact():
+    """Statements (on unless ``DEEPTHOUGHT_PLAN_EXACT=off``): a behaviour
+    step on code other files use says what exactly changes there
+    (``plan_statements``), or it is asked instead of added; each statement
+    lists the places it reaches as must-decide groups, and the report's
+    final answer is given only once the plan is green (nothing a statement
+    reaches is left undecided)."""
+    return os.environ.get("DEEPTHOUGHT_PLAN_EXACT", "on") != "off"
+
+
 def _suggesting():
     """Suggested edits (on unless ``DEEPTHOUGHT_PLAN_SUGGEST=off``): a place
     a step provably breaks (a compiler- or indexer-resolved link into the
@@ -1004,7 +1197,7 @@ def _retest_kept():
 _MUST_KEPT = "\0must"
 _ONLY_KEPT = "\0only"
 _ELSEWHERE_KEPT = "\0elsewhere"
-_STRENGTH = {"step": 0, "forced": 1, "member": 2, "exit": 3, "retest": 4}
+_STRENGTH = {"step": 0, "forced": 1, "member": 2, "stated": 2.5, "exit": 3, "retest": 4}
 # Places that read the data a changed check guards without it and send it
 # out (``plan_session._check_exits``): each is decided by its own place, as
 # a note over an area would hide the one way out that needs the check.
@@ -1403,6 +1596,7 @@ def _tag(row):
         "forced": "suggested edit" if row.get("auto") == "suggested" else "must change",
         "member": "must change",
         "retest": "re-test",
+        "stated": "must decide",
         "exit": "skips the changed check",
     }.get(row["kind"], row["kind"])
     if row.get("inside"):
@@ -1564,13 +1758,37 @@ def _reach(rows):
             f"... {len(exits) - _SHOWN} more place(s) skipping the changed "
             "check (checkPlan(report=true) lists all)"
         )
-    rest = [r for r in hand if r["kind"] not in _MUST + ("exit",)]
+    out += _stated_lines([r for r in hand if r["kind"] == "stated"])
+    rest = [r for r in hand if r["kind"] not in _MUST + ("exit", "stated")]
     out += _group_lines([r for r in rest if r.get("group")])
     out += _areas([r for r in rest if not r.get("group")])
     return out
 
 
 _GROUPS_SHOWN = 40
+
+
+def _stated_lines(rows):
+    """``s1a2b3c4: step s3 says ..., via X, in api: 4 place(s) to decide:
+    file:line Name, ...``: the places a statement reaches, one line per
+    group, every place named. Each needs a decision before the plan is
+    green: the group's id decides them all, a place's file:line one."""
+    by = {}
+    for r in rows:
+        by.setdefault(r.get("group") or "", []).append(r)
+    out = []
+    for gid, rs in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        rs = sorted(rs, key=lambda r: (r["place"].file or "", r["place"].line or 0))
+        out.append(
+            f"{gid}: {rs[0].get('group_label') or 'reached by a statement'}: "
+            f"{len(rs)} place(s) to decide: "
+            + ", ".join(
+                f"{r['place'].file}:{r['place'].line} {r['place'].name}"
+                + (f" | {r['code_line']}" if r.get("code_line") else "")
+                for r in rs
+            )
+        )
+    return out
 
 
 def _varied(rows, n):
@@ -2253,6 +2471,19 @@ def _next(open_rows, contradicted, uncovered=(), before=None):
             f'decide=["{_anchor(exits[0]["place"])}"], verdict="not_affected", '
             "reason=...)."
         )
+    stated = [r for r in rows if r["kind"] == "stated"]
+    if stated:
+        groups = sorted({r.get("group") or "" for r in stated})
+        return (
+            f"{len(stated)} place(s) in {len(groups)} group(s) are reached by "
+            "what your steps say changes, and need a decision before the plan "
+            "is green (each listed with the line that uses it). Decide each "
+            'group by its id (editPlan decide=[{"places": ["'
+            + groups[0]
+            + '"], "verdict": "change" or "not_affected", "reason": ...}]), '
+            "or a place by its file:line where a group is mixed; add a step "
+            "where code there changes in its own way."
+        )
     counts = Counter(_unit(r) for r in rows)
     word = _unit_word(rows)
     areas = sorted(counts)
@@ -2509,6 +2740,68 @@ async def _shape_step(plan, c, edit, added, earlier):
     return await _settle(
         plan, c, edit, added, earlier, changed, stays, beside, needs, lines
     )
+
+
+async def _seam_facts(plan, ids):
+    if not ids:
+        return []
+    return await _read(
+        plan["service"],
+        st.FACTS,
+        ids=sorted(ids),
+        function_kinds=list(st.FUNCTION_KINDS),
+        repo_url=plan["repo_url"],
+        snapshot_id=plan["snapshot_id"],
+    )
+
+
+async def _vague(plan, c, edit, shaped):
+    """Refuse a behaviour step whose statements cannot stand: a step on a
+    data record (members, no code of its own) other files use must give
+    the record's members, unless it says a member accepts other values
+    (check or range); a lone shape statement needs the header. Every other
+    behaviour step is added: the graph lists who sees a difference
+    (``users`` in ``_refresh_stated``). Returns what the step was refused
+    with, or None."""
+    if not _exact() or c.get("op") != "modify" or c.get("aspect") != "behaviour":
+        return None
+    service, session_id = plan["service"], plan["session_id"]
+    made = shaped.get("steps") or []
+    if any(one.get("aspect") == "signature" or one.get("op") == "add" for one in made):
+        return None
+
+    async def refuse(says):
+        edits = ps._session(service, session_id)["edits"]
+        for one in made:
+            if one["id"] in edits:
+                await ps.drop_edit(service, session_id, one["id"])
+        return {"target": edit.get("target"), "says": says}
+
+    try:
+        stated = st.parse(c.get("exactly"))
+    except ValueError as e:
+        return await refuse(str(e))
+    state = ps._session(service, session_id)["edits"].get(c["id"]) or {}
+    facts = await _seam_facts(plan, state.get("seeds") or ())
+    held = st.records(st.seams(facts))
+    if held and not any(x["kind"] in ("range", "check") for x in stated):
+        if not (c.get("signature") or edit.get("signature") or c.get("signatures")):
+            return await refuse(st.record_question(sorted({f["name"] for f in held})))
+        # A record header that adds no member changes what its members
+        # hold or accept (a wider type, a rule on one): what it holds now
+        # covers more or less, so the graph reaches its users as a range.
+        for one in [c, *made]:
+            one["exactly"] = [*(c.get("exactly") or []), {"kind": "range"}]
+    if stated:
+        if any(x["kind"] == "shape" for x in stated) and len(stated) == 1:
+            return await refuse(
+                "exactly shape: give the new header in signature (or "
+                "signatures per part), or the record's members, so the "
+                "engine can tell which users break; a header that keeps the "
+                "shape is a range, check or input statement instead"
+            )
+        return None
+    return None
 
 
 async def _settle(plan, c, edit, added, earlier, changed, stays, beside, needs, lines):
@@ -3021,6 +3314,10 @@ async def _edit_plan(
                 if shaped.get("refused"):
                     refused.append(shaped["refused"])
                     continue
+                vague = await _vague(record, c, edit, shaped)
+                if vague:
+                    refused.append(vague)
+                    continue
                 shapes.extend(shaped.get("lines", []))
                 edits = ps._session(service, session_id)["edits"]
                 for one in shaped["steps"]:
@@ -3149,10 +3446,14 @@ async def _edit_plan(
                         one
                         and before[a]["kind"] == "forced"
                         and before[a]["auto"] == "suggested"
+                        and not _exact()
                     ):
                         # A suggested edit is rejected by its own place,
                         # with a reason (a compatible signature change);
                         # a note over its file or area never rejects it.
+                        # With statements on, a proven break is not the
+                        # agent's to wave off: a compatible header (callers
+                        # optional, a default) or a narrower step is.
                         pass
                     elif before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
@@ -3681,6 +3982,17 @@ async def _check_plan(
         out["final_answer"] = final_answer(await export_plan(service, plan, branch))
         if not open_rows and not contradicted and not uncovered:
             out["next"] = _ANSWER_NEXT
+        missing = _not_green(reached, decided) if _exact() else []
+        out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
+        if missing:
+            # Handed in only from a green plan: until then the report says
+            # what keeps it from green, not the answer.
+            out["final_answer"] = (
+                "Not green yet, so there is no answer to hand in: "
+                + "; ".join(missing)
+                + ". Decide them (editPlan decide by group id or file:line), "
+                "then ask for the report again."
+            )
         if questions and not contradicted:
             out["next"] += _QUESTIONS_NEXT
         if group_questions and not contradicted:
@@ -3737,6 +4049,7 @@ _ANSWER_NEXT = (
 _REPORT_ALWAYS = (
     "plan",
     "summary",
+    "green",
     "intent",
     "proposed_code",
     "next",
@@ -4275,12 +4588,14 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
                 (x["file"], f"must change with {why_step(x)}: {how}"), []
             ).append(x)
         elif x.get("verdict") == "open" and (
-            x.get("kind") in _MUST
+            x.get("kind") in _MUST + ("stated",)
             or (reached_in_file and x["file"] in touched)
             or x.get("only")
         ):
             if x.get("kind") in _MUST:
                 how = "the change forces it"
+            elif x.get("kind") == "stated":
+                how = "what a step says changes reaches it"
             elif x["file"] in touched:
                 how = "the change reaches it in a file the plan changes"
             else:

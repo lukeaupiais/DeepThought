@@ -21,6 +21,9 @@ BREAK = "every user must change"
 ASKING = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SUGGEST": "off"})
 # Steps accepted as typed: tests of other mechanics give no headers.
 AS_TYPED = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SHAPE": "off"})
+# Steps accepted without saying what exactly changes where code is shared:
+# tests of other mechanics make no statements (``plan_statements``).
+NO_STATEMENTS = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_EXACT": "off"})
 # The agent writes the final answer itself (the engine checks it).
 AGENT_ANSWER = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_ANSWER": "agent"})
 
@@ -119,6 +122,7 @@ PASSED_ON = {
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
 )
+@NO_STATEMENTS
 class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
     remove = test_plan_check.PlanCheckTests.remove
@@ -3828,6 +3832,7 @@ if __name__ == "__main__":
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
 )
+@NO_STATEMENTS
 class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
     """Decision documents: kept in the graph with the plan, stale when their
     code changes, exported as a design document."""
@@ -4068,3 +4073,225 @@ class ReportOpenGroupsTests(unittest.TestCase):
         self.assertEqual(len(lines), 45)
         self.assertEqual(len(plan_loop._group_lines(rows)), 41)
         self.assertIn("open_groups", plan_loop._REPORT_ON_REQUEST)
+
+
+# Code other files use: ``pick`` is a seam, ``_norm`` is not.
+SHARED = {
+    "lib.py": "def _norm(items):\n"
+    "    return list(items)\n"
+    "\n"
+    "def pick(items, limit):\n"
+    "    return _norm(items)[:limit]\n",
+    "app.py": "from lib import pick\n"
+    "\n"
+    "def page(rows):\n"
+    "    return pick(rows, 10)\n"
+    "\n"
+    "def outer(rows, n):\n"
+    "    return pick(rows, n)\n"
+    "\n"
+    "def top():\n"
+    "    return outer([], 3)\n",
+}
+
+
+@unittest.skipUnless(
+    READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
+    "Provision isolated Neo4j and the python extra",
+)
+@mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_EXACT": "on"})
+class StatementTests(unittest.IsolatedAsyncioTestCase):
+    """A step says what exactly changes where code is shared, and the plan
+    is green once every place its statements reach is decided."""
+
+    asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
+    remove = test_plan_check.PlanCheckTests.remove
+    write = test_plan_check.PlanCheckTests.write
+    plan_nodes = PlanLoopTests.plan_nodes
+
+    async def open(self):
+        repo, snapshot, names = await self.write(SHARED)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Cap how many items a page shows",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        return plan, names
+
+    async def step(self, plan, names, **fields):
+        return await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["pick"],
+                    "signature": "def pick(items, limit)",
+                    "uses": [],
+                    **fields,
+                }
+            ],
+        )
+
+    async def test_the_graph_lists_who_uses_the_shared_code_a_step_changes(self):
+        plan, names = await self.open()
+        answer = await self.step(plan, names)
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        # page and outer only return what pick gives: page is where the
+        # answer leaves (nothing calls it), outer hands it on to top.
+        self.assertEqual(stated, {"page", "top"}, stated)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertTrue(report["green"].startswith("not yet"), report["green"])
+        # Code only its own file uses reaches no one new.
+        private = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["_norm"]}],
+        )
+        self.assertNotIn("not_added", private, private)
+        exported = await plan_loop.export_plan(self.service, plan)
+        again = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertEqual(again, {"page", "top"}, again)
+
+    async def test_the_graph_clears_code_that_ignores_the_answer(self):
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "def save(item):\n    return len(item)\n",
+                "jobs.py": "from store import save\n"
+                "\n"
+                "def fire(item):\n"
+                "    save(item)\n"
+                "\n"
+                "def count(item):\n"
+                "    n = save(item)\n"
+                "    if n > 3:\n"
+                "        print(n)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Save trims items", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["save"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        self.assertEqual({p["name"] for p in stated}, {"count"}, stated)
+
+    async def test_a_record_step_gives_its_members_not_a_statement(self):
+        repo, snapshot, names = await self.write(
+            {
+                "box.py": "from dataclasses import dataclass\n"
+                "\n"
+                "@dataclass\n"
+                "class Box:\n"
+                "    width: int\n"
+                "    height: int\n",
+                "use.py": "from box import Box\n"
+                "\n"
+                "def grow(b: Box) -> Box:\n"
+                "    return Box(width=b.width + 1, height=b.height)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Boxes get a depth",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["Box"],
+                }
+            ],
+        )
+        self.assertIn("not_added", answer, answer)
+        self.assertIn("members", answer["not_added"][0]["says"])
+        # A header that keeps the members but widens one is a range: added,
+        # and its users are listed to decide.
+        widened = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["Box"],
+                    "signature": "class Box:\n    width: int | None\n    height: int",
+                }
+            ],
+        )
+        self.assertNotIn("not_added", widened, widened)
+
+    async def test_a_statement_lists_what_it_reaches_to_decide_until_green(self):
+        plan, names = await self.open()
+        answer = await self.step(
+            plan, names, exactly=[{"kind": "range", "why": "results capped"}]
+        )
+        self.assertNotIn("not_added", answer, answer)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertTrue(report["green"].startswith("not yet"), report["green"])
+        self.assertIn("Not green yet", report["final_answer"])
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        names = {p["name"] for p in stated}
+        self.assertTrue({"outer", "page"} <= names, stated)
+        groups = sorted({p.get("group") for p in stated if p.get("group")})
+        # Until decided they count as changing in the plan's answer.
+        self.assertIn("page", plan_loop.final_answer(exported))
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {
+                    "places": groups
+                    or [p["file"] + ":" + str(p["line"]) for p in stated],
+                    "verdict": "not_affected",
+                    "reason": "callers pass their own limit",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertEqual(report["green"], "yes", report["green"])
+        self.assertNotIn("Not green yet", report["final_answer"])
+
+    async def test_input_reaches_callers_through_those_that_pass_it_on(self):
+        plan, names = await self.open()
+        await self.step(plan, names, exactly=["input"])
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertTrue({"page", "outer"} <= stated, stated)
+
+    async def test_a_step_cannot_say_nothing_changes(self):
+        plan, names = await self.open()
+        refused = await self.step(
+            plan, names, exactly=[{"kind": "same", "why": "only faster"}]
+        )
+        self.assertIn("not_added", refused, refused)
+        self.assertIn("no same", refused["not_added"][0]["says"])
