@@ -336,7 +336,11 @@ def _read_file(job):
     *facts, wanted = job
     nodes = {} if wanted else None
     trees = []
-    found = _read_facts(tuple(facts), nodes, trees)
+    # What each function's locals hold (syntax._value_sources), shared by
+    # call-site extraction and the declarations' sources of the same tree
+    # (keyed by node id, so not for Rust, whose item macros add trees).
+    held = {} if facts[0] != "rust" else None
+    found = _read_facts(tuple(facts), nodes, trees, held)
     language, relative = facts[0], facts[4]
     if (
         nodes is not None
@@ -349,7 +353,7 @@ def _read_file(job):
                 (
                     relative,
                     (facts[5], language, tuple(facts[6])),
-                    sources_of_declarations(nodes, facts[2]),
+                    sources_of_declarations(nodes, facts[2], held=held),
                     _signatures(trees, language, relative, found.definitions),
                 )
             )
@@ -373,7 +377,7 @@ def _signatures(trees, language, relative, definitions):
     )
 
 
-def _read_facts(job, nodes, trees=None):
+def _read_facts(job, nodes, trees=None, held=None):
     language, suffix, content, repository_id, relative, digest, item_macros = job
     found = _Read()
     try:
@@ -460,6 +464,7 @@ def _read_facts(job, nodes, trees=None):
                 relative,
                 declared,
                 expander=expander,
+                held=held,
             )
         )
         if language == "rust":
