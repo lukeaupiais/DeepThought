@@ -705,37 +705,52 @@ class ScipReferences:
         reference, in the files the indexes cover, to a symbol an index
         defines at one of ``sites`` ((file, line, UTF-8 byte column)),
         definitions themselves left out; sorted."""
-        sites = set(sites)
+        by_site = self._references_by_site()
         found = set()
-        for view in {id(v): v for v in self.covering.values()}.values():
+        for site in set(sites):
+            found.update(by_site.get(site, ()))
+        return sorted(found)
+
+    def _references_by_site(self):
+        """Every reference ``references_to`` reports, grouped by the
+        definition site it resolves to: built in one pass over the indexes
+        the first time it is asked for, and again only if a view's
+        definitions were replaced since."""
+        views = {id(v): v for v in self.covering.values()}.values()
+        stamp = tuple((id(v), id(v.definitions)) for v in views)
+        cached = getattr(self, "_by_site", None)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        by_site = {}
+        for view in views:
             for (file, _, _), occurrences in view.references.items():
                 if self.covering.get(file) is not view:
                     continue
                 for reference in occurrences:
                     if reference.symbol_roles & 1:
                         continue
-                    for d in view.definitions.get(_key(file, reference.native_id), ()):
+                    definitions = view.definitions.get(
+                        _key(file, reference.native_id), ()
+                    )
+                    if not definitions:
+                        continue
+                    line = self.lines.get(file, reference.line)
+                    column = _to_utf8(line, reference.column, view.encoding(reference))
+                    for d in definitions:
                         text = self.lines.get(d.file, d.line)
                         site = (
                             d.file,
                             d.line,
                             _to_utf8(text, d.column, view.encoding(d)),
                         )
-                        if site in sites:
-                            line = self.lines.get(file, reference.line)
-                            found.add(
-                                (
-                                    file,
-                                    reference.line,
-                                    _to_utf8(
-                                        line,
-                                        reference.column,
-                                        view.encoding(reference),
-                                    ),
-                                    site,
-                                )
-                            )
-        return sorted(found)
+                        entries = by_site.get(site)
+                        if entries is None:
+                            entries = by_site[site] = []
+                        else:
+                            site = entries[0][3]  # one tuple per site
+                        entries.append((file, reference.line, column, site))
+        self._by_site = (stamp, by_site)
+        return by_site
 
     def declarations(self, file, line, column, name):
         """The parsed declarations named ``name`` that the reference written
