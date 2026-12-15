@@ -1,4 +1,5 @@
 import importlib.util
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -621,6 +624,27 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(receipt["documents"], ["term_windows.go"])
         self.assertEqual(receipt["producer"]["platform"], "windows/amd64")
         self.assertEqual(receipt["producer"]["go_version"], "go1.24.7")
+
+    def test_platform_listings_come_in_order_and_stop_with_the_caller(self):
+        started = []
+        lock = threading.Lock()
+
+        def listed(root, module, platform, environ=None):
+            with lock:
+                started.append(platform)
+            time.sleep(0.05 if platform == "a/1" else 0.01)
+            return {platform}, set()
+
+        platforms = [f"p/{n}" for n in range(200)]
+        platforms[0] = "a/1"
+        with mock.patch.object(indexers, "go_package_files", side_effect=listed):
+            with closing(
+                indexers._files_by_platform(self.root, ".", platforms)
+            ) as listings:
+                seen = [next(listings), next(listings)]
+        self.assertEqual(seen, [("a/1", ({"a/1"}, set())), ("p/1", ({"p/1"}, set()))])
+        # The rest were not all listed once the caller stopped.
+        self.assertLess(len(started), len(platforms))
 
     def test_go_files_behind_a_custom_build_tag_get_a_pass_with_it(self):
         (self.root / "go.mod").write_text("module example.com/m\n")
