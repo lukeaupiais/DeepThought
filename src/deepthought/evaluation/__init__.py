@@ -441,6 +441,7 @@ def prepare(
     outputs=None,
     digest_output=True,
     on_analysed=None,
+    verified=None,
 ):
     """Run a registered tool and prepare separate actor contexts plus private oracle.
 
@@ -457,6 +458,9 @@ def prepare(
     and digests the combination instead. ``on_analysed`` is called once the
     tool's source analysis is in memory for later tools to reuse
     (engine.AFTER_ANALYSIS), or before returning if the tool made none.
+    ``verified``, a source check (``_verify_source``) the caller made on this
+    scenario's workspace, stands in for this call's checks: the caller checks
+    the source again after its last call.
     """
     scenario = (
         load_scenario(scenario)
@@ -464,7 +468,14 @@ def prepare(
         else validate_scenario(scenario)
     )
     access = None if tool_access is None else _tool_access(tool_access)
-    before = _verify_source(scenario, workspace)
+    if verified is None:
+        before = _verify_source(scenario, workspace)
+    elif verified.get("files_sha256") == _digest(
+        scenario["source"]["files"]
+    ) and verified.get("workspace") == str(Path(workspace).resolve(strict=True)):
+        before = verified
+    else:
+        raise ValueError("Verified source is not this scenario's workspace")
     if registry is None:
         from deepthought.analysis_tools import tool_registry
 
@@ -495,8 +506,7 @@ def prepare(
     del output
     # Refuses what is not canonical JSON, as _json would, without its text.
     data_sha256 = _digest(data) if digest_output else None
-    after = _verify_source(scenario, workspace)
-    if before != after:
+    if verified is None and _verify_source(scenario, workspace) != before:
         raise ValueError("Source changed during tool preparation")
     return _prepared(
         scenario, before, tool, access, indexed, data, data_sha256, started

@@ -188,6 +188,30 @@ class KeptToolOutputTests(unittest.TestCase):
         self.assertEqual(len(CALLS), 2)
 
 
+class VerifiedSourceTests(KeptToolOutputTests.__base__):
+    setUp = KeptToolOutputTests.setUp
+    scenario = KeptToolOutputTests.scenario
+
+    def test_a_verified_source_stands_in_for_the_checks(self):
+        from deepthought import evaluation
+
+        with patch.dict(os.environ, {"DEEPTHOUGHT_REUSE_TOOL_OUTPUTS": "0"}):
+            first = prepare(self.scenario(), self.workspace, registry=self.registry)
+            with patch.object(evaluation, "_verify_source", side_effect=AssertionError):
+                second = prepare(
+                    self.scenario(),
+                    self.workspace,
+                    registry=self.registry,
+                    verified=first["provenance"]["source"],
+                )
+        self.assertEqual(first["provenance"]["source"], second["provenance"]["source"])
+        other = {**first["provenance"]["source"], "workspace": "/elsewhere"}
+        with self.assertRaises(ValueError):
+            prepare(
+                self.scenario(), self.workspace, registry=self.registry, verified=other
+            )
+
+
 class FingerprintTests(unittest.TestCase):
     def setUp(self):
         forget_earlier_code()
