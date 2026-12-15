@@ -552,12 +552,18 @@ def _install_around_withdrawn(
     last failed attempt when there is none or the retry fails too."""
     manager, arguments, lockfile = first
     withdrawn = sorted(
-        {r for a in attempts for r in withdrawn_releases(a.get("detail") or "")}
+        {
+            r
+            for a in attempts
+            for r in a.get("withdrawn") or withdrawn_releases(a.get("detail") or "")
+        }
     )
     berry = arguments is YARN_BERRY
     if not withdrawn or lockfile is None or (not berry and manager not in _UNFROZEN):
         return attempts[-1]
-    pinned = pin_withdrawn_releases(copy / relative, manager, berry, withdrawn, env)
+    pinned = pin_withdrawn_releases(
+        copy / relative, manager, berry, withdrawn, env, lockfile=lockfile
+    )
     if not pinned:
         return attempts[-1]
     retry = YARN_BERRY_RELOCK if berry else _unfrozen(manager, arguments)
@@ -566,6 +572,12 @@ def _install_around_withdrawn(
         attempts.append(install)
         shutil.rmtree(copy / relative / "node_modules", ignore_errors=True)
         return install
+    for pin in pinned:
+        # npm resolves a range the lockfile no longer pins to its newest
+        # release, not to the override: the receipt names what installed.
+        hoisted = _package(copy / relative / "node_modules" / pin["name"]) or {}
+        if hoisted.get("version") not in (None, pin["version"]):
+            pin["substitute"] = hoisted["version"]
     outcome.setdefault("withdrawn_releases", []).extend(
         {"directory": relative, **p} for p in pinned
     )
@@ -642,6 +654,8 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         output = result.stdout + result.stderr
         install["detail"] = output[-2000:]
         install["unreachable"] = unreachable_locations(output)
+        # Read from the whole output: ``detail`` keeps only its end.
+        install["withdrawn"] = withdrawn_releases(output)
         return install
     install["status"] = "installed"
     return install
@@ -1577,10 +1591,16 @@ def drop_unreachable_dependencies(copy, relative, locations, env=None):
 
 # A release the registry no longer serves, as each manager reports it:
 # Yarn 2+ asks the registry for the pinned version ("Registry failed to
-# return reference"), npm, pnpm and Yarn 1 fetch the lockfile's tarball
-# URL and get a 404 for it.
+# return reference") or, with the lockfile's checksum, fetches its tarball
+# ("Package not found", the 404 and URL on the lines below); npm, pnpm and
+# Yarn 1 fetch the lockfile's tarball URL and get a 404 for it, and npm
+# without a lockfile entry finds no matching version.
 _BERRY_WITHDRAWN = re.compile(
-    r"((?:@[\w.-]+/)?[\w.-]+)@npm:(\d[\w.+-]*): Registry failed to return reference"
+    r"((?:@[\w.-]+/)?[\w.-]+)@npm:(\d[\w.+-]*): "
+    r"(?:Registry failed to return reference|Package not found)"
+)
+_NO_MATCHING_VERSION = re.compile(
+    r"No matching version found for ((?:@[\w.-]+/)?[\w.-]+)@(\d+\.\d+\.\d+[\w+-]*)"
 )
 _TARBALL = re.compile(
     r"/((?:@[\w.-]+/)?[\w.-]+)/-/(?:[\w.-]+?)-(\d+\.\d+\.\d+[\w.+-]*?)\.tgz\b"
@@ -1592,9 +1612,15 @@ def withdrawn_releases(output):
     """``(name, version)`` of each registry release a failed install's
     output reports the registry no longer serves."""
     found = set(_BERRY_WITHDRAWN.findall(output))
-    for line in output.splitlines():
-        if _NOT_FOUND.search(line):
-            found.update(_TARBALL.findall(line))
+    found.update(_NO_MATCHING_VERSION.findall(output))
+    lines = output.splitlines()
+    for at, line in enumerate(lines):
+        # Yarn 2+ prints the 404 a line or two above the request's URL.
+        if _NOT_FOUND.search(line) or (
+            "Request URL" in line
+            and _NOT_FOUND.search(" ".join(lines[max(0, at - 3) : at]))
+        ):
+            found.update(_TARBALL.findall(line.replace("%2f", "/").replace("%2F", "/")))
     return sorted(found)
 
 
@@ -1639,7 +1665,9 @@ def _berry_descriptors(lockfile_text, name, version):
     return sorted(set(found))
 
 
-def pin_withdrawn_releases(directory, manager, berry, withdrawn, env=None):
+def pin_withdrawn_releases(
+    directory, manager, berry, withdrawn, env=None, *, lockfile=None
+):
     """Pin each withdrawn release in ``directory``'s package.json to the
     nearest one the registry still publishes (``nearest_release``), through
     the manager's own override field. Returns one ``{"name", "version",
@@ -1647,22 +1675,29 @@ def pin_withdrawn_releases(directory, manager, berry, withdrawn, env=None):
 
     A pinned release a registry has since withdrawn fails a frozen install
     as a whole, though everything else it pins still installs; its stand-in
-    from the same compatible line types the code using it."""
+    from the same compatible line types the code using it.
+
+    A direct dependency on exactly the withdrawn release asks for the
+    stand-in: npm refuses an override that contradicts a direct dependency,
+    and Yarn 1 applies resolutions to transitive ones only. npm and Yarn 1
+    keep a lockfile entry that still meets its range over an override, so
+    ``lockfile``'s entries for the withdrawn release are left out, and the
+    install that updates the lockfile resolves that package alone again."""
     directory = Path(directory)
     package = _package(directory)
     if package is None:
         return []
     try:
-        lockfile = (directory / "yarn.lock").read_text() if berry else ""
+        berry_lock = (directory / "yarn.lock").read_text() if berry else ""
     except (OSError, UnicodeDecodeError):
-        lockfile = ""
+        berry_lock = ""
     pinned = []
     for name, version in withdrawn:
         substitute = nearest_release(version, registry_versions(name, env))
         if substitute is None:
             continue
         if berry:
-            descriptors = _berry_descriptors(lockfile, name, version)
+            descriptors = _berry_descriptors(berry_lock, name, version)
             if not descriptors:
                 continue
             overrides = package.setdefault("resolutions", {})
@@ -1680,4 +1715,139 @@ def pin_withdrawn_releases(directory, manager, berry, withdrawn, env=None):
         pinned.append({"name": name, "version": version, "substitute": substitute})
     if pinned:
         (directory / "package.json").write_text(json.dumps(package, indent=2) + "\n")
+        _ask_for_stand_ins(directory, pinned)
+        if lockfile and not berry and manager in ("npm", "yarn"):
+            _drop_locked_releases(directory / lockfile, manager, pinned)
     return pinned
+
+
+def _ask_for_stand_ins(directory, pinned):
+    """Point each direct dependency at and below ``directory`` on exactly a
+    pinned release at its stand-in."""
+    for path, names, filenames in os.walk(directory):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        package = _package(Path(path)) if "package.json" in filenames else None
+        if package is None:
+            continue
+        changed = False
+        for section in _DEPENDENCY_SECTIONS:
+            declared = package.get(section)
+            if not isinstance(declared, dict):
+                continue
+            for pin in pinned:
+                spec = declared.get(pin["name"])
+                if not isinstance(spec, str):
+                    continue
+                prefix = "npm:" if spec.startswith("npm:") else ""
+                if spec.removeprefix(prefix).lstrip("=v") == pin["version"]:
+                    declared[pin["name"]] = prefix + pin["substitute"]
+                    changed = True
+        if changed:
+            (Path(path) / "package.json").write_text(
+                json.dumps(package, indent=2) + "\n"
+            )
+
+
+def _drop_locked_releases(path, manager, pinned):
+    """Leave the entries locking each pinned release out of an npm lockfile
+    (any lockfileVersion) or a Yarn 1 lockfile."""
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return
+    if manager == "npm":
+        try:
+            lock = json.loads(text)
+        except ValueError:
+            return
+        if not isinstance(lock, dict):
+            return
+        if sum(_drop_npm_lock_entries(lock, p["name"], p["version"]) for p in pinned):
+            path.write_text(json.dumps(lock, indent=2) + "\n")
+        return
+    entries = sorted(
+        (start, end)
+        for p in pinned
+        for start, end, _block in _yarn_lock_entries(text, p["name"], p["version"])
+    )
+    for start, end in reversed(entries):
+        text = text[:start] + text[end:]
+    if entries:
+        path.write_text(text)
+
+
+def _lock_blocks(text):
+    """``(start, end, header)`` of each top-level entry of a yarn.lock, in
+    either format (``"a@npm:^1.0.0, a@npm:1.2.3":`` or ``a@^1.0.0:``)."""
+    lines = text.splitlines(keepends=True)
+    starts = [
+        i
+        for i, line in enumerate(lines)
+        if line.strip()
+        and not line[0].isspace()
+        and not line.startswith("#")
+        and line.rstrip().endswith(":")
+    ]
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    blocks = []
+    for n, i in enumerate(starts):
+        # An entry runs to the next one, the blank line after it included.
+        j = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        blocks.append((offsets[i], offsets[j], text[offsets[i] : offsets[j]]))
+    return blocks
+
+
+def _lock_descriptors(header):
+    """The descriptors a yarn.lock entry's header line lists."""
+    first = header.splitlines()[0].rstrip().removesuffix(":")
+    return [d.strip().strip('"') for d in first.split(",") if d.strip()]
+
+
+def _descriptor_name(descriptor):
+    return descriptor[: descriptor.index("@", 1)] if "@" in descriptor[1:] else None
+
+
+def _yarn_lock_entries(text, name, version):
+    """The yarn.lock entries that lock ``name`` at ``version``."""
+    locked = (f'version "{version}"', f"version: {version}", f'version: "{version}"')
+    return [
+        (start, end, block)
+        for start, end, block in _lock_blocks(text)
+        if any(_descriptor_name(d) == name for d in _lock_descriptors(block))
+        and any(line.strip() in locked for line in block.splitlines()[1:])
+    ]
+
+
+def _drop_npm_lock_entries(lock, name, version):
+    """Leave out of an npm lockfile (any lockfileVersion) the entries that
+    lock ``name`` at ``version``, so ``npm install`` resolves them again."""
+    dropped = 0
+    packages = lock.get("packages")
+    if isinstance(packages, dict):
+        for path in sorted(packages):
+            entry = packages[path]
+            if (
+                (
+                    path == f"node_modules/{name}"
+                    or path.endswith(f"/node_modules/{name}")
+                )
+                and isinstance(entry, dict)
+                and entry.get("version") == version
+            ):
+                del packages[path]
+                dropped += 1
+    stack = [lock]
+    while stack:
+        dependencies = stack.pop().get("dependencies")
+        if not isinstance(dependencies, dict):
+            continue
+        entry = dependencies.get(name)
+        if isinstance(entry, dict) and entry.get("version") == version:
+            del dependencies[name]
+            dropped += 1
+        stack.extend(d for d in dependencies.values() if isinstance(d, dict))
+    return dropped

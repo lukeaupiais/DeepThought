@@ -953,6 +953,84 @@ class WithdrawnReleaseTest(unittest.TestCase):
             [("@acme/kit", "2.3.4"), ("cal", "0.20.1"), ("left", "1.0.1")],
         )
 
+    def test_yarn_berry_and_npm_report_it_in_other_words(self):
+        output = "\n".join(
+            [
+                # Yarn 2+ fetching the tarball: the 404 and URL come below.
+                "YN0035: │ left@npm:1.0.1: Package not found",
+                "YN0035: │   Response Code: 404 (Not Found)",
+                "YN0035: │   Request Method: GET",
+                "YN0035: │   Request URL: https://registry.yarnpkg.com/left/-/left-1.0.1.tgz",
+                "npm error notarget No matching version found for @acme/kit@2.3.4.",
+            ]
+        )
+        self.assertEqual(
+            js_dependencies.withdrawn_releases(output),
+            [("@acme/kit", "2.3.4"), ("left", "1.0.1")],
+        )
+
+    def test_npm_asks_for_the_stand_in_and_drops_the_locked_entries(self):
+        lock = {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"left": "1.0.1", "ok": "^6.0.0"}},
+                "node_modules/left": {"version": "1.0.1"},
+                "node_modules/b/node_modules/left": {"version": "2.0.0"},
+                "node_modules/ok": {"version": "6.0.0"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            write(
+                root,
+                {
+                    "package.json": json.dumps(
+                        {"dependencies": {"left": "1.0.1", "ok": "^6.0.0"}}
+                    ),
+                    "package-lock.json": json.dumps(lock),
+                },
+            )
+            with mock.patch.object(
+                js_dependencies, "registry_versions", return_value=["1.0.0", "2.0.0"]
+            ):
+                js_dependencies.pin_withdrawn_releases(
+                    root,
+                    "npm",
+                    False,
+                    [("left", "1.0.1")],
+                    lockfile="package-lock.json",
+                )
+            package = json.loads((root / "package.json").read_text())
+            # npm refuses an override that contradicts a direct dependency.
+            self.assertEqual(package["dependencies"], {"left": "1.0.0", "ok": "^6.0.0"})
+            self.assertEqual(package["overrides"], {"left@1.0.1": "1.0.0"})
+            kept = json.loads((root / "package-lock.json").read_text())["packages"]
+            self.assertEqual(
+                sorted(kept),
+                ["", "node_modules/b/node_modules/left", "node_modules/ok"],
+            )
+
+    def test_yarn_classic_drops_the_locked_entry(self):
+        lock = (
+            "# yarn lockfile v1\n\n\n"
+            'left@^1.0.0:\n  version "1.0.1"\n'
+            '  resolved "https://registry.yarnpkg.com/left/-/left-1.0.1.tgz"\n\n'
+            'ok@^6.0.0:\n  version "6.0.0"\n'
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            write(root, {"package.json": "{}", "yarn.lock": lock})
+            with mock.patch.object(
+                js_dependencies, "registry_versions", return_value=["1.0.0"]
+            ):
+                js_dependencies.pin_withdrawn_releases(
+                    root, "yarn", False, [("left", "1.0.1")], lockfile="yarn.lock"
+                )
+            self.assertEqual(
+                (root / "yarn.lock").read_text(),
+                '# yarn lockfile v1\n\n\nok@^6.0.0:\n  version "6.0.0"\n',
+            )
+
     def test_the_stand_in_comes_from_the_same_compatible_line(self):
         nearest = js_dependencies.nearest_release
         published = ["0.19.0", "0.20.0", "0.21.0", "1.2.0", "1.4.0", "2.0.0-rc.1"]
