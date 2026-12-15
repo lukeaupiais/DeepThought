@@ -28,6 +28,7 @@ import json
 import re
 from pathlib import PurePosixPath
 
+from ..definition_files import in_file
 from ..syntax import identifier
 from .folding import text
 from .http import PLACEHOLDER
@@ -659,7 +660,7 @@ def trpc_routes(trpc, repository_id, definitions):
 
 def trpc_requests(trpc, repository_id, file, definitions):
     found, ordinals = [], {}
-    own = [d for d in definitions if d.file == file]
+    own = in_file(definitions, file)
     for method, path, node in trpc.calls(file):
         line = node.start_point.row + 1
         key = f"trpc {line}"

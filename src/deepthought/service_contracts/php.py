@@ -25,6 +25,7 @@ Guzzle does (RFC 3986); and ``Http::...->get($url)`` chains on Laravel's
 
 import re
 
+from ..definition_files import in_file
 from ..syntax import identifier
 from .http import ANY_METHOD, PLACEHOLDER, join_paths
 from .laravel import _array, _chain, _uses
@@ -805,7 +806,7 @@ def extract_php(
     calls of it, as ("file:line", positional values, named values)."""
     root = tree.root_node
     folder = _Folder(content)
-    file_definitions = [d for d in definitions if d.file == file]
+    file_definitions = in_file(definitions, file)
     spans = {(d.line, d.column, d.end_line, d.end_column): d for d in file_definitions}
     enclosing = sorted(
         (

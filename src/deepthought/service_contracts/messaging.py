@@ -34,6 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass, replace
 import re
 
+from ..definition_files import in_file
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import decorated_members, identifier
@@ -116,7 +117,7 @@ class _Sites:
         self.content = content
         self.repository_id = repository_id
         self.file = file
-        mine = [d for d in definitions if d.file == file]
+        mine = in_file(definitions, file)
         self.spans = {(d.line, d.column, d.end_line, d.end_column): d.id for d in mine}
         self.enclosing = sorted(
             (((d.line, d.column), (d.end_line, d.end_column), d.id) for d in mine),

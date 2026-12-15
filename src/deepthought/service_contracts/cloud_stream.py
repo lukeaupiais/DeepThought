@@ -34,6 +34,7 @@ from dataclasses import dataclass
 import re
 import xml.etree.ElementTree as ElementTree
 
+from ..definition_files import in_file
 from .folding import text
 from .http import PLACEHOLDER
 from .messaging import MessageUnread, _typed_names, _walk
@@ -180,7 +181,7 @@ def extract_stream(tree, content, file, definitions, constants=None):
     root = tree.root_node
     imports = _Imports(root, content)
     values = _Values(root, content, constants, imports)
-    mine = [d for d in definitions if d.file == file]
+    mine = in_file(definitions, file)
     spans = {(d.line, d.column, d.end_line, d.end_column): d.id for d in mine}
     enclosing = sorted(
         (((d.line, d.column), (d.end_line, d.end_column), d.id) for d in mine),
