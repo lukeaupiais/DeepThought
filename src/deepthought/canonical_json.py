@@ -106,10 +106,29 @@ def json_chunks(value, *, ensure_ascii=True, allow_nan=True, _depth=0):
         yield "}"
         return
     yield "["
-    for position, item in enumerate(value):
-        if position:
-            yield ", "
-        yield from json_chunks(
-            item, ensure_ascii=ensure_ascii, allow_nan=allow_nan, _depth=_depth + 1
-        )
+    # Neighbouring items encoded whole go to json.dumps together: the text of
+    # a list is its items' texts joined by ", ", so a run of them encodes as
+    # one list without its brackets, in one call instead of one per item.
+    run = []
+    position = 0
+    for item in value:
+        if _depth + 1 < _SPLIT_DEPTH and _worth_splitting(item):
+            if run:
+                yield (", " if position else "") + dumps(run)[1:-1]
+                position += len(run)
+                run = []
+            if position:
+                yield ", "
+            yield from json_chunks(
+                item, ensure_ascii=ensure_ascii, allow_nan=allow_nan, _depth=_depth + 1
+            )
+            position += 1
+        else:
+            run.append(item)
+            if len(run) >= _SPLIT_LENGTH:
+                yield (", " if position else "") + dumps(run)[1:-1]
+                position += len(run)
+                run = []
+    if run:
+        yield (", " if position else "") + dumps(run)[1:-1]
     yield "]"
