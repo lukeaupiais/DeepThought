@@ -7,7 +7,9 @@ when reporting model performance. Scripted controls validate the harness only.
 
 import asyncio
 import json
+import logging
 import math
+import posixpath
 import re
 import shutil
 import subprocess
@@ -19,6 +21,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from ..canonical_json import json_sha256
+
+logger = logging.getLogger(__name__)
 
 FACT_KEYS = ("file", "symbol", "kind", "line")
 USAGE_KEYS = (
@@ -335,7 +339,66 @@ def _index_scip(scenario, workspace, directory, repository):
 SCIP_TOOLS = frozenset({"tree-sitter", "data-contracts", "service-contracts"})
 
 
-def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
+# Tools that take the Go call graph (go_callgraph.analyzed_calls).
+CALL_GRAPH_TOOLS = frozenset({"tree-sitter", "service-contracts"})
+
+
+def _check_go_early(scenario, workspace):
+    """Start what the Go tools need from the scenario's Go modules, beside
+    the indexers instead of after them: the call graph (for a tool in
+    CALL_GRAPH_TOOLS), in a process of its own, and the type checker's
+    facts (go_facts), in a thread whose runs this process keeps for every
+    tool that asks for them. Returns the thread, to join before a tool
+    runs; a failure is left
+    for the tool that asks to meet."""
+    from deepthought import go_callgraph, go_facts
+
+    files = tuple(scenario["source"]["files"])
+    if scenario["tool"] in CALL_GRAPH_TOOLS:
+        go_callgraph.start_early(workspace, files)
+    go_files = [name for name in files if name.endswith(".go")]
+    declared = sorted(
+        {
+            posixpath.dirname(name)
+            for name in files
+            if posixpath.basename(name) == "go.mod"
+        },
+        key=len,
+        reverse=True,
+    )
+    # The modules holding Go files, each file in its innermost module.
+    modules = sorted(
+        {
+            next(
+                (m for m in declared if not m or name.startswith(m + "/")),
+                None,
+            )
+            for name in go_files
+        }
+        - {None}
+    )
+    if not modules:
+        return None
+
+    def check():
+        try:
+            go_facts.collect(workspace, go_files, modules)
+        except Exception:
+            logger.debug("checking Go modules early failed", exc_info=True)
+
+    thread = threading.Thread(target=check, name="go-facts-early", daemon=True)
+    thread.start()
+    return thread
+
+
+def prepare(
+    scenario,
+    workspace,
+    *,
+    registry=None,
+    tool_access=None,
+    scip=None,
+):
     """Run a registered tool and prepare separate actor contexts plus private oracle.
 
     The returned preparation contains private grading material. Give actors ONLY
@@ -373,9 +436,16 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
         elif scip is not None and "indexes" in scip:
             indexed, scip_indexes = scip["indexes"]
         else:
-            indexed, scip_indexes = _index_scip(
-                scenario, before["workspace"], scratch, repository
-            )
+            checking = None
+            if "go" in scenario["languages"]:
+                checking = _check_go_early(scenario, before["workspace"])
+            try:
+                indexed, scip_indexes = _index_scip(
+                    scenario, before["workspace"], scratch, repository
+                )
+            finally:
+                if checking is not None:
+                    checking.join()
             if scip is not None:
                 scip["indexes"] = (indexed, scip_indexes)
 
