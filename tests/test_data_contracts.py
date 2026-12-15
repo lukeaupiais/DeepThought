@@ -6189,6 +6189,106 @@ class GormGenericTests(unittest.TestCase):
         self.assertEqual(metrics["generic_bindings"], 6)
 
 
+GORM_PARAMETER = {
+    "go.mod": "module example.com/app\n\ngo 1.22\n\nrequire gorm.io/gorm v1.25.12\n",
+    "models/models.go": """package models
+
+type User struct{ ID int }
+
+func (User) TableName() string { return "users" }
+
+type Note struct{ ID int }
+
+func (Note) TableName() string { return "notes" }
+""",
+    # A save helper takes any value: each caller's argument names the model.
+    "store/store.go": """package store
+
+import (
+	"example.com/app/models"
+	"gorm.io/gorm"
+)
+
+type DB struct{ db *gorm.DB }
+
+func (d *DB) save(value any) error {
+	return d.db.Select("*").Updates(value).Error
+}
+
+func (d *DB) UpdateUser(user *models.User) error {
+	return d.save(user)
+}
+
+func (d *DB) UpdateNote(note models.Note) error {
+	return d.save(&note)
+}
+
+// An argument of an interface type names no model.
+func (d *DB) UpdateAny(v any) error {
+	return d.save(v)
+}
+
+// Updates with no Model takes its argument as the model.
+func (d *DB) Rename(note *models.Note) error {
+	return d.db.Updates(note).Error
+}
+
+// With a Model, the Model names it.
+func (d *DB) Touch(user *models.User) error {
+	return d.db.Model(user).Updates(map[string]any{"id": 1}).Error
+}
+
+// A call through an interface reaches the method that runs it.
+type Saver interface{ Keep(v any) error }
+
+func (d *DB) Keep(v any) error {
+	return d.db.Save(v).Error
+}
+
+func Archive(s Saver, note *models.Note) error {
+	return s.Keep(note)
+}
+
+// A parameter of a concrete type is the call's own model.
+func (d *DB) Create(user *models.User) error {
+	return d.db.Create(user).Error
+}
+""",
+}
+
+
+class GormParameterTests(unittest.TestCase):
+    @needs_go
+    @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
+    def test_a_helper_saving_any_value_writes_each_callers_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, GORM_PARAMETER)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["rule_id"].split(".", 1)[1],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("WRITES", "Archive", "notes", "gorm-parameter-binding"),
+                ("WRITES", "DB.Create", "users", "gorm-call"),
+                ("WRITES", "DB.Rename", "notes", "gorm-call"),
+                ("WRITES", "DB.Touch", "users", "gorm-call"),
+                ("WRITES", "DB.UpdateNote", "notes", "gorm-parameter-binding"),
+                ("WRITES", "DB.UpdateUser", "users", "gorm-parameter-binding"),
+            ],
+        )
+
+
 class XormTests(unittest.TestCase):
     @needs_go
     @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
@@ -6314,7 +6414,8 @@ class GormTests(unittest.TestCase):
         metrics = output.metadata.custom_metrics
         self.assertEqual(metrics["gorm_default_table_names"], 2)
         self.assertEqual(
-            metrics["gorm_access_resolution"], {"linked": 6, "not_a_model": 1}
+            metrics["gorm_access_resolution"],
+            {"linked": 6, "not_a_model": 1, "parameter": 1},
         )
 
     @needs_go
