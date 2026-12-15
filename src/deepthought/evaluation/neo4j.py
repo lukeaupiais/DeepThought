@@ -15,7 +15,7 @@ from threading import Lock
 import time
 from uuid import uuid4
 
-from . import _digest, _shared_dict, prepare
+from . import _digest, _shared_dict, _verify_source, prepare
 
 
 INTERFACE = "deepthought.graph_queries.GraphQueryService"
@@ -46,6 +46,9 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
         or scenario["tool"] in additional_tools
     ):
         raise ValueError("Each evaluation tool may contribute once")
+    # One check of the source before the first tool and one after the last
+    # cover every tool in between.
+    before = _verify_source(scenario, workspace)
     scip, kept, forked = {}, [], {}
 
     def supplemental(name, into):
@@ -59,6 +62,7 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
             scip=scip,
             outputs=into,
             digest_output=False,
+            verified=before,
         )
 
     def start_others():
@@ -99,6 +103,7 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
             # Combined outputs are digested once, as a whole.
             digest_output=not additional_tools,
             on_analysed=start_others if additional_tools else None,
+            verified=before,
         )
         extras = []
         for name in additional_tools:
@@ -110,6 +115,8 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
             else:
                 extras.append(found[0])
                 kept.append(found[1])
+        if _verify_source(scenario, workspace) != before:
+            raise ValueError("Source changed during tool preparation")
     finally:
         for child in forked.values():
             child.stop()
