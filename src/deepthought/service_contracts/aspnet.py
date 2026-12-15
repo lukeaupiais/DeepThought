@@ -23,6 +23,7 @@ read as plain parameters.
 
 import re
 
+from ..definition_files import in_file
 from ..syntax import identifier
 from .http import ANY_METHOD, HTTP_METHODS, join_paths
 from .model import HttpRoute, Unread
@@ -206,7 +207,7 @@ def extract_aspnet(tree, content, repository_id, file, definitions):
     """(routes, requests, unread) of one C# file; requests are not read
     yet."""
     root = tree.root_node
-    file_definitions = [d for d in definitions if d.file == file]
+    file_definitions = in_file(definitions, file)
     spans = {(d.line, d.column, d.end_line, d.end_column): d for d in file_definitions}
     enclosing = sorted(
         (

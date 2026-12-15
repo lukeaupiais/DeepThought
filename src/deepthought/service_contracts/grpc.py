@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 
+from ..definition_files import in_directory, in_file
 from ..path_patterns import matches_any
 from ..syntax import identifier, make_parser
 from .web import _js_modules
@@ -346,8 +347,7 @@ def _enclosing(definitions, file):
     spans = sorted(
         (
             ((d.line, d.column), (d.end_line, d.end_column), d.id)
-            for d in definitions
-            if d.file == file
+            for d in in_file(definitions, file)
         ),
         reverse=True,
     )
@@ -959,9 +959,7 @@ def _class_definition(definitions, file, node):
     """The Class definition a class node declares, or None."""
     line = node.start_point.row + 1
     found = [
-        d
-        for d in definitions
-        if d.file == file and d.kind == "Class" and d.line == line
+        d for d in in_file(definitions, file) if d.kind == "Class" and d.line == line
     ]
     return found[0] if len(found) == 1 else None
 
@@ -1011,10 +1009,8 @@ def server_handlers(
         directory = file.rpartition("/")[0]
         local = [
             d
-            for d in definitions
-            if d.kind == "Method"
-            and d.file.rpartition("/")[0] == directory
-            and not is_test(d.file)
+            for d in in_directory(definitions, directory)
+            if d.kind == "Method" and not is_test(d.file)
         ]
         package = (constructors or {}).get(directory, {})
         for simple, type_name, rule, line, generated in go_registrations(
@@ -1053,7 +1049,7 @@ def server_handlers(
         else:
             families = _servicer_families(classes, r"(?:.*\.)?(\w+)ImplBase")
             spelled, rule = lower_camel, JAVA_IMPL_BASE
-        own = [d for d in definitions if d.file == file and d.kind == "Method"]
+        own = [d for d in in_file(definitions, file) if d.kind == "Method"]
         for name, simple in sorted(families.items()):
             node = classes[name][0]
             owner = _class_definition(definitions, file, node)
@@ -1068,7 +1064,7 @@ def server_handlers(
                     if d.symbol == symbol
                 )
     elif language in ("javascript", "typescript"):
-        own = [d for d in definitions if d.file == file]
+        own = in_file(definitions, file)
         for simple, key, symbol, rule, line in node_add_service(
             tree, content, language
         ):

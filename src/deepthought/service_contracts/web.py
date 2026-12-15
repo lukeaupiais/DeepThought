@@ -16,6 +16,7 @@ scip-python index resolves the receiver name to; URLs are folded by
 from collections import defaultdict
 import re
 
+from ..definition_files import in_file
 from ..syntax import decorated_members, identifier
 from .folding import (
     ALTERNATIVES,
@@ -193,7 +194,7 @@ class _Context:
         # Python: {name: (module, constructor)} of routers the index types
         # (``typed_python_routers``).
         self.typed_routers = {}
-        file_definitions = [d for d in definitions if d.file == file]
+        file_definitions = in_file(definitions, file)
         self.spans = {
             (d.line, d.column, d.end_line, d.end_column): d for d in file_definitions
         }

@@ -26,6 +26,7 @@ as ``http://``); with no base it is a path under an unknown base.
 
 import re
 
+from ..definition_files import in_file
 from ..syntax import identifier
 from .http import PLACEHOLDER
 from .model import HttpRequest
@@ -348,7 +349,7 @@ def extract_csharp_requests(tree, content, repository_id, file, definitions, bas
     """HttpClient requests of one C# file; ``bases`` is
     ``typed_client_bases`` of the repository."""
     root = tree.root_node
-    file_definitions = [d for d in definitions if d.file == file]
+    file_definitions = in_file(definitions, file)
     classes = sorted(
         (
             ((d.line, d.column), (d.end_line, d.end_column), d.symbol)
