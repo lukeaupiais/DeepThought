@@ -454,20 +454,39 @@ def _merge_trace(into, recorded):
 REUSE_VARIABLE = "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS"
 # Bumped when what a kept output means changes.
 KEPT_OUTPUT_VERSION = 1
-# Environment variables that do not decide a tool's output.
-_UNDECIDING = (
-    "DEEPTHOUGHT_CODE_TRACE",
-    "DEEPTHOUGHT_NEO4J_",
-    "PWD",
-    "OLDPWD",
-    "SHLVL",
-    "_",
-    "TERM",
-    "SSH_",
-    "TMUX",
-    "COLUMNS",
-    "LINES",
+# The environment variables a tool's output can depend on: the engine's own
+# settings and those of the toolchains it runs (Go, Python and pip, Node and
+# its package managers, the JVM, Rust) and the locale. The rest of the
+# environment (credentials, proxies, terminal and session variables, which
+# change from one shell to the next) only decides whether a download
+# succeeds, and an output made from a failed one is not kept. Which program
+# a name on PATH ran is recorded with the code (``code_trace``), so PATH
+# itself is left out.
+_DECIDING = (
+    "DEEPTHOUGHT_",
+    "GO",
+    "CGO_",
+    "PIP_",
+    "PYTHON",
+    "UV_",
+    "VIRTUAL_ENV",
+    "NODE_",
+    "NPM_CONFIG_",
+    "YARN_",
+    "PNPM_",
+    "COREPACK_",
+    "BUN_",
+    "JAVA_",
+    "MAVEN_",
+    "GRADLE_",
+    "CARGO_",
+    "RUSTUP_",
+    "LANG",
+    "LC_",
+    "TZ",
 )
+# Engine settings that do not change what a tool produces.
+_UNDECIDING = ("DEEPTHOUGHT_CODE_TRACE", "DEEPTHOUGHT_NEO4J_")
 
 
 def _kept_key(scenario, before, tool):
@@ -510,7 +529,7 @@ def _kept_key(scenario, before, tool):
     environment = sorted(
         [name, value]
         for name, value in os.environ.items()
-        if not name.startswith(_UNDECIDING)
+        if name.upper().startswith(_DECIDING) and not name.startswith(_UNDECIDING)
     )
     return _digest(
         {

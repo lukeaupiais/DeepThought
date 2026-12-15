@@ -121,6 +121,24 @@ class KeptToolOutputTests(unittest.TestCase):
         self.assertEqual(first["contexts"], second["contexts"])
         self.assertEqual(first["provenance"], second["provenance"])
 
+    def test_session_variables_and_path_do_not_decide_reuse(self):
+        self.prepared()
+        with patch.dict(
+            os.environ,
+            {
+                "TRACEPARENT": "00-another-trace",
+                "PATH": "/nowhere:" + os.environ.get("PATH", ""),
+            },
+        ):
+            self.prepared()
+        self.assertEqual(len(CALLS), 1)
+
+    def test_a_toolchain_setting_runs_the_tool_again(self):
+        self.prepared()
+        with patch.dict(os.environ, {"GOFLAGS": "-mod=mod"}):
+            self.prepared()
+        self.assertEqual(len(CALLS), 2)
+
     def test_outputs_are_reused_only_when_asked(self):
         self.prepared(reuse="0")
         self.prepared(reuse="0")
