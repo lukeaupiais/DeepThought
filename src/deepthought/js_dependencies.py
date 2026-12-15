@@ -67,6 +67,13 @@ LOCKFILES = (
 # a demand for one exact Node release, and are not checked: they
 # change nothing installed.
 YARN_BERRY = ["install", "--immutable", "--mode=skip-build"]
+# The same install allowed to update the lockfile, for a copy whose
+# package.json pins a stand-in for a release the registry withdrew.
+YARN_BERRY_RELOCK = ["install", "--mode=skip-build"]
+YARN_BERRY_RELOCK_ENVIRONMENT = {
+    "YARN_ENABLE_IMMUTABLE_INSTALLS": "false",
+    "YARN_ENABLE_HARDENED_MODE": "false",
+}
 YARN_BERRY_ENVIRONMENT = {
     "YARN_ENABLE_CONSTRAINTS_CHECKS": "false",
     "YARN_NODE_LINKER": "node-modules",
@@ -465,6 +472,12 @@ def prepare(root, scratch, *, environ=None, timeout=600):
                 if install["status"] != "installed":
                     attempts.append(install)
                     shutil.rmtree(copy / relative / "node_modules", ignore_errors=True)
+        if install["status"] != "installed" and attempts:
+            # A pinned release the registry has withdrawn gets a stand-in
+            # from the same compatible line, and the rest installs as pinned.
+            install = _install_around_withdrawn(
+                root, copy, relative, managers[0], attempts, env, timeout, outcome
+            )
         if install["status"] == "installed" and attempts:
             install["failed_attempts"] = [
                 {k: a.get(k) for k in ("lockfile", "manager", "detail")}
@@ -492,6 +505,11 @@ def prepare(root, scratch, *, environ=None, timeout=600):
         )
         + f", {d['location']} unreachable"
         for d in outcome.get("unreachable_dependencies", ())
+    ]
+    reasons += [
+        f"{d['directory']}: {d['name']} {d['version']} withdrawn from the"
+        f" registry, installed as {d['substitute']}"
+        for d in outcome.get("withdrawn_releases", ())
     ]
     if reasons:
         outcome["reason"] = "; ".join(reasons)
@@ -526,6 +544,34 @@ def prepare(root, scratch, *, environ=None, timeout=600):
     return outcome
 
 
+def _install_around_withdrawn(
+    root, copy, relative, first, attempts, env, timeout, outcome
+):
+    """Retry a failed install with each release the attempts report
+    withdrawn pinned to its stand-in (``pin_withdrawn_releases``); the
+    last failed attempt when there is none or the retry fails too."""
+    manager, arguments, lockfile = first
+    withdrawn = sorted(
+        {r for a in attempts for r in withdrawn_releases(a.get("detail") or "")}
+    )
+    berry = arguments is YARN_BERRY
+    if not withdrawn or lockfile is None or (not berry and manager not in _UNFROZEN):
+        return attempts[-1]
+    pinned = pin_withdrawn_releases(copy / relative, manager, berry, withdrawn, env)
+    if not pinned:
+        return attempts[-1]
+    retry = YARN_BERRY_RELOCK if berry else _unfrozen(manager, arguments)
+    install = _install(root, copy, relative, manager, retry, lockfile, env, timeout)
+    if install["status"] != "installed":
+        attempts.append(install)
+        shutil.rmtree(copy / relative / "node_modules", ignore_errors=True)
+        return install
+    outcome.setdefault("withdrawn_releases", []).extend(
+        {"directory": relative, **p} for p in pinned
+    )
+    return install
+
+
 def _last_line(detail):
     """The last line of a manager's output that says something, cut short."""
     lines = [line.strip() for line in (detail or "").splitlines() if line.strip()]
@@ -552,9 +598,11 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         if manager == "pnpm" and not _pins_pnpm(copy / relative)
         else None
     )
-    if arguments is YARN_BERRY:
+    if arguments is YARN_BERRY or arguments is YARN_BERRY_RELOCK:
         command = _yarn_berry_command(copy / relative, env)
         extra = {**YARN_BERRY_ENVIRONMENT, **_corepack_environment(env)}
+        if arguments is YARN_BERRY_RELOCK:
+            extra.update(YARN_BERRY_RELOCK_ENVIRONMENT)
         if command is None:
             install["detail"] = "corepack is not installed"
             return install
@@ -1525,3 +1573,111 @@ def drop_unreachable_dependencies(copy, relative, locations, env=None):
                 json.dumps(package, indent=2) + "\n"
             )
     return dropped
+
+
+# A release the registry no longer serves, as each manager reports it:
+# Yarn 2+ asks the registry for the pinned version ("Registry failed to
+# return reference"), npm, pnpm and Yarn 1 fetch the lockfile's tarball
+# URL and get a 404 for it.
+_BERRY_WITHDRAWN = re.compile(
+    r"((?:@[\w.-]+/)?[\w.-]+)@npm:(\d[\w.+-]*): Registry failed to return reference"
+)
+_TARBALL = re.compile(
+    r"/((?:@[\w.-]+/)?[\w.-]+)/-/(?:[\w.-]+?)-(\d+\.\d+\.\d+[\w.+-]*?)\.tgz\b"
+)
+_NOT_FOUND = re.compile(r"\b404\b|not found|E404|ERR_PNPM_FETCH_404", re.IGNORECASE)
+
+
+def withdrawn_releases(output):
+    """``(name, version)`` of each registry release a failed install's
+    output reports the registry no longer serves."""
+    found = set(_BERRY_WITHDRAWN.findall(output))
+    for line in output.splitlines():
+        if _NOT_FOUND.search(line):
+            found.update(_TARBALL.findall(line))
+    return sorted(found)
+
+
+def _release(version):
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)$", version)
+    return tuple(int(n) for n in match.groups()) if match else None
+
+
+def nearest_release(version, published):
+    """The published release that stands in for a withdrawn ``version``:
+    the newest one below it in the same compatible line (same major; same
+    minor below 1.0.0, as a caret range reads it), else the oldest one
+    above it in that line, else None. Prereleases are not chosen."""
+    wanted = _release(version)
+    if wanted is None:
+        return None
+
+    def line(release):
+        return release[:2] if wanted[0] == 0 else release[:1]
+
+    candidates = [
+        (r, v)
+        for v in published
+        if (r := _release(v)) is not None and line(r) == line(wanted) and r != wanted
+    ]
+    below = [c for c in candidates if c[0] < wanted]
+    if below:
+        return max(below)[1]
+    above = [c for c in candidates if c[0] > wanted]
+    return min(above)[1] if above else None
+
+
+def _berry_descriptors(lockfile_text, name, version):
+    """The descriptors (``name@npm:range``) a Yarn 2+ lockfile resolves to
+    ``name@npm:version``."""
+    found, keys = [], []
+    for line in lockfile_text.splitlines():
+        if line and not line[0].isspace() and line.rstrip().endswith(":"):
+            keys = [k.strip().strip('"') for k in line.rstrip()[:-1].split(",")]
+        elif line.strip() == f'resolution: "{name}@npm:{version}"':
+            found.extend(k for k in keys if k.startswith(f"{name}@npm:"))
+    return sorted(set(found))
+
+
+def pin_withdrawn_releases(directory, manager, berry, withdrawn, env=None):
+    """Pin each withdrawn release in ``directory``'s package.json to the
+    nearest one the registry still publishes (``nearest_release``), through
+    the manager's own override field. Returns one ``{"name", "version",
+    "substitute"}`` per release pinned; a release with no stand-in is not.
+
+    A pinned release a registry has since withdrawn fails a frozen install
+    as a whole, though everything else it pins still installs; its stand-in
+    from the same compatible line types the code using it."""
+    directory = Path(directory)
+    package = _package(directory)
+    if package is None:
+        return []
+    try:
+        lockfile = (directory / "yarn.lock").read_text() if berry else ""
+    except (OSError, UnicodeDecodeError):
+        lockfile = ""
+    pinned = []
+    for name, version in withdrawn:
+        substitute = nearest_release(version, registry_versions(name, env))
+        if substitute is None:
+            continue
+        if berry:
+            descriptors = _berry_descriptors(lockfile, name, version)
+            if not descriptors:
+                continue
+            overrides = package.setdefault("resolutions", {})
+            for descriptor in descriptors:
+                overrides[descriptor] = f"npm:{substitute}"
+        elif manager == "pnpm":
+            package.setdefault("pnpm", {}).setdefault("overrides", {})[
+                f"{name}@{version}"
+            ] = substitute
+        elif manager == "npm":
+            package.setdefault("overrides", {})[f"{name}@{version}"] = substitute
+        else:
+            # Yarn 1 resolutions name a package, not a release of it.
+            package.setdefault("resolutions", {})[name] = substitute
+        pinned.append({"name": name, "version": version, "substitute": substitute})
+    if pinned:
+        (directory / "package.json").write_text(json.dumps(package, indent=2) + "\n")
+    return pinned
