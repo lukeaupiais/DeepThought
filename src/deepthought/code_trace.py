@@ -1,0 +1,373 @@
+"""Which of the engine's own functions a piece of work ran, and whether they
+are still the same code.
+
+``trace()`` records, while it is open, every function of this package that
+starts in this process (``sys.monitoring``, each function once) and, through
+``$DEEPTHOUGHT_CODE_TRACE``, in the Python processes the engine starts (file
+reader workers, the call graph helper). ``fingerprint()`` then names that
+code by its source: each function that ran by its syntax tree, every module
+by its module-level code (imports, constants, class bodies, everything but
+function bodies), and the package's other files (Go helpers, data). A
+function that never ran is reachable only through one that did, or through
+module-level code, so an unchanged fingerprint means the work would run the
+same code again. Edits elsewhere in the package leave it unchanged.
+
+Programs the work starts are recorded too (``subprocess.Popen`` audit
+events), by their resolved path, size and modification time.
+"""
+
+import ast
+import atexit
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import threading
+
+PACKAGE = Path(__file__).resolve().parent
+TRACE_VARIABLE = "DEEPTHOUGHT_CODE_TRACE"
+# Bumped when what a fingerprint covers changes.
+FINGERPRINT_VERSION = 1
+
+_LOCK = threading.Lock()
+_ACTIVE = {"functions": None, "programs": None, "trace": None, "directory": None}
+# Every package function and program this process has run since recording
+# began (``record_process``): what a trace names besides its own, since a
+# value the process computed earlier (an analysis kept in memory, a cached
+# function's result, a table built at import) can stand in for code that
+# then does not run again.
+_HISTORY = {"functions": set(), "programs": set(), "since_import": False}
+_TOOL = None
+
+
+def _monitoring_tool():
+    global _TOOL
+    if _TOOL is not None:
+        return _TOOL
+    monitoring = getattr(sys, "monitoring", None)
+    if monitoring is None:
+        return None
+    for tool in (3, 4):
+        if monitoring.get_tool(tool) is None:
+            monitoring.use_tool_id(tool, "deepthought-code-trace")
+            prefix = str(PACKAGE) + os.sep
+
+            def started(code, offset):
+                if code.co_filename.startswith(prefix):
+                    name = (
+                        Path(code.co_filename).relative_to(PACKAGE).as_posix(),
+                        code.co_qualname,
+                    )
+                    _HISTORY["functions"].add(name)
+                    functions = _ACTIVE["functions"]
+                    if functions is not None:
+                        functions.add(name)
+                return monitoring.DISABLE
+
+            monitoring.register_callback(tool, monitoring.events.PY_START, started)
+            _TOOL = tool
+            return tool
+    return None
+
+
+def _audit(event, arguments):
+    if event != "subprocess.Popen":
+        return
+    programs = _ACTIVE["programs"]
+    if programs is None:
+        programs = set()
+        if not _HISTORY["since_import"]:
+            return
+    executable, argv, _, environment = arguments
+    name = executable or (argv[0] if isinstance(argv, (list, tuple)) and argv else argv)
+    if name is None:
+        return
+    name = os.fsdecode(name)
+    path = None
+    if isinstance(environment, dict):
+        path = environment.get("PATH", environment.get(b"PATH"))
+        path = os.fsdecode(path) if path is not None else None
+    found = shutil.which(name, path=path) if os.sep not in name else name
+    programs.add(found or name)
+    _HISTORY["programs"].add(found or name)
+
+
+_AUDITING = False
+
+
+def _start(functions, programs):
+    global _AUDITING
+    tool = _monitoring_tool()
+    if tool is None:
+        return False
+    _ACTIVE["functions"], _ACTIVE["programs"] = functions, programs
+    if not _AUDITING:
+        sys.addaudithook(_audit)
+        _AUDITING = True
+    # Functions an earlier trace saw are counted again.
+    sys.monitoring.restart_events()
+    sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
+    return True
+
+
+def _stop():
+    _ACTIVE["functions"] = _ACTIVE["programs"] = None
+    if _TOOL is not None and not _HISTORY["since_import"]:
+        sys.monitoring.set_events(_TOOL, 0)
+
+
+def record_process():
+    """Record from now on every package function this process runs: called
+    at import when outputs may be reused, so code run at import counts."""
+    global _AUDITING
+    tool = _monitoring_tool()
+    if tool is None:
+        return
+    _HISTORY["since_import"] = True
+    if not _AUDITING:
+        sys.addaudithook(_audit)
+        _AUDITING = True
+    sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
+
+
+class Trace:
+    """What one ``trace()`` recorded: ``functions`` {(module path, qualified
+    name)}, ``programs`` {path}, with what the process ran before it;
+    ``complete`` is False when it could not record (another trace was open,
+    no ``sys.monitoring``, or the process did not record from import)."""
+
+    def __init__(self):
+        self.functions, self.programs, self.complete = set(), set(), False
+
+
+@contextmanager
+def trace():
+    recorded = Trace()
+    if not _LOCK.acquire(blocking=False):
+        yield recorded
+        return
+    directory = tempfile.mkdtemp(prefix="deepthought-code-trace-")
+    previous = os.environ.get(TRACE_VARIABLE)
+    try:
+        recorded.complete = _start(recorded.functions, recorded.programs)
+        _ACTIVE["trace"], _ACTIVE["directory"] = recorded, directory
+        os.environ[TRACE_VARIABLE] = directory
+        try:
+            yield recorded
+        finally:
+            _stop()
+            _ACTIVE["trace"] = _ACTIVE["directory"] = None
+            if previous is None:
+                os.environ.pop(TRACE_VARIABLE, None)
+            else:
+                os.environ[TRACE_VARIABLE] = previous
+            if not _read_children(directory, recorded.functions, recorded.programs):
+                recorded.complete = False
+            # Child processes keep nothing between runs; this one does.
+            recorded.functions |= _HISTORY["functions"]
+            recorded.programs |= _HISTORY["programs"]
+            if not _HISTORY["since_import"]:
+                recorded.complete = False
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+        _LOCK.release()
+
+
+def _read_children(directory, functions, programs):
+    """Add what the traced child processes that have exited recorded;
+    False when a record cannot be read."""
+    complete = True
+    for path in Path(directory).glob("*.json"):
+        try:
+            found = json.loads(path.read_text())
+            functions.update(map(tuple, found["functions"]))
+            programs.update(found["programs"])
+        except (OSError, ValueError, KeyError, TypeError):
+            complete = False
+    return complete
+
+
+def trace_child():
+    """In a process the engine started while a trace was open: record its
+    functions and programs into the trace's directory when it exits."""
+    directory = os.environ.get(TRACE_VARIABLE)
+    if not directory or _ACTIVE["functions"] is not None:
+        return
+    functions, programs = set(), set()
+    if not _start(functions, programs):
+        return
+
+    def written():
+        _stop()
+        try:
+            path = Path(directory) / f"{os.getpid()}.json"
+            path.write_text(
+                json.dumps(
+                    {"functions": sorted(functions), "programs": sorted(programs)}
+                )
+            )
+        except OSError:
+            pass
+
+    atexit.register(written)
+
+
+def _without_bodies(body):
+    """Module-level statements of ``body``: functions and methods left out,
+    class bodies kept."""
+    kept = []
+    for item in body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(item, ast.ClassDef):
+            item = ast.ClassDef(
+                name=item.name,
+                bases=item.bases,
+                keywords=item.keywords,
+                body=_without_bodies(item.body),
+                decorator_list=item.decorator_list,
+                type_params=getattr(item, "type_params", []),
+            )
+        kept.append(item)
+    return kept
+
+
+def _functions(tree):
+    """{qualified name: [function node]} as Python names their code."""
+    found = {}
+
+    def visit(node, prefix):
+        for item in ast.iter_child_nodes(node):
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = prefix + item.name
+                found.setdefault(name, []).append(item)
+                visit(item, name + ".<locals>.")
+            elif isinstance(item, ast.ClassDef):
+                visit(item, prefix + item.name + ".")
+            else:
+                visit(item, prefix)
+
+    visit(tree, "")
+    return found
+
+
+_PARSED = {}
+
+
+def _parsed(relative):
+    path = PACKAGE / relative
+    try:
+        stat = path.stat()
+        key = (relative, stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        return None
+    if key not in _PARSED:
+        try:
+            tree = ast.parse(path.read_bytes())
+        except (OSError, SyntaxError, ValueError):
+            return None
+        _PARSED[key] = (tree, _functions(tree))
+    return _PARSED[key]
+
+
+def function_digest(relative, qualname):
+    """A digest of the code of function ``qualname`` of package module
+    ``relative`` (its enclosing function for a lambda or comprehension;
+    "" for module or class level code, which ``package_digest`` covers);
+    None when the module or the function is gone."""
+    parsed = _parsed(relative)
+    if parsed is None:
+        return None
+    _, functions = parsed
+    parts = qualname.split(".")
+    while parts:
+        name = ".".join(parts)
+        if name in functions:
+            return sha256(
+                "\0".join(ast.dump(node) for node in functions[name]).encode()
+            ).hexdigest()
+        parts.pop()
+    return ""
+
+
+def package_digest():
+    """A digest of every module's module-level code and of the package's
+    files other than Python modules."""
+    digest = sha256(str(FINGERPRINT_VERSION).encode())
+    for path in sorted(PACKAGE.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        relative = path.relative_to(PACKAGE).as_posix()
+        if path.suffix == ".py":
+            parsed = _parsed(relative)
+            text = (
+                ast.dump(ast.Module(_without_bodies(parsed[0].body), []))
+                if parsed
+                else "unparsed"
+            )
+        elif path.suffix in {".pyc", ".pyo"}:
+            continue
+        else:
+            text = sha256(path.read_bytes()).hexdigest()
+        digest.update(f"{relative}\0{text}\0".encode())
+    return digest.hexdigest()
+
+
+def program_identity(path):
+    try:
+        resolved = Path(path).resolve()
+        stat = resolved.stat()
+    except OSError:
+        return None
+    return f"{resolved}\0{stat.st_size}\0{stat.st_mtime_ns}"
+
+
+def distributions_digest():
+    """The installed Python distributions, by name and version."""
+    from importlib import metadata
+
+    names = sorted(
+        f"{d.metadata['Name']}=={d.version}"
+        for d in metadata.distributions()
+        if d.metadata["Name"]
+    )
+    return sha256("\n".join(names).encode()).hexdigest()
+
+
+def fingerprint(recorded):
+    """{"functions": {...}, "programs": {...}, "package": ..., "python": ...}
+    naming the code ``recorded`` ran, as it is now."""
+    return {
+        "functions": {
+            f"{module}\0{name}": function_digest(module, name)
+            for module, name in sorted(recorded.functions)
+        },
+        "programs": {
+            path: program_identity(path) for path in sorted(recorded.programs)
+        },
+        "package": package_digest(),
+        "python": f"{sys.version}\0{distributions_digest()}",
+    }
+
+
+def unchanged(kept):
+    """Whether the code a kept ``fingerprint`` names is still the same."""
+    try:
+        if kept["package"] != package_digest():
+            return False
+        if kept["python"] != f"{sys.version}\0{distributions_digest()}":
+            return False
+        for key, digest in kept["functions"].items():
+            module, name = key.split("\0", 1)
+            if digest is None or function_digest(module, name) != digest:
+                return False
+        for path, identity in kept["programs"].items():
+            if identity is None or program_identity(path) != identity:
+                return False
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return False
+    return True
