@@ -2976,22 +2976,36 @@ async def _edit_plan(
             if broken:
                 out["breaks_architecture_rules"] = broken
     elif kinds == ["remove_step"]:
-        if remove_step not in _steps(record):
-            raise ValueError(f"the plan has no step {remove_step!r}")
-        await ps.drop_edit(service, session_id, remove_step)
-        commit = await _commit(
-            record,
-            {"kind": "remove_step", "step": remove_step},
-            f"remove {remove_step}",
-            author,
-        )
+        # One step id or several: each removal is its own commit, and the
+        # plan's reach is refreshed once after all of them.
+        removed = [remove_step] if isinstance(remove_step, str) else list(remove_step)
+        current = _steps(record)
+        unknown = [r for r in removed if r not in current]
+        if unknown:
+            raise ValueError(
+                "the plan has no step " + ", ".join(repr(r) for r in unknown)
+            )
+        removed = list(dict.fromkeys(removed))
+        for step_id in removed:
+            await ps.drop_edit(service, session_id, step_id)
+            commit = await _commit(
+                record,
+                {"kind": "remove_step", "step": step_id},
+                f"remove {step_id}",
+                author,
+            )
         await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
+        named = ", ".join(removed)
         out = _answer(
-            record, reached, decided, before_open, f"Removed step {remove_step}."
+            record,
+            reached,
+            decided,
+            before_open,
+            f"Removed step{'s' if len(removed) > 1 else ''} {named}.",
         )
-        dropped = _dropped(before, reached, decided, f"Removing {remove_step}")
+        dropped = _dropped(before, reached, decided, f"Removing {named}")
         if dropped:
             out["dropped_from_plan"] = dropped
     elif kinds == ["decide"]:
