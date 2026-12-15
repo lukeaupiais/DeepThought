@@ -529,6 +529,7 @@ _SOURCE_DETAIL = (
     "return_sources",
     "field_store_lines",
     "field_store_sources",
+    "member_copies",
 )
 
 

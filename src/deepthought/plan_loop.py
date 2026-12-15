@@ -515,6 +515,7 @@ async def _groups(plan, reached):
             # The label's own count is the whole walk's; the listing
             # counts the plan's open places.
             row["group_label"] = re.sub(r"^\d+ ", "", best["label"])
+            row["group_depth"] = best.get("depth")
 
 
 _CODE_LINE = 120
@@ -1613,6 +1614,7 @@ def _group_lines(rows, examples=3, cap=_GROUPS_SHOWN):
             + (f"; results {', '.join(uses)}" if len(uses) > 1 else "")
             + "; e.g. "
             + "; ".join(_evidence(r) for r in _varied(rs, examples))
+            + _direct_users(rs, examples)
         )
     if len(ranked) > len(shown):
         out.append(
@@ -1620,6 +1622,22 @@ def _group_lines(rows, examples=3, cap=_GROUPS_SHOWN):
             + ", ".join(f"{gid} ({len(rs)})" for gid, rs in ranked[len(shown) :])
         )
     return out
+
+
+def _direct_users(rows, examples):
+    """``; every direct user: file:line name, ...`` for a group's places
+    one link from a step's code (its callers and readers), when the examples
+    do not already show them all: they are the code a change to that
+    function meets first, so each is named, not counted."""
+    direct = sorted(
+        (r for r in rows if r.get("group_depth") == 1),
+        key=lambda r: (r["place"].file or "", r["place"].line or 0),
+    )
+    if len(direct) <= examples:
+        return ""
+    return "; every direct user: " + ", ".join(
+        f"{r['place'].file}:{r['place'].line} {r['place'].name}" for r in direct
+    )
 
 
 _CHANGED = "\0changed"

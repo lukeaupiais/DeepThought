@@ -369,3 +369,65 @@ class FieldStoreSourcesTests(unittest.TestCase):
     def test_none_without_field_stores(self):
         found = _store_sources("python", ".py", "def f(x):\n    y = x\n    return y\n")
         self.assertIsNone(found["f"])
+
+
+def _member_copies(language, suffix, code):
+    parser = syntax.make_parser(language, suffix)
+    content = code.encode()
+    found, stack = {}, [parser.parse(content).root_node]
+    while stack:
+        node = stack.pop()
+        name = node.child_by_field_name("name")
+        if (
+            node.type in syntax._FUNCTION_NODES
+            and node.child_by_field_name("body") is not None
+            and name is not None
+        ):
+            found[name.text.decode()] = syntax._member_copies(node, content)
+        stack.extend(node.named_children)
+    return found
+
+
+class MemberCopiesTests(unittest.TestCase):
+    """Record literals that copy an object's members under their own names."""
+
+    def test_typescript_copy_in_a_callback_with_a_fallback(self):
+        found = _member_copies(
+            "typescript",
+            ".ts",
+            "function save(filters: F[]) {\n"
+            "  return filters.map((f) => ({\n"
+            "    id: f.id,\n"
+            "    value: f.value,\n"
+            "    sub: f.sub ?? null,\n"
+            "    other: g.other,\n"
+            "    label: f.name,\n"
+            "  }));\n"
+            "}\n",
+        )
+        self.assertEqual(found["save"], ["2-8:id,sub,value"])
+
+    def test_javascript_single_member_is_not_a_copy(self):
+        found = _member_copies(
+            "javascript", ".js", "function f(a) {\n  return { id: a.id, n: 1 };\n}\n"
+        )
+        self.assertIsNone(found["f"])
+
+    def test_go_composite_literal(self):
+        found = _member_copies(
+            "go",
+            ".go",
+            "package p\n\nfunc toDTO(r Row) DTO {\n"
+            "\treturn DTO{\n\t\tName: r.Name,\n\t\tAge:  r.Age,\n\t}\n}\n",
+        )
+        self.assertEqual(found["toDTO"], ["4-7:Age,Name"])
+
+    def test_python_dict_and_keyword_arguments(self):
+        found = _member_copies(
+            "python",
+            ".py",
+            "def dump(u):\n"
+            "    a = {'name': u.name, 'email': u.email}\n"
+            "    return User(name=u.name, email=u.email or '')\n",
+        )
+        self.assertEqual(found["dump"], ["2-2:email,name", "3-3:email,name"])

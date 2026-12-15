@@ -88,8 +88,9 @@ DEFAULT_MAX_TOTAL_BYTES = 1_000_000_000
 # (2: what a catch handler does, Go error checks included; 3: function
 # literals named by where they are written; 4: TypeScript constructor
 # parameter properties as fields; 5: where a field store's value comes
-# from), so a warm re-index parses again.
-FACTS_REVISION = "5"
+# from; 6: records copied member by member), so a warm re-index parses
+# again.
+FACTS_REVISION = "6"
 # Fact kinds this engine records; part of snapshot identity, and an earlier
 # analysis is reused only if it recorded all of them.
 CAPABILITIES = (
