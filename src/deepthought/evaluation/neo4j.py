@@ -260,6 +260,11 @@ def prepare_neo4j(
                     expected["changed"] = _changed_digests(
                         payload, expected["keys"], previous
                     )
+            expected["counts"] = (len(payload["nodes"]), len(payload["relationships"]))
+            if "changed" in expected and _trust_verified() and previous["verified"]:
+                # Only the records written are read back (see below): the
+                # digests of the rest are not needed.
+                return
             # The prepared nodes are sorted by qualified_name.
             expected["ranges"] = ranges(
                 [row["properties"]["qualified_name"] for row in payload["nodes"]],
@@ -375,7 +380,7 @@ def prepare_neo4j(
             fingerprint = expected["fingerprint"]
             if marker is None or marker["hash"] != fingerprint:
                 raise ValueError("Neo4j publication does not match extracted facts")
-            counts = (len(expected["nodes"]), len(expected["edges"]))
+            counts = expected["counts"]
             if (
                 _trust_verified()
                 and result.stats.reused
@@ -385,7 +390,7 @@ def prepare_neo4j(
                 # Stored and read back in full by an earlier preparation, and
                 # complete snapshots are never written again: the same graph,
                 # unless something else changed the database since.
-                actual_nodes, actual_edges = expected["nodes"], expected["edges"]
+                pass
             elif (
                 _trust_verified()
                 and previous is not None
@@ -399,8 +404,9 @@ def prepare_neo4j(
                 await _verify_changed(
                     manager.driver, database, scope, expected["changed"]
                 )
-                actual_nodes, actual_edges = expected["nodes"], expected["edges"]
                 await _mark_verified(manager.driver, database, scope, fingerprint)
+            elif "nodes" not in expected:
+                raise ValueError("Neo4j publication does not match extracted facts")
             else:
                 # Every stored record is read back and digested, in worker
                 # processes that each read one range of the nodes.
@@ -428,8 +434,8 @@ def prepare_neo4j(
             "repo_url": repo,
             "snapshot_id": snapshot,
             "content_hash": fingerprint,
-            "nodes": len(actual_nodes),
-            "relationships": len(actual_edges),
+            "nodes": counts[0],
+            "relationships": counts[1],
             "verified": True,
             "wall_seconds": time.monotonic() - started,
         }
@@ -748,7 +754,7 @@ async def _previous_snapshot(session, repo, snapshot, others):
     if not old or old == snapshot or not _keep_records():
         return None
     rows = await session.run(
-        "MATCH (n {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
         "RETURN count(n) AS nodes",
         repo_url=repo,
         snapshot_id=snapshot,
