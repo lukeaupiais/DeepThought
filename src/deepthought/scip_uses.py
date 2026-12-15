@@ -920,7 +920,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
 
     fields = {}
 
-    def field_of(scip, view):
+    def _field_of(scip, view):
         native = scip.native_id or ""
         match = _FIELD.search(native)
         parameter = False
@@ -954,7 +954,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
 
     values = {}
 
-    def value_of(scip, view):
+    def _value_of(scip, view):
         native = scip.native_id or ""
         parts = native.split(" ", 4)
         if native.startswith("local ") or len(parts) != 5:
@@ -980,6 +980,25 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 (view.tool, view.receipt),
             )
         return values[key]
+
+    # Each SCIP definition is asked about once per reference to it; its
+    # field or value is the same each time, so it is worked out once. The
+    # definition is kept so its id stays its own.
+    answers = {}
+
+    def _answered(work, scip, view):
+        key = (work, id(scip), id(view))
+        found = answers.get(key)
+        if found is None:
+            found = (scip, work(scip, view))
+            answers[key] = found
+        return found[1]
+
+    def field_of(scip, view):
+        return _answered(_field_of, scip, view)
+
+    def value_of(scip, view):
+        return _answered(_value_of, scip, view)
 
     # An index covers its whole project, which can hold files the analysis
     # left out (a skip pattern); a reference there has no File to start from.
