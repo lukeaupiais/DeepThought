@@ -804,7 +804,7 @@ def create_server(instructions=None):
             signatures: dict[str, str] | None = None,
             callers: str | dict[str, str] | None = None,
             uses: list[str] | None = None,
-            remove_step: str | None = None,
+            remove_step: str | list[str] | None = None,
             decide: list[str | dict] | None = None,
             steps: list[dict] | None = None,
             verdict: Literal["change", "covered", "not_affected"] | None = None,
@@ -898,7 +898,8 @@ def create_server(instructions=None):
               ``status`` (proposed, accepted, superseded, rejected). Pass
               its ``id`` to revise one: only the fields given change. A
               document goes stale when code it is about changes or goes.
-            - ``remove_step`` (a step id) or ``revert`` (a commit id).
+            - ``remove_step`` (a step id, or a list of them to remove at
+              once) or ``revert`` (a commit id).
 
             Every change is a commit: nothing is overwritten, and the code
             graph is never edited; proposed code is kept beside it. The

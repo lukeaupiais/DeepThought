@@ -1880,6 +1880,31 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report["stale"], report)
         self.assertNotIn("open", report)
 
+    async def test_several_steps_are_removed_in_one_change(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "add", "name": "first", "target": "app.py"},
+                {"op": "add", "name": "second", "target": "app.py"},
+                {"op": "add", "name": "third", "target": "app.py"},
+            ],
+        )
+        ids = [
+            s["id"] for s in (await plan_loop.export_plan(self.service, plan))["steps"]
+        ]
+        with self.assertRaisesRegex(ValueError, "no step 'e99'"):
+            await plan_loop.edit_plan(
+                self.service, plan=plan, remove_step=[ids[0], "e99"]
+            )
+        removed = await plan_loop.edit_plan(
+            self.service, plan=plan, remove_step=ids[:2]
+        )
+        self.assertEqual(removed["says"], f"Removed steps {ids[0]}, {ids[1]}.")
+        left = (await plan_loop.export_plan(self.service, plan))["steps"]
+        self.assertEqual([s["id"] for s in left], ids[2:])
+
     async def snapshot_of(self, repo, files):
         """Index ``files`` as a newer snapshot of ``repo``: the code after the
         change."""
