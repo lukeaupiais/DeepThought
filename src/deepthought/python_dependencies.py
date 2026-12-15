@@ -662,7 +662,8 @@ def _closed(outcome):
     release, so the requirements left pip no choice and a later install
     would install the same files."""
     pinned = set()
-    for requirement in outcome["requirements"]:
+    stand_ins = [swap["installed"] for swap in outcome.get("substituted", ())]
+    for requirement in outcome["requirements"] + stand_ins:
         if _EXACT.fullmatch(requirement.strip()):
             name, _, rest = requirement.partition("==")
             name = _normalized(re.sub(r"\[.*\]", "", name).strip())
@@ -808,7 +809,11 @@ def _install(requirements, site, outcome, env, timeout):
                 outcome["failed"].append(requirement)
         # A pinned release the index no longer serves (removed after the
         # lockfile was written): the nearest release it does serve, the
-        # next one up, else the last one below, stands in for it.
+        # next one up, else the last one below, stands in for it. A
+        # lockfile pins the locked release's dependencies too, so with one
+        # the stand-in comes alone: its own dependency ranges would move
+        # those packages off their pins.
+        alone = ("--no-deps",) if outcome["lockfiles"] else ()
         for requirement in list(outcome["failed"]):
             pinned = re.fullmatch(
                 r"([A-Za-z0-9][A-Za-z0-9._-]*)==([^ ;]+)(\s*;.*)?", requirement
@@ -826,7 +831,7 @@ def _install(requirements, site, outcome, env, timeout):
             if nearest is None:
                 continue
             stand_in = f"{name}=={nearest}{marker or ''}"
-            done = install_all([stand_in])
+            done = install_all([stand_in], *alone)
             if done is None or done.returncode:
                 continue
             outcome["failed"].remove(requirement)
