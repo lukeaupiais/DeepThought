@@ -220,3 +220,89 @@ class GeneratedConfigTest(unittest.TestCase):
             self.assertIn("web/src/b.ts", {d.relative_path for d in index.documents})
             # The workspace itself is left as it was.
             self.assertFalse((root / "web" / ".svelte-kit").exists())
+
+    def test_projects_extending_a_package_nothing_installed_still_index(self):
+        # An example app outside the workspace extends a framework's base
+        # config that is never installed for it, and a package extends a
+        # sibling config package it does not declare: the compiler reports
+        # both unresolved and indexed none of their files (supabase). npm
+        # links every workspace package at the root, so here only the
+        # example needs a stand-in.
+        with tempfile.TemporaryDirectory() as scratch:
+            root, out = Path(scratch) / "work", Path(scratch) / "out"
+            write(
+                root,
+                {
+                    "package.json": json.dumps(
+                        {"name": "root", "workspaces": ["packages/*"]}
+                    ),
+                    "packages/tsconfig/package.json": json.dumps({"name": "tsconfig"}),
+                    "packages/tsconfig/react-library.json": json.dumps(
+                        {"compilerOptions": {"strict": True}}
+                    ),
+                    "packages/icons/package.json": json.dumps(
+                        {"name": "icons", "dependencies": {"left-pad": "1.3.0"}}
+                    ),
+                    "packages/icons/tsconfig.json": json.dumps(
+                        {"extends": "tsconfig/react-library.json", "include": ["."]}
+                    ),
+                    "packages/icons/a.ts": "export const one = 1;\n",
+                    "examples/app/package.json": json.dumps(
+                        {"name": "app", "dependencies": {"left-pad": "1.3.0"}}
+                    ),
+                    "examples/app/tsconfig.json": json.dumps(
+                        {"extends": "framework/tsconfig.base", "include": ["**/*.ts"]}
+                    ),
+                    "examples/app/b.ts": "export const two = 2;\n",
+                },
+            )
+            report = indexers.index_workspace(root, out, languages=("typescript",))
+            self.assertEqual(indexers.failed_files(report), {})
+            for path in ("packages/icons/a.ts", "examples/app/b.ts"):
+                self.assertEqual(report["coverage"][path]["status"], "covered", path)
+            placeholders = {
+                p
+                for r in report["runs"]
+                for p in r.get("dependencies", {}).get("placeholder_configs", ())
+            }
+            self.assertEqual(
+                placeholders, {"examples/app/node_modules/framework/tsconfig.base.json"}
+            )
+            self.assertFalse((root / "examples/app/node_modules").exists())
+
+    def test_a_stand_in_extends_the_workspace_package_of_that_name(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            write(
+                root,
+                {
+                    "packages/tsconfig/package.json": json.dumps({"name": "tsconfig"}),
+                    "packages/tsconfig/react-library.json": "{}",
+                    "packages/icons/tsconfig.json": json.dumps(
+                        {"extends": "tsconfig/react-library.json"}
+                    ),
+                    "apps/web/tsconfig.json": json.dumps(
+                        {"extends": ["@acme/kit/base", "./local.json"]}
+                    ),
+                },
+            )
+            log = (
+                "error TS6053: File 'tsconfig/react-library.json' not found.\n"
+                "error TS6053: File '@acme/kit/base' not found.\n"
+                "error TS6053: File './local.json' not found.\n"
+            )
+            missing = indexers._missing_package_configs(log, root)
+            self.assertEqual(
+                missing,
+                [
+                    "apps/web/node_modules/@acme/kit/base.json",
+                    "packages/icons/node_modules/tsconfig/react-library.json",
+                ],
+            )
+            indexers._write_placeholder_configs(root, missing)
+            stand_in = json.loads((root / missing[1]).read_text())
+            self.assertEqual(
+                Path(stand_in["extends"]).resolve(),
+                (root / "packages/tsconfig/react-library.json").resolve(),
+            )
+            self.assertEqual((root / missing[0]).read_text(), "{}\n")
