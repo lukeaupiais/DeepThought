@@ -77,7 +77,7 @@ def signature_spans(root, file, definitions):
     UTF-8 byte column) points, and ``parts``, the (role, start, end) of its
     result type and receiver (``_PART_FIELDS``)."""
     language = _language(file)
-    wanted = {(d.line, d.column): d for d in definitions if d.kind in FUNCTION_KINDS}
+    wanted = wanted_signatures(definitions)
     if language is None or not wanted:
         return {}
     try:
@@ -87,8 +87,25 @@ def signature_spans(root, file, definitions):
     # A Vue component is read as its script blocks.
     suffix, content = script_source(file, content)
     tree = parse_source(_parser(language, suffix), language, suffix, content)
+    return spans_in_tree(tree.root_node, wanted)
+
+
+def wanted_signatures(definitions):
+    """The function-like definitions signature_spans finds, by start."""
+    return {(d.line, d.column): d for d in definitions if d.kind in FUNCTION_KINDS}
+
+
+def signature_key(wanted):
+    """What signature spans found for ``wanted`` (wanted_signatures) depend
+    on besides the file's tree."""
+    return tuple(
+        (d.id, d.line, d.column, d.end_line, d.end_column) for d in wanted.values()
+    )
+
+
+def spans_in_tree(root_node, wanted):
+    """signature_spans of the definitions ``wanted`` in a parsed tree."""
     spans = {}
-    root_node = tree.root_node
     for found in wanted.values():
         start = (found.line - 1, found.column)
         end = (found.end_line - 1, found.end_column)
@@ -155,10 +172,14 @@ def _span(node):
     )
 
 
-def signature_types(result, indexes, root):
+def signature_types(result, indexes, root, read=None):
     """The ``SignatureType`` facts of ``result``'s definitions in the files
     ``indexes`` (pairs of an ingested SCIP index and its receipt digest, as
-    ``bind_calls`` takes them) cover, sorted."""
+    ``bind_calls`` takes them) cover, sorted. ``read``: {file:
+    (signature_key, spans)} the analysis found from the same bytes
+    (analyze_repository's ``signatures``); a file's spans are taken from it
+    while its definitions give the same key."""
+    read = {} if read is None else read
     if not indexes:
         return []
     root = Path(root)
@@ -187,7 +208,13 @@ def signature_types(result, indexes, root):
     facts, roles = {}, defaultdict(set)
     for file in sorted(references):
         view = covering[file]
-        spans = signature_spans(root, file, in_file[file])
+        known = read.get(file)
+        if known is not None and known[0] == signature_key(
+            wanted_signatures(in_file[file])
+        ):
+            spans = known[1]
+        else:
+            spans = signature_spans(root, file, in_file[file])
         if not spans:
             continue
         ordered = sorted(spans.items(), key=lambda item: item[1])

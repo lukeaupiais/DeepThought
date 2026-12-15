@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepthought.analysis_tools.tree_sitter import _declaration_sources
-from deepthought import engine
+from deepthought import engine, signature_types
 from deepthought.engine import analyze_repository
 
 FILES = {
@@ -51,13 +51,25 @@ class SourcesInFirstReadTests(unittest.TestCase):
                     patch.dict(os.environ, {"DEEPTHOUGHT_PARSE_WORKERS": workers}),
                 ):
                     engine._LAST_ANALYSIS.clear()
-                    read = {}
+                    read, signatures = {}, {}
                     result = analyze_repository(
                         root,
                         repository_id="repo",
                         languages=("go", "python", "typescript"),
                         sources=read,
+                        signatures=signatures,
                     )
+                    by_file = {}
+                    for d in result.definitions:
+                        by_file.setdefault(d.file, []).append(d)
+                    self.assertEqual(set(signatures), set(read))
+                    for file, (key, spans) in signatures.items():
+                        wanted = signature_types.wanted_signatures(by_file[file])
+                        self.assertEqual(key, signature_types.signature_key(wanted))
+                        self.assertEqual(
+                            spans,
+                            signature_types.signature_spans(root, file, by_file[file]),
+                        )
                     self.assertTrue(read)
                     self.assertNotIn("svc/go.mod", read)
                     self.assertEqual(

@@ -1524,6 +1524,7 @@ class TreeSitterTool(AnalysisTool):
         reuse,
         sources,
         announce=True,
+        signatures=None,
     ):
         return analyze_repository(
             self.repo_path,
@@ -1536,6 +1537,7 @@ class TreeSitterTool(AnalysisTool):
             previous=previous,
             reuse=reuse,
             sources=sources,
+            signatures=signatures,
             announce=announce,
         )
 
@@ -1574,7 +1576,7 @@ class TreeSitterTool(AnalysisTool):
                 () if skip_patterns is None else tuple(skip_patterns),
             )
         # Declarations' sources, read from the same trees as the facts.
-        read_sources = {}
+        read_sources, read_signatures = {}, {}
         result = self._read(
             repo_url,
             languages,
@@ -1584,6 +1586,7 @@ class TreeSitterTool(AnalysisTool):
             self.last_reuse,
             read_sources,
             announce=False,
+            signatures=read_signatures,
         )
         # JavaScript and TypeScript imports, and the calls bound through
         # them, are the TypeScript compiler's.
@@ -2334,7 +2337,10 @@ class TreeSitterTool(AnalysisTool):
             )
         if package_uses:
             use_counts[scip_uses.USES_PACKAGE] = len(package_uses)
-        named_types = signature_types(result, scip_indexes, self.repo_path)
+        named_types = signature_types(
+            result, scip_indexes, self.repo_path, read_signatures
+        )
+        del read_signatures
         for fact in named_types:
             relationships.append(
                 RelationshipData(
