@@ -16,11 +16,16 @@ next writer of the same snapshot before it writes.
 """
 
 import asyncio
+import gc
 import json
 import re
+import shutil
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
+from pathlib import Path
 from uuid import uuid4
 
 from ...analysis_tools.evidence import validate_edge_evidence
@@ -39,6 +44,8 @@ class WriteStats:
     total_time_seconds: float = 0.0
     snapshot_id: str | None = None
     reused: bool = False
+    # Loaded offline into an empty database (see bulk_import).
+    bulk_loaded: bool = False
 
 
 @dataclass
@@ -52,6 +59,9 @@ class BatchConfig:
     batch_bytes: int = 16_000_000
     # A claim whose writer has not written for this long is abandoned.
     lease_seconds: float | None = None
+    # How long a bulk import may take, including the server's restart and
+    # its indexes' population afterwards.
+    bulk_import_timeout_seconds: float = 3600
 
     def __post_init__(self):
         for value in (self.node_batch_size, self.relationship_batch_size):
@@ -61,6 +71,10 @@ class BatchConfig:
             0 < self.transaction_timeout_seconds <= 3600
         ):
             raise ValueError("Transaction timeout must be positive and <=3600 seconds")
+        if type(self.bulk_import_timeout_seconds) not in (int, float) or not (
+            0 < self.bulk_import_timeout_seconds <= 86400
+        ):
+            raise ValueError("Bulk import timeout must be positive and <=86400 seconds")
         if type(self.batch_bytes) is not int or not 1 <= self.batch_bytes:
             raise ValueError("Batch bytes must be a positive integer")
         if self.lease_seconds is None:
@@ -73,14 +87,41 @@ class BatchConfig:
             )
 
 
+# Labels and types already checked (a graph uses a few dozen, each many
+# thousand times).
+_IDENTIFIERS = set()
+
+
 def identifier(value):
+    if type(value) is str and value in _IDENTIFIERS:
+        return value
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
         raise ValueError("Graph labels/types must be simple Cypher identifiers")
+    _IDENTIFIERS.add(value)
     return value
 
 
 def _canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+
+
+@contextmanager
+def _collector_paused():
+    """Pause the cyclic garbage collector while millions of short records
+    are made: they hold no cycles (reference counting frees them), but each
+    collection walks every live object, the whole analysis included."""
+    paused = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if paused:
+            gc.enable()
+
+
+def _paused(function, *args):
+    with _collector_paused():
+        return function(*args)
 
 
 def _prepare(output, repo_url, snapshot_id, source_snapshot=None):
@@ -139,10 +180,14 @@ def _prepare(output, repo_url, snapshot_id, source_snapshot=None):
                     },
                 }
             target = nodes[qname]
-            if not set(labels) <= set(target["labels"]) or any(
-                target["properties"].get(k) != v for k, v in match.items()
-            ):
+            if not set(labels) <= set(target["labels"]):
                 raise ValueError("Relationship endpoint match does not match its node")
+            stored = target["properties"]
+            for k, v in match.items():
+                if stored.get(k) != v:
+                    raise ValueError(
+                        "Relationship endpoint match does not match its node"
+                    )
             endpoints.append(qname)
         props = dict(rel.properties)
         # Re-check at the storage boundary: records are mutable after construction.
@@ -222,13 +267,27 @@ class SnapshotConflict(ValueError):
 
 
 class GraphWriter:
-    def __init__(self, driver, config=None, *, database="neo4j"):
+    def __init__(self, driver, config=None, *, database="neo4j", bulk_import=None):
+        """``bulk_import`` is the operator's offline import command (see
+        ``bulk_import``); by default ``$DEEPTHOUGHT_NEO4J_BULK_IMPORT``, and
+        ``False`` turns bulk loading off."""
+        from .bulk_import import configured_command
+
         self.driver = driver
         self.config = config or BatchConfig()
         self.database = database
+        self.bulk_import = (
+            configured_command() if bulk_import is None else bulk_import or None
+        )
 
     async def write(
-        self, output, *, repo_url=None, snapshot_id=None, distinct_on_conflict=False
+        self,
+        output,
+        *,
+        repo_url=None,
+        snapshot_id=None,
+        distinct_on_conflict=False,
+        on_prepared=None,
     ):
         """Publish one snapshot completely or not at all; recorded errors always
         mean failure.
@@ -239,6 +298,10 @@ class GraphWriter:
         under an identity of their own instead, derived from the source's and
         the facts' fingerprint: the same source read by a changed analysis
         (a newer engine) is a new snapshot, published next to the old one.
+
+        ``on_prepared(payload, fingerprint)`` sees each prepared payload before
+        it is published (a caller that checks the stored graph against it
+        then needs no second preparation).
 
         The caller should use WriteCoordinator for repository/tool admission.
         Schema must be installed first with setup_schema().
@@ -257,7 +320,17 @@ class GraphWriter:
                 if len(repos) != 1:
                     raise ValueError("Select exactly one repository per import")
                 repo_url = repos.pop()
-            data, fingerprint = _prepare(output, repo_url, snapshot_id)
+            with _collector_paused():
+                data, fingerprint = _prepare(output, repo_url, snapshot_id)
+            if self.bulk_import is not None and await self._database_empty():
+                bulk = await self._bulk_load(
+                    output, data, fingerprint, repo_url, snapshot_id, on_prepared
+                )
+                if bulk is not None:
+                    bulk.total_time_seconds = time.monotonic() - started
+                    return bulk
+            if on_prepared is not None:
+                _paused(on_prepared, data, fingerprint)
             async with self.driver.session(database=self.database) as session:
                 try:
                     stats = await self._publish(
@@ -270,9 +343,12 @@ class GraphWriter:
                         snapshot_id,
                         sha256(f"{snapshot_id}\n{fingerprint}".encode()).hexdigest(),
                     )
-                    data, fingerprint = _prepare(
-                        output, repo_url, snapshot_id, source_snapshot=source
-                    )
+                    with _collector_paused():
+                        data, fingerprint = _prepare(
+                            output, repo_url, snapshot_id, source_snapshot=source
+                        )
+                    if on_prepared is not None:
+                        _paused(on_prepared, data, fingerprint)
                     stats = await self._publish(
                         session, output, data, fingerprint, repo_url, snapshot_id
                     )
@@ -280,6 +356,119 @@ class GraphWriter:
             stats = WriteStats(snapshot_id=snapshot_id, errors=[str(exc)])
         stats.total_time_seconds = time.monotonic() - started
         return stats
+
+    async def _database_empty(self):
+        """Bulk loading replaces the whole database, so it is used only for
+        one that holds nothing at all (no other snapshot, no writer's
+        claim)."""
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(
+                "OPTIONAL MATCH (n) WITH n LIMIT 1 RETURN n IS NULL AS empty"
+            )
+            return (await result.single(strict=True))["empty"]
+
+    async def _bulk_load(
+        self, output, data, fingerprint, repo_url, snapshot_id, on_prepared=None
+    ):
+        """Load the prepared snapshot offline, complete marker included, then
+        reinstall the schema and check the stored counts like a transactional
+        publication does. Returns ``None``, without calling ``on_prepared``,
+        when the data has no exact import form (the caller then writes
+        through transactions). ``on_prepared`` runs while the import does:
+        the import is another process, so this one is free meanwhile."""
+        from .bulk_import import Unrepresentable, run_import, write_import_set
+        from .schema import setup_schema
+
+        directory = Path(tempfile.mkdtemp(prefix="deepthought-import-"))
+        try:
+            marker = {
+                "repo_url": repo_url,
+                "snapshot_id": snapshot_id,
+                "status": "complete",
+                "content_hash": fingerprint,
+                "tool_name": output.metadata.tool_name,
+                "metadata_json": _canonical(data["metadata"]),
+                "node_count": len(data["nodes"]),
+                "relationship_count": len(data["relationships"]),
+                "completed_at": int(time.time() * 1000),
+            }
+            try:
+                await asyncio.to_thread(
+                    _paused, write_import_set, data, marker, directory
+                )
+            except Unrepresentable:
+                return None
+            seen = (
+                asyncio.ensure_future(
+                    asyncio.to_thread(_paused, on_prepared, data, fingerprint)
+                )
+                if on_prepared is not None
+                else None
+            )
+            try:
+                deadline = time.monotonic() + self.config.bulk_import_timeout_seconds
+                await asyncio.to_thread(
+                    run_import,
+                    self.bulk_import,
+                    directory,
+                    self.database,
+                    self.config.bulk_import_timeout_seconds,
+                )
+                await self._await_server(deadline)
+                # The import replaced the database, schema included.
+                await setup_schema(
+                    self.driver,
+                    database=self.database,
+                    await_seconds=max(1, int(deadline - time.monotonic())),
+                )
+            finally:
+                if seen is not None:
+                    await seen
+            async with self.driver.session(database=self.database) as session:
+                result = await session.run(
+                    "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,status:'complete',content_hash:$fingerprint}) "
+                    "OPTIONAL MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                    "WITH s, count(n) AS nodes "
+                    "OPTIONAL MATCH (:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->() "
+                    "RETURN nodes, count(r) AS relationships",
+                    repo_url=repo_url,
+                    snapshot_id=snapshot_id,
+                    fingerprint=fingerprint,
+                )
+                stored = await result.single()
+            expected = (len(data["nodes"]), len(data["relationships"]))
+            if stored is None or (stored["nodes"], stored["relationships"]) != expected:
+                raise ValueError(
+                    "Bulk-loaded snapshot does not match the import: "
+                    + (
+                        "no complete marker"
+                        if stored is None
+                        else f"{stored['nodes']} of {expected[0]} nodes, "
+                        f"{stored['relationships']} of {expected[1]} relationships"
+                    )
+                )
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+        return WriteStats(
+            nodes_created=expected[0],
+            relationships_created=expected[1],
+            batch_count=1,
+            snapshot_id=snapshot_id,
+            bulk_loaded=True,
+        )
+
+    async def _await_server(self, deadline):
+        """Wait for the restarted server to answer queries again."""
+        while True:
+            try:
+                async with self.driver.session(database=self.database) as session:
+                    result = await session.run("RETURN 1 AS ready")
+                    await result.consume()
+                return
+            except Exception:  # noqa: BLE001 -- unavailable until it has started
+                if time.monotonic() > deadline:
+                    raise
+                await asyncio.sleep(0.5)
 
     async def _publish(self, session, output, data, fingerprint, repo_url, snapshot_id):
         scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}

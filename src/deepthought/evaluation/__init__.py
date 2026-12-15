@@ -6,8 +6,11 @@ when reporting model performance. Scripted controls validate the harness only.
 """
 
 import asyncio
+import gc
 import json
+import logging
 import math
+import posixpath
 import re
 import shutil
 import subprocess
@@ -19,6 +22,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from ..canonical_json import json_sha256
+
+logger = logging.getLogger(__name__)
 
 FACT_KEYS = ("file", "symbol", "kind", "line")
 USAGE_KEYS = (
@@ -335,7 +340,86 @@ def _index_scip(scenario, workspace, directory, repository):
 SCIP_TOOLS = frozenset({"tree-sitter", "data-contracts", "service-contracts"})
 
 
-def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
+# Tools that take the Go call graph (go_callgraph.analyzed_calls).
+CALL_GRAPH_TOOLS = frozenset({"tree-sitter", "service-contracts"})
+
+
+def _check_go_early(scenario, workspace):
+    """Start what the Go tools need from the scenario's Go modules, beside
+    the indexers instead of after them: the call graph (for a tool in
+    CALL_GRAPH_TOOLS), in a process of its own, and the type checker's
+    facts (go_facts), in a thread whose runs this process keeps for every
+    tool that asks for them. Returns the thread, to join before a tool
+    runs; a failure is left
+    for the tool that asks to meet."""
+    from deepthought import go_callgraph, go_facts
+
+    files = tuple(scenario["source"]["files"])
+    if scenario["tool"] in CALL_GRAPH_TOOLS:
+        go_callgraph.start_early(workspace, files)
+    go_files = [name for name in files if name.endswith(".go")]
+    declared = sorted(
+        {
+            posixpath.dirname(name)
+            for name in files
+            if posixpath.basename(name) == "go.mod"
+        },
+        key=len,
+        reverse=True,
+    )
+    # The modules holding Go files, each file in its innermost module.
+    modules = sorted(
+        {
+            next(
+                (m for m in declared if not m or name.startswith(m + "/")),
+                None,
+            )
+            for name in go_files
+        }
+        - {None}
+    )
+    if not modules:
+        return None
+
+    def check():
+        try:
+            go_facts.collect(workspace, go_files, modules)
+        except Exception:
+            logger.debug("checking Go modules early failed", exc_info=True)
+
+    thread = threading.Thread(target=check, name="go-facts-early", daemon=True)
+    thread.start()
+    return thread
+
+
+def _shared_dict(output):
+    """``output.to_dict()`` without copying the records: the dict holds the
+    output's own labels, properties and matches. Nothing here changes them,
+    and copying a large graph took longer than every check made on it."""
+    # Fresh acyclic dicts only: a collection pass would walk the whole output.
+    paused = gc.isenabled()
+    gc.disable()
+    try:
+        return {
+            "nodes": [vars(node).copy() for node in output.nodes],
+            "relationships": [vars(rel).copy() for rel in output.relationships],
+            "metadata": output.metadata.to_dict(),
+        }
+    finally:
+        if paused:
+            gc.enable()
+
+
+def prepare(
+    scenario,
+    workspace,
+    *,
+    registry=None,
+    tool_access=None,
+    scip=None,
+    outputs=None,
+    digest_output=True,
+):
     """Run a registered tool and prepare separate actor contexts plus private oracle.
 
     The returned preparation contains private grading material. Give actors ONLY
@@ -345,6 +429,10 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
     this harness neither executes the descriptor nor verifies service contents.
     ``scip``, a dict, keeps the ingested SCIP indexes for later calls on the
     same scenario: tools contributing to one graph are indexed once.
+    ``outputs``, a list, receives the tool's StandardizedOutput (it shares its
+    records with ``private_tool_output``). ``digest_output=False`` leaves
+    ``tool_output_sha256`` None for a caller that combines several outputs
+    and digests the combination instead.
     """
     scenario = (
         load_scenario(scenario)
@@ -373,9 +461,16 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
         elif scip is not None and "indexes" in scip:
             indexed, scip_indexes = scip["indexes"]
         else:
-            indexed, scip_indexes = _index_scip(
-                scenario, before["workspace"], scratch, repository
-            )
+            checking = None
+            if "go" in scenario["languages"]:
+                checking = _check_go_early(scenario, before["workspace"])
+            try:
+                indexed, scip_indexes = _index_scip(
+                    scenario, before["workspace"], scratch, repository
+                )
+            finally:
+                if checking is not None:
+                    checking.join()
             if scip is not None:
                 scip["indexes"] = (indexed, scip_indexes)
 
@@ -395,10 +490,12 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
         output = asyncio.run(run_tool())
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    data = output.to_dict()
+    data = _shared_dict(output)
+    if outputs is not None:
+        outputs.append(output)
     del output
     # Refuses what is not canonical JSON, as _json would, without its text.
-    data_sha256 = _digest(data)
+    data_sha256 = _digest(data) if digest_output else None
     after = _verify_source(scenario, workspace)
     if before != after:
         raise ValueError("Source changed during tool preparation")

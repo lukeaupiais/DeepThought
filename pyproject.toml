@@ -14,8 +14,14 @@ license-files = ["LICENSE", "licenses/*"]
 dependencies = ["pglast==8.9", "protobuf==7.35.1", "sqlglot==30.35.0"]
 
 [project.optional-dependencies]
-neo4j = ["neo4j==5.28.8"]
-mcp = ["mcp>=1.6,<2", "neo4j==5.28.8"]
+# The Rust extension decodes query results several times faster (it has no
+# wheels for newer Pythons yet; the driver works the same without it).
+neo4j = ["neo4j==5.28.8", "neo4j-rust-ext==5.28.8.0; python_version < '3.14'"]
+mcp = [
+  "mcp>=1.6,<2",
+  "neo4j==5.28.8",
+  "neo4j-rust-ext==5.28.8.0; python_version < '3.14'",
+]
 # uv provides the Python a project declares, so its sources are read by the
 # syntax they are written in (deepthought.python_runtime).
 python = [

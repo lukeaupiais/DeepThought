@@ -772,6 +772,26 @@ class CallgraphToolTests(unittest.TestCase):
             ["./lib"],
         )
 
+    def test_a_forked_process_reads_the_early_result_after_the_starter(self):
+        from deepthought.tool_processes import fork_analysis
+
+        go_callgraph.start_early(self.root)
+        self.addCleanup(go_callgraph._EARLY.clear)
+        packages = go_callgraph.workspace_packages(self.root)
+        read = Path(self.root) / "starter-read"
+
+        async def later():
+            # The starter has read (and dropped) its result first.
+            while not read.exists():
+                await asyncio.sleep(0.05)
+            return go_callgraph.early_result(self.root, packages)
+
+        child = fork_analysis(later)
+        first = go_callgraph.early_result(self.root, packages)
+        read.touch()
+        self.assertIsNotNone(first)
+        self.assertEqual(child.result(), first)
+
     def test_graph_edges_carry_the_rule_and_the_producer(self):
         import deepthought.go_callgraph as go_callgraph
 

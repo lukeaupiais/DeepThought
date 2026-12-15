@@ -48,13 +48,18 @@ SCHEMA_QUERIES = (
 )
 
 
-async def setup_schema(driver, *, database="neo4j"):
-    """Create required constraints/indexes; propagate failures to the caller."""
+async def setup_schema(driver, *, database="neo4j", await_seconds=30):
+    """Create required constraints/indexes; propagate failures to the caller.
+
+    ``await_seconds`` bounds the wait for the indexes to come online (they
+    are populated from existing data when a loaded database gets them)."""
     async with driver.session(database=database) as session:
         for query in SCHEMA_QUERIES:
             result = await session.run(query)
             await result.consume()
-        result = await session.run("CALL db.awaitIndexes(30)")
+        result = await session.run(
+            "CALL db.awaitIndexes($seconds)", seconds=int(await_seconds)
+        )
         await result.consume()
 
 

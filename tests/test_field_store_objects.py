@@ -296,3 +296,76 @@ class SameOwnerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _store_sources(language, suffix, code):
+    parser = syntax.make_parser(language, suffix)
+    content = code.encode()
+    tree = parser.parse(content)
+    found, stack = {}, [tree.root_node]
+    while stack:
+        node = stack.pop()
+        name = node.child_by_field_name("name")
+        if (
+            node.type in syntax._FUNCTION_NODES
+            and node.child_by_field_name("body") is not None
+            and name is not None
+        ):
+            found[name.text.decode()] = syntax._field_store_sources(
+                node, content, syntax._value_sources(node, content)
+            )
+        stack.extend(node.named_children)
+    return found
+
+
+class FieldStoreSourcesTests(unittest.TestCase):
+    """Where the value a field store stores comes from, closures included."""
+
+    def test_typescript_store_in_a_callback_takes_what_it_is_called_on(self):
+        found = _store_sources(
+            "typescript",
+            ".ts",
+            "class C {\n"
+            "  load(): void {\n"
+            "    this.src.subscribe((items) => {\n"
+            "      const mapped = items.map((i) => i.id);\n"
+            "      this.all = [...mapped];\n"
+            "    });\n"
+            "  }\n"
+            "}\n",
+        )
+        (entry,) = found["load"]
+        line, _, tokens = entry.partition(":")
+        self.assertEqual(line, "5")
+        self.assertIn("3", tokens.split(","))
+
+    def test_javascript(self):
+        found = _store_sources(
+            "javascript",
+            ".js",
+            "function fill(o, v) {\n  const w = v + 1;\n  o.x = w;\n}\n",
+        )
+        self.assertEqual(found["fill"], ["3:2,3,p1"])
+
+    def test_python(self):
+        found = _store_sources(
+            "python",
+            ".py",
+            "def load(self, rows):\n"
+            "    kept = [r for r in rows]\n"
+            "    self.rows = kept\n"
+            "    self.count = 0\n",
+        )
+        self.assertEqual(found["load"], ["3:2,3,p0", "4:4"])
+
+    def test_go(self):
+        found = _store_sources(
+            "go",
+            ".go",
+            "package p\n\nfunc (s *S) Load(v int) {\n\tw := v * 2\n\ts.n = w\n}\n",
+        )
+        self.assertEqual(found["Load"], ["5:4,5,p0"])
+
+    def test_none_without_field_stores(self):
+        found = _store_sources("python", ".py", "def f(x):\n    y = x\n    return y\n")
+        self.assertIsNone(found["f"])

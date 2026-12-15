@@ -4,9 +4,12 @@ from hashlib import sha256
 from importlib.metadata import version
 import json
 import os
+import pickle
 import posixpath
 from pathlib import Path
 import stat
+import subprocess
+import sys
 from threading import Event
 
 from dataclasses import dataclass
@@ -70,8 +73,9 @@ DEFAULT_MAX_TOTAL_BYTES = 1_000_000_000
 # Bumped when the parser reads more from a file than earlier facts hold
 # (2: what a catch handler does, Go error checks included; 3: function
 # literals named by where they are written; 4: TypeScript constructor
-# parameter properties as fields), so a warm re-index parses again.
-FACTS_REVISION = "4"
+# parameter properties as fields; 5: where a field store's value comes
+# from), so a warm re-index parses again.
+FACTS_REVISION = "5"
 # Fact kinds this engine records; part of snapshot identity, and an earlier
 # analysis is reused only if it recorded all of them.
 CAPABILITIES = (
@@ -269,6 +273,379 @@ def source_languages(root, include=("*",), exclude=()):
     return counts
 
 
+# Fewer files than this are read in the walk's own process.
+_SERIAL_FILES = 64
+_PARSE_WORKERS_VARIABLE = "DEEPTHOUGHT_PARSE_WORKERS"
+
+
+class _Read:
+    """The facts a parse found in one file, in the order it found them."""
+
+    __slots__ = (
+        "coverage",
+        "diagnostics",
+        "definitions",
+        "imports",
+        "call_sites",
+        "supertypes",
+        "packages",
+        "impls",
+    )
+
+    def __init__(self):
+        for name in self.__slots__:
+            setattr(self, name, [])
+
+
+# This process's parsers, by (language, suffix).
+_PARSERS = {}
+
+
+def _parser(language, suffix):
+    key = (language, suffix)
+    if key not in _PARSERS:
+        _PARSERS[key] = make_parser(language, suffix)
+    return _PARSERS[key]
+
+
+def _read_file(job):
+    """Parse one file and extract its facts: ``job`` is (language, suffix,
+    content, repository_id, relative, digest, item_macros). An error the
+    file causes is recorded as its coverage and diagnostic, as the walk
+    records one."""
+    language, suffix, content, repository_id, relative, digest, item_macros = job
+    found = _Read()
+    try:
+        tree, blank = read_source(_parser(language, suffix), language, suffix, content)
+        if tree.root_node.has_error or blank:
+            found.coverage.append(FileCoverage(relative, language, "partial", digest))
+            found.diagnostics.append(
+                Diagnostic(
+                    "syntax_error",
+                    "Source contains syntax errors"
+                    + (
+                        "; lines "
+                        + ", ".join(str(row + 1) for row in blank)
+                        + " the grammar cannot read were read as blank "
+                        "so the declarations after them are kept"
+                        if blank
+                        else ""
+                    ),
+                    relative,
+                )
+            )
+        else:
+            found.coverage.append(FileCoverage(relative, language, "analyzed", digest))
+        if language == "c":
+            # C: declarations, includes and calls.
+            declared = extract_c(tree, content, repository_id, relative)
+            found.definitions.extend(declared)
+            found.imports.extend(
+                extract_imports(tree, content, repository_id, relative, "c")
+            )
+            found.call_sites.extend(
+                extract_c_call_sites(tree, content, repository_id, relative, declared)
+            )
+            return found
+        if language == "cpp":
+            # C++: declarations only so far.
+            found.definitions.extend(
+                extract_cpp(tree, content, repository_id, relative)
+            )
+            return found
+        if language == "ruby":
+            # Ruby: declarations only so far.
+            found.definitions.extend(
+                extract_ruby(tree, content, repository_id, relative)
+            )
+            return found
+        if language == "csharp":
+            # C#: declarations only so far.
+            found.definitions.extend(
+                extract_csharp(tree, content, repository_id, relative)
+            )
+            return found
+        if language == "php":
+            # PHP: declarations and imports so far.
+            found.definitions.extend(
+                extract_php(tree, content, repository_id, relative)
+            )
+            found.imports.extend(
+                extract_imports(tree, content, repository_id, relative, "php")
+            )
+            return found
+        expander = RustExpander(content, item_macros) if language == "rust" else None
+        declared = extract(tree, content, repository_id, relative, expander=expander)
+        found.definitions.extend(declared)
+        found.imports.extend(
+            extract_imports(
+                tree,
+                content,
+                repository_id,
+                relative,
+                language,
+                expander=expander,
+            )
+        )
+        found.call_sites.extend(
+            extract_call_sites(
+                tree,
+                content,
+                repository_id,
+                relative,
+                declared,
+                expander=expander,
+            )
+        )
+        if language == "rust":
+            # Rust: a trait's supertraits are supertypes; impls are
+            # their own facts.
+            found.supertypes.extend(
+                extract_supertypes(
+                    tree,
+                    content,
+                    repository_id,
+                    relative,
+                    declared,
+                    expander=expander,
+                )
+            )
+            found.impls.extend(
+                extract_impls(tree, content, repository_id, relative, expander=expander)
+            )
+            return found
+        found.supertypes.extend(
+            extract_supertypes(tree, content, repository_id, relative, declared)
+        )
+        if language in {"go", "java"}:
+            found.packages.extend(
+                extract_packages(tree, content, repository_id, relative)
+            )
+    except ImportError:
+        found.coverage.append(FileCoverage(relative, language, "unavailable", digest))
+        found.diagnostics.append(
+            Diagnostic(
+                "grammar_unavailable",
+                f"Provision the {language} grammar before analysis",
+                relative,
+            )
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        found.coverage.append(FileCoverage(relative, language, "failed", digest))
+        found.diagnostics.append(Diagnostic("source_unreadable", str(exc), relative))
+    return found
+
+
+class _Pending:
+    """A file's place in the walk's fact lists while a worker reads it."""
+
+    __slots__ = ("read",)
+
+
+class _ParallelReader:
+    """Reads files in worker processes, a chunk at a time, while the walk
+    goes on.
+
+    A file read by a worker holds its place in every fact list (a
+    ``_Pending``) and ``finish`` puts the worker's facts there, so the
+    lists come out in walk order, as reading in the walk gives them. The
+    first ``_SERIAL_FILES`` files wait: a walk that finds no more reads them
+    in its own process and starts no workers. ``$DEEPTHOUGHT_PARSE_WORKERS``
+    sets the number of workers (default one per usable CPU); 1 reads every
+    file in the walk's own process.
+
+    Workers are plain ``python`` processes fed pickled chunks over a pipe
+    (``_serve``), each by a thread of this process: they import only the
+    engine, never the caller's main module, and inherit no threads."""
+
+    CHUNK = 16
+
+    def __init__(self, workers, function=_read_file):
+        self.workers = workers
+        self.function = function
+        self.waiting = []
+        self.queue = None
+        self.threads = []
+        self.processes = []
+        self.error = None
+
+    @classmethod
+    def wanted(cls, function=_read_file):
+        try:
+            workers = int(os.environ.get(_PARSE_WORKERS_VARIABLE, "0"))
+        except ValueError:
+            workers = 0
+        if workers <= 0:
+            workers = (
+                len(os.sched_getaffinity(0))
+                if hasattr(os, "sched_getaffinity")
+                else os.cpu_count() or 1
+            )
+        return cls(workers, function) if workers > 1 else None
+
+    def put(self, job):
+        """Queue a job; its result lands in the returned ``_Pending``."""
+        pending = _Pending()
+        pending.read = None
+        self.waiting.append((job, pending))
+        if self.queue is not None or len(self.waiting) >= _SERIAL_FILES:
+            while len(self.waiting) >= self.CHUNK:
+                self._submit(self.waiting[: self.CHUNK])
+                del self.waiting[: self.CHUNK]
+        return pending
+
+    def complete(self):
+        """Wait until every queued job has its result."""
+        if self.queue is None:
+            for job, pending in self.waiting:
+                pending.read = self.function(job)
+        elif self.waiting:
+            self._submit(self.waiting)
+        self.waiting = []
+        self._stop()
+        if self.error is not None:
+            raise self.error
+
+    def add(self, job, lists):
+        pending = self.put(job)
+        for name in _Read.__slots__:
+            lists[name].append(pending)
+
+    def _start(self):
+        import queue
+        import threading
+
+        # Bounded, so the walk does not hold every source it has read.
+        self.queue = queue.Queue(maxsize=4 * self.workers)
+        for _ in range(self.workers):
+            process = subprocess.Popen(
+                [sys.executable, "-c", _WORKER_PROGRAM],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+            )
+            pickle.dump(list(sys.path), process.stdin)
+            process.stdin.flush()
+            self.processes.append(process)
+            thread = threading.Thread(target=self._feed, args=(process,), daemon=True)
+            thread.start()
+            self.threads.append(thread)
+
+    def _feed(self, process):
+        while True:
+            item = self.queue.get()
+            if item is None:
+                return
+            chunk, places = item
+            if self.error is not None:
+                continue
+            try:
+                pickle.dump((self.function, chunk), process.stdin)
+                process.stdin.flush()
+                status, value = pickle.load(process.stdout)
+            except (OSError, EOFError, pickle.UnpicklingError) as exc:
+                self.error = RuntimeError(f"A file reader process stopped: {exc}")
+                continue
+            if status != "ok":
+                self.error = RuntimeError("A file reader process failed:\n" + value)
+                continue
+            for pending, read in zip(places, value):
+                pending.read = read
+
+    def _submit(self, chunk):
+        if self.queue is None:
+            self._start()
+        self.queue.put(([job for job, _ in chunk], [pending for _, pending in chunk]))
+
+    def finish(self, lists):
+        self.complete()
+        for name, items in lists.items():
+            items[:] = [
+                part
+                for item in items
+                for part in (
+                    getattr(item.read, name) if type(item) is _Pending else (item,)
+                )
+            ]
+
+    def _stop(self):
+        for _ in self.threads:
+            self.queue.put(None)
+        for thread in self.threads:
+            thread.join()
+        self.threads = []
+        for process in self.processes:
+            process.stdin.close()
+            process.wait()
+        self.processes = []
+
+    def close(self):
+        """Stop the workers at once (the walk failed or finished)."""
+        for process in self.processes:
+            process.kill()
+        if self.threads:
+            self.error = self.error or RuntimeError("stopped")
+            while True:
+                try:
+                    self.queue.get_nowait()
+                except Exception:
+                    break
+            for _ in self.threads:
+                self.queue.put(None)
+            for thread in self.threads:
+                thread.join()
+            self.threads = []
+        for process in self.processes:
+            process.wait()
+        self.processes = []
+
+
+def map_in_workers(function, jobs):
+    """``[function(job) for job in jobs]``, in order, computed by the file
+    reader workers (see ``_ParallelReader``) when there are enough jobs.
+
+    ``function`` must be a module-level function, and jobs and results must
+    pickle."""
+    reader = _ParallelReader.wanted(function)
+    if reader is None:
+        return [function(job) for job in jobs]
+    try:
+        places = [reader.put(job) for job in jobs]
+        reader.complete()
+        return [pending.read for pending in places]
+    finally:
+        reader.close()
+
+
+# A file reader worker: takes this process's import path, then serves.
+_WORKER_PROGRAM = (
+    "import pickle, sys\n"
+    "sys.path[:0] = pickle.load(sys.stdin.buffer)\n"
+    "from deepthought.engine import _serve\n"
+    "_serve()\n"
+)
+
+
+def _serve():
+    """Read chunks of jobs from stdin and answer each with its reads."""
+    import traceback
+
+    source = sys.stdin.buffer
+    # Answers go to the pipe only: anything printed goes to stderr.
+    answers = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    while True:
+        try:
+            function, jobs = pickle.load(source)
+        except EOFError:
+            return
+        try:
+            answer = ("ok", [function(job) for job in jobs])
+        except Exception:
+            answer = ("error", traceback.format_exc())
+        pickle.dump(answer, answers)
+        answers.flush()
+
+
 def analyze_repository(
     path: str | Path,
     *,
@@ -311,6 +688,17 @@ def analyze_repository(
     supertypes = []
     packages = []
     impls = []
+    lists = {
+        "coverage": coverage,
+        "diagnostics": diagnostics,
+        "definitions": definitions,
+        "imports": imports,
+        "call_sites": call_sites,
+        "supertypes": supertypes,
+        "packages": packages,
+        "impls": impls,
+    }
+    reader = _ParallelReader.wanted()
     parsers, versions = (
         {},
         {
@@ -344,336 +732,256 @@ def analyze_repository(
             )
         )
 
-    for directory, dirs, names, directory_fd in os.fwalk(
-        root, follow_symlinks=False, onerror=directory_error
-    ):
-        if stop:
-            break
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
-            break
-        dirs[:] = kept_directories(directory, dirs)
-        for name in sorted(names):
+    try:
+        for directory, dirs, names, directory_fd in os.fwalk(
+            root, follow_symlinks=False, onerror=directory_error
+        ):
+            if stop:
+                break
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 break
-            relative = (Path(directory) / name).relative_to(root).as_posix()
-            if not matches_any(relative, include) or matches_any(relative, exclude):
-                continue
-            suffix = Path(name).suffix
-            language = _source_language(name, languages)
-            if name == "go.mod" and "go" in languages:
-                # Go module files declare the import path prefix of their tree.
-                language = "go"
-            if name == "Cargo.toml" and "rust" in languages:
-                # Cargo manifests declare the crates of their package.
-                language = "rust"
-            script = next(
-                (
-                    lang
-                    for lang in (
-                        ("typescript", "javascript")
-                        if name == "tsconfig.json"
-                        else ("javascript", "typescript")
-                    )
-                    if lang in languages
-                ),
-                None,
-            )
-            if name in _SCRIPT_MANIFESTS and script is not None:
-                # TypeScript and jsconfig projects map bare specifiers by
-                # their paths, and package.json names a directory's entry.
-                language = script
-            if language is None:
-                continue
-            if not is_relative_file(relative):
-                diagnostics.append(
-                    Diagnostic(
-                        "invalid_source_path",
-                        "Selected source path cannot be represented in a portable artifact",
-                    )
-                )
-                continue
-            if processed >= max_files:
-                diagnostics.append(
-                    Diagnostic(
-                        "file_count_limit", "Analysis reached max_files", relative
-                    )
-                )
-                stop = True
-                break
-            processed += 1
-            digest = None
-            try:
-                try:
-                    fd = open_repository_file(
-                        root, relative, name=name, directory_fd=directory_fd
-                    )
-                except LinkOutsideRepository as exc:
-                    # Not this repository's source: noted, not counted
-                    # against the run (grammar_gaps.settled).
-                    processed -= 1
-                    diagnostics.append(Diagnostic(LINK_OUTSIDE, exc.strerror, relative))
+            dirs[:] = kept_directories(directory, dirs)
+            for name in sorted(names):
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+                relative = (Path(directory) / name).relative_to(root).as_posix()
+                if not matches_any(relative, include) or matches_any(relative, exclude):
                     continue
-                with os.fdopen(fd, "rb") as source:
-                    if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                        raise ValueError("Source must be a regular file")
-                    content = source.read(
-                        min(max_file_bytes + 1, max_total_bytes - total_bytes + 1)
-                    )
-                digest = sha256(content).hexdigest()
-                total_bytes += len(content)
-                if total_bytes > max_total_bytes:
+                suffix = Path(name).suffix
+                language = _source_language(name, languages)
+                if name == "go.mod" and "go" in languages:
+                    # Go module files declare the import path prefix of their tree.
+                    language = "go"
+                if name == "Cargo.toml" and "rust" in languages:
+                    # Cargo manifests declare the crates of their package.
+                    language = "rust"
+                script = next(
+                    (
+                        lang
+                        for lang in (
+                            ("typescript", "javascript")
+                            if name == "tsconfig.json"
+                            else ("javascript", "typescript")
+                        )
+                        if lang in languages
+                    ),
+                    None,
+                )
+                if name in _SCRIPT_MANIFESTS and script is not None:
+                    # TypeScript and jsconfig projects map bare specifiers by
+                    # their paths, and package.json names a directory's entry.
+                    language = script
+                if language is None:
+                    continue
+                if not is_relative_file(relative):
                     diagnostics.append(
                         Diagnostic(
-                            "total_byte_limit",
-                            "Analysis reached max_total_bytes",
-                            relative,
+                            "invalid_source_path",
+                            "Selected source path cannot be represented in a portable artifact",
                         )
                     )
-                    coverage.append(FileCoverage(relative, language, "skipped"))
+                    continue
+                if processed >= max_files:
+                    diagnostics.append(
+                        Diagnostic(
+                            "file_count_limit", "Analysis reached max_files", relative
+                        )
+                    )
                     stop = True
                     break
-                if len(content) > max_file_bytes:
-                    coverage.append(FileCoverage(relative, language, "skipped"))
-                    diagnostics.append(
-                        Diagnostic(
-                            "file_limit", "Source exceeds max_file_bytes", relative
+                processed += 1
+                digest = None
+                try:
+                    try:
+                        fd = open_repository_file(
+                            root, relative, name=name, directory_fd=directory_fd
                         )
-                    )
-                    continue
-                content.decode("utf-8")
-                if name == "go.mod":
-                    module = extract_go_module(content, repository_id, relative)
-                    coverage.append(
-                        FileCoverage(
-                            relative,
-                            language,
-                            "analyzed" if module else "partial",
-                            digest,
+                    except LinkOutsideRepository as exc:
+                        # Not this repository's source: noted, not counted
+                        # against the run (grammar_gaps.settled).
+                        processed -= 1
+                        diagnostics.append(
+                            Diagnostic(LINK_OUTSIDE, exc.strerror, relative)
                         )
-                    )
-                    if not module:
+                        continue
+                    with os.fdopen(fd, "rb") as source:
+                        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                            raise ValueError("Source must be a regular file")
+                        content = source.read(
+                            min(max_file_bytes + 1, max_total_bytes - total_bytes + 1)
+                        )
+                    digest = sha256(content).hexdigest()
+                    total_bytes += len(content)
+                    if total_bytes > max_total_bytes:
                         diagnostics.append(
                             Diagnostic(
-                                "syntax_error",
-                                "go.mod declares no module path",
+                                "total_byte_limit",
+                                "Analysis reached max_total_bytes",
                                 relative,
                             )
                         )
-                    packages.extend(module)
-                    continue
-                if name == "Cargo.toml":
-                    crates = extract_cargo_manifest(content, repository_id, relative)
-                    coverage.append(
-                        FileCoverage(
-                            relative,
-                            language,
-                            "analyzed" if crates is not None else "partial",
-                            digest,
-                        )
-                    )
-                    if crates is None:
+                        coverage.append(FileCoverage(relative, language, "skipped"))
+                        stop = True
+                        break
+                    if len(content) > max_file_bytes:
+                        coverage.append(FileCoverage(relative, language, "skipped"))
                         diagnostics.append(
                             Diagnostic(
-                                "syntax_error", "Cargo.toml is not valid TOML", relative
+                                "file_limit", "Source exceeds max_file_bytes", relative
                             )
                         )
-                    imports.extend(crates or ())
-                    continue
-                if name in _SCRIPT_MANIFESTS and language == script:
-                    read_manifest = (
-                        extract_package_entries
-                        if name == "package.json"
-                        else extract_script_config
-                    )
-                    previous_facts = reusable.get(relative)
-                    if (
-                        previous_facts is not None
-                        and previous_facts.coverage.language == language
-                        and previous_facts.coverage.digest == digest
-                    ):
-                        # Reading a manifest depends on no grammar package.
+                        continue
+                    content.decode("utf-8")
+                    if name == "go.mod":
+                        module = extract_go_module(content, repository_id, relative)
+                        coverage.append(
+                            FileCoverage(
+                                relative,
+                                language,
+                                "analyzed" if module else "partial",
+                                digest,
+                            )
+                        )
+                        if not module:
+                            diagnostics.append(
+                                Diagnostic(
+                                    "syntax_error",
+                                    "go.mod declares no module path",
+                                    relative,
+                                )
+                            )
+                        packages.extend(module)
+                        continue
+                    if name == "Cargo.toml":
+                        crates = extract_cargo_manifest(
+                            content, repository_id, relative
+                        )
+                        coverage.append(
+                            FileCoverage(
+                                relative,
+                                language,
+                                "analyzed" if crates is not None else "partial",
+                                digest,
+                            )
+                        )
+                        if crates is None:
+                            diagnostics.append(
+                                Diagnostic(
+                                    "syntax_error",
+                                    "Cargo.toml is not valid TOML",
+                                    relative,
+                                )
+                            )
+                        imports.extend(crates or ())
+                        continue
+                    if name in _SCRIPT_MANIFESTS and language == script:
+                        read_manifest = (
+                            extract_package_entries
+                            if name == "package.json"
+                            else extract_script_config
+                        )
+                        previous_facts = reusable.get(relative)
+                        if (
+                            previous_facts is not None
+                            and previous_facts.coverage.language == language
+                            and previous_facts.coverage.digest == digest
+                        ):
+                            # Reading a manifest depends on no grammar package.
+                            stats["reused"] += 1
+                            coverage.append(previous_facts.coverage)
+                            diagnostics.extend(previous_facts.diagnostics)
+                            imports.extend(previous_facts.imports)
+                            continue
+                        stats["parsed"] += 1
+                        facts, readable = read_manifest(
+                            content, repository_id, relative
+                        )
+                        coverage.append(
+                            FileCoverage(
+                                relative,
+                                language,
+                                "analyzed" if readable else "partial",
+                                digest,
+                            )
+                        )
+                        if not readable:
+                            diagnostics.append(
+                                Diagnostic(
+                                    "syntax_error",
+                                    f"{name} is not valid JSON",
+                                    relative,
+                                )
+                            )
+                        imports.extend(facts)
+                        continue
+                    if suffix in _COMPONENTS and suffix not in components_read:
+                        # The framework's parser reads every component in one run.
+                        components_read.add(suffix)
+                        reader, package, pinned = _COMPONENTS[suffix]
+                        versions[package] = pinned
+                        reader.prefetch(root, _components_under(root, suffix))
+                    # A component is read as its script blocks: the tree
+                    # and every fact below read that source.
+                    suffix, content = script_source(relative, content)
+                    key = (language, suffix)
+                    if key not in parsers:
+                        parsers[key] = make_parser(language, suffix)
+                        for package in (
+                            "tree-sitter",
+                            LANGUAGES[language][1].replace("_", "-"),
+                        ):
+                            versions[package] = version(package)
+                    facts = reusable.get(relative)
+                    if facts is not None and facts.matches(language, digest, versions):
                         stats["reused"] += 1
-                        coverage.append(previous_facts.coverage)
-                        diagnostics.extend(previous_facts.diagnostics)
-                        imports.extend(previous_facts.imports)
+                        coverage.append(facts.coverage)
+                        diagnostics.extend(facts.diagnostics)
+                        definitions.extend(facts.definitions)
+                        call_sites.extend(facts.call_sites)
+                        imports.extend(facts.imports)
+                        supertypes.extend(facts.supertypes)
+                        packages.extend(facts.packages)
+                        impls.extend(facts.impls)
                         continue
                     stats["parsed"] += 1
-                    facts, readable = read_manifest(content, repository_id, relative)
-                    coverage.append(
-                        FileCoverage(
-                            relative,
-                            language,
-                            "analyzed" if readable else "partial",
-                            digest,
-                        )
+                    job = (
+                        language,
+                        suffix,
+                        content,
+                        repository_id,
+                        relative,
+                        digest,
+                        item_macros,
                     )
-                    if not readable:
-                        diagnostics.append(
-                            Diagnostic(
-                                "syntax_error", f"{name} is not valid JSON", relative
-                            )
-                        )
-                    imports.extend(facts)
-                    continue
-                if suffix in _COMPONENTS and suffix not in components_read:
-                    # The framework's parser reads every component in one run.
-                    components_read.add(suffix)
-                    reader, package, pinned = _COMPONENTS[suffix]
-                    versions[package] = pinned
-                    reader.prefetch(root, _components_under(root, suffix))
-                # A component is read as its script blocks: the tree
-                # and every fact below read that source.
-                suffix, content = script_source(relative, content)
-                key = (language, suffix)
-                if key not in parsers:
-                    parsers[key] = make_parser(language, suffix)
-                    for package in (
-                        "tree-sitter",
-                        LANGUAGES[language][1].replace("_", "-"),
-                    ):
-                        versions[package] = version(package)
-                facts = reusable.get(relative)
-                if facts is not None and facts.matches(language, digest, versions):
-                    stats["reused"] += 1
-                    coverage.append(facts.coverage)
-                    diagnostics.extend(facts.diagnostics)
-                    definitions.extend(facts.definitions)
-                    call_sites.extend(facts.call_sites)
-                    imports.extend(facts.imports)
-                    supertypes.extend(facts.supertypes)
-                    packages.extend(facts.packages)
-                    impls.extend(facts.impls)
-                    continue
-                stats["parsed"] += 1
-                tree, blank = read_source(parsers[key], language, suffix, content)
-                if tree.root_node.has_error or blank:
-                    coverage.append(FileCoverage(relative, language, "partial", digest))
+                    if reader is None:
+                        read = _read_file(job)
+                        for name in _Read.__slots__:
+                            lists[name].extend(getattr(read, name))
+                    else:
+                        reader.add(job, lists)
+                except ImportError:
+                    coverage.append(
+                        FileCoverage(relative, language, "unavailable", digest)
+                    )
                     diagnostics.append(
                         Diagnostic(
-                            "syntax_error",
-                            "Source contains syntax errors"
-                            + (
-                                "; lines "
-                                + ", ".join(str(row + 1) for row in blank)
-                                + " the grammar cannot read were read as blank "
-                                "so the declarations after them are kept"
-                                if blank
-                                else ""
-                            ),
+                            "grammar_unavailable",
+                            f"Provision the {language} grammar before analysis",
                             relative,
                         )
                     )
-                else:
-                    coverage.append(
-                        FileCoverage(relative, language, "analyzed", digest)
+                except (OSError, UnicodeError, ValueError) as exc:
+                    coverage.append(FileCoverage(relative, language, "failed", digest))
+                    diagnostics.append(
+                        Diagnostic("source_unreadable", str(exc), relative)
                     )
-                if language == "c":
-                    # C: declarations, includes and calls.
-                    declared = extract_c(tree, content, repository_id, relative)
-                    definitions.extend(declared)
-                    imports.extend(
-                        extract_imports(tree, content, repository_id, relative, "c")
-                    )
-                    call_sites.extend(
-                        extract_c_call_sites(
-                            tree, content, repository_id, relative, declared
-                        )
-                    )
-                    continue
-                if language == "cpp":
-                    # C++: declarations only so far.
-                    definitions.extend(
-                        extract_cpp(tree, content, repository_id, relative)
-                    )
-                    continue
-                if language == "ruby":
-                    # Ruby: declarations only so far.
-                    definitions.extend(
-                        extract_ruby(tree, content, repository_id, relative)
-                    )
-                    continue
-                if language == "csharp":
-                    # C#: declarations only so far.
-                    definitions.extend(
-                        extract_csharp(tree, content, repository_id, relative)
-                    )
-                    continue
-                if language == "php":
-                    # PHP: declarations and imports so far.
-                    definitions.extend(
-                        extract_php(tree, content, repository_id, relative)
-                    )
-                    imports.extend(
-                        extract_imports(tree, content, repository_id, relative, "php")
-                    )
-                    continue
-                expander = (
-                    RustExpander(content, item_macros) if language == "rust" else None
-                )
-                declared = extract(
-                    tree, content, repository_id, relative, expander=expander
-                )
-                definitions.extend(declared)
-                imports.extend(
-                    extract_imports(
-                        tree,
-                        content,
-                        repository_id,
-                        relative,
-                        language,
-                        expander=expander,
-                    )
-                )
-                call_sites.extend(
-                    extract_call_sites(
-                        tree,
-                        content,
-                        repository_id,
-                        relative,
-                        declared,
-                        expander=expander,
-                    )
-                )
-                if language == "rust":
-                    # Rust: a trait's supertraits are supertypes; impls are
-                    # their own facts.
-                    supertypes.extend(
-                        extract_supertypes(
-                            tree,
-                            content,
-                            repository_id,
-                            relative,
-                            declared,
-                            expander=expander,
-                        )
-                    )
-                    impls.extend(
-                        extract_impls(
-                            tree, content, repository_id, relative, expander=expander
-                        )
-                    )
-                    continue
-                supertypes.extend(
-                    extract_supertypes(tree, content, repository_id, relative, declared)
-                )
-                if language in {"go", "java"}:
-                    packages.extend(
-                        extract_packages(tree, content, repository_id, relative)
-                    )
-            except ImportError:
-                coverage.append(FileCoverage(relative, language, "unavailable", digest))
-                diagnostics.append(
-                    Diagnostic(
-                        "grammar_unavailable",
-                        f"Provision the {language} grammar before analysis",
-                        relative,
-                    )
-                )
-            except (OSError, UnicodeError, ValueError) as exc:
-                coverage.append(FileCoverage(relative, language, "failed", digest))
-                diagnostics.append(Diagnostic("source_unreadable", str(exc), relative))
+        if reader is not None:
+            reader.finish(lists)
+    finally:
+        if reader is not None:
+            reader.close()
     cancelled = cancelled or (cancel_event is not None and cancel_event.is_set())
     status = (
         "cancelled"

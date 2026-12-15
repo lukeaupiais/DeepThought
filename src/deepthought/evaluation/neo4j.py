@@ -7,7 +7,6 @@ reads to the prepared graph; they are not signed remote attestations.
 
 import asyncio
 from copy import deepcopy
-from datetime import datetime
 import json
 import math
 import re
@@ -16,27 +15,10 @@ from threading import Lock
 import time
 from uuid import uuid4
 
-from . import _digest, prepare
+from . import _digest, _shared_dict, prepare
 
 
 INTERFACE = "deepthought.graph_queries.GraphQueryService"
-
-
-def _output(data):
-    from ..analysis_tools import (
-        NodeData,
-        RelationshipData,
-        StandardizedOutput,
-        ToolExecutionMetadata,
-    )
-
-    metadata = deepcopy(data["metadata"])
-    metadata["timestamp"] = datetime.fromisoformat(metadata["timestamp"])
-    return StandardizedOutput(
-        [NodeData(**row) for row in data["nodes"]],
-        [RelationshipData(**row) for row in data["relationships"]],
-        ToolExecutionMetadata(**metadata),
-    )
 
 
 def prepare_neo4j(
@@ -80,14 +62,24 @@ def prepare_neo4j(
     )
     # Every contributing tool resolves names through the same SCIP indexes.
     scip = {}
+    # The tools' own outputs are written; private_tool_output holds the same
+    # records (rebuilding outputs from it took as long as the write).
+    kept = []
     prepared = prepare(
-        scenario, workspace, registry=registry, tool_access=access, scip=scip
+        scenario,
+        workspace,
+        registry=registry,
+        tool_access=access,
+        scip=scip,
+        outputs=kept,
+        # Combined outputs are digested once, as a whole, below.
+        digest_output=not additional_tools,
     )
     if not isinstance(additional_tools, (list, tuple)) or any(
         not isinstance(name, str) or not name for name in additional_tools
     ):
         raise ValueError("Additional evaluation tools require a sequence of names")
-    output = _output(prepared["private_tool_output"])
+    output = kept[0]
     outputs = [output]
     if additional_tools:
         from ..storage.graph.write_coordinator import _combine, WriteCoordinatorConfig
@@ -106,12 +98,14 @@ def prepare_neo4j(
                 registry=registry,
                 tool_access=access,
                 scip=scip,
+                outputs=kept,
+                digest_output=False,
             )
             if extra["provenance"]["source"] != prepared["provenance"]["source"]:
                 raise ValueError(
                     "Evaluation tool contributions have different source inputs"
                 )
-            outputs.append(_output(extra["private_tool_output"]))
+            outputs.append(kept[-1])
             prepared["preparation"]["wall_seconds"] += extra["preparation"][
                 "wall_seconds"
             ]
@@ -126,7 +120,7 @@ def prepare_neo4j(
             revision,
             WriteCoordinatorConfig(),
         )
-        prepared["private_tool_output"] = output.to_dict()
+        prepared["private_tool_output"] = _shared_dict(output)
         prepared["provenance"].update(
             tool_output_sha256=_digest(prepared["private_tool_output"]),
             tool_status=output.metadata.custom_metrics["analysis_status"],
@@ -153,25 +147,37 @@ def prepare_neo4j(
             WriteCoordinator,
             setup_schema,
         )
-        from ..storage.graph.writer import _prepare
+
+        from .readback import ranges, read_digests
 
         started = time.monotonic()
-        expected, fingerprint = _prepare(output, repo, snapshot)
-        # Only the digests are kept for the readback check, not a second
-        # copy of the graph beside the one the writer prepares.
-        expected_nodes = sorted(_digest(row) for row in expected["nodes"])
-        expected_edges = sorted(
-            _digest(
-                {
-                    "source": row["source"],
-                    "target": row["target"],
-                    "type": row["type"],
-                    "properties": {**row["properties"], "_dt_edge_id": row["edge_id"]},
-                }
+        expected = {}
+
+        def keep_digests(payload, fingerprint):
+            # Only the digests are kept for the readback check, not a second
+            # copy of the graph beside the one the writer prepares.
+            expected["fingerprint"] = fingerprint
+            # The prepared nodes are sorted by qualified_name.
+            expected["ranges"] = ranges(
+                [row["properties"]["qualified_name"] for row in payload["nodes"]],
+                len(payload["nodes"]) + len(payload["relationships"]),
             )
-            for row in expected["relationships"]
-        )
-        del expected
+            expected["nodes"] = sorted(_digest(row) for row in payload["nodes"])
+            expected["edges"] = sorted(
+                _digest(
+                    {
+                        "source": row["source"],
+                        "target": row["target"],
+                        "type": row["type"],
+                        "properties": {
+                            **row["properties"],
+                            "_dt_edge_id": row["edge_id"],
+                        },
+                    }
+                )
+                for row in payload["relationships"]
+            )
+
         manager = Neo4jConnectionManager(**settings)
         database = manager.database
         async with manager:
@@ -189,12 +195,11 @@ def prepare_neo4j(
                     )
             await setup_schema(manager.driver, database=database)
             coordinator = WriteCoordinator(manager.driver, database=database)
-            result = (
-                await coordinator.write_outputs(outputs, repo, snapshot_id=snapshot)
-                if additional_tools
-                else await coordinator.write_tool_output(
-                    output.metadata.tool_name, output, repo
-                )
+            # Several tools' outputs were combined above into ``output``
+            # (under the revision ``snapshot``); it is written as it is, not
+            # combined a second time.
+            result = await coordinator.write_tool_output(
+                output.metadata.tool_name, output, repo, on_prepared=keep_digests
             )
             if not result.success:
                 raise ValueError(
@@ -202,53 +207,27 @@ def prepare_neo4j(
                 )
             scope = {"repo_url": repo, "snapshot_id": snapshot}
             async with manager.driver.session(database=database) as session:
-                tx = await session.begin_transaction(timeout=verification_timeout)
-                try:
-                    rows = await tx.run(
-                        "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,status:'complete'}) RETURN s.content_hash AS hash",
-                        scope,
-                    )
-                    marker = await rows.single(strict=True)
-                    if marker["hash"] != fingerprint:
-                        raise ValueError(
-                            "Neo4j publication does not match extracted facts"
-                        )
-                    rows = await tx.run(
-                        "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) RETURN labels(n) AS labels, properties(n) AS properties",
-                        scope,
-                    )
-                    actual_nodes = sorted(
-                        [
-                            _digest(
-                                {
-                                    "labels": sorted(row["labels"]),
-                                    "properties": dict(row["properties"]),
-                                }
-                            )
-                            async for row in rows
-                        ]
-                    )
-                    rows = await tx.run(
-                        "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->(b) RETURN a.qualified_name AS source,b.qualified_name AS target,type(r) AS type,properties(r) AS properties,b.repo_url AS target_repo,b.snapshot_id AS target_snapshot",
-                        scope,
-                    )
-                    actual_edges = []
-                    async for record in rows:
-                        row = dict(record)
-                        if (
-                            row.pop("target_repo") != repo
-                            or row.pop("target_snapshot") != snapshot
-                        ):
-                            raise ValueError(
-                                "Neo4j relationship escapes the prepared graph"
-                            )
-                        actual_edges.append(_digest(row))
-                    actual_edges.sort()
-                finally:
-                    await tx.rollback()
-            if actual_nodes != expected_nodes:
+                rows = await session.run(
+                    "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,status:'complete'}) RETURN s.content_hash AS hash",
+                    scope,
+                )
+                marker = await rows.single(strict=True)
+            fingerprint = expected["fingerprint"]
+            if marker["hash"] != fingerprint:
+                raise ValueError("Neo4j publication does not match extracted facts")
+            # Every stored record is read back and digested, in worker
+            # processes that each read one range of the nodes.
+            actual_nodes, actual_edges = await asyncio.to_thread(
+                read_digests,
+                {**settings, "database": database},
+                repo,
+                snapshot,
+                expected["ranges"],
+                verification_timeout,
+            )
+            if actual_nodes != expected["nodes"]:
                 raise ValueError("Neo4j node readback differs from extracted facts")
-            if actual_edges != expected_edges:
+            if actual_edges != expected["edges"]:
                 raise ValueError(
                     "Neo4j relationship readback differs from extracted facts"
                 )

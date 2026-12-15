@@ -756,3 +756,79 @@ class GeneratedDescriptorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConnectGoRegistrationTests(unittest.TestCase):
+    """protoc-gen-connect-go's xconnect.NewXHandler(impl, ...), read from
+    the syntax where the generated package is not committed."""
+
+    def registrations(self, code):
+        from deepthought import syntax
+        from deepthought.service_contracts.grpc import go_registrations
+
+        content = code.encode()
+        tree = syntax.make_parser("go", ".go").parse(content)
+        return go_registrations(tree, content)
+
+    def test_handler_of_a_connect_package(self):
+        found = self.registrations(
+            "package session\n\n"
+            'import "example.test/pkg/session/v2/sessionconnect"\n\n'
+            "type Server struct{}\n\n"
+            "func (s *Server) Register() {\n"
+            "\tsessionconnect.NewSessionServiceHandler(s)\n"
+            "}\n"
+        )
+        self.assertEqual(
+            found,
+            [
+                (
+                    "SessionService",
+                    "Server",
+                    "service-contracts.connect-go-handler",
+                    8,
+                    "example.test/pkg/session/v2/sessionconnect",
+                )
+            ],
+        )
+
+    def test_other_packages_and_unqualified_calls_are_not(self):
+        found = self.registrations(
+            "package x\n\n"
+            'import "net/http"\n\n'
+            "func f(s *S) {\n\thttp.NewFooHandler(s)\n\tNewBarHandler(s)\n}\n"
+        )
+        self.assertEqual(found, [])
+
+
+class ConnectGoPackageTests(unittest.TestCase):
+    """Which of several same-named services a connect package serves."""
+
+    def test_the_proto_directory_the_package_path_ends_in(self):
+        from types import SimpleNamespace
+
+        from deepthought.service_contracts.grpc import ProtoIndex, _service_of_package
+
+        index = ProtoIndex(
+            [
+                SimpleNamespace(
+                    service=f"acme.session.{v}.SessionService",
+                    method="ListSessions",
+                    file=f"proto/acme/session/{v}/session_service.proto",
+                    line=1,
+                )
+                for v in ("v2", "v2beta")
+            ]
+        )
+        self.assertEqual(
+            _service_of_package(
+                index,
+                "SessionService",
+                "example.test/pkg/grpc/session/v2/sessionconnect",
+            ),
+            "acme.session.v2.SessionService",
+        )
+        self.assertIsNone(
+            _service_of_package(index, "SessionService", "example.test/x/xconnect")
+        )
+        self.assertIsNone(_service_of_package(index, "SessionService", None))

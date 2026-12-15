@@ -10,6 +10,7 @@ from pathlib import Path
 
 from deepthought import indexers
 from deepthought.python_dependencies import (
+    _one_release_each,
     _drop_standard_modules,
     declared,
     lockfiles,
@@ -514,3 +515,65 @@ class InstalledDependenciesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeptEnvironmentTests(unittest.TestCase):
+    def test_an_install_is_closed_only_when_requirements_pin_every_package(self):
+        from deepthought.python_dependencies import _closed
+
+        pinned = {
+            "requirements": ["Attrs==25.3.0", "fastapi[standard]>=0.1", "fastapi==0.2"],
+            "packages": ["attrs==25.3.0", "fastapi==0.2"],
+        }
+        self.assertTrue(_closed(pinned))
+        # A package no requirement pins was pip's choice.
+        self.assertFalse(
+            _closed({**pinned, "packages": pinned["packages"] + ["idna==3.7"]})
+        )
+        # Installed at another release than the pin (a stand-in).
+        self.assertFalse(
+            _closed({**pinned, "packages": ["attrs==25.4.0", "fastapi==0.2"]})
+        )
+        self.assertFalse(_closed({**pinned, "packages": []}))
+
+
+class OneReleaseEachTest(unittest.TestCase):
+    def test_newest_pin_kept_and_ranges_give_way_to_pins(self):
+        kept, merged = _one_release_each(
+            [
+                "attrs==25.3.0",
+                "attrs==26.1.0",
+                "aiohttp>=3.10,<4",
+                "aiohttp==3.14.1",
+                "click>=8",
+                "numpy==1.26.4; python_version < '3.10'",
+                "numpy==2.3.0",
+                "zipp==3.9.0",
+                "zipp==3.10.0",
+            ]
+        )
+        self.assertEqual(
+            kept,
+            [
+                "aiohttp==3.14.1",
+                "attrs==26.1.0",
+                "click>=8",
+                "numpy==1.26.4; python_version < '3.10'",
+                "numpy==2.3.0",
+                "zipp==3.10.0",
+            ],
+        )
+        self.assertIn({"kept": "attrs==26.1.0", "dropped": ["attrs==25.3.0"]}, merged)
+        self.assertIn({"kept": "zipp==3.10.0", "dropped": ["zipp==3.9.0"]}, merged)
+        self.assertIn(
+            {"kept": "aiohttp==3.14.1", "dropped": ["aiohttp>=3.10,<4"]}, merged
+        )
+
+    def test_range_stays_when_only_a_conditional_pin_exists(self):
+        kept, merged = _one_release_each(
+            ["numpy>=1.20", "numpy==1.26.4; python_version < '3.10'"]
+        )
+        self.assertEqual(
+            kept, ["numpy==1.26.4; python_version < '3.10'", "numpy>=1.20"]
+        )
+        self.assertEqual(merged, [])

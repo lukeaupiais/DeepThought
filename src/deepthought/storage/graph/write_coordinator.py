@@ -7,7 +7,7 @@ attests that contributions belong together by selecting a graph revision; their
 original source snapshots and semantic metadata remain recorded separately.
 """
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 import json
 
@@ -23,7 +23,7 @@ from ...analysis_tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from .writer import BatchConfig, GraphWriter, WriteStats
+from .writer import BatchConfig, GraphWriter, WriteStats, _collector_paused
 
 
 @dataclass
@@ -118,7 +118,26 @@ def _reasons(warnings):
     )
 
 
+def _own_containers(relationship):
+    """A copy whose labels, matches and properties can be changed without
+    changing the tool's output. Values inside them are shared: merging only
+    ever replaces them (deep copies took most of a large graph's combine)."""
+    rel = copy(relationship)
+    rel.source_labels = list(relationship.source_labels)
+    rel.target_labels = list(relationship.target_labels)
+    rel.source_match = dict(relationship.source_match)
+    rel.target_match = dict(relationship.target_match)
+    rel.properties = dict(relationship.properties)
+    return rel
+
+
 def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
+    # Millions of fresh acyclic records: a collection pass would walk them all.
+    with _collector_paused():
+        return _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools)
+
+
+def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
     if not outputs:
         raise ValueError("At least one AnalysisTool output is required")
     names = [output.metadata.tool_name for output in outputs]
@@ -155,14 +174,15 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
     )
     if not isinstance(revision, str) or not revision.strip():
         raise ValueError("Graph revision snapshot_id must be nonempty")
-    # Single output follows the same batch admission path without changing its semantic fingerprint.
+    # Single output follows the same batch admission path without changing its
+    # semantic fingerprint. It is not copied: the writer only reads it.
     if len(outputs) == 1 and snapshot_id is None:
-        return deepcopy(outputs[0]), revision
+        return outputs[0], revision
     nodes, edges = {}, {}
     for output in outputs:
         source_snapshot = output.metadata.custom_metrics["snapshot_id"]
         for node in output.nodes:
-            props = deepcopy(node.properties)
+            props = dict(node.properties)
             if props.get("repo_url", repo_url) != repo_url:
                 raise ValueError("Node repository differs from selected import")
             if props.get("snapshot_id", source_snapshot) not in {
@@ -179,9 +199,9 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
                     _merge_properties(previous.properties, props, config),
                 )
             else:
-                nodes[qname] = NodeData(deepcopy(node.labels), props)
+                nodes[qname] = NodeData(list(node.labels), props)
         for relationship in output.relationships:
-            rel = deepcopy(relationship)
+            rel = _own_containers(relationship)
             for match in (rel.source_match, rel.target_match):
                 if match.get("repo_url", repo_url) != repo_url:
                     raise ValueError(
@@ -338,7 +358,7 @@ class WriteCoordinator:
         )
         self._write_history = []
 
-    async def write_tool_output(self, tool_name, output, repo_url):
+    async def write_tool_output(self, tool_name, output, repo_url, *, on_prepared=None):
         """Compatibility entry point; single contributions use batch publication."""
         if output.metadata.tool_name != tool_name:
             stats = WriteStats(
@@ -354,7 +374,7 @@ class WriteCoordinator:
             )
             self._write_history.append(result)
             return result
-        return await self.write_outputs([output], repo_url)
+        return await self.write_outputs([output], repo_url, on_prepared=on_prepared)
 
     async def write_outputs(
         self,
@@ -364,6 +384,7 @@ class WriteCoordinator:
         snapshot_id=None,
         failed_tools=(),
         distinct_on_conflict=False,
+        on_prepared=None,
     ):
         """Atomically publish ordered primary/supplemental outputs as one graph.
 
@@ -373,6 +394,7 @@ class WriteCoordinator:
         ([{"tool", "error"}]) names tools that crashed before giving an
         output; the snapshot records them. ``distinct_on_conflict``: see
         ``GraphWriter.write``; the result names the identity published.
+        ``on_prepared``: see ``GraphWriter.write``.
         """
         outputs = list(outputs)
         revision = snapshot_id
@@ -386,6 +408,7 @@ class WriteCoordinator:
                 repo_url=repo_url,
                 snapshot_id=revision,
                 distinct_on_conflict=distinct_on_conflict,
+                on_prepared=on_prepared,
             )
             revision = stats.snapshot_id or revision
         except (ValueError, TypeError, KeyError) as exc:
