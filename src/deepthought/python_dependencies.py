@@ -528,6 +528,154 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
     }
     if not requirements:
         return outcome
+    slot = _environment_slot(requirements, env)
+    if _restore_environment(slot, site, outcome):
+        return outcome
+    found = _install(requirements, site, outcome, env, timeout)
+    if slot is not None and _closed(found) and _settled(found, env, timeout):
+        _keep_environment(slot, site, found)
+    return found
+
+
+# Bumped when what a kept environment holds changes.
+ENVIRONMENT_VERSION = 1
+# A requirement pinned to one release: name==version, an optional marker.
+_EXACT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\[\],-]*==[^ ;*]+(\s*;.*)?")
+# What a kept environment's install produced, beside the packages.
+_KEPT_FIELDS = (
+    "status",
+    "packages",
+    "failed",
+    "without_dependencies",
+    "substituted",
+    "stubs",
+    "detail",
+    "shadowing",
+)
+
+
+def _environment_slot(requirements, env):
+    """The cache directory of the environment these requirements install,
+    named by the interpreter, pip, the platform, pip's settings in the
+    environment, and the requirements; None without pip's version."""
+    from hashlib import sha256
+    import sysconfig
+
+    try:
+        from importlib.metadata import version
+
+        pip_version = version("pip")
+    except Exception:
+        return None
+    from .go_facts import _cache_directory
+
+    name = sha256(
+        json.dumps(
+            {
+                "version": ENVIRONMENT_VERSION,
+                "python": sys.version,
+                "implementation": sys.implementation.cache_tag,
+                "platform": sysconfig.get_platform(),
+                "pip": pip_version,
+                "settings": sorted(
+                    [k, v] for k, v in env.items() if k.upper().startswith("PIP_")
+                ),
+                "requirements": requirements,
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    return _cache_directory() / "python-environments" / name
+
+
+def _restore_environment(slot, site, outcome):
+    """Fill ``site`` and ``outcome`` from a kept environment; False when
+    there is none."""
+    if slot is None:
+        return False
+    try:
+        kept = json.loads((slot / "outcome.json").read_text())
+        if not (slot / "site-packages").is_dir():
+            return False
+        shutil.rmtree(site)
+        shutil.copytree(slot / "site-packages", site, symlinks=True)
+        outcome.update({k: kept[k] for k in _KEPT_FIELDS if k in kept})
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
+
+
+def _closed(outcome):
+    """Whether every package installed is one a requirement pins to that
+    release, so the requirements left pip no choice and a later install
+    would install the same files."""
+    pinned = set()
+    for requirement in outcome["requirements"]:
+        if _EXACT.fullmatch(requirement.strip()):
+            name, _, rest = requirement.partition("==")
+            name = _normalized(re.sub(r"\[.*\]", "", name).strip())
+            pinned.add((name, re.split(r"[ ;]", rest.strip(), maxsplit=1)[0]))
+    installed = set()
+    for package in outcome["packages"]:
+        name, _, version = package.partition("==")
+        installed.add((_normalized(name), version.strip()))
+    return bool(installed) and installed <= pinned
+
+
+def _settled(outcome, env, timeout):
+    """Whether another install would come out the same: every requirement
+    installed, or the package index answered for each one that failed (its
+    release, or a wheel it needs, is not there), so none failed for a
+    network fault or a timeout."""
+    if outcome["status"] == "installed":
+        return True
+    if outcome["status"] != "partial":
+        return False
+    for requirement in outcome["failed"] + outcome["without_dependencies"]:
+        name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", requirement)
+        try:
+            listed = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "--disable-pip-version-check",
+                    "--no-input",
+                    "index",
+                    "versions",
+                    name.group(0),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env={**env, "PYTHONNOUSERSITE": "1"},
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError, AttributeError):
+            return False
+        if listed.returncode:
+            return False
+    return True
+
+
+def _keep_environment(slot, site, outcome):
+    """Keep a finished environment (see ``_settled``)."""
+    staged = slot.with_name(slot.name + f".{os.getpid()}")
+    try:
+        shutil.rmtree(staged, ignore_errors=True)
+        staged.mkdir(parents=True)
+        shutil.copytree(site, staged / "site-packages", symlinks=True)
+        (staged / "outcome.json").write_text(
+            json.dumps({k: outcome[k] for k in _KEPT_FIELDS if k in outcome})
+        )
+        shutil.rmtree(slot, ignore_errors=True)
+        os.replace(staged, slot)
+    except OSError:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
+def _install(requirements, site, outcome, env, timeout):
+    """Install ``requirements`` into ``site`` and fill ``outcome``."""
 
     def pip(*arguments):
         try:
