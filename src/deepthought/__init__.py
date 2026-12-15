@@ -7,8 +7,9 @@ if _os.environ.get("DEEPTHOUGHT_CODE_TRACE"):
     from .code_trace import trace_child as _trace_child
 
     _trace_child()
-elif _os.environ.get("DEEPTHOUGHT_REUSE_TOOL_OUTPUTS") == "1":
-    # Kept outputs name all the code this process runs, from import on.
+elif _os.environ.get("DEEPTHOUGHT_REUSE_TOOL_OUTPUTS", "1") != "0":
+    # Kept outputs name all the code this process runs, from import on
+    # (``deepthought.evaluation`` reuses them unless this is set to 0).
     from .code_trace import record_process as _record_process
 
     _record_process()

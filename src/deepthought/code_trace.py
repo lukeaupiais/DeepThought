@@ -17,7 +17,6 @@ events), by their resolved path, size and modification time.
 """
 
 import ast
-import atexit
 from contextlib import contextmanager
 from hashlib import sha256
 import json
@@ -34,7 +33,16 @@ TRACE_VARIABLE = "DEEPTHOUGHT_CODE_TRACE"
 FINGERPRINT_VERSION = 1
 
 _LOCK = threading.Lock()
-_ACTIVE = {"functions": None, "programs": None, "trace": None, "directory": None}
+_ACTIVE = {
+    "functions": None,
+    "programs": None,
+    "trace": None,
+    "directory": None,
+    # In a traced child process: the file each newly run function and
+    # started program is written to at once, so a child that is killed
+    # (a worker pool stopped at the end of a walk) has still recorded them.
+    "sink": None,
+}
 # Every package function and program this process has run since recording
 # began (``record_process``): what a trace names besides its own, since a
 # value the process computed earlier (an analysis kept in memory, a cached
@@ -64,8 +72,9 @@ def _monitoring_tool():
                     )
                     _HISTORY["functions"].add(name)
                     functions = _ACTIVE["functions"]
-                    if functions is not None:
+                    if functions is not None and name not in functions:
                         functions.add(name)
+                        _sink(["function", *name])
                 return monitoring.DISABLE
 
             monitoring.register_callback(tool, monitoring.events.PY_START, started)
@@ -92,8 +101,21 @@ def _audit(event, arguments):
         path = environment.get("PATH", environment.get(b"PATH"))
         path = os.fsdecode(path) if path is not None else None
     found = shutil.which(name, path=path) if os.sep not in name else name
-    programs.add(found or name)
+    if (found or name) not in programs:
+        programs.add(found or name)
+        _sink(["program", found or name])
     _HISTORY["programs"].add(found or name)
+
+
+def _sink(entry):
+    stream = _ACTIVE["sink"]
+    if stream is None:
+        return
+    try:
+        stream.write(json.dumps(entry) + "\n")
+        stream.flush()
+    except (OSError, ValueError):
+        _ACTIVE["sink"] = None
 
 
 _AUDITING = False
@@ -178,42 +200,45 @@ def trace():
 
 
 def _read_children(directory, functions, programs):
-    """Add what the traced child processes that have exited recorded;
+    """Add what the traced child processes recorded (``trace_child``);
     False when a record cannot be read."""
     complete = True
-    for path in Path(directory).glob("*.json"):
+    for path in Path(directory).glob("*.jsonl"):
         try:
-            found = json.loads(path.read_text())
-            functions.update(map(tuple, found["functions"]))
-            programs.update(found["programs"])
-        except (OSError, ValueError, KeyError, TypeError):
+            lines = path.read_text().splitlines()
+        except OSError:
             complete = False
+            continue
+        for line in lines:
+            try:
+                kind, *value = json.loads(line)
+            except (ValueError, TypeError):
+                complete = False
+                continue
+            if kind == "function" and len(value) == 2:
+                functions.add(tuple(value))
+            elif kind == "program" and len(value) == 1:
+                programs.add(value[0])
+            else:
+                complete = False
     return complete
 
 
 def trace_child():
-    """In a process the engine started while a trace was open: record its
-    functions and programs into the trace's directory when it exits."""
+    """In a process the engine started while a trace was open: write each
+    function and program it runs into the trace's directory as it first
+    runs, so the record holds even when the process is killed."""
     directory = os.environ.get(TRACE_VARIABLE)
     if not directory or _ACTIVE["functions"] is not None:
         return
-    functions, programs = set(), set()
-    if not _start(functions, programs):
+    try:
+        stream = open(Path(directory) / f"{os.getpid()}.jsonl", "a")
+    except OSError:
         return
-
-    def written():
-        _stop()
-        try:
-            path = Path(directory) / f"{os.getpid()}.json"
-            path.write_text(
-                json.dumps(
-                    {"functions": sorted(functions), "programs": sorted(programs)}
-                )
-            )
-        except OSError:
-            pass
-
-    atexit.register(written)
+    _ACTIVE["sink"] = stream
+    if not _start(set(), set()):
+        _ACTIVE["sink"] = None
+        stream.close()
 
 
 def _without_bodies(body):

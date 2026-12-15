@@ -547,9 +547,12 @@ def _merge_trace(into, recorded):
     into.programs |= recorded.programs
 
 
-# Set to 1 to reuse a tool's kept output when nothing that decides it
-# changed (``_kept_key``, ``deepthought.code_trace``).
+# A tool's kept output is reused when nothing that decides it changed
+# (``_kept_key``, ``deepthought.code_trace``); set to 0 to always run tools.
 REUSE_VARIABLE = "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS"
+# The most bytes kept outputs take; the least recently used go first.
+KEPT_BYTES_VARIABLE = "DEEPTHOUGHT_KEPT_OUTPUT_BYTES"
+KEPT_BYTES = 4 * 1024**3
 # Bumped when what a kept output means changes.
 KEPT_OUTPUT_VERSION = 2
 # The environment variables a tool's output can depend on: the engine's own
@@ -595,7 +598,7 @@ def _kept_key(scenario, before, tool):
     code ran is checked when the output is read (``code_trace``)."""
     import os
 
-    if os.environ.get(REUSE_VARIABLE) != "1" or before.get("revision") is None:
+    if os.environ.get(REUSE_VARIABLE, "1") == "0" or before.get("revision") is None:
         return None
     try:
         status = subprocess.run(
@@ -650,6 +653,7 @@ def _kept_path(key):
 def _kept_output(key):
     """(SCIP receipts, tool output) kept under ``key`` by a run of the same
     code, or None."""
+    import os
     import pickle
 
     from ..code_trace import unchanged
@@ -661,7 +665,10 @@ def _kept_output(key):
         if not unchanged(json.loads((directory / "code.json").read_text())):
             return None
         with open(directory / "output.pickle", "rb") as stream:
-            return pickle.load(stream)
+            kept = pickle.load(stream)
+        # Most recently used: kept longest (``_prune_kept``).
+        os.utime(directory / "output.pickle")
+        return kept
     except (OSError, ValueError, EOFError, pickle.UnpicklingError):
         return None
 
@@ -692,7 +699,32 @@ def _keep_output(key, indexed, output, data, recorded):
         staged.write_text(json.dumps(fingerprint(recorded)))
         os.replace(staged, directory / "code.json")
     except OSError:
-        pass
+        return
+    _prune_kept(directory.parent.parent)
+
+
+def _prune_kept(root):
+    """Delete the least recently used kept outputs past the byte budget."""
+    import os
+
+    try:
+        budget = int(os.environ.get(KEPT_BYTES_VARIABLE, KEPT_BYTES))
+    except ValueError:
+        budget = KEPT_BYTES
+    entries = []
+    for directory in root.glob("*/*"):
+        try:
+            used = (directory / "output.pickle").stat().st_mtime
+            size = sum(f.stat().st_size for f in directory.iterdir())
+        except OSError:
+            continue
+        entries.append((used, size, directory))
+    total = sum(size for _, size, _ in entries)
+    for _, size, directory in sorted(entries, key=lambda entry: entry[0]):
+        if total <= budget:
+            break
+        shutil.rmtree(directory, ignore_errors=True)
+        total -= size
 
 
 def _scip_dependencies_complete(indexed):
