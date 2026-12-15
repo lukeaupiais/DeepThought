@@ -1697,7 +1697,7 @@ class CalleeAtTests(unittest.TestCase):
             site = result.call_sites[0]
             for wrong in ((0, 1), (1, -1), (1,), [1, 2], (1, True)):
                 with self.assertRaises(ValueError):
-                    type(site)(**{**site.__dict__, "callee_at": wrong})
+                    dataclasses.replace(site, callee_at=wrong)
 
     def test_awaited_calls_with_type_arguments_are_recorded(self):
         # The grammar reads `await a.f<T>()` as a call of `await a.f`.

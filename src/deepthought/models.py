@@ -395,7 +395,7 @@ class Import:
 CALL_KINDS = frozenset({"call", "new"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CallSite:
     """A call whose callee is a name or dotted name, as written; not a resolved call."""
 
