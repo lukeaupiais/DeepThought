@@ -892,6 +892,18 @@ def bind_uses(result: AnalysisResult, indexes, root):
             end = (base.line, base.column + len(name))
         bases[base.file].append(((base.line, base.column), end))
 
+    # Many references name the same SCIP definition; its parsed declaration
+    # is looked up once. The definition is kept so its id stays its own.
+    declarations = {}
+
+    def declaration(scip, view):
+        key = (id(scip), view.encoding(scip))
+        found = declarations.get(key)
+        if found is None:
+            found = (scip, _declaration(scip, view, lines, in_file))
+            declarations[key] = found
+        return found[1]
+
     def innermost(file, line, column, kinds=None):
         point = (line, column)
         holding = [
@@ -952,7 +964,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             return None
         if any(start <= scip.line <= end for start, end in imports.get(scip.file, ())):
             return None  # an imported name, not the value's own declaration
-        if _declaration(scip, view, lines, in_file) is not None:
+        if declaration(scip, view) is not None:
             return None  # a parsed declaration (a function held in a const)
         key = (scip.file, native)
         if key not in values:
@@ -1058,7 +1070,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             return None
         for r in references_at(file, name_at, view):
             for scip in view.definitions.get(_key(file, r.native_id), ()):
-                if _declaration(scip, view, lines, in_file) is not None:
+                if declaration(scip, view) is not None:
                     continue
                 found = field_of(scip, view)
                 if found is None and scip.file in analysed:
@@ -1075,7 +1087,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             if r.native_id.startswith("local "):
                 continue
             for scip in view.definitions.get(_key(file, r.native_id), ()):
-                parsed = _declaration(scip, view, lines, in_file)
+                parsed = declaration(scip, view)
                 member = None
                 if parsed is not None and parsed.kind in FUNCTION_KINDS:
                     if "#" in r.native_id:
@@ -1130,7 +1142,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             )
             target_kind = None
             for scip in declared:
-                parsed = _declaration(scip, view, lines, in_file)
+                parsed = declaration(scip, view)
                 if call and parsed is not None:
                     target_kind = None
                     break

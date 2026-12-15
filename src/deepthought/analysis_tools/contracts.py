@@ -18,7 +18,39 @@ def _text(value, field_name):
         raise ValueError(f"{field_name} must be a nonempty string")
 
 
+_PLAIN = frozenset({str, int, bool, type(None)})
+
+
+def _plain_json(value, depth=0):
+    """True when value is made only of the plain types json.dumps accepts.
+
+    A False answer is not a rejection: the caller then asks json.dumps.
+    """
+    kind = type(value)
+    if kind in _PLAIN:
+        return True
+    if kind is float:
+        return math.isfinite(value)
+    if depth > 32:
+        return False
+    if kind is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                return False
+            if type(item) not in _PLAIN and not _plain_json(item, depth + 1):
+                return False
+        return True
+    if kind is list:
+        for item in value:
+            if type(item) not in _PLAIN and not _plain_json(item, depth + 1):
+                return False
+        return True
+    return False
+
+
 def _json(value):
+    if _plain_json(value):
+        return
     try:
         json.dumps(value, allow_nan=False)
     except (ValueError, TypeError) as exc:
