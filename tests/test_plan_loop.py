@@ -4156,6 +4156,47 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("not_added", private, private)
 
+    async def test_a_record_step_gives_its_members_not_a_statement(self):
+        repo, snapshot, names = await self.write(
+            {
+                "box.py": "from dataclasses import dataclass\n"
+                "\n"
+                "@dataclass\n"
+                "class Box:\n"
+                "    width: int\n"
+                "    height: int\n",
+                "use.py": "from box import Box\n"
+                "\n"
+                "def grow(b: Box) -> Box:\n"
+                "    return Box(width=b.width + 1, height=b.height)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Boxes get a depth",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["Box"],
+                    "exactly": [{"kind": "same", "why": "a new optional member"}],
+                }
+            ],
+        )
+        self.assertIn("not_added", answer, answer)
+        self.assertIn("members", answer["not_added"][0]["says"])
+
     async def test_a_statement_lists_what_it_reaches_to_decide_until_green(self):
         plan, names = await self.open()
         answer = await self.step(

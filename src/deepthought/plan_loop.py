@@ -2684,6 +2684,7 @@ async def _seam_facts(plan, ids):
         plan["service"],
         st.FACTS,
         ids=sorted(ids),
+        function_kinds=list(st.FUNCTION_KINDS),
         repo_url=plan["repo_url"],
         snapshot_id=plan["snapshot_id"],
     )
@@ -2714,6 +2715,11 @@ async def _vague(plan, c, edit, shaped):
         stated = st.parse(c.get("exactly"))
     except ValueError as e:
         return await refuse(str(e))
+    state = ps._session(service, session_id)["edits"].get(c["id"]) or {}
+    facts = await _seam_facts(plan, state.get("seeds") or ())
+    held = st.records(st.seams(facts))
+    if held and all(x["kind"] == "same" for x in stated):
+        return await refuse(st.record_question(sorted({f["name"] for f in held})))
     if stated:
         if any(x["kind"] == "shape" for x in stated) and len(stated) == 1:
             return await refuse(
@@ -2723,8 +2729,6 @@ async def _vague(plan, c, edit, shaped):
                 "shape is a range, check, input or same statement instead"
             )
         return None
-    state = ps._session(service, session_id)["edits"].get(c["id"]) or {}
-    facts = await _seam_facts(plan, state.get("seeds") or ())
     if not st.seams(facts):
         return None
     return await refuse(st.question(facts))

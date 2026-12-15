@@ -67,9 +67,13 @@ FACTS = (
     "OPTIONAL MATCH (h)-[:HANDLES|PUBLISHES]->(c:Contract) "
     "WITH x, users, user_files, count(DISTINCT c) AS contracts "
     "OPTIONAL MATCH (x)-[:WRITES_FIELD|WRITES_COLUMN|SETS_CONFIG]->(v) "
+    "WITH x, users, user_files, contracts, count(DISTINCT v) AS writes "
+    "OPTIONAL MATCH (x)-[:CONTAINS]->(m) "
     "RETURN elementId(x) AS id, x.name AS name, x.kind AS kind, "
     "x.file_path AS file, x.signature AS signature, x.source_code AS code, "
-    "users, user_files, contracts, count(DISTINCT v) AS writes"
+    "users, user_files, contracts, writes, "
+    "count(DISTINCT CASE WHEN m:Field THEN m END) AS fields, "
+    "count(DISTINCT CASE WHEN m.kind IN $function_kinds THEN m END) AS functions"
 )
 
 _CLIENTS = (
@@ -138,6 +142,26 @@ def parse(exactly):
             )
         out.append({k: v for k, v in one.items() if v not in (None, "", [])})
     return out
+
+
+def records(facts):
+    """The declarations of ``facts`` that are records: they hold members
+    and no code of their own (a struct, interface, type, data class), so
+    the only thing a step can change there is their members."""
+    return [f for f in facts if (f.get("fields") or 0) > 0 and not f.get("functions")]
+
+
+def record_question(names):
+    """What a step on a record without its members is asked."""
+    return (
+        f"{', '.join(names)} hold(s) members and no code of their own, so what "
+        "changes there is the members: give the record's new header in "
+        "signature (every member, the new and changed ones included), and the "
+        "engine lists the code that copies or builds it. Where the members "
+        "stay but what one accepts changes (a check on it, a wider type), "
+        "say check or range instead; a record nothing changes in needs no "
+        "step."
+    )
 
 
 def seams(facts):
