@@ -65,6 +65,10 @@ _PARSE_DIAGNOSTICS = {"syntax_error"}
 # service and data contracts); each later read reuses the facts of files
 # whose bytes did not change (reusable_files) instead of parsing them again.
 _LAST_ANALYSIS = {}
+# Called, then forgotten, once the next analysis is kept in _LAST_ANALYSIS:
+# a caller can start work that reuses it (a forked tool) while the analysing
+# tool goes on.
+AFTER_ANALYSIS = []
 _SCRIPT_MANIFESTS = frozenset({"tsconfig.json", "jsconfig.json", "package.json"})
 # A whole repository by default: a large monorepo can hold tens of
 # thousands of source files.
@@ -1028,4 +1032,8 @@ def analyze_repository(
     if not cancelled:
         _LAST_ANALYSIS.clear()
         _LAST_ANALYSIS[(root, repository_id)] = result
+        waiting = AFTER_ANALYSIS[:]
+        AFTER_ANALYSIS.clear()
+        for call in waiting:
+            call()
     return result

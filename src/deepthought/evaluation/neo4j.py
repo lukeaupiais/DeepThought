@@ -21,6 +21,101 @@ from . import _digest, _shared_dict, prepare
 INTERFACE = "deepthought.graph_queries.GraphQueryService"
 
 
+def _prepare_tools(scenario, workspace, registry, access, additional_tools):
+    """``prepare`` the scenario's tool and each additional tool for the same
+    scenario: (the tool's preparation, [each additional one's], [each tool's
+    StandardizedOutput, the scenario's tool first]), as running them one
+    after another gives.
+
+    Every contributing tool resolves names through the same SCIP indexes,
+    ingested once. The additional tools read the workspace and those
+    indexes, and reuse the source analysis the scenario's tool keeps in
+    memory (engine.AFTER_ANALYSIS), never its facts: once that analysis is
+    in, each runs in a process of its own beside the rest of the scenario's
+    tool (as many as ``$DEEPTHOUGHT_TOOL_PROCESSES`` and the memory available
+    allow; the rest run here afterwards, as does one stopped by a signal)."""
+    from . import load_scenario, validate_scenario
+
+    scenario = (
+        load_scenario(scenario)
+        if isinstance(scenario, (str, Path))
+        else validate_scenario(scenario)
+    )
+    if (
+        len(set(additional_tools)) != len(additional_tools)
+        or scenario["tool"] in additional_tools
+    ):
+        raise ValueError("Each evaluation tool may contribute once")
+    scip, kept, forked = {}, [], {}
+
+    def supplemental(name, into):
+        supplemental_scenario = deepcopy(scenario)
+        supplemental_scenario["tool"] = name
+        return prepare(
+            supplemental_scenario,
+            workspace,
+            registry=registry,
+            tool_access=access,
+            scip=scip,
+            outputs=into,
+            digest_output=False,
+        )
+
+    def start_others():
+        import gc
+
+        from ..tool_processes import (
+            affordable_children,
+            fork_analysis,
+            tool_processes,
+        )
+
+        later = list(additional_tools[: max(0, tool_processes() - 1)])
+        for name in later[: affordable_children(len(later))]:
+
+            async def run(name=name):
+                from .. import code_trace
+
+                code_trace.forked()
+                own = []
+                extra = await asyncio.to_thread(supplemental, name, own)
+                return extra, own[0]
+
+            forked[name] = fork_analysis(run)
+        if forked:
+            gc.unfreeze()
+
+    try:
+        prepared = prepare(
+            scenario,
+            workspace,
+            registry=registry,
+            tool_access=access,
+            scip=scip,
+            # The tools' own outputs are written; private_tool_output holds
+            # the same records (rebuilding outputs from it took as long as
+            # the write).
+            outputs=kept,
+            # Combined outputs are digested once, as a whole.
+            digest_output=not additional_tools,
+            on_analysed=start_others if additional_tools else None,
+        )
+        extras = []
+        for name in additional_tools:
+            found = forked[name].result() if name in forked else None
+            if found is None:
+                # Not forked, or stopped by a signal (most likely the
+                # kernel, for memory): run here, alone.
+                extras.append(supplemental(name, kept))
+            else:
+                extras.append(found[0])
+                kept.append(found[1])
+    finally:
+        for child in forked.values():
+            child.stop()
+    return prepared, extras, kept
+
+
 def prepare_neo4j(
     scenario,
     workspace,
@@ -60,52 +155,22 @@ def prepare_neo4j(
             "snapshot_id. queryGraph is optional for a dedicated snapshot database.",
         }
     )
-    # Every contributing tool resolves names through the same SCIP indexes.
-    scip = {}
-    # The tools' own outputs are written; private_tool_output holds the same
-    # records (rebuilding outputs from it took as long as the write).
-    kept = []
-    prepared = prepare(
-        scenario,
-        workspace,
-        registry=registry,
-        tool_access=access,
-        scip=scip,
-        outputs=kept,
-        # Combined outputs are digested once, as a whole, below.
-        digest_output=not additional_tools,
-    )
     if not isinstance(additional_tools, (list, tuple)) or any(
         not isinstance(name, str) or not name for name in additional_tools
     ):
         raise ValueError("Additional evaluation tools require a sequence of names")
-    output = kept[0]
-    outputs = [output]
+    prepared, extras, outputs = _prepare_tools(
+        scenario, workspace, registry, access, additional_tools
+    )
+    output = outputs[0]
     if additional_tools:
         from ..storage.graph.write_coordinator import _combine, WriteCoordinatorConfig
 
-        if (
-            len(set(additional_tools)) != len(additional_tools)
-            or prepared["scenario"]["tool"] in additional_tools
-        ):
-            raise ValueError("Each evaluation tool may contribute once")
-        for name in additional_tools:
-            supplemental_scenario = deepcopy(prepared["scenario"])
-            supplemental_scenario["tool"] = name
-            extra = prepare(
-                supplemental_scenario,
-                workspace,
-                registry=registry,
-                tool_access=access,
-                scip=scip,
-                outputs=kept,
-                digest_output=False,
-            )
+        for extra in extras:
             if extra["provenance"]["source"] != prepared["provenance"]["source"]:
                 raise ValueError(
                     "Evaluation tool contributions have different source inputs"
                 )
-            outputs.append(kept[-1])
             prepared["preparation"]["wall_seconds"] += extra["preparation"][
                 "wall_seconds"
             ]

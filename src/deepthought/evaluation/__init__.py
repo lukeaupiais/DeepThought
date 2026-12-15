@@ -440,6 +440,7 @@ def prepare(
     scip=None,
     outputs=None,
     digest_output=True,
+    on_analysed=None,
 ):
     """Run a registered tool and prepare separate actor contexts plus private oracle.
 
@@ -453,7 +454,9 @@ def prepare(
     ``outputs``, a list, receives the tool's StandardizedOutput (it shares its
     records with ``private_tool_output``). ``digest_output=False`` leaves
     ``tool_output_sha256`` None for a caller that combines several outputs
-    and digests the combination instead.
+    and digests the combination instead. ``on_analysed`` is called once the
+    tool's source analysis is in memory for later tools to reuse
+    (engine.AFTER_ANALYSIS), or before returning if the tool made none.
     """
     scenario = (
         load_scenario(scenario)
@@ -480,10 +483,13 @@ def prepare(
         data = _shared_dict(output)
     else:
         indexed, output, recorded = _run_prepared_tool(
-            scenario, before, tool, repository, scip
+            scenario, before, tool, repository, scip, on_analysed
         )
+        on_analysed = None
         data = _shared_dict(output)
         _keep_output(kept_key, indexed, output, data, recorded)
+    if on_analysed is not None:
+        on_analysed()
     if outputs is not None:
         outputs.append(output)
     del output
@@ -497,7 +503,7 @@ def prepare(
     )
 
 
-def _run_prepared_tool(scenario, before, tool, repository, scip):
+def _run_prepared_tool(scenario, before, tool, repository, scip, on_analysed=None):
     """(SCIP receipts, tool output, what code produced them) for one tool's
     run on the verified workspace."""
     from ..code_trace import Trace, trace
@@ -544,8 +550,24 @@ def _run_prepared_tool(scenario, before, tool, repository, scip):
             finally:
                 await tool.cleanup()
 
-        with trace() as running:
-            output = asyncio.run(run_tool())
+        from .. import engine
+
+        called = []
+
+        def analysed():
+            called.append(True)
+            on_analysed()
+
+        if on_analysed is not None:
+            engine.AFTER_ANALYSIS.append(analysed)
+        try:
+            with trace() as running:
+                output = asyncio.run(run_tool())
+        finally:
+            if on_analysed is not None and analysed in engine.AFTER_ANALYSIS:
+                engine.AFTER_ANALYSIS.remove(analysed)
+        if on_analysed is not None and not called:
+            on_analysed()
         _merge_trace(recorded, running)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
