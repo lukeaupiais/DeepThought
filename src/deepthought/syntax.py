@@ -4052,16 +4052,16 @@ def _held_of(sources, name):
     return sources.of(name) if isinstance(sources, _Held) else sources.get(name, set())
 
 
-def _parameter_lines(function, content, sources=None, parts=False):
-    """``"line:N,M"`` for each line of ``function``'s body that reads its
-    own parameters N and M, or a local that holds their value
-    (``_value_sources``), whole (not a field or element of it, nor where
-    an assignment stores into it), in line order; None when there is
-    none. ``parts``: the lines that read a field or element of them
-    instead."""
+def _parameter_line_kinds(function, content, sources=None):
+    """(whole, parts), read in one walk of ``function``'s body. whole:
+    ``"line:N,M"`` for each line that reads its own parameters N and M, or
+    a local that holds their value (``_value_sources``), whole (not a
+    field or element of it, nor where an assignment stores into it), in
+    line order; parts: the lines that read a field or element of them
+    instead. Each is None when there is none."""
     body = function.child_by_field_name("body")
     if body is None:
-        return None
+        return None, None
     if sources is None:
         sources = _value_sources(function, content)
     scope = getattr(sources, "scope", None) or _Scope(function, content)
@@ -4077,34 +4077,37 @@ def _parameter_lines(function, content, sources=None, parts=False):
             }
         return known[name]
 
-    found = defaultdict(set)
+    # Only the parameter itself is a whole read: a field or element of it
+    # (``o.Title``) is a part, another value.
+    found = {False: defaultdict(set), True: defaultdict(set)}
     stack = [body]
     while stack:
         current = stack.pop()
         if current.type in _VALUE_NAMES or current.type == (
             "shorthand_property_identifier"
         ):
-            outer = current.parent
             held = positions(scope.key(current))
-            part = (
-                outer is not None
-                and outer.type in _VALUE_PARTS
-                and outer.child_by_field_name(_VALUE_PARTS[outer.type]) == current
-            )
-            if held and part == parts:
-                # Only the parameter itself: a field or element of it
-                # (``o.Title``) is another value.
-                found[current.start_point.row + 1] |= held
+            if held:
+                outer = current.parent
+                part = (
+                    outer is not None
+                    and outer.type in _VALUE_PARTS
+                    and outer.child_by_field_name(_VALUE_PARTS[outer.type]) == current
+                )
+                found[part][current.start_point.row + 1] |= held
         fields = _VALUE_ASSIGNMENTS.get(current.type)
         right = None if fields is None else current.child_by_field_name(fields[1])
         # What an assignment stores into is no read of it.
         stack.extend(current.named_children if right is None else [right])
-    if not found:
-        return None
-    return [
-        f"{line}:" + ",".join(sorted(found[line], key=int))
-        for line in sorted(found)[:_VALUE_LINES]
-    ]
+    return tuple(
+        [
+            f"{line}:" + ",".join(sorted(lines[line], key=int))
+            for line in sorted(lines)[:_VALUE_LINES]
+        ]
+        if lines
+        else None
+        for lines in (found[False], found[True])
+    )
 
 
 def _receiver_name(function, content):
@@ -8920,8 +8923,7 @@ def sources_of_declarations(nodes: dict, content: bytes, held=None) -> dict:
                 values = _value_sources(function, content)
                 if held is not None:
                     held[function.id] = values
-            used = _parameter_lines(function, content, values)
-            parts = _parameter_lines(function, content, values, parts=True)
+            used, parts = _parameter_line_kinds(function, content, values)
             returned = _return_sources(function, content, values)
             stores = _field_store_lines(function, content, values)
             stored = _field_store_sources(function, content, values)
