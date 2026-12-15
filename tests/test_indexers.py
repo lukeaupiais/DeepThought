@@ -36,6 +36,10 @@ FAKE = textwrap.dedent(
         open(os.environ["FAKE_KILLED_ONCE"], "w").close()
         import signal
         os.kill(os.getpid(), signal.SIGKILL)
+    if os.environ.get("FAKE_HEAP_WHOLE") and "--target-only" not in argv:
+        # A workspace-wide run too large for any heap this machine has.
+        sys.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n")
+        sys.exit(134)
     if os.environ.get("FAKE_HEAP_MB") and "--max-old-space-size" not in os.environ.get("NODE_OPTIONS", ""):
         # As Node stops when the workspace needs more than V8's own heap limit.
         sys.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n")
@@ -59,6 +63,14 @@ FAKE = textwrap.dedent(
         documents = [os.path.relpath(f) for f in project.get("files", [])] + documents
     # Only files under the directory it runs in, as a real indexer.
     documents = [path for path in documents if os.path.isfile(path)]
+    if "--target-only" in argv:
+        # As scip-python: only files under the target, relative to it.
+        target = argv[argv.index("--target-only") + 1]
+        documents = [
+            os.path.relpath(path, target) if path != target else ""
+            for path in documents
+            if path == target or path.startswith(target.rstrip("/") + "/")
+        ]
     # As scip-go: a file for another platform builds only there.
     documents = [
         path
@@ -228,6 +240,88 @@ class IndexersTest(unittest.TestCase):
         run = report["runs"][0]
         self.assertEqual(run["reason"], "indexer_failed", run)
         self.assertIn("heap limit (8192 MB) was too small", run["detail"])
+
+    def test_parts_split_directories_until_each_fits(self):
+        files = [f"a/x/{n}.py" for n in range(3)] + ["a/y/1.py", "a/1.py", "b/1.py"]
+        files += ["top.py"]
+        self.assertEqual(
+            indexers._parts(files, 3, True),
+            [
+                ("a/x", ["a/x/0.py", "a/x/1.py", "a/x/2.py"]),
+                ("a/y", ["a/y/1.py"]),
+                ("a/1.py", ["a/1.py"]),
+                ("b", ["b/1.py"]),
+                ("top.py", ["top.py"]),
+            ],
+        )
+        # Chosen files need no path of their own: a directory's own files
+        # are grouped.
+        self.assertEqual(
+            indexers._parts(files, 3, False)[-3:],
+            [("a", ["a/1.py"]), ("b", ["b/1.py"]), (".", ["top.py"])],
+        )
+        # Every file is in exactly one part.
+        for alone in (True, False):
+            listed = [
+                f for _, chosen in indexers._parts(files, 2, alone) for f in chosen
+            ]
+            self.assertEqual(sorted(listed), sorted(files))
+
+    def test_a_workspace_package_part_compiles_with_its_own_tsconfig(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "pkg/a/src").mkdir(parents=True)
+            (root / "pkg/a/tsconfig.json").write_text("{}")
+            (root / "tsconfig.json").write_text("{}")
+            files = ["pkg/a/src/x.ts", "pkg/b/y.ts", "z.ts"]
+            # Not a workspace: the root project compiles everything.
+            self.assertEqual(
+                set(indexers._project_directories(root, files).values()), {"."}
+            )
+            (root / "pnpm-workspace.yaml").write_text("packages:\n  - pkg/*\n")
+            self.assertEqual(
+                indexers._project_directories(root, files),
+                {"pkg/a/src/x.ts": "pkg/a", "pkg/b/y.ts": ".", "z.ts": "."},
+            )
+            self.assertEqual(
+                indexers._part_project(root, ["pkg/a/src/x.ts"], "pkg/a"),
+                {
+                    "extends": "pkg/a/tsconfig.json",
+                    "files": ["pkg/a/src/x.ts"],
+                    "include": [],
+                },
+            )
+            (root / "tsconfig.json").unlink()
+            project = indexers._part_project(root, ["z.ts"])
+            self.assertTrue(project["compilerOptions"]["allowJs"])
+            self.assertEqual(project["include"], [])
+
+    def test_a_workspace_run_no_heap_holds_is_indexed_in_parts(self):
+        self.fake("scip-python")
+        (self.root / "top.py").write_text("x = 1\n")
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
+            mock.patch.object(indexers, "PART_FLOOR", 1),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("python",),
+                environ=self.environ(
+                    FAKE_HEAP_WHOLE="1",
+                    FAKE_DOCUMENTS="src/pkg/a.py,src/pkg/b.py,top.py",
+                ),
+            )
+        first = report["runs"][0]
+        self.assertTrue(first["heap_exhausted"], first)
+        parts = [r for r in report["runs"][1:] if r["status"] == "indexed"]
+        self.assertGreater(len(parts), 1)
+        for path in ("src/pkg/a.py", "src/pkg/b.py", "top.py"):
+            entry = report["coverage"][path]
+            self.assertEqual(entry["status"], "covered", (path, entry))
+            self.assertEqual(entry["pass"], "part")
+        self.assertEqual(indexers.failed_files(report), {})
 
     def test_heap_limit_set_replaces_one_already_given(self):
         env = indexers._with_heap({"NODE_OPTIONS": "--a --max-old-space-size=100"}, 7)
