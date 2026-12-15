@@ -265,10 +265,20 @@ class GeneratedConfigTest(unittest.TestCase):
                 for r in report["runs"]
                 for p in r.get("dependencies", {}).get("placeholder_configs", ())
             }
-            self.assertEqual(
-                placeholders, {"examples/app/node_modules/framework/tsconfig.base.json"}
+            # The example always needs one. The package needs one only when
+            # the install failed (offline) and npm linked no sibling.
+            self.assertIn(
+                "examples/app/node_modules/framework/tsconfig.base.json", placeholders
+            )
+            self.assertLessEqual(
+                placeholders,
+                {
+                    "examples/app/node_modules/framework/tsconfig.base.json",
+                    "packages/icons/node_modules/tsconfig/react-library.json",
+                },
             )
             self.assertFalse((root / "examples/app/node_modules").exists())
+            self.assertFalse((root / "packages/icons/node_modules").exists())
 
     def test_a_stand_in_extends_the_workspace_package_of_that_name(self):
         with tempfile.TemporaryDirectory() as scratch:

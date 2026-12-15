@@ -48,7 +48,15 @@ class SourcesInFirstReadTests(unittest.TestCase):
             for workers in ("1", "2"):
                 with (
                     self.subTest(workers=workers),
-                    patch.dict(os.environ, {"DEEPTHOUGHT_PARSE_WORKERS": workers}),
+                    # Each round reads the tree itself: an analysis kept on disk
+                    # by the round before would stand in for the read.
+                    patch.dict(
+                        os.environ,
+                        {
+                            "DEEPTHOUGHT_PARSE_WORKERS": workers,
+                            "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS": "0",
+                        },
+                    ),
                 ):
                     engine._LAST_ANALYSIS.clear()
                     read, signatures = {}, {}
