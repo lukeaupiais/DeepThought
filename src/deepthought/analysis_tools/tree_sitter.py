@@ -594,13 +594,17 @@ IMPORT_RULES[ts_modules.TYPESCRIPT_COMPILER_MODULE] = register_rule(
 )
 
 
-def _declaration_sources(root, result):
+def _declaration_sources(root, result, read=None):
     """Declaration source text from the analyzed bytes, and files that changed.
 
-    Each analyzed file is read again; it contributes only if its digest equals
-    the one the analysis recorded, so stored text always matches the facts.
-    Files are read in the analysis's file reader workers.
+    ``read`` holds the sources the analysis found while parsing ({file:
+    sources}, analyze_repository's ``sources``): from the bytes it recorded.
+    Each other analyzed file is read again; it contributes only if its
+    digest equals the one the analysis recorded, so stored text always
+    matches the facts. Those files are read in the analysis's file reader
+    workers.
     """
+    read = {} if read is None else read
     item_macros = tuple(
         name
         for name in dict(result.analyzer_versions).get(RUST_ITEM_MACROS, "").split(",")
@@ -614,8 +618,16 @@ def _declaration_sources(root, result):
         and item.digest is not None
         and Path(item.file).suffix in LANGUAGES.get(item.language, ((),))[0]
     ]
+    again = [job for job in jobs if job[1] not in read]
+    found_again = dict(
+        zip(
+            (job[1] for job in again),
+            map_in_workers(_file_declaration_sources, again),
+        )
+    )
     sources, changed = {}, []
-    for job, found in zip(jobs, map_in_workers(_file_declaration_sources, jobs)):
+    for job in jobs:
+        found = read[job[1]] if job[1] in read else found_again[job[1]]
         if found is None:
             changed.append(job[1])
         else:
@@ -1447,9 +1459,18 @@ class TreeSitterTool(AnalysisTool):
         run this beside other work (the SCIP indexers): ``analyze`` then
         reuses the facts of every file whose bytes did not change
         (analyze_repository keeps the last analysis of the process)."""
-        return self._read(repo_url, languages, file_patterns, None, None, {})
+        return self._read(repo_url, languages, file_patterns, None, None, {}, {})
 
-    def _read(self, repo_url, languages, file_patterns, skip_patterns, previous, reuse):
+    def _read(
+        self,
+        repo_url,
+        languages,
+        file_patterns,
+        skip_patterns,
+        previous,
+        reuse,
+        sources,
+    ):
         return analyze_repository(
             self.repo_path,
             repository_id=repo_url,
@@ -1460,6 +1481,7 @@ class TreeSitterTool(AnalysisTool):
             exclude=() if skip_patterns is None else tuple(skip_patterns),
             previous=previous,
             reuse=reuse,
+            sources=sources,
         )
 
     async def analyze(
@@ -1496,8 +1518,16 @@ class TreeSitterTool(AnalysisTool):
                 ("*",) if file_patterns is None else tuple(file_patterns),
                 () if skip_patterns is None else tuple(skip_patterns),
             )
+        # Declarations' sources, read from the same trees as the facts.
+        read_sources = {}
         result = self._read(
-            repo_url, languages, file_patterns, skip_patterns, previous, self.last_reuse
+            repo_url,
+            languages,
+            file_patterns,
+            skip_patterns,
+            previous,
+            self.last_reuse,
+            read_sources,
         )
         # JavaScript and TypeScript imports, and the calls bound through
         # them, are the TypeScript compiler's.
@@ -1631,7 +1661,8 @@ class TreeSitterTool(AnalysisTool):
                     _evidence(CONTAINS_RULE),
                 )
             )
-        sources, changed = _declaration_sources(self.repo_path, result)
+        sources, changed = _declaration_sources(self.repo_path, result, read_sources)
+        del read_sources
         for definition in result.definitions:
             qualified_name = (
                 f"{repo_url}::{definition.file}::{definition.symbol}::{definition.id}"

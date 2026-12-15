@@ -8755,6 +8755,12 @@ def declaration_sources(
         extract_csharp(tree, content, repository_id, file, nodes=nodes)
     else:
         extract(tree, content, repository_id, file, nodes=nodes, expander=expander)
+    return sources_of_declarations(nodes, content)
+
+
+def sources_of_declarations(nodes: dict, content: bytes) -> dict:
+    """``declaration_sources`` for the declarations an extractor recorded
+    in ``nodes`` (id -> (node, name)) while reading ``content``."""
     lines = content.split(b"\n")
     sources = {}
     for definition_id, (node, name) in nodes.items():

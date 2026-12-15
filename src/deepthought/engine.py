@@ -52,6 +52,7 @@ from .syntax import (
     read_source,
     rust_macro_rules,
     script_source,
+    sources_of_declarations,
     RustExpander,
 )
 from . import svelte_sfc, vue_sfc
@@ -65,6 +66,11 @@ _PARSE_DIAGNOSTICS = {"syntax_error"}
 # service and data contracts); each later read reuses the facts of files
 # whose bytes did not change (reusable_files) instead of parsing them again.
 _LAST_ANALYSIS = {}
+# The declarations' sources the last analysis that asked for them read, by
+# (resolved root, repository id): {file: ((digest, language, item macros),
+# sources)}. A later analysis that reuses a file's facts reuses its sources
+# while those three are the same (they are all the sources depend on).
+_LAST_SOURCES = {}
 # Called, then forgotten, once the next analysis is kept in _LAST_ANALYSIS:
 # a caller can start work that reuses it (a forked tool) while the analysing
 # tool goes on.
@@ -294,6 +300,9 @@ class _Read:
         "supertypes",
         "packages",
         "impls",
+        # (file, (digest, language, item macros), its declaration_sources)
+        # when the job asked for them.
+        "sources",
     )
 
     def __init__(self):
@@ -314,9 +323,36 @@ def _parser(language, suffix):
 
 def _read_file(job):
     """Parse one file and extract its facts: ``job`` is (language, suffix,
-    content, repository_id, relative, digest, item_macros). An error the
-    file causes is recorded as its coverage and diagnostic, as the walk
-    records one."""
+    content, repository_id, relative, digest, item_macros, sources). An
+    error the file causes is recorded as its coverage and diagnostic, as
+    the walk records one. With ``sources``, a source file read in full or
+    in part also gets its declarations' sources (syntax.declaration_sources)
+    from the same tree."""
+    *facts, wanted = job
+    nodes = {} if wanted else None
+    found = _read_facts(tuple(facts), nodes)
+    language, relative = facts[0], facts[4]
+    if (
+        nodes is not None
+        and found.coverage
+        and found.coverage[0].status in {"analyzed", "partial"}
+        and Path(relative).suffix in LANGUAGES.get(language, ((),))[0]
+    ):
+        try:
+            found.sources.append(
+                (
+                    relative,
+                    (facts[5], language, tuple(facts[6])),
+                    sources_of_declarations(nodes, facts[2]),
+                )
+            )
+        except Exception:
+            # Left for the caller to read again, as it would without these.
+            pass
+    return found
+
+
+def _read_facts(job, nodes):
     language, suffix, content, repository_id, relative, digest, item_macros = job
     found = _Read()
     try:
@@ -342,7 +378,7 @@ def _read_file(job):
             found.coverage.append(FileCoverage(relative, language, "analyzed", digest))
         if language == "c":
             # C: declarations, includes and calls.
-            declared = extract_c(tree, content, repository_id, relative)
+            declared = extract_c(tree, content, repository_id, relative, nodes=nodes)
             found.definitions.extend(declared)
             found.imports.extend(
                 extract_imports(tree, content, repository_id, relative, "c")
@@ -354,32 +390,34 @@ def _read_file(job):
         if language == "cpp":
             # C++: declarations only so far.
             found.definitions.extend(
-                extract_cpp(tree, content, repository_id, relative)
+                extract_cpp(tree, content, repository_id, relative, nodes=nodes)
             )
             return found
         if language == "ruby":
             # Ruby: declarations only so far.
             found.definitions.extend(
-                extract_ruby(tree, content, repository_id, relative)
+                extract_ruby(tree, content, repository_id, relative, nodes=nodes)
             )
             return found
         if language == "csharp":
             # C#: declarations only so far.
             found.definitions.extend(
-                extract_csharp(tree, content, repository_id, relative)
+                extract_csharp(tree, content, repository_id, relative, nodes=nodes)
             )
             return found
         if language == "php":
             # PHP: declarations and imports so far.
             found.definitions.extend(
-                extract_php(tree, content, repository_id, relative)
+                extract_php(tree, content, repository_id, relative, nodes=nodes)
             )
             found.imports.extend(
                 extract_imports(tree, content, repository_id, relative, "php")
             )
             return found
         expander = RustExpander(content, item_macros) if language == "rust" else None
-        declared = extract(tree, content, repository_id, relative, expander=expander)
+        declared = extract(
+            tree, content, repository_id, relative, nodes=nodes, expander=expander
+        )
         found.definitions.extend(declared)
         found.imports.extend(
             extract_imports(
@@ -663,6 +701,7 @@ def analyze_repository(
     exclude: tuple[str, ...] = (),
     previous: AnalysisResult | None = None,
     reuse: dict | None = None,
+    sources: dict | None = None,
 ) -> AnalysisResult:
     """Extract named declarations; cancellation is cooperative between files.
 
@@ -671,6 +710,10 @@ def analyze_repository(
     still read and checked against the limits, so the result equals a full run
     (see reusable_files). ``reuse``, when given, receives the counts of reused
     and parsed files and why ``previous`` was rejected, if it was.
+    ``sources``, when given, receives {file: its declarations' sources
+    (syntax.declaration_sources)} for each source file this run parsed,
+    read from the same tree as its facts; files whose facts were reused
+    are not in it.
     """
     root = Path(path).resolve(strict=True)
     if not root.is_dir():
@@ -692,6 +735,7 @@ def analyze_repository(
     supertypes = []
     packages = []
     impls = []
+    declared_sources = []
     lists = {
         "coverage": coverage,
         "diagnostics": diagnostics,
@@ -701,6 +745,7 @@ def analyze_repository(
         "supertypes": supertypes,
         "packages": packages,
         "impls": impls,
+        "sources": declared_sources,
     }
     reader = _ParallelReader.wanted()
     parsers, versions = (
@@ -724,6 +769,7 @@ def analyze_repository(
         # for files whose bytes are unchanged, as an explicit previous does.
         previous = _LAST_ANALYSIS.get((root, repository_id))
     reusable, rejected = reusable_files(previous, repository_id)
+    known_sources = _LAST_SOURCES.get((root, repository_id), {})
     stats = {"reused": 0, "parsed": 0, "previous_rejected": rejected}
     cancelled = False
     stop = False
@@ -923,9 +969,9 @@ def analyze_repository(
                     if suffix in _COMPONENTS and suffix not in components_read:
                         # The framework's parser reads every component in one run.
                         components_read.add(suffix)
-                        reader, package, pinned = _COMPONENTS[suffix]
+                        components, package, pinned = _COMPONENTS[suffix]
                         versions[package] = pinned
-                        reader.prefetch(root, _components_under(root, suffix))
+                        components.prefetch(root, _components_under(root, suffix))
                     # A component is read as its script blocks: the tree
                     # and every fact below read that source.
                     suffix, content = script_source(relative, content)
@@ -948,6 +994,13 @@ def analyze_repository(
                         supertypes.extend(facts.supertypes)
                         packages.extend(facts.packages)
                         impls.extend(facts.impls)
+                        kept = None if sources is None else known_sources.get(relative)
+                        if kept is not None and kept[0] == (
+                            digest,
+                            language,
+                            tuple(item_macros),
+                        ):
+                            declared_sources.append((relative, *kept))
                         continue
                     stats["parsed"] += 1
                     job = (
@@ -958,6 +1011,7 @@ def analyze_repository(
                         relative,
                         digest,
                         item_macros,
+                        sources is not None,
                     )
                     if reader is None:
                         read = _read_file(job)
@@ -987,6 +1041,13 @@ def analyze_repository(
         if reader is not None:
             reader.close()
     cancelled = cancelled or (cancel_event is not None and cancel_event.is_set())
+    if sources is not None:
+        sources.update((file, found) for file, _, found in declared_sources)
+        if not cancelled:
+            _LAST_SOURCES.clear()
+            _LAST_SOURCES[(root, repository_id)] = {
+                file: (key, found) for file, key, found in declared_sources
+            }
     status = (
         "cancelled"
         if cancelled
