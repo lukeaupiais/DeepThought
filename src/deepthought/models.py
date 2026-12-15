@@ -2,13 +2,20 @@
 
 import json
 from dataclasses import asdict, dataclass, field, replace
+from functools import lru_cache
 from pathlib import PurePosixPath, PureWindowsPath
 
 
 def is_relative_file(file: str) -> bool:
+    # Every record of a file checks the same path: an index of a large
+    # repository checks over a million locations in a few thousand files.
+    return isinstance(file, str) and _is_relative_path(file)
+
+
+@lru_cache(maxsize=1 << 16)
+def _is_relative_path(file: str) -> bool:
     return (
-        isinstance(file, str)
-        and bool(file)
+        bool(file)
         and "\\" not in file
         and "\x00" not in file
         and not PurePosixPath(file).is_absolute()

@@ -44,17 +44,28 @@ def _records(value):
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+# Values that are never split and never hold anything that is.
+_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
 def _worth_splitting(value):
     if isinstance(value, Records):
         return True
     if isinstance(value, (list, tuple)):
         return len(value) > _SPLIT_LENGTH
     if isinstance(value, dict):
-        return len(value) > _SPLIT_LENGTH or any(
-            isinstance(item, Records)
-            or (isinstance(item, (list, tuple, dict)) and len(item) > _SPLIT_LENGTH)
-            for item in value.values()
-        )
+        if len(value) > _SPLIT_LENGTH:
+            return True
+        # Called for every record of a large list: plain values are
+        # passed over without the checks below.
+        for item in value.values():
+            if type(item) in _SCALARS:
+                continue
+            if isinstance(item, Records) or (
+                isinstance(item, (list, tuple, dict)) and len(item) > _SPLIT_LENGTH
+            ):
+                return True
+        return False
     return False
 
 
