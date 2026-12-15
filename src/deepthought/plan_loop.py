@@ -423,6 +423,62 @@ async def _refresh_stated(plan):
     plan["stated"] = {"key": key, "rows": rows}
 
 
+async def _blind_spots(plan):
+    """What the graph cannot see for this plan, listed with a green plan:
+    calls the index could not link that are named like the code the steps
+    change (each a file:line to read), and the languages of the changed
+    files whose calls are not all linked. Green rests on the stored links;
+    these are where it may not."""
+    if "session_id" not in plan:
+        return None
+    session = ps._session(plan["service"], plan["session_id"])
+    ids = set()
+    for c in _changes(plan):
+        state = session["edits"].get(c["id"]) or {}
+        ids.update(state.get("seeds") or ())
+    if not ids:
+        return None
+    try:
+        async with plan["service"].driver.session(
+            database=plan["service"].database, default_access_mode="READ"
+        ) as s:
+            found = await st.blind(
+                s,
+                ids,
+                plan["repo_url"],
+                plan["snapshot_id"],
+                br.EXTERNAL_REASONS,
+            )
+    except Exception:  # noqa: BLE001 - a note on the report, never a failure
+        return None
+    out = {}
+    calls = found["calls"]
+    if calls:
+        shown = calls[: st.BLIND_LIMIT]
+        more = len(calls) - len(shown)
+        out["unlinked_calls"] = [
+            f"{r['file']}:{r['line']} calls a {r['of'].rsplit('.', 1)[-1]} "
+            f"the index could not place ({r['status']}; could be {r['of']})"
+            for r in shown
+        ] + (["and more: read the list with queryGraph"] if more else [])
+        out["read"] = (
+            "Read each of these lines: a call that does reach the changed "
+            "code goes in the plan (editPlan add a step on it); the rest "
+            "need nothing."
+        )
+    if found["coverage"]:
+        out["languages_not_fully_linked"] = [
+            f"{r['language']}: calls {r['status'].replace('_', ' ')}"
+            for r in found["coverage"]
+        ]
+    out["meaning"] = (
+        "The graph proves who uses what the plan changes; it cannot prove "
+        "that code which still fits does what you mean. That is the reason "
+        "each kept place is decided by you."
+    )
+    return out
+
+
 _USE_WORDS = {
     result_use_mod.USES: "acts on the result",
     result_use_mod.RETURNS: "hands the result on",
@@ -3984,6 +4040,10 @@ async def _check_plan(
             out["next"] = _ANSWER_NEXT
         missing = _not_green(reached, decided) if _exact() else []
         out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
+        if not missing:
+            blind = await _blind_spots(record)
+            if blind:
+                out["blind_spots"] = blind
         if missing:
             # Handed in only from a green plan: until then the report says
             # what keeps it from green, not the answer.
@@ -4050,6 +4110,7 @@ _REPORT_ALWAYS = (
     "plan",
     "summary",
     "green",
+    "blind_spots",
     "intent",
     "proposed_code",
     "next",
