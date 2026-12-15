@@ -7340,6 +7340,53 @@ class GormUse:
     # declaration the call is in (a generic function, or a method of a
     # generic type: the type's name), bound where it is instantiated.
     generic: tuple | None = None
+    # (line, 0-based column, line of the function's name or None, index)
+    # of the parameter of the enclosing function the model value is, when
+    # the value is a parameter: a helper saving whatever it is given, bound
+    # at each call by the argument's type.
+    parameter: tuple | None = None
+
+
+def _go_parameter_at(value, content):
+    """(line, 0-based column, line of the function's name or None, index
+    among the parameters) of the parameter of the innermost enclosing
+    function (declaration, method or literal) that identifier ``value``
+    names, or None."""
+    if value is None or value.type != "identifier":
+        return None
+    name = _text(value, content)
+    node = value.parent
+    while node is not None and node.type not in (
+        "function_declaration",
+        "method_declaration",
+        "func_literal",
+    ):
+        node = node.parent
+    if node is None:
+        return None
+    function_name = node.child_by_field_name("name")
+    named_at = function_name.start_point.row + 1 if function_name else None
+    parameters = node.child_by_field_name("parameters")
+    index = 0
+    for declaration in parameters.named_children if parameters is not None else ():
+        if declaration.type not in (
+            "parameter_declaration",
+            "variadic_parameter_declaration",
+        ):
+            continue
+        names = declaration.children_by_field_name("name")
+        for child in names:
+            if _text(child, content) == name:
+                return (
+                    child.start_point.row + 1,
+                    child.start_point.column,
+                    named_at,
+                    index,
+                )
+            index += 1
+        if not names:
+            index += 1
+    return None
 
 
 def _go_type_parameters(node, content):
@@ -7393,6 +7440,25 @@ def _go_type_parameters(node, content):
 GORM_READS = {"First", "Last", "Take", "Find", "FindInBatches", "FirstOrInit"}
 GORM_WRITES = {"Create", "CreateInBatches", "Save", "Delete"}
 GORM_READ_WRITES = {"FirstOrCreate"}
+# Updates and UpdateColumns with no Model in the chain take their argument
+# as the model (gorm's Updates: "if Statement.Model is nil, Model =
+# values"), so a struct or a pointer to one names the table it writes.
+GORM_VALUE_UPDATES = {"Updates", "UpdateColumns"}
+
+
+def _go_chain_has_model(operand, content):
+    """Whether the call chain ``operand`` continues calls Model or Table."""
+    node = operand
+    while node is not None and node.type == "call_expression":
+        function = node.child_by_field_name("function")
+        if function is None or function.type != "selector_expression":
+            return False
+        if _text(function.child_by_field_name("field"), content) in ("Model", "Table"):
+            return True
+        node = function.child_by_field_name("operand")
+    return False
+
+
 # Methods after Model(&T{}) in a chain that read or write T's table.
 GORM_CHAIN_READS = GORM_READS | {"Count", "Pluck", "Scan", "Row", "Rows"}
 GORM_CHAIN_WRITES = GORM_WRITES | {
@@ -7927,6 +7993,7 @@ def extract_gorm(tree, content, file, definitions, checked=None):
         arguments = call.child_by_field_name("arguments")
         values = arguments.named_children if arguments is not None else []
         operand = function.child_by_field_name("operand")
+        parameter = None
         held = (
             chain_variables(call).get(_text(operand, content))
             if operand is not None and operand.type == "identifier"
@@ -7992,17 +8059,22 @@ def extract_gorm(tree, content, file, definitions, checked=None):
                         kind.package,
                     )
                 )
-        elif method in GORM_READS | GORM_WRITES | GORM_READ_WRITES:
+        elif method in GORM_READS | GORM_WRITES | GORM_READ_WRITES or (
+            method in GORM_VALUE_UPDATES and not _go_chain_has_model(operand, content)
+        ):
             kind = (
                 _go_value_type(values[0], content, imports, variables(call))
                 or checked_type(call, function)
                 if values
                 else None
             )
+            parameter = _go_parameter_at(values[0], content) if values else None
+            if kind is None and parameter is not None:
+                kind = GoType(None, _text(values[0], content))
             if kind is None:
                 continue
             reads = method in GORM_READS | GORM_READ_WRITES
-            writes = method in GORM_WRITES | GORM_READ_WRITES
+            writes = method in GORM_WRITES | GORM_READ_WRITES | GORM_VALUE_UPDATES
         else:
             continue
         # A chain that neither reads nor writes (q := db.Table(...).Where(...))
@@ -8025,6 +8097,7 @@ def extract_gorm(tree, content, file, definitions, checked=None):
                 tables,
                 table_models,
                 generic,
+                parameter,
             )
         )
     return models, uses, naming
