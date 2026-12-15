@@ -514,3 +514,23 @@ class InstalledDependenciesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeptEnvironmentTests(unittest.TestCase):
+    def test_an_install_is_closed_only_when_requirements_pin_every_package(self):
+        from deepthought.python_dependencies import _closed
+
+        pinned = {
+            "requirements": ["Attrs==25.3.0", "fastapi[standard]>=0.1", "fastapi==0.2"],
+            "packages": ["attrs==25.3.0", "fastapi==0.2"],
+        }
+        self.assertTrue(_closed(pinned))
+        # A package no requirement pins was pip's choice.
+        self.assertFalse(
+            _closed({**pinned, "packages": pinned["packages"] + ["idna==3.7"]})
+        )
+        # Installed at another release than the pin (a stand-in).
+        self.assertFalse(
+            _closed({**pinned, "packages": ["attrs==25.4.0", "fastapi==0.2"]})
+        )
+        self.assertFalse(_closed({**pinned, "packages": []}))
