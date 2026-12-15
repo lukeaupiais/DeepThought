@@ -130,6 +130,7 @@ _STEP_FIELDS = (
     "callers",
     "reason",
     "uses",
+    "exactly",
 )
 
 
@@ -804,6 +805,7 @@ def create_server(instructions=None):
             signatures: dict[str, str] | None = None,
             callers: str | dict[str, str] | None = None,
             uses: list[str] | None = None,
+            exactly: list[str | dict] | None = None,
             remove_step: str | list[str] | None = None,
             decide: list[str | dict] | None = None,
             steps: list[dict] | None = None,
@@ -865,7 +867,20 @@ def create_server(instructions=None):
               instance of the type holding it: not its owner, not in its
               signature, not a field it or its parameters hold, not used
               there today) gets a suggested shape change: its owner's
-              constructor takes it, else its users hand it over. A step that changes a check (code
+              constructor takes it, else its users hand it over. A
+              behaviour step on code other files use says what exactly
+              changes there: ``exactly`` [{"kind", "part", "why", "of"}],
+              one statement per changed declaration: range (what it returns
+              or answers now means something else or covers more or less),
+              check (a check it makes is added, removed or moved), input (it
+              needs more from what it is given), every (the change applies
+              to every user of one shared declaration: ``of`` names it),
+              same (no user sees a difference: ``why``), or shape (give the
+              header instead). Without it the step is refused with the
+              question and the statements its code suggests. Each statement
+              lists the places it reaches, by group, each to decide (change
+              or not_affected with a reason); the report's final answer is
+              given once none is left undecided (``green``). A step that changes a check (code
               whose callers act on its answer) lists, past the check's
               direct users, the callers that hand it what it decides on,
               nearest levels first; ``reach`` (a number of caller levels)
@@ -936,6 +951,7 @@ def create_server(instructions=None):
                     signatures=signatures,
                     callers=callers,
                     uses=uses,
+                    exactly=exactly,
                     reason=reason if op else None,
                 )
             except ValueError as error:
