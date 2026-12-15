@@ -1442,6 +1442,26 @@ class TreeSitterTool(AnalysisTool):
             shutil.rmtree(directory, ignore_errors=True)
         return indexes
 
+    def read_sources(self, repo_url, languages=None, file_patterns=None):
+        """Read and parse the workspace as ``analyze`` will, so a caller can
+        run this beside other work (the SCIP indexers): ``analyze`` then
+        reuses the facts of every file whose bytes did not change
+        (analyze_repository keeps the last analysis of the process)."""
+        return self._read(repo_url, languages, file_patterns, None, None, {})
+
+    def _read(self, repo_url, languages, file_patterns, skip_patterns, previous, reuse):
+        return analyze_repository(
+            self.repo_path,
+            repository_id=repo_url,
+            languages=tuple(
+                sorted(DEFAULT_LANGUAGES if languages is None else languages)
+            ),
+            include=("*",) if file_patterns is None else tuple(file_patterns),
+            exclude=() if skip_patterns is None else tuple(skip_patterns),
+            previous=previous,
+            reuse=reuse,
+        )
+
     async def analyze(
         self,
         repo_url,
@@ -1476,16 +1496,8 @@ class TreeSitterTool(AnalysisTool):
                 ("*",) if file_patterns is None else tuple(file_patterns),
                 () if skip_patterns is None else tuple(skip_patterns),
             )
-        result = analyze_repository(
-            self.repo_path,
-            repository_id=repo_url,
-            languages=tuple(
-                sorted(DEFAULT_LANGUAGES if languages is None else languages)
-            ),
-            include=("*",) if file_patterns is None else tuple(file_patterns),
-            exclude=() if skip_patterns is None else tuple(skip_patterns),
-            previous=previous,
-            reuse=self.last_reuse,
+        result = self._read(
+            repo_url, languages, file_patterns, skip_patterns, previous, self.last_reuse
         )
         # JavaScript and TypeScript imports, and the calls bound through
         # them, are the TypeScript compiler's.

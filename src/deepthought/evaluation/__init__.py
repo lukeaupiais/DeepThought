@@ -413,6 +413,30 @@ def _check_go_early(scenario, workspace):
     return thread
 
 
+def _read_early(scenario, tool, repository):
+    """Read and parse the workspace in a thread beside the SCIP indexers, for
+    a tool that reads it as its first step (``read_sources``): the tool's own
+    read then reuses every unchanged file. Returns the thread, to join before
+    the tool runs; a failure is left for the tool's own read to meet."""
+    read_sources = getattr(tool, "read_sources", None)
+    if read_sources is None:
+        return None
+
+    def read():
+        try:
+            read_sources(
+                repository,
+                languages=set(scenario["languages"]),
+                file_patterns=list(scenario["source"]["files"]),
+            )
+        except Exception:
+            logger.debug("reading the workspace early failed", exc_info=True)
+
+    thread = threading.Thread(target=read, name="read-early", daemon=True)
+    thread.start()
+    return thread
+
+
 def _shared_dict(output):
     """``output.to_dict()`` without copying the records: the dict holds the
     output's own labels, properties and matches. Nothing here changes them,
@@ -536,9 +560,14 @@ def _run_prepared_tool(scenario, before, tool, repository, scip, on_analysed=Non
                 checking = _check_go_early(scenario, before["workspace"])
             try:
                 with trace() as indexing:
-                    indexed, scip_indexes = _index_scip(
-                        scenario, before["workspace"], scratch, repository
-                    )
+                    reading = _read_early(scenario, tool, repository)
+                    try:
+                        indexed, scip_indexes = _index_scip(
+                            scenario, before["workspace"], scratch, repository
+                        )
+                    finally:
+                        if reading is not None:
+                            reading.join()
             finally:
                 if checking is not None:
                     checking.join()

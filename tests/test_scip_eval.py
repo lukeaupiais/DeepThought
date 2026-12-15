@@ -300,6 +300,29 @@ class SideBySideToolTests(unittest.TestCase):
         self.assertEqual(serial, side_by_side)
 
 
+class ReadEarlyTests(unittest.TestCase):
+    def test_a_tool_that_reads_sources_reads_them_beside_the_indexers(self):
+        from deepthought.evaluation import _read_early
+
+        calls = []
+
+        class Reads:
+            def read_sources(self, repo_url, languages=None, file_patterns=None):
+                calls.append((repo_url, languages, file_patterns))
+
+        scenario = {"languages": ["go", "typescript"], "source": {"files": ["a.go"]}}
+        _read_early(scenario, Reads(), "repo").join()
+        self.assertEqual(calls, [("repo", {"go", "typescript"}, ["a.go"])])
+        # A tool without the step, or one whose read fails, is left alone.
+        self.assertIsNone(_read_early(scenario, object(), "repo"))
+
+        class Fails:
+            def read_sources(self, *args, **kwargs):
+                raise OSError("unreadable")
+
+        _read_early(scenario, Fails(), "repo").join()
+
+
 class GoEarlyTests(unittest.TestCase):
     def test_go_modules_are_checked_beside_the_indexers(self):
         from deepthought import (
