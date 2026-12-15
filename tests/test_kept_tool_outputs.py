@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import os
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,6 +19,13 @@ from deepthought.analysis_tools.registry import ToolRegistry
 from deepthought.evaluation import prepare
 
 CALLS = []
+
+
+# Code fingerprints come from sys.monitoring (Python 3.12+). Without it a
+# fingerprint is never complete, so outputs are never reused.
+NEEDS_MONITORING = unittest.skipUnless(
+    hasattr(sys, "monitoring"), "code fingerprints need sys.monitoring"
+)
 
 
 class CountedTool(AnalysisTool):
@@ -123,6 +131,7 @@ class KeptToolOutputTests(unittest.TestCase):
         ):
             return prepare(self.scenario(), self.workspace, registry=self.registry)
 
+    @NEEDS_MONITORING
     def test_a_second_run_of_the_same_code_on_the_same_source_reuses_the_output(self):
         first = self.prepared()
         second = self.prepared()
@@ -130,6 +139,7 @@ class KeptToolOutputTests(unittest.TestCase):
         self.assertEqual(first["contexts"], second["contexts"])
         self.assertEqual(first["provenance"], second["provenance"])
 
+    @NEEDS_MONITORING
     def test_the_output_is_kept_by_a_child_or_here_when_memory_is_short(self):
         from deepthought import evaluation, tool_processes
 
@@ -147,6 +157,7 @@ class KeptToolOutputTests(unittest.TestCase):
                 self.assertEqual(len(CALLS), 1)
                 self.assertTrue(second["contexts"])
 
+    @NEEDS_MONITORING
     def test_session_variables_and_path_do_not_decide_reuse(self):
         self.prepared()
         with patch.dict(
@@ -165,6 +176,7 @@ class KeptToolOutputTests(unittest.TestCase):
             self.prepared()
         self.assertEqual(len(CALLS), 2)
 
+    @NEEDS_MONITORING
     def test_outputs_are_reused_unless_turned_off(self):
         self.prepared(reuse="0")
         self.prepared(reuse="0")
@@ -229,6 +241,7 @@ class VerifiedSourceTests(KeptToolOutputTests.__base__):
             )
 
 
+@NEEDS_MONITORING
 class FingerprintTests(unittest.TestCase):
     def setUp(self):
         forget_earlier_code()
