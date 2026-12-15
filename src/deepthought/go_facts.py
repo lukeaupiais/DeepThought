@@ -502,6 +502,11 @@ class GoFacts:
     listens: list[tuple] = field(default_factory=list)
     literals: list[GoLiteral] = field(default_factory=list)
     passes: list[GoPass] = field(default_factory=list)
+    # Calls of the module's own functions giving an interface parameter a
+    # value of a named type the module declares (gofacts interface_pass):
+    # (file, line, 0-based column, callee reference, ((argument reference,
+    # parameter reference, (import path, type name), parameter index), ...)).
+    interface_passes: list[tuple] = field(default_factory=list)
     # (assigned reference, assigned-from reference) of library-typed values
     # assigned from a variable, field or parameter.
     aliases: list[tuple] = field(default_factory=list)
@@ -1458,7 +1463,11 @@ def _read(text, directory, members, facts):
                 item.get("name_line"),
                 item.get("name_column"),
             )
-            if file not in members or key in seen:
+            # A call of the module's own helper around an environment lookup
+            # (parseString(&c.Port, "PORT")) is kept wherever it is: the
+            # file was not chosen for a lookup it does not spell out.
+            helper = kind == "call" and bool(item.get("via"))
+            if (file not in members and not helper) or key in seen:
                 continue  # a package checked with and without its tests
             seen.add(key)
             (facts.calls if kind == "call" else facts.module_calls).append(
@@ -1556,6 +1565,29 @@ def _read(text, directory, members, facts):
                     _type(item.get("type")),
                     tuple(sorted(set(methods))),
                     item.get("via") == "implements",
+                )
+            )
+        elif kind == "interface_pass":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], kind)
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.interface_passes.append(
+                (
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    ref(item["callee"]),
+                    tuple(
+                        (
+                            ref(a.get("ref")),
+                            ref(a["parameter"]),
+                            _type(a.get("type")),
+                            a.get("index", 0),
+                        )
+                        for a in item.get("typed") or ()
+                    ),
                 )
             )
         elif kind == "pass":

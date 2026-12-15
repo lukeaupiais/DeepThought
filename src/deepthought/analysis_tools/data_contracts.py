@@ -1015,7 +1015,8 @@ GORM_CALL_RULE = register_rule(
         "Delete (WRITES) or FirstOrCreate "
         "call, or a Model call chained with a reading (Find, Count, Pluck, "
         "Scan, ...) or writing (Update, Updates, Delete, ...) method before any "
-        "Association, whose "
+        "Association, or an Updates or UpdateColumns call with no Model "
+        "in its chain (gorm takes the value as the model), whose "
         "model argument is a GORM model: &T{}, T{}, []T{}, new(T), "
         "make([]T, n) or a parameter or local of the function declared with "
         "such a type. The receiver is not checked to be a *gorm.DB.",
@@ -1031,6 +1032,18 @@ GORM_GENERIC_RULE = register_rule(
         "declaration with a GORM model (Repo[User], Find[User](db), through "
         "generic declarations passing the parameter on) reads or writes the "
         "model's table.",
+    )
+)
+GORM_PARAMETER_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.gorm-parameter-binding",
+        "resolved",
+        "A GORM call (data-contracts.gorm-call) whose model is a parameter "
+        "of the function it is in, declared with an interface type (v any), "
+        "names no table; each call of that function the Go type checker "
+        "reads giving the parameter a value whose static type is a GORM "
+        "model (a save helper called with a *User) reads or writes the "
+        "model's table, from the calling function.",
     )
 )
 GORM_TABLE_TYPES_RULE = register_rule(
@@ -3796,8 +3809,21 @@ class DataContractTool(AnalysisTool):
         # Lookups on a type parameter: (directory, declaration) -> {(index,
         # reads, writes)}.
         gorm_generic = defaultdict(set)
+        # Lookups on a parameter: (file, line, column) -> {(reads, writes)}.
+        gorm_parameters = defaultdict(set)
         for use in gorm_uses:
             target = gorm_target(use.file, use.model)
+            if target is None and use.generic is None and use.parameter is not None:
+                gorm_access["parameter"] = gorm_access.get("parameter", 0) + 1
+                line, column, named_at, index = use.parameter
+                gorm_parameters[("at", use.file, line, column)].add(
+                    (use.reads, use.writes)
+                )
+                if named_at is not None:
+                    gorm_parameters[("of", use.file, named_at, index)].add(
+                        (use.reads, use.writes)
+                    )
+                continue
             if target is None and use.generic is not None:
                 gorm_access["generic"] = gorm_access.get("generic", 0) + 1
                 gorm_generic[(use.file.rpartition("/")[0], use.generic[0])].add(
@@ -3912,6 +3938,45 @@ class DataContractTool(AnalysisTool):
                                         "column": item.column,
                                     },
                                 )
+        # Bind each lookup on a parameter at the calls that give it a model.
+        # A call through an interface method gives the parameter to each
+        # method the type checker says the call may run.
+        gorm_dispatch = defaultdict(set)
+        for item in facts.implementations if gorm_parameters else ():
+            for interface_method, method in item.dispatches:
+                gorm_dispatch[interface_method[:2]].add(method[:2])
+        for file, line, column, callee, typed in (
+            facts.interface_passes if gorm_parameters else ()
+        ):
+            for _, parameter, named, index in typed:
+                if parameter is None or named is None:
+                    continue
+                wanted = set(gorm_parameters.get(("at", *parameter[1:]), ()))
+                for method in gorm_dispatch.get(callee[1:3], ()) if callee else ():
+                    wanted |= gorm_parameters.get(("of", *method, index), set())
+                if not wanted:
+                    continue
+                target = gorm_target(file, GoType(*named))
+                if target is None:
+                    continue
+                gorm_access["parameter_bindings"] = (
+                    gorm_access.get("parameter_bindings", 0) + 1
+                )
+                source = code(file, _owner_at(result.definitions, file, line, column))
+                for reads, writes in sorted(wanted):
+                    for kind, used in (("READS", reads), ("WRITES", writes)):
+                        if used:
+                            link(
+                                kind,
+                                source,
+                                target,
+                                GORM_PARAMETER_RULE,
+                                {
+                                    "model": named[1],
+                                    "line": line,
+                                    "column": column,
+                                },
+                            )
         # GORM columns: the fields of each model struct as GORM's schema
         # parser takes them, named by GORM's own tag parsing and naming.
         gorm_columns_counts = Counter()

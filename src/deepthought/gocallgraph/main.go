@@ -328,11 +328,12 @@ type sharedEdge struct {
 // sharedEdges is what dynamicEdges gives, with each edge's caller and
 // callee kept, so that each program can take its own from it.
 func sharedEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) bool) []sharedEdge {
+	fields := newFieldFunctions(cg)
 	cg.DeleteSyntheticNodes()
 	seen := make(map[sharedEdge]bool)
 	var found []sharedEdge
 	callgraph.GraphVisitEdges(cg, func(call *callgraph.Edge) error {
-		if line, ok := edgeLine(fset, call, inside); ok {
+		if line, ok := edgeLine(fset, call, inside); ok && fields.keeps(call) {
 			e := sharedEdge{call.Caller.Func, call.Callee.Func, line}
 			if !seen[e] {
 				seen[e] = true
@@ -367,10 +368,11 @@ func programSharedEdges(prog *ssa.Program, pkgs []*ssa.Package, member func(*ssa
 // synthetic nodes are deleted as callgraph deletes them, each formatted as
 // one output line.
 func dynamicEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) bool) map[edge]bool {
+	fields := newFieldFunctions(cg)
 	cg.DeleteSyntheticNodes()
 	found := make(map[edge]bool)
 	callgraph.GraphVisitEdges(cg, func(call *callgraph.Edge) error {
-		if line, ok := edgeLine(fset, call, inside); ok {
+		if line, ok := edgeLine(fset, call, inside); ok && fields.keeps(call) {
 			found[line] = true
 		}
 		return nil
@@ -892,4 +894,217 @@ func mentioned(T types.Type, found []*types.Package, seen map[types.Type]bool) [
 		}
 	}
 	return found
+}
+
+// Function values held in struct fields. VTA models the elements of all
+// slices (and arrays and maps) of one type as one value, so a call of a
+// function taken from one field's slice ([]func(uint) error) reaches every
+// function stored in any slice of that type. fieldFunctions keeps, per
+// struct field of a function type or of a slice, array or map of one, the
+// functions the program stores there (through append, a composite
+// literal's key or a plain store, and through the parameters of the
+// functions that store them, one caller deep); a dynamic call of a value
+// read from that field keeps only VTA's callees among them. A field any
+// unknown value reaches (a call result, an interface, another field) is
+// left to VTA.
+type fieldFunctions struct {
+	stored  map[*types.Var]map[token.Pos]bool
+	unknown map[*types.Var]bool
+}
+
+func newFieldFunctions(cg *callgraph.Graph) *fieldFunctions {
+	f := &fieldFunctions{map[*types.Var]map[token.Pos]bool{}, map[*types.Var]bool{}}
+	for fn := range cg.Nodes {
+		if fn == nil {
+			continue
+		}
+		for _, block := range fn.Blocks {
+			for _, instr := range block.Instrs {
+				store, ok := instr.(*ssa.Store)
+				if !ok {
+					continue
+				}
+				field := fieldOf(store.Addr)
+				if field == nil || !holdsFunctions(field.Type()) {
+					continue
+				}
+				f.add(cg, field, store.Val, map[ssa.Value]bool{}, 0)
+			}
+		}
+	}
+	return f
+}
+
+// fieldOf is the struct field an address is (&x.f), or nil.
+func fieldOf(v ssa.Value) *types.Var {
+	addr, ok := v.(*ssa.FieldAddr)
+	if !ok {
+		return nil
+	}
+	pointer, ok := addr.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return nil
+	}
+	s, ok := pointer.Elem().Underlying().(*types.Struct)
+	if !ok || addr.Field >= s.NumFields() {
+		return nil
+	}
+	return s.Field(addr.Field)
+}
+
+func holdsFunctions(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Signature:
+		return true
+	case *types.Slice:
+		_, ok := u.Elem().Underlying().(*types.Signature)
+		return ok
+	case *types.Array:
+		_, ok := u.Elem().Underlying().(*types.Signature)
+		return ok
+	case *types.Map:
+		_, ok := u.Elem().Underlying().(*types.Signature)
+		return ok
+	}
+	return false
+}
+
+// functionPos is where the function a value is declared: a bound method
+// value is its method.
+func functionPos(fn *ssa.Function) token.Pos {
+	if obj := fn.Object(); obj != nil {
+		return obj.Pos()
+	}
+	return fn.Pos()
+}
+
+func (f *fieldFunctions) add(cg *callgraph.Graph, field *types.Var, v ssa.Value, seen map[ssa.Value]bool, depth int) {
+	if v == nil || seen[v] || f.unknown[field] {
+		return
+	}
+	seen[v] = true
+	if f.stored[field] == nil {
+		f.stored[field] = map[token.Pos]bool{}
+	}
+	switch x := v.(type) {
+	case *ssa.Function:
+		f.stored[field][functionPos(x)] = true
+	case *ssa.MakeClosure:
+		f.stored[field][functionPos(x.Fn.(*ssa.Function))] = true
+	case *ssa.Const:
+		// nil
+	case *ssa.ChangeType:
+		f.add(cg, field, x.X, seen, depth)
+	case *ssa.UnOp:
+		// The field's own value, appended to.
+		if x.Op == token.MUL && fieldOf(x.X) == field {
+			return
+		}
+		f.unknown[field] = true
+	case *ssa.Slice:
+		// append(s, v): the elements stored into the array it slices.
+		alloc, ok := x.X.(*ssa.Alloc)
+		if !ok {
+			f.unknown[field] = true
+			return
+		}
+		for _, ref := range *alloc.Referrers() {
+			index, ok := ref.(*ssa.IndexAddr)
+			if !ok {
+				continue
+			}
+			for _, use := range *index.Referrers() {
+				if store, ok := use.(*ssa.Store); ok && store.Addr == index {
+					f.add(cg, field, store.Val, seen, depth)
+				}
+			}
+		}
+	case *ssa.Call:
+		builtin, ok := x.Call.Value.(*ssa.Builtin)
+		if !ok || builtin.Name() != "append" {
+			f.unknown[field] = true
+			return
+		}
+		for _, arg := range x.Call.Args {
+			f.add(cg, field, arg, seen, depth)
+		}
+	case *ssa.Parameter:
+		// The values the function's callers give the parameter.
+		fn := x.Parent()
+		node := cg.Nodes[fn]
+		index := -1
+		for i, p := range fn.Params {
+			if p == x {
+				index = i
+			}
+		}
+		if node == nil || index < 0 || depth >= 2 || len(node.In) == 0 {
+			f.unknown[field] = true
+			return
+		}
+		for _, in := range node.In {
+			common := in.Site.Common()
+			args := common.Args
+			if common.IsInvoke() {
+				// The receiver is not among an interface call's Args.
+				if index == 0 {
+					f.unknown[field] = true
+					return
+				}
+				index--
+			}
+			if index >= len(args) {
+				f.unknown[field] = true
+				return
+			}
+			f.add(cg, field, args[index], seen, depth+1)
+		}
+	default:
+		f.unknown[field] = true
+	}
+}
+
+// siteField is the field the function a dynamic call runs is read from
+// (c.f(x), or an element of c.f in a range or index), or nil.
+func siteField(site ssa.CallInstruction) *types.Var {
+	common := site.Common()
+	if common.IsInvoke() {
+		return nil
+	}
+	v := common.Value
+	for i := 0; i < 4; i++ {
+		switch x := v.(type) {
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return nil
+			}
+			if field := fieldOf(x.X); field != nil {
+				return field
+			}
+			v = x.X
+		case *ssa.IndexAddr:
+			v = x.X
+		case *ssa.Index:
+			v = x.X
+		case *ssa.Lookup:
+			v = x.X
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// keeps reports whether the edge is one the field its callee is read from
+// allows: true when the call reads no field, or the field's functions are
+// not all known.
+func (f *fieldFunctions) keeps(edge *callgraph.Edge) bool {
+	if f == nil || edge.Site == nil {
+		return true
+	}
+	field := siteField(edge.Site)
+	if field == nil || f.unknown[field] || f.stored[field] == nil {
+		return true
+	}
+	return f.stored[field][functionPos(edge.Callee.Func)]
 }

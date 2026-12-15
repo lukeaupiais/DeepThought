@@ -921,6 +921,23 @@ func main() {
 
 @unittest.skipUnless(GO_READY and _pinned(), "Install the pinned callgraph")
 class FunctionValueTests(unittest.TestCase):
+    def test_a_call_through_a_field_reaches_only_what_that_field_holds(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/cb\n\ngo 1.21\n",
+                "main.go": CALLBACK_FIELDS,
+            },
+        )
+        calls, failures = dynamic_calls(root, {"": ["."]}, _pinned())
+        self.assertEqual(failures, {})
+        self.assertEqual(
+            sorted((c.line, c.callee_name) for c in calls),
+            [(15, "Remove"), (21, "create"), (21, "main$1"), (25, "only")],
+        )
+
     def test_a_call_through_a_slice_of_functions_reaches_each_appended(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
@@ -944,6 +961,55 @@ class FunctionValueTests(unittest.TestCase):
             edges,
             [("Client.Do", "f", 9, "double"), ("Client.Do", "f", 9, "inc")],
         )
+
+
+# Two fields holding functions of one type: VTA takes every slice of one
+# element type as one value, but each field's calls run only what was
+# stored in that field.
+CALLBACK_FIELDS = """package main
+
+type Notifier struct {
+	deleted []func(int) error
+	added   []func(int) error
+	single  func(int) error
+}
+
+func (n *Notifier) OnDeleted(cb func(int) error) { n.deleted = append(n.deleted, cb) }
+
+func (n *Notifier) OnAdded(cb func(int) error) { n.added = append(n.added, cb) }
+
+func (n *Notifier) fireDeleted(id int) {
+	for _, cb := range n.deleted {
+		_ = cb(id)
+	}
+}
+
+func (n *Notifier) fireAdded(id int) {
+	for _, cb := range n.added {
+		_ = cb(id)
+	}
+}
+
+func (n *Notifier) fireSingle(id int) { _ = n.single(id) }
+
+type Store struct{}
+
+func (Store) Remove(int) error { return nil }
+
+func create(int) error { return nil }
+
+func only(int) error { return nil }
+
+func main() {
+	n := &Notifier{single: only}
+	n.OnDeleted(Store{}.Remove)
+	n.OnAdded(create)
+	n.OnAdded(func(int) error { return nil })
+	n.fireDeleted(1)
+	n.fireAdded(2)
+	n.fireSingle(3)
+}
+"""
 
 
 # Wrappers calling each other in a cycle: A and B each embed an interface

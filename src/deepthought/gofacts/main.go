@@ -1867,6 +1867,8 @@ type typedArgument struct {
 	Parameter string     `json:"parameter"`
 	Type      *namedType `json:"type,omitempty"`
 	Interface bool       `json:"interface,omitempty"`
+	// The parameter's position in the callee's signature (interface_pass).
+	Index int `json:"index,omitempty"`
 }
 
 // A field of a struct type declared in the module: the module's named
@@ -4900,6 +4902,36 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		if fn := called(call.Fun); fn != nil {
 			if out, ok := serverRegistration(fn, call, info, named, where); ok {
 				emit(out)
+			}
+		}
+		// A call of the module's own function that gives an interface
+		// parameter (v any) a value whose static type is a named type the
+		// module declares ("interface_pass"): code inside the function that
+		// works on whatever it is given (a save helper handing it to an
+		// ORM) works on that type for this caller.
+		if fn := called(call.Fun); fn != nil {
+			if callee := functionRef(fn); callee != "" {
+				params := fn.Type().(*types.Signature).Params()
+				out := fact{Kind: "interface_pass", Callee: callee}
+				for i, arg := range call.Args {
+					if i >= params.Len() || !types.IsInterface(params.At(i).Type()) {
+						continue
+					}
+					t := info.TypeOf(arg)
+					if t == nil || types.IsInterface(t) {
+						continue
+					}
+					n := named(t)
+					parameter := objectRef(params.At(i))
+					if n == nil || n.File == "" || parameter == "" {
+						continue
+					}
+					out.Typed = append(out.Typed, typedArgument{Ref: reference(arg), Parameter: parameter, Type: n, Index: i})
+				}
+				if len(out.Typed) > 0 {
+					out.File, out.Line, out.Column = where(call.Pos())
+					emit(out)
+				}
 			}
 		}
 		// A call of the module's own function that passes a value of a

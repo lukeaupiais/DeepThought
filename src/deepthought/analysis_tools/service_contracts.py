@@ -5073,7 +5073,9 @@ def _go_messaging_facts(root, sources):
         fiber_next,
         facts.structs,
         facts.proto_files,
-        environment_reads.go_reads(c for c in facts.calls if c.file in set(environment))
+        environment_reads.go_reads(
+            c for c in facts.calls if c.file in set(environment) or c.via
+        )
         + environment_reads.go_sets(
             item for item in facts.literals if item.file in set(environment)
         )
