@@ -1309,6 +1309,9 @@ def run_indexer(
             placeholders = _placeholder_configs(indexed_root)
             if placeholders:
                 run.dependencies["placeholder_configs"] = placeholders
+            aliases = _inferred_aliases_written(indexed_root)
+            if aliases:
+                run.dependencies["inferred_import_aliases"] = aliases
         if result.returncode or not temporary.is_file():
             run.reason, run.detail = "indexer_failed", log
             run.heap_exhausted = (
@@ -1705,6 +1708,13 @@ def _dependency_steps(spec):
     digest = sha256()
     for name in _DEPENDENCY_STEPS.get(spec.name, ()):
         digest.update((Path(__file__).with_name(name)).read_bytes())
+    if spec.name == "scip-typescript":
+        # The stand-ins written for configurations nothing provides change
+        # what the compiler resolves.
+        import inspect
+
+        for step in _STAND_IN_STEPS:
+            digest.update(inspect.getsource(step).encode())
     return digest.hexdigest()
 
 
@@ -2090,7 +2100,176 @@ def _placeholder_configs(indexed_root):
     return json.loads(record.read_text()) if record.is_file() else []
 
 
+# Module specifiers in a source file: ``from "x"``, ``import "x"``,
+# ``import("x")``, ``require("x")``.
+_SPECIFIER = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"'\s]+)["']"""
+)
+_SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+# Files an import may name: scripts, declarations, data, and the component
+# files whose script blocks are indexed.
+_RESOLVED_SUFFIXES = _SCRIPT_SUFFIXES + (".d.ts", ".json", ".vue", ".svelte")
+_ALIAS_SOURCE_LIMIT = 20000
+_ALIAS_MIN_SPECIFIERS = 3
+_ALIAS_MIN_SHARE = 0.8
+
+
+def _declared_packages(project, indexed_root):
+    """Package names the project can import: those its package.json files
+    (its own and each enclosing one in the workspace) declare, and those an
+    install placed in a node_modules on the way up."""
+    names = set()
+    top = Path(indexed_root).resolve()
+    folder = Path(project).resolve()
+    while True:
+        manifest = folder / "package.json"
+        if manifest.is_file():
+            try:
+                data = json.loads(manifest.read_text(errors="replace"))
+            except ValueError:
+                data = {}
+            if isinstance(data, dict):
+                if isinstance(data.get("name"), str):
+                    names.add(data["name"])
+                for key in (
+                    "dependencies",
+                    "devDependencies",
+                    "peerDependencies",
+                    "optionalDependencies",
+                ):
+                    if isinstance(data.get(key), dict):
+                        names.update(data[key])
+        modules = folder / "node_modules"
+        if modules.is_dir():
+            for entry in modules.iterdir():
+                if entry.name.startswith("@") and entry.is_dir():
+                    names.update(f"{entry.name}/{e.name}" for e in entry.iterdir())
+                else:
+                    names.add(entry.name)
+        if folder == top or top not in folder.parents:
+            return names
+        folder = folder.parent
+
+
+def _package_name(specifier):
+    parts = specifier.split("/")
+    if specifier.startswith("@") and len(parts[0]) > 1:
+        return "/".join(parts[:2])
+    return parts[0]
+
+
+def _resolves(base, rest):
+    target = base / rest
+    if target.is_file():
+        return True
+    if any(Path(f"{target}{suffix}").is_file() for suffix in _RESOLVED_SUFFIXES):
+        return True
+    return any((target / f"index{suffix}").is_file() for suffix in _SCRIPT_SUFFIXES)
+
+
+def _inferred_import_aliases(project, indexed_root):
+    """``paths`` for the prefixes the project's own imports use as aliases
+    of one of its folders, read from those imports alone.
+
+    A generated configuration (``_missing_generated_configs``) usually
+    carries the project's path aliases, which the framework writes from its
+    own config file by running it. Without it every aliased import is left
+    unresolved. A non-relative specifier whose first segment names no
+    package the project declares or has installed, and whose remainder
+    names a file under one folder of the project for at least
+    ``_ALIAS_MIN_SHARE`` of the distinct remainders (``_ALIAS_MIN_SPECIFIERS``
+    or more), is an alias of that folder; the shallowest folder wins a tie.
+    Nothing is run and no tool's names are assumed: an alias the imports
+    do not show stays unresolved."""
+    project = Path(project).resolve()
+    packages = _declared_packages(project, indexed_root)
+    rests = {}
+    seen = 0
+    for folder, folders, files in os.walk(project):
+        folders[:] = sorted(
+            d for d in folders if d != "node_modules" and not d.startswith(".")
+        )
+        for name in sorted(files):
+            if not name.endswith(_RESOLVED_SUFFIXES) or name.endswith(".json"):
+                continue
+            seen += 1
+            if seen > _ALIAS_SOURCE_LIMIT:
+                break
+            try:
+                text = (Path(folder) / name).read_text(errors="replace")
+            except OSError:
+                continue
+            for specifier in _SPECIFIER.findall(text):
+                if specifier.startswith((".", "/")) or ":" in specifier:
+                    continue
+                prefix, _, rest = specifier.partition("/")
+                if not rest or _package_name(specifier) in packages:
+                    continue
+                if prefix in packages:
+                    continue
+                rests.setdefault(prefix, set()).add(rest)
+    if not rests:
+        return {}
+    candidates = [project]
+    for child in sorted(project.iterdir()):
+        if (
+            child.is_dir()
+            and child.name != "node_modules"
+            and not child.name.startswith(".")
+        ):
+            candidates.append(child)
+            candidates.extend(
+                grandchild
+                for grandchild in sorted(child.iterdir())
+                if grandchild.is_dir()
+                and grandchild.name != "node_modules"
+                and not grandchild.name.startswith(".")
+            )
+    aliases = {}
+    for prefix, named in sorted(rests.items()):
+        if len(named) < _ALIAS_MIN_SPECIFIERS:
+            continue
+        best, best_count = None, 0
+        for candidate in candidates:
+            count = sum(1 for rest in named if _resolves(candidate, rest))
+            if count > best_count:
+                best, best_count = candidate, count
+        if best is not None and best_count >= _ALIAS_MIN_SHARE * len(named):
+            aliases[f"{prefix}/*"] = [f"{best}/*"]
+    return aliases
+
+
+def _projects_extending(indexed_root, config):
+    """Folders of the workspace's tsconfig/jsconfig files whose relative
+    ``extends`` names ``config``."""
+    copy = Path(indexed_root).resolve()
+    target = (copy / config).resolve()
+    found = []
+    for pattern in ("tsconfig*.json", "jsconfig*.json"):
+        for path in sorted(copy.rglob(pattern)):
+            if "node_modules" in path.relative_to(copy).parts:
+                continue
+            for extends in _extends_of(path):
+                if not extends.startswith("."):
+                    continue
+                named = (path.parent / extends).resolve()
+                if target in (named, Path(f"{named}.json")):
+                    found.append(path.parent)
+    return found
+
+
+def _alias_record(indexed_root):
+    return Path(indexed_root).parent / "inferred-import-aliases.json"
+
+
+def _inferred_aliases_written(indexed_root):
+    record = _alias_record(indexed_root)
+    return json.loads(record.read_text()) if record.is_file() else {}
+
+
 def _write_placeholder_configs(indexed_root, missing):
+    copy = Path(indexed_root).resolve()
+    inferred = _inferred_aliases_written(indexed_root)
     for relative in missing:
         path = Path(indexed_root) / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2103,9 +2282,24 @@ def _write_placeholder_configs(indexed_root, missing):
                 if specifier.endswith(".json")
                 else None
             )
-        path.write_text(
-            json.dumps({"extends": str(sibling)}) + "\n" if sibling else "{}\n"
-        )
+        if sibling:
+            path.write_text(json.dumps({"extends": str(sibling)}) + "\n")
+            continue
+        aliases = {}
+        if "node_modules" not in parts:
+            for project in _projects_extending(indexed_root, relative):
+                for key, value in _inferred_import_aliases(project, copy).items():
+                    aliases.setdefault(key, value)
+        if aliases:
+            path.write_text(json.dumps({"compilerOptions": {"paths": aliases}}) + "\n")
+            inferred[relative] = {
+                key: [Path(v).relative_to(copy).as_posix() for v in value]
+                for key, value in aliases.items()
+            }
+        else:
+            path.write_text("{}\n")
+    if inferred:
+        _alias_record(indexed_root).write_text(json.dumps(inferred))
     written = sorted(set(_placeholder_configs(indexed_root)) | set(missing))
     _placeholder_record(indexed_root).write_text(json.dumps(written))
 
@@ -3366,3 +3560,12 @@ def requirements(environ=None):
         }
         for spec in INDEXERS.values()
     ]
+
+
+_STAND_IN_STEPS = (
+    _write_placeholder_configs,
+    _inferred_import_aliases,
+    _projects_extending,
+    _declared_packages,
+    _resolves,
+)
