@@ -577,3 +577,40 @@ class OneReleaseEachTest(unittest.TestCase):
             kept, ["numpy==1.26.4; python_version < '3.10'", "numpy>=1.20"]
         )
         self.assertEqual(merged, [])
+
+
+class StandInTest(unittest.TestCase):
+    def test_a_removed_locked_release_is_replaced_without_moving_other_pins(self):
+        from deepthought.python_dependencies import _closed, install
+
+        with tempfile.TemporaryDirectory() as scratch:
+            base = Path(scratch)
+            root, wheels, out = base / "work", base / "wheels", base / "out"
+            for d in (root, wheels, out):
+                d.mkdir()
+            # The lockfile pins lib 1.0, which the index no longer serves;
+            # lib 1.1 asks for a newer helper than the one locked.
+            wheel(wheels, "lib", "1.1", {"lib/__init__.py": ""}, ["helper>=2"])
+            wheel(wheels, "helper", "1.0", {"helper/__init__.py": ""})
+            wheel(wheels, "helper", "2.0", {"helper/__init__.py": ""})
+            (root / "uv.lock").write_text(
+                'version = 1\n[[package]]\nname = "lib"\nversion = "1.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n'
+                '[[package]]\nname = "helper"\nversion = "1.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n'
+            )
+            outcome = install(
+                root,
+                out,
+                environ={
+                    **os.environ,
+                    "PIP_NO_INDEX": "1",
+                    "PIP_FIND_LINKS": str(wheels),
+                    "DEEPTHOUGHT_CACHE": str(base / "cache"),
+                },
+            )
+        self.assertEqual(outcome["packages"], ["helper==1.0", "lib==1.1"])
+        self.assertEqual(
+            outcome["substituted"], [{"locked": "lib==1.0", "installed": "lib==1.1"}]
+        )
+        self.assertTrue(_closed(outcome))
