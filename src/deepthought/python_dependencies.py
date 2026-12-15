@@ -19,7 +19,9 @@ gives its pins instead of those ranges, so the versions are the ones the
 project runs and do not move when a package is released. Hidden directories,
 ``node_modules`` and virtual environments are not read. One scip-python run
 indexes the workspace, so it gets one set of packages: every directory's
-declarations, installed together. The project itself is never installed. pip reads its
+declarations, installed together, with one release of each package (the
+newest one pinned, when two lockfiles pin different releases; a pin over a
+range on the same package). The project itself is never installed. pip reads its
 usual configuration (``PIP_INDEX_URL``,
 ``PIP_FIND_LINKS``, ``PIP_NO_INDEX``), so an offline mirror works unchanged.
 """
@@ -509,7 +511,7 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
             requirements.update(r for r in provided[name] if not own(r))
         else:
             requirements.add(requirement)
-    requirements = sorted(requirements)
+    requirements, merged = _one_release_each(requirements)
     outcome = {
         "projects": project_directories(root),
         "lockfiles": lockfiles(root),
@@ -522,6 +524,7 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
         "substituted": [],
         "stubs": [],
         "provided": skipped,
+        "merged": merged,
         "detail": None,
         "bin": str(environment / ("Scripts" if os.name == "nt" else "bin")),
         "site": str(site),
@@ -535,6 +538,55 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
     if slot is not None and _closed(found) and _settled(found, env, timeout):
         _keep_environment(slot, site, found)
     return found
+
+
+def _one_release_each(requirements):
+    """The requirements with one release of each package, and what was set
+    aside: ``[{"kept", "dropped"}]``.
+
+    Two lockfiles of one workspace (a library and its examples) can pin a
+    package to different releases, and a library the workspace provides
+    brings its own ranges beside the lockfile pins of the same packages.
+    pip cannot install both pins of a package into one set, so the newest
+    pinned release is kept; a range on a package that is also pinned adds
+    nothing but a chance for pip to choose, so the pin is kept. A pin under
+    a marker (``; python_version < "3.10"``) applies only where the marker
+    holds, so only pins with the same marker are merged, and a range gives
+    way only to an unconditional pin."""
+    pins, others = {}, []
+    for requirement in requirements:
+        exact = _EXACT.fullmatch(requirement.strip())
+        if exact is None:
+            others.append(requirement)
+            continue
+        name, _, rest = requirement.partition("==")
+        name = _normalized(re.sub(r"\[.*\]", "", name).strip())
+        version = re.split(r"[ ;]", rest.strip(), maxsplit=1)[0]
+        marker = (exact.group(1) or "").strip()
+        pins.setdefault((name, marker), []).append((version, requirement))
+    kept, merged = [], []
+    for (name, marker), found in sorted(pins.items()):
+        found.sort(key=lambda pin: (_release(pin[0]) or (), pin[0]))
+        newest = found[-1]
+        kept += [r for v, r in found if v == newest[0]]
+        dropped = sorted({r for v, r in found if v != newest[0]})
+        if dropped:
+            merged.append({"kept": newest[1], "dropped": dropped})
+    unconditional = {name for name, marker in pins if not marker}
+    for requirement in others:
+        name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", requirement)
+        if name is not None and _normalized(name.group(0)) in unconditional:
+            pin = next(
+                r
+                for r in kept
+                if _normalized(re.match(r"[A-Za-z0-9._-]+", r).group(0))
+                == _normalized(name.group(0))
+                and not (_EXACT.fullmatch(r.strip()).group(1) or "").strip()
+            )
+            merged.append({"kept": pin, "dropped": [requirement]})
+        else:
+            kept.append(requirement)
+    return sorted(set(kept)), merged
 
 
 # Bumped when what a kept environment holds changes.
