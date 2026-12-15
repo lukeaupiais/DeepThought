@@ -147,6 +147,24 @@ def _digest(value):
     ).hexdigest()
 
 
+# What an index's receipt records about its inputs and its output, rather
+# than about the run that made it: the source files' digests, the index's own
+# digest and the documents it holds.
+_RUN_INPUTS = frozenset(
+    {"files", "index_sha256", "documents", "dropped_outside_workspace"}
+)
+
+
+def _stamp(receipt):
+    """The digest the facts read from an index carry as ``receipt``: its
+    receipt apart from the inputs and output (``_RUN_INPUTS``), so the
+    indexer, its version and executable, arguments, project, module and
+    dependencies. A change to the source then changes the facts it changes,
+    not the stamp of every fact from the same index; the whole receipt's
+    digest stays in the report (``receipt_sha256``)."""
+    return _digest({k: v for k, v in receipt.items() if k not in _RUN_INPUTS})
+
+
 # scip-go reads the packages a module imports from the export data the go
 # command writes, through golang.org/x/tools/go/packages. scip-go 0.2.7 is
 # released built with x/tools 0.45, which cannot read the export data Go 1.27
@@ -827,6 +845,8 @@ class IndexRun:
     reason: str | None = None
     index: str | None = None
     receipt_sha256: str | None = None
+    # What the facts read from the index carry as ``receipt`` (``_stamp``).
+    stamp_sha256: str | None = None
     position_encoding: str | None = None
     documents: tuple = ()
     detail: str | None = None
@@ -858,6 +878,7 @@ class IndexRun:
             "reason": self.reason,
             "index": self.index,
             "receipt_sha256": self.receipt_sha256,
+            "stamp_sha256": self.stamp_sha256,
             "position_encoding": self.position_encoding,
             "documents": len(self.documents),
             "detail": self.detail,
@@ -1397,6 +1418,7 @@ def run_indexer(
         )
     run.status, run.index = "indexed", str(output)
     run.receipt_sha256 = _digest(receipt)
+    run.stamp_sha256 = _stamp(receipt)
     run.position_encoding = spec.position_encoding
     run.documents = documents
     run.wall_seconds = time.monotonic() - started
@@ -1694,6 +1716,7 @@ def _reuse(
     _write_pair(output, data, receipt_path, receipt)
     run.status, run.index = "indexed", str(output)
     run.receipt_sha256 = _digest(receipt)
+    run.stamp_sha256 = _stamp(receipt)
     run.position_encoding = spec.position_encoding
     run.documents = tuple(receipt.get("documents", ()))
     if "dependencies" in producer:
@@ -2704,7 +2727,7 @@ def ingest_indexed(report, repository_id, workspace=None):
         put = _receipt_put_methods(run["index"])
         if put is not None:
             ingested = dataclasses.replace(ingested, put_methods=put)
-        sources.append((ingested, run["receipt_sha256"]))
+        sources.append((ingested, run.get("stamp_sha256") or run["receipt_sha256"]))
     return unify_workspace_versions(sources)
 
 

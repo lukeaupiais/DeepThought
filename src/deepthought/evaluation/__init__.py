@@ -324,6 +324,8 @@ def _index_scip(scenario, workspace, directory, repository):
                 "version": run["version"],
                 "status": run["status"],
                 "receipt_sha256": run.get("receipt_sha256"),
+                # What the facts read from the index carry as ``receipt``.
+                "stamp_sha256": run.get("stamp_sha256"),
             }
             for run in report["runs"]
         ],
