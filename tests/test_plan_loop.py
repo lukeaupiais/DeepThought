@@ -759,6 +759,170 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     by_name.get("label", {}).get("kind"), "forced", exported
                 )
 
+    async def test_a_member_added_to_a_record_reaches_the_records_copied_from_it(
+        self,
+    ):
+        # A copy of a record into another record carries a new member only
+        # when the other record holds it too, so the code copying that one
+        # member by member must change as well.
+        cases = {
+            "typescript": (
+                {
+                    "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/filter.ts": "export interface Filter {\n"
+                    "  id: string;\n  value: string;\n}\n\n"
+                    "export interface Saved {\n  id: string;\n  value: string;\n}\n",
+                    "src/save.ts": 'import { Filter, Saved } from "./filter";\n\n'
+                    "export function toSaved(f: Filter): Saved {\n"
+                    "  return { id: f.id, value: f.value };\n}\n\n"
+                    "export function persist(s: Saved) {\n"
+                    "  return { input: { id: s.id, value: s.value } };\n}\n\n"
+                    "export function label(s: Saved): string {\n"
+                    "  return s.value;\n}\n",
+                },
+                "src/filter.ts:1",
+            ),
+            "go": (
+                {
+                    "go.mod": "module example.com/views\n\ngo 1.22\n",
+                    "filter/filter.go": "package filter\n\ntype Filter struct {\n"
+                    "\tID    string\n\tValue string\n}\n\n"
+                    "type Saved struct {\n\tID    string\n\tValue string\n}\n",
+                    "save/save.go": "package save\n\n"
+                    'import "example.com/views/filter"\n\n'
+                    "func ToSaved(f filter.Filter) filter.Saved {\n"
+                    "\treturn filter.Saved{ID: f.ID, Value: f.Value}\n}\n\n"
+                    "func Persist(s filter.Saved) map[string]string {\n"
+                    '\treturn map[string]string{"id": s.ID, "value": s.Value}\n}\n\n'
+                    "func Label(s filter.Saved) string {\n\treturn s.Value\n}\n",
+                },
+                "filter/filter.go:3",
+            ),
+        }
+        for language, (files, target) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Filters remember a target field",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[{"op": "add", "name": "target", "target": target}],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                for name in ("tosaved", "persist"):
+                    self.assertEqual(
+                        by_name.get(name, {}).get("kind"), "forced", exported["places"]
+                    )
+                self.assertNotEqual(
+                    by_name.get("label", {}).get("kind"), "forced", exported
+                )
+
+    async def test_a_type_header_listing_a_new_member_adds_it(self):
+        # A step on a type that gives its header with a member the type does
+        # not hold adds that member, whatever the step calls itself: the code
+        # copying the type member by member must change with it.
+        cases = {
+            "typescript alias": (
+                {
+                    "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/filter.ts": "export type Filter = {\n"
+                    "  id: string;\n  value: string;\n  operand: string;\n};\n",
+                    "src/save.ts": 'import { Filter } from "./filter";\n\n'
+                    "export function toInput(f: Filter) {\n"
+                    "  return { id: f.id, value: f.value, operand: f.operand };\n}\n\n"
+                    "export function label(f: Filter): string {\n"
+                    "  return f.value;\n}\n",
+                },
+                "src/filter.ts:1",
+                "export type Filter = { id: string; value: string; "
+                "operand: string; target?: string };",
+            ),
+            "go struct": (
+                {
+                    "go.mod": "module example.com/views\n\ngo 1.22\n",
+                    "filter/filter.go": "package filter\n\ntype Filter struct {\n"
+                    "\tID    string\n\tValue string\n}\n",
+                    "save/save.go": "package save\n\n"
+                    'import "example.com/views/filter"\n\n'
+                    "func ToInput(f filter.Filter) filter.Filter {\n"
+                    "\treturn filter.Filter{ID: f.ID, Value: f.Value}\n}\n\n"
+                    "func Label(f filter.Filter) string {\n\treturn f.Value\n}\n",
+                },
+                "filter/filter.go:3",
+                "type Filter struct {\n\tID string\n\tValue string\n\tTarget string\n}",
+            ),
+            "python dataclass": (
+                {
+                    "views/__init__.py": "",
+                    "views/filter.py": "from dataclasses import dataclass\n\n\n"
+                    "@dataclass\nclass Filter:\n    id: str\n    value: str\n",
+                    "views/save.py": "from views.filter import Filter\n\n\n"
+                    "def toinput(f: Filter):\n"
+                    "    return {'id': f.id, 'value': f.value}\n\n\n"
+                    "def label(f: Filter) -> str:\n    return f.value\n",
+                },
+                "views/filter.py:5",
+                "class Filter:\n    id: str\n    value: str\n    target: str = ''",
+            ),
+        }
+        for language, (files, target, header) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Filters remember a target field",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                answer = await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[
+                        {
+                            "op": "change_behaviour",
+                            "target": target,
+                            "signature": header,
+                            "uses": [],
+                            "note": "carry the target field",
+                        }
+                    ],
+                )
+                self.assertIn(
+                    "added as new members", " ".join(answer.get("shape", [])), answer
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                copier = by_name.get("toinput")
+                self.assertIsNotNone(copier, exported["places"])
+                self.assertEqual(copier["kind"], "forced", copier)
+                self.assertNotEqual(
+                    by_name.get("label", {}).get("kind"), "forced", exported
+                )
+
     async def test_a_file_step_splits_into_its_reshaped_parts_and_the_rest(self):
         # A step on a file's parts gives each part's header: the parts whose
         # header changes become a signature step, the rest stay behaviour.

@@ -28,6 +28,7 @@ from uuid import uuid4
 
 from . import answer_format as fmt
 from . import call_budget
+from . import plan_shape as shape
 from .blast_radius import (
     _CONTRACT_KINDS,
     _NODE,
@@ -401,9 +402,75 @@ def member_copiers(rows):
                 and (r["member"] or "").lower() in named
             ]
             if len({r["member"] for r in inside}) >= 2:
-                kept.append({**inside[0], "line": first})
+                kept.append({**inside[0], "line": first, "names": sorted(named)})
                 break
     return kept
+
+
+# The records a member-by-member copy builds: a type its copier takes,
+# returns, names or constructs, other than the record it reads, holding two or more members under
+# the names the copy gives. A member added to the record it reads reaches
+# that one too (a copy of a filter into a saved filter carries the new
+# member only when the saved filter holds it), so its own copiers are forced
+# as well. Read from SIGNATURE_USES, USES_TYPE, CALLS (a class constructed)
+# and CONTAINS, the same in every focus language.
+_COPY_TARGETS = (
+    "UNWIND $deps AS dep MATCH (d) WHERE elementId(d) = dep "
+    "MATCH (d)-[:SIGNATURE_USES|USES_TYPE|CALLS]->(t:Symbol) "
+    "WHERE t.kind IN $type_kinds AND NOT elementId(t) IN $done "
+    "AND NOT EXISTS { MATCH (t)-[:CONTAINS]->(s) WHERE elementId(s) IN $sources } "
+    "MATCH (t)-[:CONTAINS]->(m:Symbol) "
+    "WHERE toLower(last(split(m.name, '.'))) IN $names "
+    "WITH t, collect(DISTINCT elementId(m)) AS members "
+    "WHERE size(members) >= 2 "
+    "RETURN elementId(t) AS type, members"
+)
+
+# How many records deep a member added to a record is followed through the
+# copies built from it.
+_COPY_DEPTH = 3
+
+
+async def member_copier_rows(tx, seeds, repo_url, snapshot_id):
+    """The member-by-member copiers of the record whose members are
+    ``seeds``, and of each record those copies build (``_COPY_TARGETS``),
+    up to ``_COPY_DEPTH`` records deep."""
+    scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+    ids = sorted(seeds)
+    found, seen, done = [], set(seeds), set()
+    for _ in range(_COPY_DEPTH):
+        rows = [
+            r
+            for r in member_copiers(
+                await _rows(
+                    tx,
+                    _MEMBER_COPIERS,
+                    ids=ids,
+                    contract_kinds=_CONTRACT_KINDS,
+                    **scope,
+                )
+            )
+            if r["dependent"] not in seen
+        ]
+        if not rows:
+            break
+        found.extend(rows)
+        seen.update(r["dependent"] for r in rows)
+        targets = await _rows(
+            tx,
+            _COPY_TARGETS,
+            deps=sorted({r["dependent"] for r in rows}),
+            names=sorted({n for r in rows for n in r["names"]}),
+            sources=sorted(set(ids)),
+            done=sorted(done),
+            type_kinds=shape.TYPE_KINDS,
+            **scope,
+        )
+        done.update(t["type"] for t in targets)
+        ids = sorted({m for t in targets for m in t["members"]})
+        if not ids:
+            break
+    return found
 
 
 def _sessions(service):
@@ -890,16 +957,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 # A member added to a record: the code copying the record
                 # member by member must name it too.
                 copiers = _sites(
-                    member_copiers(
-                        await _rows(
-                            tx,
-                            _MEMBER_COPIERS,
-                            ids=sorted(seeds),
-                            repo_url=repo_url,
-                            snapshot_id=snapshot_id,
-                            contract_kinds=_CONTRACT_KINDS,
-                        )
-                    ),
+                    await member_copier_rows(tx, seeds, repo_url, snapshot_id),
                     edit["id"],
                 )
             retest_parts = {}

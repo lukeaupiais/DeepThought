@@ -2340,6 +2340,21 @@ async def _shape_step(plan, c, edit, added, earlier):
         whole = await _whole_types(plan, c)
         if whole:
             await ps.drop_edit(service, session_id, c["id"])
+            if any(_new_members(c, t) for t in whole):
+                # A header listing members the type does not hold: the
+                # members are added; the rest of the type keeps its shape.
+                c = {**c, "aspect": "behaviour"}
+                session_edit = ov.session_edit(
+                    c, ov.proposed_names(earlier + added + [c])
+                )
+                answer = await ps.add_edit(service, session_id, session_edit)
+                if answer.get("status") in (
+                    "unknown_target",
+                    "unknown_part",
+                    "too_slow",
+                ):
+                    return {"steps": []}
+                return await _member_adds(plan, c, whole, added, earlier)
             listed = "; ".join(
                 f"{t['name']}: {', '.join(shape.part_name(m) for m in t['members'])}"
                 for t in whole
@@ -2422,6 +2437,9 @@ async def _shape_step(plan, c, edit, added, earlier):
     else:
         return {"steps": [c]}
     if not decls:
+        whole = await _whole_types(plan, c)
+        if any(_new_members(c, t) for t in whole):
+            return await _member_adds(plan, c, whole, added, earlier)
         return {"steps": [c]}
     used = [d for d in decls if d["users"]]
     missing = [d for d in used if not shape.given_for(c, d)]
@@ -2662,6 +2680,52 @@ async def _whole_types(plan, c):
         repo_url=plan["repo_url"],
         snapshot_id=plan["snapshot_id"],
     )
+
+
+def _new_members(c, whole_type):
+    """The members a step's header for a type lists that the type does not
+    hold today (see ``plan_shape.added_members``)."""
+    header = shape.given_for(c, whole_type)
+    return shape.added_members(header, whole_type.get("all_members") or ())
+
+
+async def _member_adds(plan, c, whole, added, earlier):
+    """The step ``c`` and an add step for each member its header gives a
+    type that the type does not hold: a member added to a type is an add,
+    whatever the step was called, so the code copying the type member by
+    member is made to change with it."""
+    service, session_id = plan["service"], plan["session_id"]
+    out, lines, last = [c], [], c["id"]
+    for t in whole:
+        names = _new_members(c, t)
+        if not names:
+            continue
+        lines.append(
+            f"{c['id']} {t['name']}: its header adds {', '.join(names)}; "
+            "added as new members"
+        )
+        for name in names:
+            one = {
+                "op": "add",
+                "name": name,
+                "target": t.get("qualified_name") or c.get("target"),
+                "note": f"member of {t['name']} added by {c['id']}",
+                "id": _bump(last, plan),
+            }
+            session_edit = ov.session_edit(
+                one, ov.proposed_names(earlier + added + out + [one])
+            )
+            if session_edit:
+                answer = await ps.add_edit(service, session_id, session_edit)
+                if answer.get("status") in (
+                    "unknown_target",
+                    "unknown_part",
+                    "too_slow",
+                ):
+                    continue
+            out.append(one)
+            last = one["id"]
+    return {"steps": out, "lines": lines}
 
 
 def _answer(plan, reached, decided, before=None, says=""):
