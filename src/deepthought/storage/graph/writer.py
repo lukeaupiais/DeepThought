@@ -374,6 +374,38 @@ class GraphWriter:
         stats.total_time_seconds = time.monotonic() - started
         return stats
 
+    async def replace(
+        self, output, previous, *, repo_url, snapshot_id=None, on_prepared=None
+    ):
+        """Publish ``output`` by changing the complete snapshot ``previous``
+        names (see ``_replace``) instead of writing every record: after a
+        small change to the code, only the records that changed are written.
+        The stored graph is the same as ``write`` stores; the previous
+        snapshot is gone afterwards. Failure leaves neither snapshot."""
+        started = time.monotonic()
+        snapshot_id = snapshot_id or output.metadata.custom_metrics.get("snapshot_id")
+        try:
+            if (
+                output.metadata.custom_metrics.get("analysis_status") != "succeeded"
+                or output.metadata.errors
+            ):
+                raise ValueError("Only successful complete analysis may be published")
+            if snapshot_id == previous["snapshot_id"]:
+                raise ValueError("A snapshot is not replaced by itself")
+            with _collector_paused():
+                data, fingerprint = _prepare(output, repo_url, snapshot_id)
+            if on_prepared is not None:
+                _paused(on_prepared, data, fingerprint)
+            scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+            async with self.driver.session(database=self.database) as session:
+                stats = await _replace(
+                    self, session, output, data, fingerprint, scope, previous
+                )
+        except Exception as exc:  # noqa: BLE001 -- WriteStats is the explicit failure result
+            stats = WriteStats(snapshot_id=snapshot_id, errors=[str(exc)])
+        stats.total_time_seconds = time.monotonic() - started
+        return stats
+
     async def _database_empty(self):
         """Bulk loading replaces the whole database, so it is used only for
         one that holds nothing at all (no other snapshot, no writer's
@@ -671,9 +703,10 @@ class GraphWriter:
             # Another writer is publishing this snapshot now.
             await asyncio.sleep(min(1.0, self.config.lease_seconds / 10))
 
-    async def _clear(self, session, scope, token):
-        """Delete this snapshot's content in bounded transactions while holding
-        its claim: relationships first, so no transaction detaches a hub."""
+    async def _clear(self, session, scope, token, clearing=None):
+        """Delete this snapshot's content (or that of the snapshot ``clearing``
+        names) in bounded transactions while holding this snapshot's claim:
+        relationships first, so no transaction detaches a hub."""
         for query, size in (
             (
                 "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->() "
@@ -690,7 +723,7 @@ class GraphWriter:
 
                 async def delete(tx, query=query, size=size):
                     await self._fence(tx, scope, token)
-                    result = await tx.run(query, **scope, limit=size)
+                    result = await tx.run(query, **(clearing or scope), limit=size)
                     return (await result.single(strict=True))["deleted"]
 
                 if not await self._transaction(session, delete):
@@ -812,3 +845,165 @@ class GraphWriter:
 
                 stats.relationships_created += await self._transaction(session, write)
                 stats.batch_count += 1
+
+
+# The most records (as a share of the new graph's) a replacement changes
+# before a full write is used instead.
+REPLACE_SHARE = 0.25
+
+
+class TooManyChanges(ValueError):
+    """So much changed that writing the graph afresh is cheaper."""
+
+
+def record_keys(data):
+    """What identifies each record of a prepared payload apart from its
+    snapshot: ``({qualified_name: digest of labels and properties},
+    {edge_id: source qualified_name})``. A record whose key is unchanged
+    between two payloads is stored the same way in both (``edge_id`` already
+    digests a relationship's type, endpoints and properties)."""
+    nodes = {}
+    for node in data["nodes"]:
+        properties = dict(node["properties"])
+        properties.pop("snapshot_id", None)
+        nodes[properties["qualified_name"]] = sha256(
+            _canonical([node["labels"], properties]).encode()
+        ).digest()[:16]
+    edges = {rel["edge_id"]: rel["source"] for rel in data["relationships"]}
+    return nodes, edges
+
+
+async def _replace(writer, session, output, data, fingerprint, scope, previous):
+    """Turn the complete snapshot ``previous`` names into the one ``data``
+    describes, in place: delete the records ``data`` lacks or changed,
+    move the rest to the new snapshot identity, write the new ones, and
+    complete the new marker only once the stored counts match. The result is
+    stored exactly as a full write of ``data`` stores it.
+
+    ``previous`` is ``{"snapshot_id", "content_hash", "nodes", "edges"}``
+    with the stored snapshot's ``record_keys``. The stats count the records
+    written as created and those kept (moved) as updated."""
+    old = {"repo_url": scope["repo_url"], "snapshot_id": previous["snapshot_id"]}
+    old_nodes, old_edges = previous["nodes"], previous["edges"]
+    new_nodes, new_edges = record_keys(data)
+    removed_nodes = [
+        name for name, key in old_nodes.items() if new_nodes.get(name) != key
+    ]
+    # Relationships of a node deleted here go with it (DETACH DELETE).
+    gone = set(removed_nodes)
+    removed_edges = {}
+    for edge_id, source in old_edges.items():
+        if edge_id not in new_edges and source not in gone:
+            removed_edges.setdefault(source, []).append(edge_id)
+    added_nodes = [
+        node
+        for node in data["nodes"]
+        if old_nodes.get(node["properties"]["qualified_name"])
+        != new_nodes[node["properties"]["qualified_name"]]
+    ]
+    added_edges = [
+        rel
+        for rel in data["relationships"]
+        if rel["edge_id"] not in old_edges
+        or rel["source"] in gone
+        or rel["target"] in gone
+    ]
+    changes = (
+        len(removed_nodes)
+        + sum(map(len, removed_edges.values()))
+        + len(added_nodes)
+        + len(added_edges)
+    )
+    if changes > (len(new_nodes) + len(new_edges)) * REPLACE_SHARE:
+        # Deleting and writing records one by one costs about twice what
+        # writing them afresh does: past this share a full write is cheaper.
+        raise TooManyChanges(
+            f"{changes} records change of {len(new_nodes) + len(new_edges)}"
+        )
+    token = uuid4().hex
+    stats = WriteStats(snapshot_id=scope["snapshot_id"])
+
+    async def claim(tx):
+        # The old snapshot stops being complete in the same transaction that
+        # claims the new one, so no reader sees either half-way.
+        result = await tx.run(
+            "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$old,"
+            "status:'complete',content_hash:$old_hash}) "
+            "OPTIONAL MATCH (t:AnalysisSnapshot {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id}) "
+            "WITH s, t WHERE t IS NULL DELETE s "
+            "CREATE (n:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "status:'writing',content_hash:$fingerprint,writer:$token,"
+            "heartbeat:timestamp()}) RETURN count(n) AS claimed",
+            **scope,
+            old=previous["snapshot_id"],
+            old_hash=previous["content_hash"],
+            fingerprint=fingerprint,
+            token=token,
+        )
+        return (await result.single(strict=True))["claimed"]
+
+    if not await writer._transaction(session, claim):
+        raise ValueError("The previous snapshot is no longer the one to replace")
+
+    async def batched(query, rows, size, **parameters):
+        for start in range(0, len(rows), size):
+
+            async def work(tx, batch=rows[start : start + size]):
+                await writer._fence(tx, scope, token)
+                await (await tx.run(query, rows=batch, **old, **parameters)).consume()
+
+            await writer._transaction(session, work)
+
+    try:
+        # Whatever an abandoned writer of the new snapshot left behind.
+        await writer._clear(session, scope, token)
+        # Each source's relationships are looked at once, however many of
+        # them go.
+        await batched(
+            "UNWIND $rows AS row "
+            "MATCH (:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:row.source})-[r]->() WHERE r._dt_edge_id IN row.ids "
+            "DELETE r",
+            [{"source": source, "ids": ids} for source, ids in removed_edges.items()],
+            max(1, writer.config.relationship_batch_size // 10),
+        )
+        await batched(
+            "UNWIND $rows AS name "
+            "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:name}) DETACH DELETE n",
+            removed_nodes,
+            writer.config.node_batch_size,
+        )
+        while True:
+
+            async def move(tx):
+                await writer._fence(tx, scope, token)
+                result = await tx.run(
+                    "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$old}) "
+                    "WITH n LIMIT $limit SET n.snapshot_id=$snapshot_id "
+                    "RETURN count(n) AS moved",
+                    **scope,
+                    old=previous["snapshot_id"],
+                    limit=writer.config.node_batch_size,
+                )
+                return (await result.single(strict=True))["moved"]
+
+            if not await writer._transaction(session, move):
+                break
+        await writer._write_nodes(session, added_nodes, scope, token, stats)
+        await writer._write_relationships(session, added_edges, scope, token, stats)
+        await writer._complete(session, output, data, scope, token)
+    except ClaimLost:
+        raise ValueError(
+            "Snapshot publication was taken over by another writer after "
+            "this one stopped writing for longer than its lease"
+        ) from None
+    except BaseException:
+        # Neither snapshot is complete now: what is left of both goes.
+        await writer._clear(session, scope, token, clearing=old)
+        await writer._abandon(session, scope, token)
+        raise
+    stats.nodes_updated = len(new_nodes) - len(added_nodes)
+    stats.relationships_updated = len(new_edges) - len(added_edges)
+    return stats
