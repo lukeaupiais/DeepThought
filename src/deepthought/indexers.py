@@ -2679,6 +2679,7 @@ def required_indexes(
             f"{len(failed)} files have no SCIP index because an indexer is "
             "missing or failed (deepthought indexers lists them)"
             + _timeout_hint(report)
+            + _failure_summary(report)
             + ": "
             + ", ".join(f"{path} ({reason})" for path, reason in sorted(failed.items()))
         )
@@ -2939,12 +2940,15 @@ def _failure_summary(report):
         reason = run.get("reason") or run.get("status")
         if reason == "indexer_timeout":
             continue
+        # The end of an indexer's output says why it stopped.
         detail = str(run.get("detail") or "").strip().replace("\n", " ")
+        if len(detail) > 600:
+            detail = "..." + detail[-600:]
         failed.append(
             f"{run['indexer']}"
             + (f" ({run['module']})" if run.get("module") else "")
             + f": {reason}"
-            + (f" ({detail[:400]})" if detail else "")
+            + (f" ({detail})" if detail else "")
         )
     return "; failed: " + "; ".join(failed) if failed else ""
 
