@@ -109,3 +109,22 @@ class AnswersWithTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GotBackTests(unittest.TestCase):
+    """A client holding a value it got back in a response."""
+
+    def test_through_the_response_within_the_process(self):
+        parent = {
+            "client": ("contract", blast_radius.RECEIVES_RESPONSE, 3),
+            "caller": ("client", "CALLS", 9),
+        }
+        self.assertEqual(blast_radius._got_back("caller", parent), "contract")
+
+    def test_not_through_a_request_it_handles(self):
+        parent = {
+            "handler": ("contract", blast_radius.RECEIVES_VALUE, 3),
+            "callee": ("handler", blast_radius.PASSES_VALUE, 5),
+        }
+        self.assertIsNone(blast_radius._got_back("callee", parent))
+        self.assertIsNone(blast_radius._got_back("seed", parent))
