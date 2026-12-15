@@ -315,7 +315,7 @@ class FailureTests(unittest.TestCase):
             )
 
     @unittest.skipUnless(GO_READY, "Provision Go")
-    def test_a_killed_batch_runs_its_unfinished_programs_together_again(self):
+    def test_a_killed_batch_runs_again_whole_for_its_unfinished_programs(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
         _write(
@@ -329,8 +329,8 @@ class FailureTests(unittest.TestCase):
         )
         binary = Path(root) / "gocallgraph"
         # Killed while loading the first time, once a's edges are whole the
-        # second;
-        # the third run, of b and c, ends well.
+        # second; the third run ends well. It runs the whole batch again: a
+        # program's edges come from the batch it is analyzed in.
         binary.write_text(
             "#!/bin/sh\n"
             'echo "$@" >> "$0.runs"\n'
@@ -360,7 +360,7 @@ class FailureTests(unittest.TestCase):
         runs = Path(str(binary) + ".runs").read_text().splitlines()
         self.assertEqual(
             [run.split()[1:] for run in runs],
-            [["./a", "./b", "./c"], ["./a", "./b", "./c"], ["./b", "./c"]],
+            [["./a", "./b", "./c"]] * 3,
         )
 
     def test_a_program_killed_every_time_says_so(self):
@@ -411,6 +411,7 @@ class FailureTests(unittest.TestCase):
         with (
             mock.patch.object(go_callgraph, "admits", return_value=True),
             mock.patch.object(go_callgraph, "available_memory", return_value=0),
+            mock.patch.object(go_callgraph, "swap_free", return_value=10**13),
             mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
         ):
             calls, failures = dynamic_calls(root, {"": [".", "b"]}, binary, timeout=60)
@@ -444,12 +445,52 @@ class FailureTests(unittest.TestCase):
         with (
             mock.patch.object(go_callgraph, "admits", return_value=True),
             mock.patch.object(go_callgraph, "available_memory", side_effect=memory),
+            mock.patch.object(go_callgraph, "swap_free", return_value=10**13),
             mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
         ):
             calls, failures = dynamic_calls(root, {"": [".", "b"]}, binary, timeout=60)
         self.assertEqual(failures, {})
         # Continued while the other still ran: before either finished.
         self.assertEqual(signals, [(signal.SIGSTOP, False), (signal.SIGCONT, False)])
+
+    @unittest.skipUnless(Path("/proc/self/statm").exists(), "Linux only")
+    def test_without_swap_the_younger_program_ends_and_runs_again(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        # Memory runs out beside two programs and there is no swap to stop
+        # one into: the younger is ended at once and runs again once the
+        # older is done, instead of the kernel killing whichever has run
+        # longest.
+        binary.write_text(
+            f'#!/bin/sh\necho "$2" >> "{root}/starts"\nsleep 2\n'
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/b.go\\t3\\t4\\tM\\n"\n'
+        )
+        binary.chmod(0o755)
+        signals = []
+        kill = os.kill
+        start = time.monotonic()
+
+        def spy(pid, number):
+            signals.append(number)
+            kill(pid, number)
+
+        def memory(swap=True):
+            # Short while both start, plenty once one has ended.
+            return 0 if time.monotonic() - start < 1 else 10**13
+
+        with (
+            mock.patch.object(go_callgraph, "admits", return_value=True),
+            mock.patch.object(go_callgraph, "available_memory", side_effect=memory),
+            mock.patch.object(go_callgraph, "swap_free", return_value=0),
+            mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
+        ):
+            calls, failures = dynamic_calls(root, {"": [".", "b"]}, binary, timeout=60)
+        self.assertEqual(failures, {})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(signals, [signal.SIGKILL])
+        # Two starts, then the ended one again.
+        self.assertEqual(len((Path(root) / "starts").read_text().split()), 3)
 
     @unittest.skipUnless(Path("/proc/self/oom_score_adj").exists(), "Linux only")
     def test_the_kernel_stops_a_program_before_the_analysis(self):
