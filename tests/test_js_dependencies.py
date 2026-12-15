@@ -925,6 +925,161 @@ class UnreachableDependencyLocationTest(unittest.TestCase):
             self.assertEqual(set(root["dependencies"]), {"kitten", "left"})
 
 
+class MissingReleaseTest(unittest.TestCase):
+    """A locked release the registry no longer serves gets the nearest
+    release it does, and every other locked version is kept."""
+
+    def test_reads_missing_releases_from_each_manager(self):
+        outputs = {
+            "npm": "npm error code E404\nnpm error 404 Not Found - GET "
+            "https://registry.npmjs.org/left-pad/-/left-pad-1.2.9.tgz - Not found\n",
+            "pnpm": " ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/@sc/k/-/"
+            "k-2.0.1.tgz: Not Found - 404\n",
+            "yarn": "error Error: https://registry.yarnpkg.com/left-pad/-/"
+            'left-pad-1.2.9.tgz: Request failed "404 Not Found"\n',
+            "yarn berry": "YN0035: left-pad@npm:1.2.9: Package not found\n"
+            "YN0035:   Response Code: 404 (Not Found)\n"
+            "YN0035:   Request Method: GET\n"
+            "YN0035:   Request URL: https://registry.yarnpkg.com/left-pad/-/"
+            "left-pad-1.2.9.tgz\n",
+            "yarn berry metadata": "YN0016: left-pad@npm:1.2.9: Registry failed "
+            'to return reference "1.2.9"\n',
+            "npm notarget": "npm error notarget No matching version found for "
+            "left-pad@1.2.9.\n",
+        }
+        expected = {"pnpm": [("@sc/k", "2.0.1")]}
+        for manager, output in outputs.items():
+            with self.subTest(manager):
+                self.assertEqual(
+                    js_dependencies.missing_releases(output),
+                    expected.get(manager, [("left-pad", "1.2.9")]),
+                )
+        # A tarball fetched without a failure is not missing.
+        self.assertEqual(
+            js_dependencies.missing_releases(
+                "GET 200 https://registry.npmjs.org/a/-/a-1.0.0.tgz\n"
+            ),
+            [],
+        )
+
+    def test_nearest_release(self):
+        nearest = js_dependencies.nearest_release
+        self.assertEqual(nearest("0.20.1", ["0.20.0", "0.21.0", "0.27.7"]), "0.21.0")
+        self.assertEqual(nearest("2.0.1", ["1.0.0", "2.0.0", "3.0.0-rc.1"]), "2.0.0")
+        self.assertIsNone(nearest("1.0.0-beta", ["1.0.0"]))
+
+    def _substitute(self, files, manager, lockfile, missing, served):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        write(root, files)
+        registry = mock.patch.object(
+            js_dependencies, "registry_versions", return_value=served
+        )
+        with registry:
+            swaps = js_dependencies.substitute_missing_releases(
+                root, ".", manager, lockfile, missing
+            )
+        return root, swaps
+
+    def test_yarn_berry_resolves_each_descriptor_to_the_stand_in(self):
+        lock = (
+            "__metadata:\n  version: 8\n\n"
+            '"left-pad@npm:1.2.9, left-pad@npm:^1.2.0":\n  version: 1.2.9\n'
+            '  resolution: "left-pad@npm:1.2.9"\n\n'
+            '"left-pad@npm:^2.0.0":\n  version: 2.1.0\n'
+            '  resolution: "left-pad@npm:2.1.0"\n'
+        )
+        root, swaps = self._substitute(
+            {
+                "package.json": json.dumps(
+                    {
+                        "packageManager": "yarn@4.5.0",
+                        "dependencies": {"left-pad": "1.2.9"},
+                    }
+                ),
+                ".yarnrc.yml": "nodeLinker: node-modules\n",
+                "yarn.lock": lock,
+            },
+            "yarn",
+            "yarn.lock",
+            [("left-pad", "1.2.9")],
+            ["1.2.0", "1.3.0", "2.1.0"],
+        )
+        self.assertEqual(
+            swaps, [{"package": "left-pad", "locked": "1.2.9", "installed": "1.3.0"}]
+        )
+        package = json.loads((root / "package.json").read_text())
+        self.assertEqual(package["dependencies"], {"left-pad": "1.3.0"})
+        self.assertEqual(
+            package["resolutions"],
+            {"left-pad@npm:1.2.9": "npm:1.3.0", "left-pad@npm:^1.2.0": "npm:1.3.0"},
+        )
+        # Yarn 2+ updates its own lockfile; the other release stays locked.
+        self.assertEqual((root / "yarn.lock").read_text(), lock)
+
+    def test_npm_drops_the_locked_entries_and_overrides_that_release(self):
+        lock = {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"a": "file:./a", "is-number": "^6.0.0"}},
+                "node_modules/left-pad": {"version": "1.2.9"},
+                "node_modules/b/node_modules/left-pad": {"version": "2.0.0"},
+                "node_modules/is-number": {"version": "6.0.0"},
+            },
+        }
+        root, swaps = self._substitute(
+            {
+                "package.json": json.dumps(
+                    {"dependencies": {"a": "file:./a", "is-number": "^6.0.0"}}
+                ),
+                "package-lock.json": json.dumps(lock),
+            },
+            "npm",
+            "package-lock.json",
+            [("left-pad", "1.2.9")],
+            ["1.3.0", "2.0.0"],
+        )
+        self.assertEqual(len(swaps), 1)
+        package = json.loads((root / "package.json").read_text())
+        self.assertEqual(package["overrides"], {"left-pad@1.2.9": "1.3.0"})
+        kept = json.loads((root / "package-lock.json").read_text())["packages"]
+        self.assertEqual(
+            sorted(kept),
+            ["", "node_modules/b/node_modules/left-pad", "node_modules/is-number"],
+        )
+
+    def test_yarn_classic_drops_the_locked_entry(self):
+        lock = (
+            "# yarn lockfile v1\n\n\n"
+            'left-pad@^1.2.0:\n  version "1.2.9"\n'
+            '  resolved "https://registry.yarnpkg.com/left-pad/-/left-pad-1.2.9.tgz"\n\n'
+            'is-number@^6.0.0:\n  version "6.0.0"\n'
+        )
+        root, _swaps = self._substitute(
+            {"package.json": json.dumps({"dependencies": {}}), "yarn.lock": lock},
+            "yarn",
+            "yarn.lock",
+            [("left-pad", "1.2.9")],
+            ["1.3.0"],
+        )
+        self.assertEqual(
+            (root / "yarn.lock").read_text(),
+            '# yarn lockfile v1\n\n\nis-number@^6.0.0:\n  version "6.0.0"\n',
+        )
+        # Only a range asks for it, which resolves again by itself.
+        self.assertNotIn("resolutions", json.loads((root / "package.json").read_text()))
+
+    def test_a_served_release_is_not_substituted(self):
+        _root, swaps = self._substitute(
+            {"package.json": "{}"},
+            "pnpm",
+            "pnpm-lock.yaml",
+            [("a", "1.0.0")],
+            ["1.0.0"],
+        )
+        self.assertEqual(swaps, [])
+
+
 @unittest.skipUnless(shutil.which("npm"), "Install npm")
 class UnreachableDependencyHostTest(unittest.TestCase):
     """A dependency on a URL its host refuses is left out, and the

@@ -67,6 +67,8 @@ LOCKFILES = (
 # a demand for one exact Node release, and are not checked: they
 # change nothing installed.
 YARN_BERRY = ["install", "--immutable", "--mode=skip-build"]
+# The Yarn 2+ install that may update the lockfile.
+YARN_BERRY_UNFROZEN = ["install", "--no-immutable", "--mode=skip-build"]
 YARN_BERRY_ENVIRONMENT = {
     "YARN_ENABLE_CONSTRAINTS_CHECKS": "false",
     "YARN_NODE_LINKER": "node-modules",
@@ -88,6 +90,9 @@ _UNFROZEN = {
     "bun": ["install", "--ignore-scripts"],
     "npm": ["install", "--ignore-scripts", "--no-audit", "--no-fund"],
 }
+
+# Install retries that each stand in releases the last one reported missing.
+_SUBSTITUTION_ROUNDS = 3
 
 # DefinitelyTyped's package list, pinned, and the compiler release whose
 # dist-tag picks each package's version (scip-typescript 0.6.2 runs
@@ -447,24 +452,45 @@ def prepare(root, scratch, *, environ=None, timeout=600):
                 env,
             )
             outcome.setdefault("unreachable_dependencies", []).extend(unreachable)
-            for manager, arguments, lockfile in managers[:1] if unreachable else ():
-                if manager not in _UNFROZEN or (
+            # A locked release the registry no longer serves gets the
+            # nearest one it does, every other locked version kept. Each
+            # retry may report another, up to a few rounds.
+            manager, arguments, lockfile = managers[0]
+            tried_missing = set()
+            retry = bool(unreachable)
+            for _round in range(_SUBSTITUTION_ROUNDS):
+                missing = sorted(
+                    {tuple(m) for a in attempts for m in a.get("missing", ())}
+                    - tried_missing
+                )
+                tried_missing.update(missing)
+                swapped = substitute_missing_releases(
+                    copy, relative, manager, lockfile, missing, env
+                )
+                for swap in swapped:
+                    outcome.setdefault("substituted", []).append(
+                        {"directory": relative, **swap}
+                    )
+                if not (retry or swapped):
+                    break
+                retry = False
+                if arguments is YARN_BERRY:
+                    if not swapped:
+                        break
+                    unfrozen = YARN_BERRY_UNFROZEN
+                elif manager in _UNFROZEN and not (
                     lockfile == "yarn.lock" and _yarn_berry(root / relative)
                 ):
-                    continue
+                    unfrozen = _unfrozen(manager, arguments)
+                else:
+                    break
                 install = _install(
-                    root,
-                    copy,
-                    relative,
-                    manager,
-                    _unfrozen(manager, arguments),
-                    lockfile,
-                    env,
-                    timeout,
+                    root, copy, relative, manager, unfrozen, lockfile, env, timeout
                 )
-                if install["status"] != "installed":
-                    attempts.append(install)
-                    shutil.rmtree(copy / relative / "node_modules", ignore_errors=True)
+                if install["status"] == "installed":
+                    break
+                attempts.append(install)
+                shutil.rmtree(copy / relative / "node_modules", ignore_errors=True)
         if install["status"] == "installed" and attempts:
             install["failed_attempts"] = [
                 {k: a.get(k) for k in ("lockfile", "manager", "detail")}
@@ -492,6 +518,11 @@ def prepare(root, scratch, *, environ=None, timeout=600):
         )
         + f", {d['location']} unreachable"
         for d in outcome.get("unreachable_dependencies", ())
+    ]
+    reasons += [
+        f"{s['directory']}: {s['package']} {s['locked']} is not served by the"
+        f" registry, installed {s['installed']}"
+        for s in outcome.get("substituted", ())
     ]
     if reasons:
         outcome["reason"] = "; ".join(reasons)
@@ -552,7 +583,7 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         if manager == "pnpm" and not _pins_pnpm(copy / relative)
         else None
     )
-    if arguments is YARN_BERRY:
+    if arguments is YARN_BERRY or arguments is YARN_BERRY_UNFROZEN:
         command = _yarn_berry_command(copy / relative, env)
         extra = {**YARN_BERRY_ENVIRONMENT, **_corepack_environment(env)}
         if command is None:
@@ -594,6 +625,7 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         output = result.stdout + result.stderr
         install["detail"] = output[-2000:]
         install["unreachable"] = unreachable_locations(output)
+        install["missing"] = missing_releases(output)
         return install
     install["status"] = "installed"
     return install
@@ -1525,3 +1557,233 @@ def drop_unreachable_dependencies(copy, relative, locations, env=None):
                 json.dumps(package, indent=2) + "\n"
             )
     return dropped
+
+
+# A registry release tarball: ``.../left-pad/-/left-pad-1.2.9.tgz``,
+# ``.../@scope/name/-/name-1.0.0.tgz`` (the scope's slash may be escaped).
+_RELEASE_TARBALL = re.compile(
+    r"https?://[^\s\"'<>()`]+?/((?:@[\w.-]+(?:/|%2[fF]))?[\w.-]+)/-/[\w.-]+?-"
+    r"(\d+\.\d+\.\d+(?:-[\w.]+)?)\.tgz"
+)
+_NO_MATCHING_VERSION = re.compile(
+    r"No matching version found for ((?:@[\w.-]+/)?[\w.-]+)@(\d+\.\d+\.\d+(?:-[\w.]+)?)"
+)
+# Yarn 2 and later: ``left-pad@npm:1.2.9: Registry failed to return
+# reference "1.2.9"`` (no such version in the package's metadata) or
+# ``left-pad@npm:1.2.9: Package not found`` (no such tarball).
+_YARN_MISSING = re.compile(
+    r"((?:@[\w.-]+/)?[\w.-]+)@npm:(\d+\.\d+\.\d+(?:-[\w.]+)?): "
+    r"(?:Registry failed to return reference|Package not found)"
+)
+_NOT_SERVED = re.compile(r"\b404\b|not found", re.IGNORECASE)
+
+
+def missing_releases(output):
+    """``(name, version)`` of each registry release a failed install's
+    output reports the registry does not serve: a release tarball fetched
+    with 404 Not Found (npm, pnpm and Yarn name its URL; Yarn 2 and later on
+    the lines below the 404), or a version npm or Yarn 2 and later found no
+    match for."""
+    found = set(_NO_MATCHING_VERSION.findall(output))
+    found.update(_YARN_MISSING.findall(output))
+    lines = output.splitlines()
+    for at, line in enumerate(lines):
+        if _NOT_SERVED.search(" ".join(lines[max(0, at - 3) : at + 1])):
+            found.update(
+                (name.replace("%2f", "/").replace("%2F", "/"), version)
+                for name, version in _RELEASE_TARBALL.findall(line)
+            )
+    return sorted(found)
+
+
+def _plain_release(version):
+    parts = version.split(".")
+    return tuple(int(p) for p in parts) if all(p.isdigit() for p in parts) else None
+
+
+def nearest_release(version, available):
+    """The release in ``available`` that stands in for a locked ``version``
+    the registry no longer serves: the next plain release up, else the last
+    one below; None when the locked version is not a plain release or none
+    fits."""
+    wanted = _plain_release(version)
+    if wanted is None:
+        return None
+    releases = sorted(
+        (key, candidate)
+        for candidate in available
+        if (key := _plain_release(candidate)) is not None and key != wanted
+    )
+    above = [c for key, c in releases if key > wanted]
+    below = [c for key, c in releases if key < wanted]
+    return above[0] if above else (below[-1] if below else None)
+
+
+def _lock_blocks(text):
+    """``(start, end, header)`` of each top-level entry of a yarn.lock, in
+    either format (``"a@npm:^1.0.0, a@npm:1.2.3":`` or ``a@^1.0.0:``)."""
+    lines = text.splitlines(keepends=True)
+    starts = [
+        i
+        for i, line in enumerate(lines)
+        if line.strip()
+        and not line[0].isspace()
+        and not line.startswith("#")
+        and line.rstrip().endswith(":")
+    ]
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    blocks = []
+    for n, i in enumerate(starts):
+        # An entry runs to the next one, the blank line after it included.
+        j = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        blocks.append((offsets[i], offsets[j], text[offsets[i] : offsets[j]]))
+    return blocks
+
+
+def _lock_descriptors(header):
+    """The descriptors a yarn.lock entry's header line lists."""
+    first = header.splitlines()[0].rstrip().removesuffix(":")
+    return [d.strip().strip('"') for d in first.split(",") if d.strip()]
+
+
+def _descriptor_name(descriptor):
+    return descriptor[: descriptor.index("@", 1)] if "@" in descriptor[1:] else None
+
+
+def _yarn_lock_entries(text, name, version):
+    """The yarn.lock entries that lock ``name`` at ``version``."""
+    locked = (f'version "{version}"', f"version: {version}", f'version: "{version}"')
+    return [
+        (start, end, block)
+        for start, end, block in _lock_blocks(text)
+        if any(_descriptor_name(d) == name for d in _lock_descriptors(block))
+        and any(line.strip() in locked for line in block.splitlines()[1:])
+    ]
+
+
+def _drop_npm_lock_entries(lock, name, version):
+    """Leave out of an npm lockfile (any lockfileVersion) the entries that
+    lock ``name`` at ``version``, so ``npm install`` resolves them again."""
+    dropped = 0
+    packages = lock.get("packages")
+    if isinstance(packages, dict):
+        for path in sorted(packages):
+            entry = packages[path]
+            if (
+                (
+                    path == f"node_modules/{name}"
+                    or path.endswith(f"/node_modules/{name}")
+                )
+                and isinstance(entry, dict)
+                and entry.get("version") == version
+            ):
+                del packages[path]
+                dropped += 1
+    stack = [lock]
+    while stack:
+        dependencies = stack.pop().get("dependencies")
+        if not isinstance(dependencies, dict):
+            continue
+        entry = dependencies.get(name)
+        if isinstance(entry, dict) and entry.get("version") == version:
+            del dependencies[name]
+            dropped += 1
+        stack.extend(d for d in dependencies.values() if isinstance(d, dict))
+    return dropped
+
+
+def substitute_missing_releases(copy, relative, manager, lockfile, missing, env=None):
+    """Stand a served release in for each locked release in ``missing``
+    (``(name, version)`` pairs a failed install reported not found) the npm
+    registry no longer publishes, keeping every other locked version.
+    Returns one ``{"package", "locked", "installed"}`` per substitution.
+
+    The stand-in is the nearest release the registry publishes
+    (``nearest_release``). A direct dependency on exactly the locked
+    release asks for the stand-in instead, and the manager's own override
+    sends every other request for it there: Yarn 2 and later through
+    ``resolutions`` on each lockfile descriptor that resolved to it, pnpm
+    through ``pnpm.overrides`` and npm through ``overrides`` on that
+    release, and Yarn 1 through ``resolutions`` when a dependency asks for
+    exactly that release. Its lockfile entries are left out, so the install
+    that updates the lockfile resolves that package alone again."""
+    copy = Path(copy)
+    directory = copy / relative
+    swaps = []
+    for name, version in missing:
+        versions = registry_versions(name, env)
+        if not versions or version in versions:
+            continue
+        stand_in = nearest_release(version, versions)
+        if stand_in is not None:
+            swaps.append({"package": name, "locked": version, "installed": stand_in})
+    if not swaps:
+        return swaps
+    for path, names, filenames in os.walk(directory):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        if "package.json" not in filenames:
+            continue
+        package = _package(Path(path))
+        if package is None:
+            continue
+        changed = False
+        for section in _DEPENDENCY_SECTIONS:
+            declared = package.get(section)
+            if not isinstance(declared, dict):
+                continue
+            for swap in swaps:
+                spec = declared.get(swap["package"])
+                if not isinstance(spec, str):
+                    continue
+                prefix = "npm:" if spec.startswith("npm:") else ""
+                if spec.removeprefix(prefix).lstrip("=v") == swap["locked"]:
+                    declared[swap["package"]] = prefix + swap["installed"]
+                    changed = True
+        if changed:
+            (Path(path) / "package.json").write_text(
+                json.dumps(package, indent=2) + "\n"
+            )
+    package = _package(directory) or {}
+    lock_path = directory / lockfile if lockfile else None
+    text = lock_path.read_text() if lock_path and lock_path.is_file() else ""
+    berry = lockfile == "yarn.lock" and _yarn_berry(directory)
+    for swap in swaps:
+        name, locked, stand_in = swap["package"], swap["locked"], swap["installed"]
+        if lockfile == "yarn.lock":
+            entries = _yarn_lock_entries(text, name, locked)
+            descriptors = [d for _s, _e, b in entries for d in _lock_descriptors(b)]
+            if berry:
+                for descriptor in descriptors:
+                    if not descriptor.startswith(f"{name}@npm:"):
+                        continue
+                    package.setdefault("resolutions", {})[descriptor] = (
+                        f"npm:{stand_in}"
+                    )
+            else:
+                if any(
+                    d.partition("@")[2].lstrip("=v") == locked
+                    for d in (x[len(name) :] for x in descriptors)
+                ):
+                    package.setdefault("resolutions", {})[name] = stand_in
+                for start, end, _block in reversed(entries):
+                    text = text[:start] + text[end:]
+        elif manager == "pnpm":
+            package.setdefault("pnpm", {}).setdefault("overrides", {})[
+                f"{name}@{locked}"
+            ] = stand_in
+        elif manager == "npm":
+            package.setdefault("overrides", {})[f"{name}@{locked}"] = stand_in
+            if text:
+                lock = json.loads(text)
+                if _drop_npm_lock_entries(lock, name, locked):
+                    text = json.dumps(lock, indent=2) + "\n"
+    if lock_path and text and lockfile == "yarn.lock" and not berry:
+        lock_path.write_text(text)
+    if lock_path and text and manager == "npm":
+        lock_path.write_text(text)
+    (directory / "package.json").write_text(json.dumps(package, indent=2) + "\n")
+    return swaps
