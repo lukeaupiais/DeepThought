@@ -7965,6 +7965,7 @@ def extract_call_sites(
     definitions,
     *,
     expander: "RustExpander | None" = None,
+    held: dict | None = None,
 ) -> list[CallSite]:
     """Named call sites with their innermost enclosing declaration.
 
@@ -7996,7 +7997,8 @@ def extract_call_sites(
     )
     script = file.endswith((*LANGUAGES["javascript"][0], *LANGUAGES["typescript"][0]))
     sites, ordinals, bindings, receivers, scopes = [], {}, {}, {}, {}
-    value_sources, decisions = {}, {}
+    value_sources = {} if held is None else held
+    decisions = {}
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
@@ -8871,9 +8873,11 @@ def declaration_sources(
     return sources_of_declarations(nodes, content)
 
 
-def sources_of_declarations(nodes: dict, content: bytes) -> dict:
+def sources_of_declarations(nodes: dict, content: bytes, held=None) -> dict:
     """``declaration_sources`` for the declarations an extractor recorded
-    in ``nodes`` (id -> (node, name)) while reading ``content``."""
+    in ``nodes`` (id -> (node, name)) while reading ``content``. ``held``
+    ({function node id: _value_sources}) keeps what call-site extraction
+    already found in the same tree."""
     lines = content.split(b"\n")
     sources = {}
     for definition_id, (node, name) in nodes.items():
@@ -8910,12 +8914,17 @@ def sources_of_declarations(nodes: dict, content: bytes) -> dict:
             function = function.child_by_field_name("value")
         used = parts = returned = stores = stored = copies = None
         if function is not None and function.type in _FUNCTION_NODES:
-            held = _value_sources(function, content)
-            used = _parameter_lines(function, content, held)
-            parts = _parameter_lines(function, content, held, parts=True)
-            returned = _return_sources(function, content, held)
-            stores = _field_store_lines(function, content, held)
-            stored = _field_store_sources(function, content, held)
+            if held is not None and function.id in held:
+                values = held[function.id]
+            else:
+                values = _value_sources(function, content)
+                if held is not None:
+                    held[function.id] = values
+            used = _parameter_lines(function, content, values)
+            parts = _parameter_lines(function, content, values, parts=True)
+            returned = _return_sources(function, content, values)
+            stores = _field_store_lines(function, content, values)
+            stored = _field_store_sources(function, content, values)
             copies = _member_copies(function, content)
         sources[definition_id] = {
             **({"parameter_lines": used} if used else {}),
