@@ -193,19 +193,28 @@ _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 def fixture_uses(sources):
     """Every fixture use in ``sources`` (repository-relative path to Python
     text), once each, in file and line order. Files that do not parse are
-    skipped."""
-    trees = {}
-    for path, text in sources.items():
-        try:
-            trees[path] = ast.parse(text)
-        except (SyntaxError, ValueError):
-            continue
-    imports = {path: _fixture_names(tree) for path, tree in trees.items()}
+    skipped.
+
+    Only test modules and conftest.py files can request or provide a
+    fixture here, so only they are parsed, and each tree is dropped once
+    read: a large repository's trees do not fit in memory together."""
+
+    def parsed():
+        """(path, tree) of each test module that parses, in path order."""
+        for path in sorted(sources):
+            if not _is_test_module(path):
+                continue
+            try:
+                yield path, ast.parse(sources[path])
+            except (SyntaxError, ValueError):
+                continue
+
+    imports = {}
     # Fixtures by module, and by class within a module, with whether each
     # is autouse.
     module_fixtures, class_fixtures = {}, {}
-    for path, tree in trees.items():
-        modules, bare = imports[path]
+    for path, tree in parsed():
+        modules, bare = imports[path] = _fixture_names(tree)
         own = module_fixtures.setdefault(path, {})
         for node in tree.body:
             if isinstance(node, _FUNCTIONS):
@@ -281,11 +290,9 @@ def fixture_uses(sources):
             if target is not None:
                 uses.append(FixtureUse(itself, target, name, line, rule))
 
-    for path in sorted(trees):
-        if not _is_test_module(path):
-            continue
+    for path, tree in parsed():
         modules, _ = imports[path]
-        for node in trees[path].body:
+        for node in tree.body:
             if isinstance(node, _FUNCTIONS):
                 consume(node, path, None, False)
             elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):

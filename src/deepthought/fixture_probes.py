@@ -177,16 +177,21 @@ def _import_line(tree, lines, before):
 def plan(sources):
     """The rewrite of ``sources`` (repository-relative path to Python text)
     that gives each fixture parameter its fixture's value as default."""
-    trees = {}
-    for path, text in sources.items():
-        try:
-            trees[path] = ast.parse(text)
-        except (SyntaxError, ValueError):
-            continue
     requested = {}
     for use in fixture_uses(sources):
         if use.rule == "parameter":
             requested.setdefault(use.consumer, {})[use.name] = use.fixture
+    # Only the files of the requesting functions and of their fixtures are
+    # read again: the rest of a large repository's trees are never needed.
+    needed = {consumer[0] for consumer in requested} | {
+        place[0] for names in requested.values() for place in names.values()
+    }
+    trees = {}
+    for path in sorted(needed):
+        try:
+            trees[path] = ast.parse(sources[path])
+        except (SyntaxError, ValueError):
+            continue
     functions = {path: _functions(tree) for path, tree in trees.items()}
     lines = {path: sources[path].splitlines(keepends=True) for path in trees}
     edits = {}  # path -> [(line, byte column, text)]
