@@ -226,7 +226,7 @@ class EvaluationTests(unittest.TestCase):
             ]
             self.assertEqual(
                 [(c["callee"], c["rule_id"], c["receipt"]) for c in calls],
-                [("f", "scip.call-occurrence", receipt["receipt_sha256"])],
+                [("f", "scip.call-occurrence", receipt["stamp_sha256"])],
             )
             # A missing indexer stops the preparation.
             with patch.dict(

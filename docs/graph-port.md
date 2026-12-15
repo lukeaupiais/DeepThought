@@ -421,7 +421,11 @@ and whose own name is the one written at it. Columns are converted between the
 index's encoding and UTF-8 bytes; documents that leave the encoding unspecified
 are read as scip-python and scip-typescript write them (UTF-16 code units) and
 otherwise as bytes (scip-go). These edges carry `resolved` evidence, the
-indexer as `producer` (`name@version`) and the index's `receipt` digest.
+indexer as `producer` (`name@version`) and the index's `receipt` digest: the
+digest of its receipt apart from the source files, the index bytes and the
+documents it holds (`stamp_sha256` in the indexer report), so it names the
+run (indexer, version, executable, arguments, project, module, dependencies)
+and a source change leaves the facts it does not change as they were.
 Several indexes of one indexer (a second pass, one index per Go module) share
 their global symbols, so a call in one links to a declaration another defines:
 

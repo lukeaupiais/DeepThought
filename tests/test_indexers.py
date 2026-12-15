@@ -535,9 +535,13 @@ class IndexersTest(unittest.TestCase):
         self.assertTrue(ran)
         self.assertNotEqual(changed["receipt_sha256"], first["receipt_sha256"])
         indexers.validate_receipt(self.root, changed["index"])
+        # The facts' stamp names the run, not its inputs: a changed source
+        # file leaves the facts it does not change as they were.
+        self.assertEqual(changed["stamp_sha256"], first["stamp_sha256"])
         with (self.bin / "scip-go").open("a") as stream:
             stream.write("# another build\n")
-        _, _, ran = index(self.out / "4")
+        rebuilt, _, ran = index(self.out / "4")
+        self.assertNotEqual(rebuilt["stamp_sha256"], first["stamp_sha256"])
         self.assertTrue(ran)
 
     def test_an_index_built_while_dependencies_failed_is_never_reused(self):
@@ -717,7 +721,7 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(
             ingest.call_args.kwargs["max_index_bytes"], index.stat().st_size
         )
-        self.assertEqual(receipt, report["runs"][0]["receipt_sha256"])
+        self.assertEqual(receipt, report["runs"][0]["stamp_sha256"])
         self.assertEqual([c.file for c in source.coverage], ["src/pkg/a.py"])
         (self.root / "src" / "pkg" / "a.py").write_text("def f():\n    return 2\n")
         with self.assertRaisesRegex(ValueError, "inputs changed"):
@@ -936,6 +940,7 @@ class DefaultIndexTest(unittest.TestCase):
             )
             report, scip_indexes = index_scip(args, Path(scratch) / "out")
             self.assertEqual(report["uncovered"], 0)
+            stamp = report["runs"][0]["stamp_sha256"]
             output = asyncio.run(
                 TreeSitterTool(root).analyze(
                     "repo", languages={"python"}, scip_indexes=scip_indexes
@@ -949,9 +954,7 @@ class DefaultIndexTest(unittest.TestCase):
             .startswith("repo::pkg/a.py::helper::")
         )
         self.assertEqual(calls[0].properties["producer"], "scip-python@0.6.8")
-        self.assertEqual(
-            calls[0].properties["receipt"], report["runs"][0]["receipt_sha256"]
-        )
+        self.assertEqual(calls[0].properties["receipt"], stamp)
 
     def test_a_file_scip_python_crashes_on_is_left_out_of_the_index(self):
         # scip-python 0.6.8 stops on a multi-line f-string that nests the
