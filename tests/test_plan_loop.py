@@ -4234,6 +4234,20 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("not_added", answer, answer)
         self.assertIn("members", answer["not_added"][0]["says"])
+        # A header that keeps the members but widens one is a range: added,
+        # and its users are listed to decide.
+        widened = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["Box"],
+                    "signature": "class Box:\n    width: int | None\n    height: int",
+                }
+            ],
+        )
+        self.assertNotIn("not_added", widened, widened)
 
     async def test_a_statement_lists_what_it_reaches_to_decide_until_green(self):
         plan, names = await self.open()

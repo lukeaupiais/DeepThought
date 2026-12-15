@@ -2785,7 +2785,13 @@ async def _vague(plan, c, edit, shaped):
     facts = await _seam_facts(plan, state.get("seeds") or ())
     held = st.records(st.seams(facts))
     if held and not any(x["kind"] in ("range", "check") for x in stated):
-        return await refuse(st.record_question(sorted({f["name"] for f in held})))
+        if not (c.get("signature") or edit.get("signature") or c.get("signatures")):
+            return await refuse(st.record_question(sorted({f["name"] for f in held})))
+        # A record header that adds no member changes what its members
+        # hold or accept (a wider type, a rule on one): what it holds now
+        # covers more or less, so the graph reaches its users as a range.
+        for one in [c, *made]:
+            one["exactly"] = [*(c.get("exactly") or []), {"kind": "range"}]
     if stated:
         if any(x["kind"] == "shape" for x in stated) and len(stated) == 1:
             return await refuse(

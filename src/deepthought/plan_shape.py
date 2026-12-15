@@ -7,8 +7,11 @@ signature or behaviour change itself:
 
 - the same parameters and result: the shape stays (a behaviour change);
 - parameters added after the existing ones that callers may leave out (a
-  default value, an optional parameter, a rest or variadic parameter): the
-  shape stays for every caller;
+  default value, an optional parameter, a rest or variadic parameter), a
+  parameter renamed where callers pass parameters by position (every focus
+  language but Python), or a result written down that was left to
+  inference (not Go, which writes every result): the shape stays for every
+  caller;
 - otherwise (a parameter added, removed, retyped or reordered, or the result
   changed): the shape changes, and every place that uses the declaration
   through its signature must change with it.
@@ -92,6 +95,37 @@ def _optional(param):
     )
 
 
+def _positional(prefix):
+    """Whether callers pass this header's parameters by position only: every
+    focus language but Python, whose callers may name them (``def``)."""
+    return re.search(r"(^|\s)def\s", " " + prefix) is None
+
+
+def _go(prefix):
+    return re.match(r"\s*func\b", prefix) is not None
+
+
+def _param_types(params, go):
+    """Each parameter as (type, optional), its name left out: the text after
+    ``:`` (TypeScript, Python), else after the name (Go, where names sharing
+    one type take the type of the next that has one); a JavaScript parameter
+    has no type."""
+    out = []
+    for p in params:
+        p = p.split("=", 1)[0].strip() if not go else p
+        if go:
+            words = p.split(None, 1)
+            kind = words[1].strip() if len(words) == 2 else None
+        else:
+            kind = p.split(":", 1)[1].strip() if ":" in p else ""
+        out.append([kind, _optional(p) or re.match(r"^[\w$]+\?", p) is not None])
+    if go:
+        for i in range(len(out) - 2, -1, -1):
+            if out[i][0] is None:
+                out[i][0] = out[i + 1][0]
+    return [tuple(x) for x in out]
+
+
 def compare(old, new):
     """``("same" | "compatible" | "changed" | "renamed" | "unknown", why)``:
     how the header ``new`` differs from ``old`` for the code that uses it."""
@@ -106,8 +140,23 @@ def compare(old, new):
     ra, rb = _norm(a[2]), _norm(b[2])
     if pa == pb and ra == rb:
         return "same", "same parameters and result"
-    if ra != rb:
+    go = _go(a[0])
+    params_same = pa == pb or (
+        len(pa) == len(pb)
+        and _positional(a[0])
+        and _param_types(pa, go) == _param_types(pb, go)
+    )
+    if ra != rb and not (not ra and not go):
         return "changed", f"result {ra or '(none)'} -> {rb or '(none)'}"
+    # An unwritten result (TypeScript, JavaScript, Python) is the one the
+    # code returns: writing it down changes nothing for callers. Go writes
+    # every result, so a Go header without one returns nothing.
+    if params_same:
+        return "compatible", (
+            "the result is written down"
+            if ra != rb
+            else "only parameter names changed; callers pass them by position"
+        )
     if pb[: len(pa)] == pa and all(_optional(p) for p in pb[len(pa) :]):
         return "compatible", "only parameters callers may leave out were added"
     return "changed", f"parameters ({', '.join(pa)}) -> ({', '.join(pb)})"
@@ -231,7 +280,10 @@ def _body(header):
         for i in range(start, len(header)):
             if header[i] in _OPEN:
                 depth += 1
-            elif header[i] in _CLOSE:
+            elif header[i] in _CLOSE and not (
+                # The ``>`` of an arrow (``=>``, ``->``) closes nothing.
+                header[i] == ">" and header[i - 1] in "=-"
+            ):
                 depth -= 1
                 if depth == 0:
                     return header[start + 1 : i]
