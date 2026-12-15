@@ -96,6 +96,7 @@ _CALLERS = (
     "MATCH (d)-[k:CALLS|REFERENCES_FUNCTION]->(x) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN DISTINCT x.name AS via, k.line AS line, k.value_from AS value_from, "
+    "type(k) AS link, "
     "elementId(x) AS callee, " + _NODE
 )
 
@@ -127,7 +128,7 @@ _OTHER_USERS = (
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "AND coalesce(d.file_path, d.path) <> t.file_path "
     "AND NOT elementId(d) IN $ids "
-    "RETURN DISTINCT t.name AS via, k.line AS line, " + _NODE
+    "RETURN DISTINCT t.name AS via, k.line AS line, type(k) AS link, " + _NODE
 )
 
 

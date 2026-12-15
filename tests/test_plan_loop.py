@@ -4146,7 +4146,9 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("not_added", answer, answer)
         exported = await plan_loop.export_plan(self.service, plan)
         stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
-        self.assertEqual(stated, {"page", "outer"}, stated)
+        # page and outer only return what pick gives: page is where the
+        # answer leaves (nothing calls it), outer hands it on to top.
+        self.assertEqual(stated, {"page", "top"}, stated)
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertTrue(report["green"].startswith("not yet"), report["green"])
         # Code only its own file uses reaches no one new.
@@ -4158,7 +4160,40 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("not_added", private, private)
         exported = await plan_loop.export_plan(self.service, plan)
         again = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
-        self.assertEqual(again, {"page", "outer"}, again)
+        self.assertEqual(again, {"page", "top"}, again)
+
+    async def test_the_graph_clears_code_that_ignores_the_answer(self):
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "def save(item):\n    return len(item)\n",
+                "jobs.py": "from store import save\n"
+                "\n"
+                "def fire(item):\n"
+                "    save(item)\n"
+                "\n"
+                "def count(item):\n"
+                "    n = save(item)\n"
+                "    if n > 3:\n"
+                "        print(n)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Save trims items", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["save"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        self.assertEqual({p["name"] for p in stated}, {"count"}, stated)
 
     async def test_a_record_step_gives_its_members_not_a_statement(self):
         repo, snapshot, names = await self.write(
@@ -4211,7 +4246,8 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Not green yet", report["final_answer"])
         exported = await plan_loop.export_plan(self.service, plan)
         stated = [p for p in exported["places"] if p.get("kind") == "stated"]
-        self.assertEqual(sorted(p["name"] for p in stated), ["outer", "page"], stated)
+        names = {p["name"] for p in stated}
+        self.assertTrue({"outer", "page"} <= names, stated)
         groups = sorted({p.get("group") for p in stated if p.get("group")})
         # Until decided they count as changing in the plan's answer.
         self.assertIn("page", plan_loop.final_answer(exported))

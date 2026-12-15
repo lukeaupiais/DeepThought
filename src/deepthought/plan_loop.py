@@ -50,6 +50,7 @@ from . import plan_overlay as ov
 from . import plan_shape as shape
 from . import plan_statements as st
 from . import plan_session as ps
+from . import result_use as result_use_mod
 from .result_use import result_use
 
 VERDICTS = ("change", "covered", "not_affected")
@@ -206,7 +207,8 @@ def _reached(plan):
             line=r.get("line"),
             name=r.get("name") or r["file"],
             mechanism=f"step {r['step']} {_statement_words(r['statement'])}"
-            + (f" (via {r['via']})" if r.get("via") else ""),
+            + (f" (via {r['via']})" if r.get("via") else "")
+            + (f"; {r['use']} at line {r['line']}" if r.get("use") else ""),
             test=ps._is_test(r["file"]),
         )
         put(r["id"], place, "stated", [r["step"]])
@@ -410,6 +412,8 @@ async def _refresh_stated(plan):
                 database=service.database, default_access_mode="READ"
             ) as s:
                 found = await st.reached(s, x, ids, of_ids, repo, snap)
+            if x["kind"] == "users":
+                found = await _sorted_users(plan, found, ids)
         except Exception:  # noqa: BLE001 - a statement's reach, never a failure
             continue
         for r in found:
@@ -417,6 +421,63 @@ async def _refresh_stated(plan):
                 continue
             rows.append({**r, "step": ident, "statement": x})
     plan["stated"] = {"key": key, "rows": rows}
+
+
+_USE_WORDS = {
+    result_use_mod.USES: "acts on the result",
+    result_use_mod.RETURNS: "hands the result on",
+}
+
+
+async def _sorted_users(plan, rows, ids):
+    """Sort the users a behaviour step reaches by what each does with the
+    changed call, read from its own syntax (``result_use``): a caller that
+    ignores the result cannot see a different answer and is left out (a
+    changed side effect reaches the readers of what it writes instead); a
+    caller that only returns it hands the change on, so its own callers are
+    reached in its place, as many calls up as ``input`` follows; a caller
+    that acts on it, and every user that is not a plain call, stays to
+    decide. Each kept row says what it does (``use``)."""
+    service = plan["service"]
+    scope = {"repo_url": plan["repo_url"], "snapshot_id": plan["snapshot_id"]}
+    out, seen = [], set(ids)
+    frontier = list(rows)
+    for depth in range(st._INPUT_DEPTH + 1):
+        calls = sorted({r["id"] for r in frontier if r.get("link") == "CALLS"})
+        found = await _read(service, _SOURCES, ids=calls) if calls else []
+        code = {f["id"]: (f["code"], f["start"]) for f in found}
+        onward = {}
+        for r in frontier:
+            key = (r["id"], r.get("via"))
+            if key in seen or r["id"] in seen:
+                continue
+            seen.add(key)
+            use = None
+            if r.get("link") == "CALLS" and r.get("line") and r.get("via"):
+                source, start = code.get(r["id"], (None, None))
+                use = result_use(r["file"], source, start, [r["line"]], [r["via"]])
+            if use == result_use_mod.IGNORES:
+                continue
+            if use == result_use_mod.RETURNS and depth < st._INPUT_DEPTH:
+                onward[r["id"]] = r
+                continue
+            out.append({**r, "use": _USE_WORDS.get(use)})
+        if not onward:
+            break
+        seen |= set(onward)
+        async with service.driver.session(
+            database=service.database, default_access_mode="READ"
+        ) as s:
+            frontier = await st._rows(s, st._CALLERS, ids=sorted(onward), **scope)
+        # Code that hands the answer on and that nothing calls is where it
+        # leaves: it stays to decide.
+        called = {r.get("callee") for r in frontier}
+        out += [
+            {**r, "use": _USE_WORDS[result_use_mod.RETURNS]}
+            for i, r in onward.items()
+            if i not in called
+        ]
+    return out
 
 
 _SOURCES = """
@@ -3379,10 +3440,14 @@ async def _edit_plan(
                         one
                         and before[a]["kind"] == "forced"
                         and before[a]["auto"] == "suggested"
+                        and not _exact()
                     ):
                         # A suggested edit is rejected by its own place,
                         # with a reason (a compatible signature change);
                         # a note over its file or area never rejects it.
+                        # With statements on, a proven break is not the
+                        # agent's to wave off: a compatible header (callers
+                        # optional, a default) or a narrower step is.
                         pass
                     elif before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
