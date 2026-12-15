@@ -1463,7 +1463,11 @@ def _read(text, directory, members, facts):
                 item.get("name_line"),
                 item.get("name_column"),
             )
-            if file not in members or key in seen:
+            # A call of the module's own helper around an environment lookup
+            # (parseString(&c.Port, "PORT")) is kept wherever it is: the
+            # file was not chosen for a lookup it does not spell out.
+            helper = kind == "call" and bool(item.get("via"))
+            if (file not in members and not helper) or key in seen:
                 continue  # a package checked with and without its tests
             seen.add(key)
             (facts.calls if kind == "call" else facts.module_calls).append(
