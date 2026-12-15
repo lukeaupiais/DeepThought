@@ -519,6 +519,11 @@ def prepare(root, scratch, *, environ=None, timeout=600):
             f"{i['directory']}: {i.get('detail', '')[-300:]}"
             for i in outcome["installs"]
         )
+        # The copy holds every source and any node_modules the workspace
+        # already had, so the indexer reads the same files there, and
+        # configurations nothing installed can get stand-ins in it without
+        # touching the workspace.
+        outcome["root"] = str(copy)
         return outcome
     if (
         len(succeeded) < len(outcome["installs"])
