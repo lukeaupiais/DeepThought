@@ -925,6 +925,142 @@ class UnreachableDependencyLocationTest(unittest.TestCase):
             self.assertEqual(set(root["dependencies"]), {"kitten", "left"})
 
 
+class WithdrawnReleaseTest(unittest.TestCase):
+    """A pinned release the registry has withdrawn gets the nearest
+    published release of its compatible line, and the rest installs as
+    the lockfile pins it."""
+
+    BERRY_LOCK = (
+        "__metadata:\n  version: 8\n\n"
+        '"cal@npm:^0.20.1":\n  version: 0.20.1\n'
+        '  resolution: "cal@npm:0.20.1"\n\n'
+        '"cal@npm:0.21.0, cal@npm:^0.21.0":\n  version: 0.21.0\n'
+        '  resolution: "cal@npm:0.21.0"\n'
+    )
+
+    def test_each_manager_reports_the_withdrawn_release(self):
+        output = "\n".join(
+            [
+                '➤ YN0016: │ cal@npm:0.20.1: Registry failed to return reference "0.20.1"',
+                "npm error 404 Not Found - GET https://registry.npmjs.org/@acme/kit/-/kit-2.3.4.tgz",
+                " ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/left/-/left-1.0.1.tgz: Not Found - 404",
+                # A tarball fetched without a failure is not withdrawn.
+                "fetched https://registry.npmjs.org/ok/-/ok-1.0.0.tgz",
+            ]
+        )
+        self.assertEqual(
+            js_dependencies.withdrawn_releases(output),
+            [("@acme/kit", "2.3.4"), ("cal", "0.20.1"), ("left", "1.0.1")],
+        )
+
+    def test_the_stand_in_comes_from_the_same_compatible_line(self):
+        nearest = js_dependencies.nearest_release
+        published = ["0.19.0", "0.20.0", "0.21.0", "1.2.0", "1.4.0", "2.0.0-rc.1"]
+        self.assertEqual(nearest("0.20.1", published), "0.20.0")
+        self.assertEqual(nearest("1.3.0", published), "1.2.0")
+        self.assertEqual(nearest("1.0.0", published), "1.2.0")
+        self.assertIsNone(nearest("0.22.0", published))
+        self.assertIsNone(nearest("2.0.0", published))
+
+    def test_a_yarn_berry_lockfile_pins_through_its_descriptors(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            write(
+                root,
+                {
+                    "package.json": json.dumps({"resolutions": {"x": "1.0.0"}}),
+                    "yarn.lock": self.BERRY_LOCK,
+                },
+            )
+            with mock.patch.object(
+                js_dependencies, "registry_versions", return_value=["0.20.0", "0.21.0"]
+            ):
+                pinned = js_dependencies.pin_withdrawn_releases(
+                    root, "yarn", True, [("cal", "0.20.1")]
+                )
+            self.assertEqual(
+                pinned, [{"name": "cal", "version": "0.20.1", "substitute": "0.20.0"}]
+            )
+            package = json.loads((root / "package.json").read_text())
+            self.assertEqual(
+                package["resolutions"], {"x": "1.0.0", "cal@npm:^0.20.1": "npm:0.20.0"}
+            )
+
+    def test_npm_and_pnpm_pin_the_withdrawn_release_alone(self):
+        for manager, field in (("npm", ["overrides"]), ("pnpm", ["pnpm", "overrides"])):
+            with tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                write(root, {"package.json": "{}"})
+                with mock.patch.object(
+                    js_dependencies,
+                    "registry_versions",
+                    return_value=["1.0.0", "1.1.0"],
+                ):
+                    js_dependencies.pin_withdrawn_releases(
+                        root, manager, False, [("left", "1.0.1")]
+                    )
+                found = json.loads((root / "package.json").read_text())
+                for key in field:
+                    found = found[key]
+                self.assertEqual(found, {"left@1.0.1": "1.0.0"}, manager)
+
+    def test_prepare_retries_with_the_stand_in_and_records_it(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "ws"
+            write(
+                root,
+                {
+                    "package.json": '{"dependencies": {"cal": "^0.20.1"}}',
+                    "yarn.lock": self.BERRY_LOCK,
+                },
+            )
+            calls = []
+
+            def install(root, copy, relative, manager, arguments, *rest):
+                calls.append(arguments)
+                if arguments is js_dependencies.YARN_BERRY_RELOCK:
+                    (copy / relative / "node_modules").mkdir()
+                    return {"directory": relative, "status": "installed"}
+                return {
+                    "directory": relative,
+                    "status": "failed",
+                    "detail": "YN0016: │ cal@npm:0.20.1: Registry failed to"
+                    ' return reference "0.20.1"',
+                }
+
+            with (
+                mock.patch.object(js_dependencies, "_install", side_effect=install),
+                mock.patch.object(
+                    js_dependencies, "registry_versions", return_value=["0.20.0"]
+                ),
+                mock.patch.object(js_dependencies, "acquire_types", return_value={}),
+                mock.patch.object(
+                    js_dependencies, "link_unbuilt_outputs", return_value=[]
+                ),
+            ):
+                outcome = js_dependencies.prepare(root, Path(scratch) / "s")
+            self.assertEqual(
+                calls, [js_dependencies.YARN_BERRY, js_dependencies.YARN_BERRY_RELOCK]
+            )
+            self.assertEqual(outcome["status"], "installed")
+            self.assertEqual(
+                outcome["withdrawn_releases"],
+                [
+                    {
+                        "directory": ".",
+                        "name": "cal",
+                        "version": "0.20.1",
+                        "substitute": "0.20.0",
+                    }
+                ],
+            )
+            self.assertIn("cal 0.20.1 withdrawn", outcome["reason"])
+            # The workspace itself is untouched.
+            self.assertNotIn(
+                "resolutions", json.loads((root / "package.json").read_text())
+            )
+
+
 @unittest.skipUnless(shutil.which("npm"), "Install npm")
 class UnreachableDependencyHostTest(unittest.TestCase):
     """A dependency on a URL its host refuses is left out, and the
