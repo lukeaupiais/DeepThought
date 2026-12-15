@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from deepthought.analysis_tools.contracts import (
@@ -25,9 +26,13 @@ from deepthought.analysis_tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
+from deepthought.storage.graph import bulk_import
 from deepthought.storage.graph.bulk_import import (
     Unrepresentable,
+    automatic,
     configured_command,
+    docker_command,
+    docker_container,
     write_import_set,
 )
 from deepthought.storage.graph.writer import BatchConfig, GraphWriter, _prepare
@@ -35,7 +40,6 @@ from deepthought.storage.graph.writer import BatchConfig, GraphWriter, _prepare
 from evidence_fixtures import FIXTURE_EVIDENCE
 
 REPO = "https://example.invalid/bulk"
-SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "neo4j_bulk_import.sh"
 
 
 def edge_cases(snapshot="bulk-v1"):
@@ -263,12 +267,48 @@ class ImportSetTests(unittest.TestCase):
 
     def test_the_command_comes_from_the_environment(self):
         self.assertIsNone(configured_command({}))
+        self.assertTrue(automatic({}))
+        off = {"DEEPTHOUGHT_NEO4J_BULK_IMPORT": "off"}
+        self.assertIsNone(configured_command(off))
+        self.assertFalse(automatic(off))
         self.assertEqual(
             configured_command(
                 {"DEEPTHOUGHT_NEO4J_BULK_IMPORT": "tools/x.sh 'my store'"}
             ),
             ["tools/x.sh", "my store"],
         )
+
+
+class ContainerLookupTests(unittest.TestCase):
+    LISTED = (
+        "aaa\t0.0.0.0:7702->7687/tcp, [::]:7702->7687/tcp\n"
+        "bbb\t127.0.0.1:7704->7687/tcp, 7474/tcp\n"
+        "ccc\t\n"
+    )
+
+    def lookup(self, host, port, listed=LISTED):
+        done = subprocess.CompletedProcess([], 0, stdout=listed, stderr="")
+        with (
+            patch.object(bulk_import.shutil, "which", return_value="/usr/bin/docker"),
+            patch.object(bulk_import.subprocess, "run", return_value=done),
+        ):
+            return docker_container(host, port)
+
+    def test_the_container_publishing_the_bolt_port_is_found(self):
+        self.assertEqual(self.lookup("127.0.0.1", 7702), "aaa")
+        self.assertEqual(self.lookup("localhost", 7704), "bbb")
+        self.assertEqual(self.lookup("::1", 7704), "bbb")
+
+    def test_remote_unpublished_or_ambiguous_servers_are_not_guessed(self):
+        self.assertIsNone(self.lookup("10.0.0.5", 7702))
+        self.assertIsNone(self.lookup("127.0.0.1", 7687))
+        self.assertIsNone(
+            self.lookup("127.0.0.1", 7702, "aaa\t:7702->7687/tcp\nbbb\t:7702->7687/tcp")
+        )
+
+    def test_the_import_command_runs_this_module(self):
+        command = docker_command("aaa")
+        self.assertEqual(command[1:], ["-m", bulk_import.__name__, "docker", "aaa"])
 
 
 IMAGE = os.environ.get("DEEPTHOUGHT_TEST_NEO4J_IMAGE")
@@ -312,6 +352,7 @@ class BulkRoundTripTests(unittest.TestCase):
         if started.returncode:
             raise unittest.SkipTest("Could not start Neo4j: " + started.stderr)
         cls.uri = f"bolt://127.0.0.1:{port}"
+        cls.container_id = started.stdout.strip()
 
     @classmethod
     def tearDownClass(cls):
@@ -335,20 +376,28 @@ class BulkRoundTripTests(unittest.TestCase):
                 except Exception:  # noqa: BLE001 -- still starting
                     await asyncio.sleep(1)
             await setup_schema(driver)
-            writer = GraphWriter(
-                driver,
-                BatchConfig(bulk_import_timeout_seconds=600),
-                bulk_import=[str(SCRIPT), self.container],
-            )
-            seen = {}
-            output = edge_cases()
-            stats = await writer.write(
-                output,
-                repo_url=REPO,
-                on_prepared=lambda payload, fingerprint: seen.update(
-                    payload=payload, fingerprint=fingerprint
-                ),
-            )
+            # No command given: the writer finds the container serving the
+            # database (any graph size here).
+            environ = {
+                k: v for k, v in os.environ.items() if k != bulk_import.ENVIRONMENT
+            }
+            with (
+                patch.dict(os.environ, environ, clear=True),
+                patch.object(bulk_import, "AUTO_RECORDS", 0),
+            ):
+                writer = GraphWriter(
+                    driver, BatchConfig(bulk_import_timeout_seconds=600)
+                )
+                seen = {}
+                output = edge_cases()
+                stats = await writer.write(
+                    output,
+                    repo_url=REPO,
+                    on_prepared=lambda payload, fingerprint: seen.update(
+                        payload=payload, fingerprint=fingerprint
+                    ),
+                )
+            self.assertEqual(writer._found[-1], self.container_id)
             self.assertEqual(stats.errors, [])
             self.assertTrue(stats.bulk_loaded)
             payload = seen["payload"]

@@ -16,19 +16,32 @@ set's directory and the database name appended. It stops the server, runs
 that directory as its working directory, and starts the server again.
 ``tools/neo4j_bulk_import.sh`` does this for a Neo4j container.
 
+With the variable unset, the writer finds such a container itself: a local
+Community server whose bolt port a running Docker container publishes is
+loaded through ``docker_command`` (this module run as a program), but only
+for a large graph (``AUTO_RECORDS``), where an import beats transactions
+despite the restart. Setting the variable to ``off`` turns bulk loading off.
+
 An import set is written only when every value has an exact CSV form. A
 property name the CSV header cannot carry, or array text that uses every
 candidate delimiter, raises ``Unrepresentable`` and the caller writes through
 transactions instead.
 """
 
+import ipaddress
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ENVIRONMENT = "DEEPTHOUGHT_NEO4J_BULK_IMPORT"
+_OFF = {"0", "off", "false", "no"}
+# An import restarts the server (about 15 s); transactions write about 10,000
+# records a second, so a found container is used from this many records on.
+AUTO_RECORDS = 200_000
 
 # The CSV header names each property and its type with ':' separators, so only
 # names without them are safe; identifiers always are.
@@ -205,9 +218,99 @@ def write_import_set(payload, marker, directory):
 
 def configured_command(environ=None):
     """The operator's import command from ``DEEPTHOUGHT_NEO4J_BULK_IMPORT``,
-    or ``None`` when bulk loading is not set up."""
+    or ``None`` when it is unset or ``off`` (see ``automatic``)."""
     value = (os.environ if environ is None else environ).get(ENVIRONMENT, "")
+    if value.strip().lower() in _OFF:
+        return None
     return shlex.split(value) or None
+
+
+def automatic(environ=None):
+    """Whether the writer may look for a Neo4j container itself: the
+    variable is unset (empty)."""
+    return not (os.environ if environ is None else environ).get(ENVIRONMENT, "").strip()
+
+
+def _local(host):
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def docker_container(host, port, timeout=10):
+    """The id of the one running Docker container publishing ``port`` on this
+    machine, or ``None`` (not local, no Docker, none or several)."""
+    if not _local(str(host)) or shutil.which("docker") is None:
+        return None
+    try:
+        listed = subprocess.run(
+            ["docker", "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Ports}}"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode:
+        return None
+    found = set()
+    for line in listed.stdout.splitlines():
+        container, _, ports = line.partition("\t")
+        for mapping in ports.split(","):
+            published, arrow, _ = mapping.strip().partition("->")
+            if arrow and published.rpartition(":")[2] == str(port):
+                found.add(container)
+    return found.pop() if len(found) == 1 else None
+
+
+def docker_command(container):
+    """The import command for a Neo4j container (see ``_docker_import``)."""
+    return [sys.executable, "-m", __name__, "docker", container]
+
+
+def _docker_import(container, directory, database):
+    """Kill the container, import with its image and volumes, start it.
+
+    The writer imports only into a database it found empty, so the server is
+    killed rather than shut down: there is nothing to flush, and Neo4j
+    recovers its system database on start."""
+
+    def docker(*arguments, **options):
+        return subprocess.run(["docker", *arguments], check=False, **options)
+
+    image = docker(
+        "inspect", "-f", "{{.Config.Image}}", container, capture_output=True, text=True
+    )
+    if image.returncode:
+        sys.stderr.write(image.stderr)
+        return image.returncode
+    killed = docker("kill", container, stdout=subprocess.DEVNULL)
+    if killed.returncode:
+        return killed.returncode
+    try:
+        return docker(
+            "run",
+            "--rm",
+            "--volumes-from",
+            container,
+            "-v",
+            f"{Path(directory).resolve()}:/import",
+            "-w",
+            "/import",
+            image.stdout.strip(),
+            "neo4j-admin",
+            "database",
+            "import",
+            "full",
+            "@/import/import.args",
+            database,
+        ).returncode
+    finally:
+        docker("start", container, stdout=subprocess.DEVNULL)
 
 
 def run_import(command, directory, database, timeout):
@@ -224,3 +327,9 @@ def run_import(command, directory, database, timeout):
         raise RuntimeError(
             f"Bulk import command failed ({completed.returncode}): {tail}"
         )
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 5 or sys.argv[1] != "docker":
+        sys.exit(f"usage: {sys.argv[0]} docker <container> <directory> <database>")
+    sys.exit(_docker_import(*sys.argv[2:]))
