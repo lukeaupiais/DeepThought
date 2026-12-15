@@ -1270,19 +1270,67 @@ def _bind(result, scip_indexes, root):
         return bind_calls(result, scip_indexes, root, pyright)
 
 
-def _points_to_calls(result, root, linked):
+class _EarlyPointsTo:
+    """Jelly's call edges among an analysis's scripts, found on a thread of
+    their own: ``outcome(files)`` waits for them and gives ("calls", edges)
+    or ("error", why), or None when the run was for other files or stopped
+    in a way ``_points_to_calls`` meets itself (a missing tool)."""
+
+    _JELLY_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
+
+    def __init__(self, result, root):
+        import threading
+
+        self.files = js_callgraph.analyzed_scripts(result)
+        self.found = None
+        self.thread = None
+        if self.files:
+            self.thread = threading.Thread(
+                target=self._run, args=(root,), name="jelly-early", daemon=True
+            )
+            self.thread.start()
+
+    def _run(self, root):
+        try:
+            binary = js_callgraph.locate_jelly()
+        except Exception:
+            return
+        try:
+            self.found = (
+                "calls",
+                js_callgraph.points_to_calls(root, self.files, binary),
+            )
+        except self._JELLY_ERRORS as error:
+            self.found = ("error", str(error))
+        except Exception:
+            pass
+
+    def outcome(self, files):
+        if self.thread is None:
+            return None
+        self.thread.join()
+        return self.found if files == self.files else None
+
+
+def _points_to_calls(result, root, linked, early=None):
     """{"targets": {call site id: declaration ids}, "error": None or why
     Jelly gave nothing}: the pinned Jelly call graph of the analyzed
     JavaScript and TypeScript files, for the calls not in ``linked``. The
-    tool is required where there are any."""
+    tool is required where there are any. ``early``: an _EarlyPointsTo
+    already running for them."""
     files = js_callgraph.analyzed_scripts(result)
     if not files:
         return {"targets": {}, "error": None}
-    binary = js_callgraph.locate_jelly()
-    try:
-        calls = js_callgraph.points_to_calls(root, files, binary)
-    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
-        return {"targets": {}, "error": str(error)}
+    found = None if early is None else early.outcome(files)
+    if found is None:
+        binary = js_callgraph.locate_jelly()
+        try:
+            found = ("calls", js_callgraph.points_to_calls(root, files, binary))
+        except _EarlyPointsTo._JELLY_ERRORS as error:
+            found = ("error", str(error))
+    if found[0] == "error":
+        return {"targets": {}, "error": found[1]}
+    calls = found[1]
     return {
         "targets": js_callgraph.bind_points_to_calls(result, calls, root, linked),
         "error": None,
@@ -1476,6 +1524,7 @@ class TreeSitterTool(AnalysisTool):
         reuse,
         sources,
         announce=True,
+        signatures=None,
     ):
         return analyze_repository(
             self.repo_path,
@@ -1488,6 +1537,7 @@ class TreeSitterTool(AnalysisTool):
             previous=previous,
             reuse=reuse,
             sources=sources,
+            signatures=signatures,
             announce=announce,
         )
 
@@ -1526,7 +1576,7 @@ class TreeSitterTool(AnalysisTool):
                 () if skip_patterns is None else tuple(skip_patterns),
             )
         # Declarations' sources, read from the same trees as the facts.
-        read_sources = {}
+        read_sources, read_signatures = {}, {}
         result = self._read(
             repo_url,
             languages,
@@ -1536,6 +1586,7 @@ class TreeSitterTool(AnalysisTool):
             self.last_reuse,
             read_sources,
             announce=False,
+            signatures=read_signatures,
         )
         # JavaScript and TypeScript imports, and the calls bound through
         # them, are the TypeScript compiler's.
@@ -1546,6 +1597,9 @@ class TreeSitterTool(AnalysisTool):
         # A syntax error in source the language's own parser accepts is the
         # grammar's gap, not broken source.
         result, grammar_gaps_found = grammar_gaps.settled(result, self.repo_path)
+        # Jelly needs only the analyzed scripts: it runs while the passes
+        # below bind the rest.
+        points_to_early = _EarlyPointsTo(result, self.repo_path)
         self.last_analysis = result
         self.last_scip_report = None
         if scip_indexes is None and result.status == "failed":
@@ -2283,7 +2337,10 @@ class TreeSitterTool(AnalysisTool):
             )
         if package_uses:
             use_counts[scip_uses.USES_PACKAGE] = len(package_uses)
-        named_types = signature_types(result, scip_indexes, self.repo_path)
+        named_types = signature_types(
+            result, scip_indexes, self.repo_path, read_signatures
+        )
+        del read_signatures
         for fact in named_types:
             relationships.append(
                 RelationshipData(
@@ -2631,7 +2688,8 @@ class TreeSitterTool(AnalysisTool):
         points_to = _points_to_calls(
             result,
             self.repo_path,
-            {
+            early=points_to_early,
+            linked={
                 r.call_id
                 for r in binding.resolutions
                 if r.status == "linked" or r.reason in js_callgraph.DECIDED_REASONS

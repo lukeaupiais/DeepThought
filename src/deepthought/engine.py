@@ -68,8 +68,9 @@ _PARSE_DIAGNOSTICS = {"syntax_error"}
 _LAST_ANALYSIS = {}
 # The declarations' sources the last analysis that asked for them read, by
 # (resolved root, repository id): {file: ((digest, language, item macros),
-# sources)}. A later analysis that reuses a file's facts reuses its sources
-# while those three are the same (they are all the sources depend on).
+# sources, signature spans)}. A later analysis that reuses a file's facts
+# reuses them while those three are the same (all the sources depend on;
+# the spans carry the definitions they were found for).
 _LAST_SOURCES = {}
 # Called, then forgotten, once the next analysis is kept in _LAST_ANALYSIS:
 # a caller can start work that reuses it (a forked tool) while the analysing
@@ -303,8 +304,8 @@ class _Read:
         "supertypes",
         "packages",
         "impls",
-        # (file, (digest, language, item macros), its declaration_sources)
-        # when the job asked for them.
+        # (file, (digest, language, item macros), its declaration_sources,
+        # its signature spans) when the job asked for them.
         "sources",
     )
 
@@ -333,7 +334,8 @@ def _read_file(job):
     from the same tree."""
     *facts, wanted = job
     nodes = {} if wanted else None
-    found = _read_facts(tuple(facts), nodes)
+    trees = []
+    found = _read_facts(tuple(facts), nodes, trees)
     language, relative = facts[0], facts[4]
     if (
         nodes is not None
@@ -347,6 +349,7 @@ def _read_file(job):
                     relative,
                     (facts[5], language, tuple(facts[6])),
                     sources_of_declarations(nodes, facts[2]),
+                    _signatures(trees, language, relative, found.definitions),
                 )
             )
         except Exception:
@@ -355,11 +358,27 @@ def _read_file(job):
     return found
 
 
-def _read_facts(job, nodes):
+def _signatures(trees, language, relative, definitions):
+    """(signature_key, signature_spans) of a file's definitions from its
+    tree, or None where signature_types reads the file another way."""
+    from . import signature_types
+
+    if not trees or signature_types._language(relative) != language:
+        return None
+    wanted = signature_types.wanted_signatures(definitions)
+    return (
+        signature_types.signature_key(wanted),
+        signature_types.spans_in_tree(trees[0].root_node, wanted),
+    )
+
+
+def _read_facts(job, nodes, trees=None):
     language, suffix, content, repository_id, relative, digest, item_macros = job
     found = _Read()
     try:
         tree, blank = read_source(_parser(language, suffix), language, suffix, content)
+        if trees is not None:
+            trees.append(tree)
         if tree.root_node.has_error or blank:
             found.coverage.append(FileCoverage(relative, language, "partial", digest))
             found.diagnostics.append(
@@ -705,6 +724,7 @@ def analyze_repository(
     previous: AnalysisResult | None = None,
     reuse: dict | None = None,
     sources: dict | None = None,
+    signatures: dict | None = None,
     announce: bool = True,
 ) -> AnalysisResult:
     """Extract named declarations; cancellation is cooperative between files.
@@ -717,7 +737,9 @@ def analyze_repository(
     ``sources``, when given, receives {file: its declarations' sources
     (syntax.declaration_sources)} for each source file this run parsed,
     read from the same tree as its facts; files whose facts were reused
-    are not in it. ``announce=False`` leaves the AFTER_ANALYSIS callbacks
+    are not in it. With ``sources``, ``signatures`` (when given) receives
+    {file: (signature_key, spans)} (signature_types.signature_spans) the
+    same way. ``announce=False`` leaves the AFTER_ANALYSIS callbacks
     for the caller to run (announce_analysis) once it has added what later
     tools reuse too.
     """
@@ -1066,11 +1088,18 @@ def analyze_repository(
             reader.close()
     cancelled = cancelled or (cancel_event is not None and cancel_event.is_set())
     if sources is not None:
-        sources.update((file, found) for file, _, found in declared_sources)
+        sources.update((file, found) for file, _, found, _ in declared_sources)
+        if signatures is not None:
+            signatures.update(
+                (file, spans)
+                for file, _, _, spans in declared_sources
+                if spans is not None
+            )
         if not cancelled:
             _LAST_SOURCES.clear()
             _LAST_SOURCES[(root, repository_id)] = {
-                file: (key, found) for file, key, found in declared_sources
+                file: (key, found, spans)
+                for file, key, found, spans in declared_sources
             }
     status = (
         "cancelled"
