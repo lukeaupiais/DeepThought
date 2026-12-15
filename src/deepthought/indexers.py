@@ -11,6 +11,8 @@ binds it to the bytes it was built from, as ``scip_indexing`` does for the
 TypeScript-only v1 profile.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import dataclasses
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -522,6 +524,27 @@ def go_platforms(environ=None):
     ]
 
 
+def _files_by_platform(root, module, platforms, environ=None):
+    """(platform, go_package_files) for each of ``platforms`` in order. The
+    listings run ahead of the caller, one per CPU; those not started when
+    the caller stops are not run."""
+    if not platforms:
+        return
+    with ThreadPoolExecutor(
+        max_workers=min(len(platforms), os.cpu_count() or 1)
+    ) as pool:
+        listing = [
+            pool.submit(go_package_files, root, module, platform, environ)
+            for platform in platforms
+        ]
+        try:
+            for platform, files in zip(platforms, listing):
+                yield platform, files.result()
+        finally:
+            for files in listing:
+                files.cancel()
+
+
 def go_package_files(root, module, platform, environ=None, tags=()):
     """Workspace-relative Go files the go command compiles in ``module`` for
     ``platform`` and build ``tags`` (sources and tests), and those it ignores
@@ -532,8 +555,13 @@ def go_package_files(root, module, platform, environ=None, tags=()):
         '{{.Dir}}\t{{join .GoFiles " "}} {{join .TestGoFiles " "}} '
         '{{join .XTestGoFiles " "}}\t{{join .IgnoredGoFiles " "}}'
     )
+    # -find: the files only, without resolving each package's imports.
     listed = _go_command(
-        ["list", "-e", "-f", template, "./..."], base, environ, platform, tags
+        ["list", "-e", "-find", "-f", template, "./..."],
+        base,
+        environ,
+        platform,
+        tags,
     )
     built, ignored = set(), set()
     for line in (listed or "").splitlines():
@@ -2261,32 +2289,34 @@ def _index_workspace(
         missing &= ignored
         if missing and platforms is None:
             platforms = go_platforms(environ)
-        for platform in platforms or ():
-            if not missing:
-                break
-            built, _ = go_package_files(root, module, platform, environ)
-            chosen = sorted(missing & built)
-            if not chosen:
-                continue
-            name = "scip-go" + (
-                "" if module == "." else "-" + module.replace("/", "__")
-            )
-            extra = run_indexer(
-                INDEXERS["scip-go"],
-                root,
-                directory / f"{name}-{platform.replace('/', '-')}.scip",
-                project_name=project_name,
-                timeout=timeout,
-                environ=environ,
-                files=chosen,
-                module=module,
-                platform=platform,
-                dependencies_dir=packages,
-            )
-            runs.append(extra)
-            for path in extra.documents:
-                passes[path] = (extra, {"pass": "platform", "platform": platform})
-            missing -= set(extra.documents)
+        with closing(
+            _files_by_platform(root, module, platforms if missing else (), environ)
+        ) as listed:
+            for platform, (built, _) in listed:
+                if not missing:
+                    break
+                chosen = sorted(missing & built)
+                if not chosen:
+                    continue
+                name = "scip-go" + (
+                    "" if module == "." else "-" + module.replace("/", "__")
+                )
+                extra = run_indexer(
+                    INDEXERS["scip-go"],
+                    root,
+                    directory / f"{name}-{platform.replace('/', '-')}.scip",
+                    project_name=project_name,
+                    timeout=timeout,
+                    environ=environ,
+                    files=chosen,
+                    module=module,
+                    platform=platform,
+                    dependencies_dir=packages,
+                )
+                runs.append(extra)
+                for path in extra.documents:
+                    passes[path] = (extra, {"pass": "platform", "platform": platform})
+                missing -= set(extra.documents)
     # Go files that build only with a custom tag (//go:build e2e) get a scip-go
     # pass with every tag those files name. A package whose every file needs
     # the tag is not even listed without it, so the files' own constraint
