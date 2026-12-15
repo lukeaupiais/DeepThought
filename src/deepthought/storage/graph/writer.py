@@ -332,7 +332,7 @@ class GraphWriter:
             if command is None and self._found is not False:
                 command = await self._found_command(data)
             if command is not None and await self._database_empty():
-                bulk = await self._bulk_load(
+                bulk, seen = await self._bulk_or_empty(
                     output,
                     data,
                     fingerprint,
@@ -344,6 +344,8 @@ class GraphWriter:
                 if bulk is not None:
                     bulk.total_time_seconds = time.monotonic() - started
                     return bulk
+                if seen:
+                    on_prepared = None
             if on_prepared is not None:
                 _paused(on_prepared, data, fingerprint)
             async with self.driver.session(database=self.database) as session:
@@ -410,6 +412,72 @@ class GraphWriter:
             if container is not None:
                 self._found = docker_command(container)
         return self._found or None
+
+    async def _bulk_or_empty(
+        self, output, data, fingerprint, repo_url, snapshot_id, on_prepared, command
+    ):
+        """``_bulk_load``, or, when the import fails, the database emptied
+        again so the caller writes through transactions: a failed import
+        never costs the analysis. Returns ``(stats or None, whether
+        on_prepared ran)``."""
+        ran = []
+
+        def seen(payload, fingerprint):
+            on_prepared(payload, fingerprint)
+            ran.append(True)
+
+        try:
+            stats = await self._bulk_load(
+                output,
+                data,
+                fingerprint,
+                repo_url,
+                snapshot_id,
+                seen if on_prepared is not None else None,
+                command,
+            )
+        except Exception as exc:  # noqa: BLE001 -- every failure falls back
+            logger.warning(
+                "Bulk import failed; emptying the database and writing through "
+                "transactions instead: %s",
+                exc,
+            )
+            try:
+                await self._empty_again(command)
+            except Exception as wipe:  # noqa: BLE001 -- reported with the cause
+                raise RuntimeError(
+                    f"Bulk import failed ({exc}) and the database could not be "
+                    f"emptied again: {wipe}"
+                ) from exc
+            return None, bool(ran)
+        return stats, bool(ran)
+
+    async def _empty_again(self, command):
+        """Import nothing, which replaces whatever a failed import left."""
+        from .bulk_import import run_import, write_empty_set
+        from .schema import setup_schema
+
+        directory = Path(tempfile.mkdtemp(prefix="deepthought-import-"))
+        try:
+            write_empty_set(directory)
+            deadline = time.monotonic() + self.config.bulk_import_timeout_seconds
+            await asyncio.to_thread(
+                run_import,
+                command,
+                directory,
+                self.database,
+                self.config.bulk_import_timeout_seconds,
+            )
+            await self._await_server(deadline)
+            await setup_schema(
+                self.driver,
+                database=self.database,
+                await_seconds=max(1, int(deadline - time.monotonic())),
+            )
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+        if not await self._database_empty():
+            raise RuntimeError("The database still holds nodes")
 
     async def _bulk_load(
         self, output, data, fingerprint, repo_url, snapshot_id, on_prepared, command

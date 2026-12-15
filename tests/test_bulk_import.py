@@ -265,6 +265,21 @@ class ImportSetTests(unittest.TestCase):
         with self.assertRaises(Unrepresentable):
             write_import_set(payload, {"repo_url": REPO}, self.directory)
 
+    def test_the_read_buffer_holds_the_longest_line(self):
+        def buffer(payload):
+            path = write_import_set(payload, {"repo_url": REPO}, self.directory)
+            return [
+                line
+                for line in path.read_text().splitlines()
+                if line.startswith("--read-buffer-size=")
+            ]
+
+        payload, _ = _prepare(edge_cases(), REPO, "bulk-v1")
+        self.assertEqual(buffer(payload), ["--read-buffer-size=4m"])
+        payload["relationships"][0]["properties"]["text"] = "é" * (3 << 20)
+        # 6 MiB of UTF-8 on one line: a 13 MiB buffer.
+        self.assertEqual(buffer(payload), ["--read-buffer-size=13m"])
+
     def test_the_command_comes_from_the_environment(self):
         self.assertIsNone(configured_command({}))
         self.assertTrue(automatic({}))
@@ -359,9 +374,29 @@ class BulkRoundTripTests(unittest.TestCase):
         subprocess.run(["docker", "rm", "-f", cls.container], capture_output=True)
 
     def test_published_graph_equals_the_prepared_payload(self):
-        asyncio.run(self._round_trip())
+        asyncio.run(self._round_trip(edge_cases(), bulk=True, again=True))
 
-    async def _round_trip(self):
+    def test_a_line_longer_than_the_default_read_buffer_is_loaded(self):
+        # Source text in one property can exceed neo4j-admin's 4 MiB buffer.
+        output = edge_cases()
+        output.relationships[0].properties["text"] = "x = 1;\n" * 700_000
+        asyncio.run(self._round_trip(output, bulk=True))
+
+    def test_a_failed_import_falls_back_to_transactions_on_an_empty_store(self):
+        written = bulk_import.write_import_set
+
+        def broken(payload, marker, directory):
+            path = written(payload, marker, directory)
+            # A relationship to a node the import does not hold: neo4j-admin
+            # fails after loading the nodes, leaving an unusable store.
+            with open(Path(directory) / "relationships-0.csv", "a") as handle:
+                handle.write('"0","999999","CALLS"\n')
+            return path
+
+        with patch.object(bulk_import, "write_import_set", broken):
+            asyncio.run(self._round_trip(edge_cases(), bulk=False))
+
+    async def _round_trip(self, output, *, bulk, again=False):
         from neo4j import AsyncGraphDatabase
 
         from deepthought.evaluation import _digest
@@ -375,6 +410,8 @@ class BulkRoundTripTests(unittest.TestCase):
                     break
                 except Exception:  # noqa: BLE001 -- still starting
                     await asyncio.sleep(1)
+            async with driver.session() as session:
+                await (await session.run("MATCH (n) DETACH DELETE n")).consume()
             await setup_schema(driver)
             # No command given: the writer finds the container serving the
             # database (any graph size here).
@@ -389,7 +426,6 @@ class BulkRoundTripTests(unittest.TestCase):
                     driver, BatchConfig(bulk_import_timeout_seconds=600)
                 )
                 seen = {}
-                output = edge_cases()
                 stats = await writer.write(
                     output,
                     repo_url=REPO,
@@ -399,7 +435,7 @@ class BulkRoundTripTests(unittest.TestCase):
                 )
             self.assertEqual(writer._found[-1], self.container_id)
             self.assertEqual(stats.errors, [])
-            self.assertTrue(stats.bulk_loaded)
+            self.assertEqual(stats.bulk_loaded, bulk)
             payload = seen["payload"]
             async with driver.session() as session:
                 rows = await session.run(
@@ -452,11 +488,12 @@ class BulkRoundTripTests(unittest.TestCase):
             self.assertEqual(marker["p"]["status"], "complete")
             self.assertEqual(marker["p"]["content_hash"], seen["fingerprint"])
             self.assertIn("deepthought_node_identity", indexes["names"])
-            # The database is no longer empty: the next snapshot is written
-            # through transactions beside the first.
-            again = await writer.write(edge_cases("bulk-v2"), repo_url=REPO)
-            self.assertEqual(again.errors, [])
-            self.assertFalse(again.bulk_loaded)
+            if again:
+                # The database is no longer empty: the next snapshot is
+                # written through transactions beside the first.
+                second = await writer.write(edge_cases("bulk-v2"), repo_url=REPO)
+                self.assertEqual(second.errors, [])
+                self.assertFalse(second.bulk_loaded)
         finally:
             await driver.close()
 

@@ -109,7 +109,10 @@ class _Files:
         group[1].append((fixed_values, properties))
 
     def write(self, delimiter):
+        """Write the files; returns their names and the longest line's
+        length in bytes (0 when every line is under 2 MiB)."""
         names = []
+        longest = 0
         for number, (types, rows) in enumerate(self.groups):
             keys = sorted(types)
             name = f"{self.prefix}-{number}.csv"
@@ -134,9 +137,15 @@ class _Files:
                             if type(value) is str
                             else _text(value)
                         )
-                    handle.write(",".join(fields) + "\n")
+                    line = ",".join(fields) + "\n"
+                    # Lines under 2 MiB fit the default buffer twice over; a
+                    # character is at most 4 bytes, so only lines that may be
+                    # longer are measured.
+                    if 4 * len(line) > max(longest, 1 << 21):
+                        longest = max(longest, len(line.encode("utf-8")))
+                    handle.write(line)
             names.append(name)
-        return names
+        return names, longest
 
 
 def _scan(rows):
@@ -190,9 +199,14 @@ def write_import_set(payload, marker, directory):
         )
     # The file lists come first: they take several values each, so one
     # last would also take the database name that follows the argument file.
-    arguments = [f"--nodes={name}" for name in nodes.write(delimiter)]
-    arguments += [f"--relationships={name}" for name in relationships.write(delimiter)]
+    node_files, node_line = nodes.write(delimiter)
+    relationship_files, relationship_line = relationships.write(delimiter)
+    arguments = [f"--nodes={name}" for name in node_files]
+    arguments += [f"--relationships={name}" for name in relationship_files]
     arguments += [
+        # neo4j-admin refuses a line longer than its read buffer (4 MiB by
+        # default), as source text in one property can be.
+        f"--read-buffer-size={_buffer_size(max(node_line, relationship_line))}",
         "--overwrite-destination=true",
         "--id-type=integer",
         "--array-delimiter=U+%04X" % ord(delimiter),
@@ -212,6 +226,28 @@ def write_import_set(payload, marker, directory):
         child.chmod(0o644)
     # The import may run as another user (a container's), which writes its
     # report here.
+    directory.chmod(0o777)
+    return path
+
+
+def _buffer_size(longest):
+    """A read buffer, in MiB, holding the longest line twice over."""
+    return "%dm" % max(4, -(-2 * longest // (1 << 20)))
+
+
+def write_empty_set(directory):
+    """An import set of no records: importing it empties the database (a
+    failed import leaves its store unusable). Returns the argument file."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "nodes-0.csv").write_text(":ID\n", encoding="utf-8")
+    path = directory / "import.args"
+    path.write_text(
+        "--nodes=nodes-0.csv\n--overwrite-destination=true\n--id-type=integer\n",
+        encoding="utf-8",
+    )
+    for child in directory.iterdir():
+        child.chmod(0o644)
     directory.chmod(0o777)
     return path
 
