@@ -37,6 +37,7 @@ the Go module proxy. Without a Go toolchain ``DeployToolsMissing`` is raised.
 Nothing of the repository is built, pulled or run.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
@@ -201,6 +202,32 @@ def _go():
 def build(timeout=1200):
     """The deployfacts binary for this source and toolchain, built into the
     cache directory when missing."""
+    with _building():
+        return _build(timeout)
+
+
+@contextmanager
+def _building():
+    """One build at a time, across processes: an evaluation's tools run in
+    processes of their own and each asks for the binary; a caller that
+    arrives during a build waits for that binary instead of compiling it
+    again."""
+    directory = _cache_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+    except ImportError:  # No advisory locks here: builds may repeat.
+        yield
+        return
+    with open(directory / "deployfacts.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _build(timeout):
     go = _go()
     package = resources.files(__package__).joinpath("deployfacts")
     sources = {name: package.joinpath(name).read_bytes() for name in _SOURCES}
