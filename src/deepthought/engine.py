@@ -76,6 +76,9 @@ _LAST_SOURCES = {}
 # tool goes on.
 AFTER_ANALYSIS = []
 _SCRIPT_MANIFESTS = frozenset({"tsconfig.json", "jsconfig.json", "package.json"})
+# Analyses are kept on disk between runs (``_keep_analysis``) unless this is
+# "0", the same switch and byte budget as for kept tool outputs.
+KEEP_ANALYSES_VARIABLE = "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS"
 # A whole repository by default: a large monorepo can hold tens of
 # thousands of source files.
 DEFAULT_MAX_FILES = 250_000
@@ -767,12 +770,30 @@ def analyze_repository(
         except ImportError:
             pass  # The grammar is missing: each Rust file reports it.
     item_macros = [m for m in versions.get(RUST_ITEM_MACROS, "").split(",") if m]
+    # Facts name files by their path in the tree, so a copy of the tree
+    # elsewhere reuses them too.
+    kept_as = (
+        repository_id,
+        languages,
+        tuple(include),
+        tuple(exclude),
+        max_file_bytes,
+        max_files,
+        max_total_bytes,
+    )
     if previous is None:
         # Another tool of this run read the same tree: its facts stand in
         # for files whose bytes are unchanged, as an explicit previous does.
         previous = _LAST_ANALYSIS.get((root, repository_id))
+    known_sources = _LAST_SOURCES.get((root, repository_id))
+    if previous is None:
+        # Else the same analysis an earlier run of the same engine code
+        # kept, with the declarations' sources it read.
+        previous, kept_sources = _kept_analysis(kept_as)
+        if known_sources is None:
+            known_sources = kept_sources
     reusable, rejected = reusable_files(previous, repository_id)
-    known_sources = _LAST_SOURCES.get((root, repository_id), {})
+    known_sources = known_sources or {}
     stats = {"reused": 0, "parsed": 0, "previous_rejected": rejected}
     cancelled = False
     stop = False
@@ -1096,6 +1117,12 @@ def analyze_repository(
     if not cancelled:
         _LAST_ANALYSIS.clear()
         _LAST_ANALYSIS[(root, repository_id)] = result
+        if stats["parsed"]:
+            _keep_analysis(
+                kept_as,
+                result,
+                None if sources is None else _LAST_SOURCES[(root, repository_id)],
+            )
         if announce:
             announce_analysis()
     return result
@@ -1108,3 +1135,79 @@ def announce_analysis():
     AFTER_ANALYSIS.clear()
     for call in waiting:
         call()
+
+
+_SOURCE_DIGEST = []
+
+
+def source_digest():
+    """The digest of every file of this package (its code and data) and of
+    the Python running it: the same digest means the same engine code."""
+    if not _SOURCE_DIGEST:
+        package = Path(__file__).resolve().parent
+        digest = sha256(sys.version.encode())
+        for path in sorted(package.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                digest.update(path.relative_to(package).as_posix().encode() + b"\0")
+                digest.update(sha256(path.read_bytes()).digest())
+        _SOURCE_DIGEST.append(digest.hexdigest())
+    return _SOURCE_DIGEST[0]
+
+
+def _kept_analysis_path(kept_as):
+    """Where the analysis for ``kept_as`` is kept: beside the kept tool
+    outputs, so that it counts against the same byte budget and the least
+    recently used goes first (``evaluation._prune_kept``)."""
+    from .evaluation import _kept_path
+
+    key = sha256(json.dumps(["analysis", list(kept_as)]).encode()).hexdigest()
+    return _kept_path(key) / "output.pickle"
+
+
+def _kept_analysis(kept_as):
+    """(The analysis an earlier run kept with the same arguments, the
+    declarations' sources it read or None) when this engine's code is the
+    same as that run's, else (None, None).
+
+    It stands in like ``previous``: a file whose bytes are unchanged keeps
+    its facts, every other file is parsed, so a run after a small change to
+    the code it reads parses only the changed files."""
+    if os.environ.get(KEEP_ANALYSES_VARIABLE) == "0":
+        return None, None
+    path = _kept_analysis_path(kept_as)
+    try:
+        with path.open("rb") as stream:
+            digest, analysis, sources = pickle.load(stream)
+    except Exception:
+        return None, None
+    if (
+        digest != source_digest()
+        or not isinstance(analysis, AnalysisResult)
+        or not isinstance(sources, (dict, type(None)))
+    ):
+        return None, None
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+    return analysis, sources
+
+
+def _keep_analysis(kept_as, analysis, sources):
+    """Keep ``analysis`` and the declarations' ``sources`` it read (or None)
+    for later runs with the same arguments (written to a temporary file and
+    renamed into place), within the kept tool outputs' byte budget."""
+    if os.environ.get(KEEP_ANALYSES_VARIABLE) == "0":
+        return
+    path = _kept_analysis_path(kept_as)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+        with temporary.open("wb") as stream:
+            pickle.dump((source_digest(), analysis, sources), stream, protocol=5)
+        os.replace(temporary, path)
+    except OSError:
+        return
+    from .evaluation import _prune_kept
+
+    _prune_kept(path.parent.parent.parent)
