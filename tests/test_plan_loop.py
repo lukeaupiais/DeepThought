@@ -694,6 +694,71 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertNotIn("other", by_name, exported["places"])
 
+    async def test_a_member_added_to_a_record_forces_its_member_by_member_copies(
+        self,
+    ):
+        # Code that copies a record entry by entry carries only the members
+        # it names: a member added to the record must be named there too.
+        cases = {
+            "typescript": (
+                {
+                    "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/filter.ts": "export interface Filter {\n"
+                    "  id: string;\n  value: string;\n  operand: string;\n}\n",
+                    "src/save.ts": 'import { Filter } from "./filter";\n\n'
+                    "export function toInput(f: Filter) {\n"
+                    "  return { id: f.id, value: f.value, operand: f.operand };\n}\n\n"
+                    "export function label(f: Filter): string {\n"
+                    "  return f.value;\n}\n",
+                },
+                "src/filter.ts:1",
+            ),
+            "python": (
+                {
+                    "views/__init__.py": "",
+                    "views/filter.py": "class Filter:\n"
+                    "    def __init__(self, id: str, value: str):\n"
+                    "        self.id = id\n        self.value = value\n",
+                    "views/save.py": "from views.filter import Filter\n\n\n"
+                    "def to_input(f: Filter):\n"
+                    "    return {'id': f.id, 'value': f.value}\n\n\n"
+                    "def label(f: Filter) -> str:\n    return f.value\n",
+                },
+                "views/filter.py:1",
+            ),
+        }
+        for language, (files, target) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Filters remember a target field",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[{"op": "add", "name": "target", "target": target}],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                copier = by_name.get("toinput") or by_name.get("to_input")
+                self.assertIsNotNone(copier, exported["places"])
+                self.assertEqual(copier["kind"], "forced", copier)
+                self.assertNotEqual(
+                    by_name.get("label", {}).get("kind"), "forced", exported
+                )
+
     async def test_a_file_step_splits_into_its_reshaped_parts_and_the_rest(self):
         # A step on a file's parts gives each part's header: the parts whose
         # header changes become a signature step, the rest stay behaviour.
@@ -3715,6 +3780,21 @@ class ImpactGroupListingTests(unittest.TestCase):
         self.assertIn("api/a.go:3 A", lines[0])
         self.assertIn("web/b.ts:3 B", lines[0])
         self.assertTrue(lines[1].startswith("lib: 1 re-test place(s)"), lines)
+
+    def test_every_direct_user_of_a_step_is_named(self):
+        rows = [
+            {**self.row(f"web/{i}.ts", f"use{i}", "g00000001"), "group_depth": 1}
+            for i in range(5)
+        ] + [
+            {**self.row("web/far.ts", "far", "g00000001"), "group_depth": 2},
+        ]
+        (line,) = plan_loop._group_lines(rows)
+        named = line.split("; every direct user: ")[1]
+        self.assertEqual(named.count(" use"), 5)
+        self.assertNotIn("far", named)
+        # Examples that already show every direct user add nothing.
+        (few,) = plan_loop._group_lines(rows[:2])
+        self.assertNotIn("every direct user", few)
 
     def test_a_group_id_decides_its_open_places(self):
         rows = {

@@ -3891,6 +3891,117 @@ def _return_sources(function, content, sources):
     return found or ["0:"]
 
 
+# Literals that build a record from named entries, and their entries: a
+# JavaScript/TypeScript object's pairs, a Go composite literal's keyed
+# elements, a Python dict's pairs and a call's keyword arguments.
+_RECORD_LITERALS = {
+    "object": ("pair",),
+    "literal_value": ("keyed_element",),
+    "dictionary": ("pair",),
+    "argument_list": ("keyword_argument",),
+}
+# A member read: its object and the member's name, by field.
+_MEMBER_READS = {
+    "member_expression": ("object", "property"),
+    "selector_expression": ("operand", "field"),
+    "attribute": ("object", "attribute"),
+}
+# A value that falls back to another (``a.b ?? null``, ``a.b or ""``)
+# still copies ``a.b``.
+_FALLBACKS = {"??", "||", "or"}
+
+
+def _entry_parts(entry, content):
+    """``(key, value)`` nodes of a literal entry, the key's text bare."""
+    if entry.type == "keyword_argument":
+        key, value = (
+            entry.child_by_field_name("name"),
+            entry.child_by_field_name("value"),
+        )
+    elif entry.type == "pair":
+        key, value = (
+            entry.child_by_field_name("key"),
+            entry.child_by_field_name("value"),
+        )
+    else:
+        named = [c for c in entry.named_children if c.type != "comment"]
+        if len(named) != 2:
+            return None, None
+        key, value = named
+    if key is None or value is None:
+        return None, None
+    while key.type == "literal_element" and key.named_children:
+        key = key.named_children[0]
+    while value.type == "literal_element" and value.named_children:
+        value = value.named_children[0]
+    text = _text(key, content).strip("\"'`")
+    return (text if text.isidentifier() else None), value
+
+
+def _copied_member(value, content):
+    """``(object text, member name)`` when ``value`` reads a member, through
+    parentheses and fallbacks; else None."""
+    while True:
+        if value.type == "parenthesized_expression" and value.named_children:
+            value = value.named_children[0]
+        elif value.type in ("binary_expression", "boolean_operator"):
+            operator = value.child_by_field_name("operator")
+            left = value.child_by_field_name("left")
+            if operator is None or left is None:
+                return None
+            if _text(operator, content) not in _FALLBACKS:
+                return None
+            value = left
+        else:
+            break
+    fields = _MEMBER_READS.get(value.type)
+    if fields is None:
+        return None
+    holder = value.child_by_field_name(fields[0])
+    member = value.child_by_field_name(fields[1])
+    if holder is None or member is None:
+        return None
+    return _text(holder, content), _text(member, content)
+
+
+def _member_copies(function, content):
+    """``"first-last:name,name"`` for each record literal in ``function``'s
+    body (closures in it too) that copies two or more members of one object
+    under their own names (``{id: f.id, value: f.value}``,
+    ``T{Name: v.Name}``, ``dict(name=v.name)``): the lines it spans and the
+    member names it copies. Code that copies a record entry by entry carries
+    only the members it names, so a member added to that record is dropped
+    there until the copy names it too. None when there is none."""
+    body = function.child_by_field_name("body")
+    if body is None:
+        return None
+    found = []
+    stack = [body]
+    while stack:
+        current = stack.pop()
+        stack.extend(current.named_children)
+        entries = _RECORD_LITERALS.get(current.type)
+        if entries is None:
+            continue
+        by_holder = defaultdict(set)
+        for entry in current.named_children:
+            if entry.type not in entries:
+                continue
+            key, value = _entry_parts(entry, content)
+            if key is None:
+                continue
+            copied = _copied_member(value, content)
+            if copied is not None and copied[1].lower() == key.lower():
+                by_holder[copied[0]].add(copied[1])
+        names = max(by_holder.values(), key=len, default=set())
+        if len(names) >= 2:
+            found.append(
+                f"{current.start_point.row + 1}-{current.end_point.row + 1}:"
+                + ",".join(sorted(names))
+            )
+    return sorted(found) or None
+
+
 def _field_store_sources(function, content, sources):
     """``"line:tokens"`` for each line of ``function``'s body (closures in
     it too) that stores into a field or element of an object (``o.f = v``,
@@ -8795,7 +8906,7 @@ def sources_of_declarations(nodes: dict, content: bytes) -> dict:
         function = declared_node
         if function.type not in _FUNCTION_NODES:
             function = function.child_by_field_name("value")
-        used = parts = returned = stores = stored = None
+        used = parts = returned = stores = stored = copies = None
         if function is not None and function.type in _FUNCTION_NODES:
             held = _value_sources(function, content)
             used = _parameter_lines(function, content, held)
@@ -8803,12 +8914,14 @@ def sources_of_declarations(nodes: dict, content: bytes) -> dict:
             returned = _return_sources(function, content, held)
             stores = _field_store_lines(function, content, held)
             stored = _field_store_sources(function, content, held)
+            copies = _member_copies(function, content)
         sources[definition_id] = {
             **({"parameter_lines": used} if used else {}),
             **({"parameter_part_lines": parts} if parts else {}),
             **({"return_sources": returned} if returned else {}),
             **({"field_store_lines": stores} if stores else {}),
             **({"field_store_sources": stored} if stored else {}),
+            **({"member_copies": copies} if copies else {}),
             # Where the declaration starts after its decorators, in characters.
             "signature": _signature(
                 head,

@@ -41,6 +41,7 @@ from .blast_radius import (
 )
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
+    _DEPENDENT,
     _DIRECT,
     _USES,
     injected_replacement,
@@ -355,6 +356,54 @@ _UNRESOLVED = (
     "WITH u, last(split(u.name, '.')) AS last WHERE last IN $names "
     "RETURN last AS name, count(u) AS n ORDER BY n DESC, name"
 )
+
+
+# The code that copies a record member by member (``member_copies``, see
+# ``syntax._member_copies``): its reads of the record's members on the
+# lines of one record literal. A member added to the record is dropped
+# there until the copy names it too, so an add to a record forces it.
+_MEMBER_COPIERS = (
+    "UNWIND $ids AS id MATCH (f) WHERE elementId(f) = id "
+    "MATCH (d)-[r:READS_FIELD]->(f) "
+    "WHERE d.member_copies IS NOT NULL AND d.repo_url = $repo_url "
+    "AND d.snapshot_id = $snapshot_id AND NOT elementId(d) IN $ids "
+    "RETURN elementId(f) AS target, f.qualified_name AS changed, "
+    "elementId(d) AS dependent, 'COPIES_MEMBERS' AS type, r.line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, null AS via, "
+    "d.member_copies AS copies, last(split(f.name, '.')) AS member, "
+    + _DEPENDENT
+    + " AS node ORDER BY dependent, line"
+)
+
+
+def member_copiers(rows):
+    """The ``_MEMBER_COPIERS`` rows of the dependents whose reads of the
+    record's members fall in one record literal that copies two or more of
+    them under their own names; one row per dependent."""
+    by = OrderedDict()
+    for row in rows:
+        by.setdefault(row["dependent"], []).append(row)
+    kept = []
+    for reads in by.values():
+        for copy in reads[0].get("copies") or ():
+            span, _, names = copy.partition(":")
+            first, _, last = span.partition("-")
+            try:
+                first, last = int(first), int(last)
+            except ValueError:
+                continue
+            named = {n.lower() for n in names.split(",")}
+            inside = [
+                r
+                for r in reads
+                if r["line"] is not None
+                and first <= r["line"] <= last
+                and (r["member"] or "").lower() in named
+            ]
+            if len({r["member"] for r in inside}) >= 2:
+                kept.append({**inside[0], "line": first})
+                break
+    return kept
 
 
 def _sessions(service):
@@ -832,6 +881,27 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     **_scope(repo_url, snapshot_id),
                 )
             found = _sites(rows, edit["id"])
+            copiers = {}
+            if (
+                edit["op"] == "add"
+                and not root.get("file_node")
+                and not root.get("contract")
+            ):
+                # A member added to a record: the code copying the record
+                # member by member must name it too.
+                copiers = _sites(
+                    member_copiers(
+                        await _rows(
+                            tx,
+                            _MEMBER_COPIERS,
+                            ids=sorted(seeds),
+                            repo_url=repo_url,
+                            snapshot_id=snapshot_id,
+                            contract_kinds=_CONTRACT_KINDS,
+                        )
+                    ),
+                    edit["id"],
+                )
             retest_parts = {}
             # A file's named parts already narrowed its seeds: every user
             # found uses one of them.
@@ -917,8 +987,12 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         },
         # Users that must change with a breaking edit; users to re-test
         # after a behaviour change.
-        "forced": found if edit["op"] in BREAKING else {},
-        "retest": {} if edit["op"] in BREAKING else found,
+        "forced": found if edit["op"] in BREAKING else copiers,
+        "retest": (
+            {}
+            if edit["op"] in BREAKING
+            else {k: v for k, v in found.items() if k not in copiers}
+        ),
         # The existing declaration an add at a place puts its code in.
         "inside": _short(root) if inside else None,
         # Users of the parts of the target that stay: re-tested, not forced.
