@@ -287,6 +287,19 @@ def swapped_bytes(pid):
     return 0
 
 
+def swap_free(meminfo="/proc/meminfo"):
+    """Swap the kernel may still page processes out to, in bytes (0 when
+    there is none or it cannot be read)."""
+    try:
+        with open(meminfo) as lines:
+            for line in lines:
+                if line.startswith("SwapFree:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
 def resident_bytes(pid):
     """The memory process ``pid`` holds, resident or swapped out (it takes
     the swapped pages back as it runs), or None when it cannot be read."""
@@ -450,6 +463,9 @@ def _dynamic_calls(
     # once and stay out, as a waiting process's do; it continues when no
     # other program runs.
     paused = []
+    # Programs ended for memory beside others (no swap to stop them into):
+    # they run again, whatever room they had.
+    shed = set()
     environment = {
         **_environment(go),
         "GOMEMLIMIT": str(WORKER_MEMORY_BYTES),
@@ -474,12 +490,27 @@ def _dynamic_calls(
         is under the reserve, and continue the oldest stopped one when no
         other runs or memory holds it beside them. Called with the gate
         held."""
-        active = [pid for pid in running.values() if pid is not None]
+        active = [
+            pid for pid in running.values() if pid is not None and pid not in shed
+        ]
         moving = [pid for pid in active if pid not in paused]
         if len(moving) > 1:
             room = free()
             if room is not None and room < PAUSE_RESERVE_BYTES:
                 youngest = moving[-1]
+                if swap_free() < (resident_bytes(youngest) or 0):
+                    # Stopped, it would keep its memory: with no swap to
+                    # page it out, the kernel would then kill a program
+                    # for memory anyway, the one that has run longest
+                    # among them. The youngest goes instead, losing the
+                    # least work, and runs again once the others are done
+                    # (as a program the kernel killed does).
+                    try:
+                        os.kill(youngest, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    shed.add(youngest)
+                    return
                 try:
                     os.kill(youngest, signal.SIGSTOP)
                 except OSError:
@@ -551,6 +582,10 @@ def _dynamic_calls(
             with gate:
                 balance()
                 stopped = process.pid in paused
+                ended = process.pid in shed
+            if ended:
+                rooms.pop(program, None)
+                return
             if stopped:
                 continue
             ran += 0.5
@@ -735,19 +770,24 @@ def _dynamic_calls(
     # loading the module's 3 GB of dependencies for 3 minutes.
     # A batch runs again while each try finishes some of its programs, and
     # once more when its first try finished none (killed while it loaded
-    # them all); one killed then runs its programs alone.
-    first = True
-    while batches:
+    # them all); one killed then runs its programs alone. It runs again
+    # whole: a program's edges come from the batch it is analyzed in (one
+    # VTA over the batch's functions), so its unfinished programs get the
+    # edges an unkilled run gives them, whatever memory the machine had.
+    position = {programs[number]: number for number in pending}
+    attempts, first = [(batch, len(batch)) for batch in batches], True
+    while attempts:
         again = []
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for batch, (done, killed) in zip(batches, pool.map(batched, batches)):
-                for number in pending:
-                    if programs[number] in done:
-                        results[number] = done[programs[number]]
-                left = [program for program in batch if program not in done]
-                if killed and len(left) > 1 and (first or len(left) < len(batch)):
-                    again.append(left)
-        batches, first = again, False
+            tries = pool.map(batched, [batch for batch, _ in attempts])
+            for (batch, waiting), (done, killed) in zip(attempts, tries):
+                for program, result in done.items():
+                    if program in position and results[position[program]] is None:
+                        results[position[program]] = result
+                left = [p for p in batch if results[position[p]] is None]
+                if killed and len(left) > 1 and (first or len(left) < waiting):
+                    again.append((batch, len(left)))
+        attempts, first = again, False
     pending = [n for n, result in enumerate(results) if result is None]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for number, result in zip(
