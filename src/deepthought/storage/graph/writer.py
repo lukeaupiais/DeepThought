@@ -16,11 +16,13 @@ next writer of the same snapshot before it writes.
 """
 
 import asyncio
+import gc
 import json
 import re
 import shutil
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -103,6 +105,25 @@ def _canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
+@contextmanager
+def _collector_paused():
+    """Pause the cyclic garbage collector while millions of short records
+    are made: they hold no cycles (reference counting frees them), but each
+    collection walks every live object, the whole analysis included."""
+    paused = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if paused:
+            gc.enable()
+
+
+def _paused(function, *args):
+    with _collector_paused():
+        return function(*args)
+
+
 def _prepare(output, repo_url, snapshot_id, source_snapshot=None):
     """Validate the complete import before any writes; never guess missing edges.
 
@@ -159,10 +180,14 @@ def _prepare(output, repo_url, snapshot_id, source_snapshot=None):
                     },
                 }
             target = nodes[qname]
-            if not set(labels) <= set(target["labels"]) or any(
-                target["properties"].get(k) != v for k, v in match.items()
-            ):
+            if not set(labels) <= set(target["labels"]):
                 raise ValueError("Relationship endpoint match does not match its node")
+            stored = target["properties"]
+            for k, v in match.items():
+                if stored.get(k) != v:
+                    raise ValueError(
+                        "Relationship endpoint match does not match its node"
+                    )
             endpoints.append(qname)
         props = dict(rel.properties)
         # Re-check at the storage boundary: records are mutable after construction.
@@ -295,16 +320,17 @@ class GraphWriter:
                 if len(repos) != 1:
                     raise ValueError("Select exactly one repository per import")
                 repo_url = repos.pop()
-            data, fingerprint = _prepare(output, repo_url, snapshot_id)
-            if on_prepared is not None:
-                on_prepared(data, fingerprint)
+            with _collector_paused():
+                data, fingerprint = _prepare(output, repo_url, snapshot_id)
             if self.bulk_import is not None and await self._database_empty():
                 bulk = await self._bulk_load(
-                    output, data, fingerprint, repo_url, snapshot_id
+                    output, data, fingerprint, repo_url, snapshot_id, on_prepared
                 )
                 if bulk is not None:
                     bulk.total_time_seconds = time.monotonic() - started
                     return bulk
+            if on_prepared is not None:
+                _paused(on_prepared, data, fingerprint)
             async with self.driver.session(database=self.database) as session:
                 try:
                     stats = await self._publish(
@@ -317,11 +343,12 @@ class GraphWriter:
                         snapshot_id,
                         sha256(f"{snapshot_id}\n{fingerprint}".encode()).hexdigest(),
                     )
-                    data, fingerprint = _prepare(
-                        output, repo_url, snapshot_id, source_snapshot=source
-                    )
+                    with _collector_paused():
+                        data, fingerprint = _prepare(
+                            output, repo_url, snapshot_id, source_snapshot=source
+                        )
                     if on_prepared is not None:
-                        on_prepared(data, fingerprint)
+                        _paused(on_prepared, data, fingerprint)
                     stats = await self._publish(
                         session, output, data, fingerprint, repo_url, snapshot_id
                     )
@@ -340,11 +367,15 @@ class GraphWriter:
             )
             return (await result.single(strict=True))["empty"]
 
-    async def _bulk_load(self, output, data, fingerprint, repo_url, snapshot_id):
+    async def _bulk_load(
+        self, output, data, fingerprint, repo_url, snapshot_id, on_prepared=None
+    ):
         """Load the prepared snapshot offline, complete marker included, then
         reinstall the schema and check the stored counts like a transactional
-        publication does. Returns ``None`` when the data has no exact import
-        form (the caller then writes through transactions)."""
+        publication does. Returns ``None``, without calling ``on_prepared``,
+        when the data has no exact import form (the caller then writes
+        through transactions). ``on_prepared`` runs while the import does:
+        the import is another process, so this one is free meanwhile."""
         from .bulk_import import Unrepresentable, run_import, write_import_set
         from .schema import setup_schema
 
@@ -362,24 +393,37 @@ class GraphWriter:
                 "completed_at": int(time.time() * 1000),
             }
             try:
-                await asyncio.to_thread(write_import_set, data, marker, directory)
+                await asyncio.to_thread(
+                    _paused, write_import_set, data, marker, directory
+                )
             except Unrepresentable:
                 return None
-            deadline = time.monotonic() + self.config.bulk_import_timeout_seconds
-            await asyncio.to_thread(
-                run_import,
-                self.bulk_import,
-                directory,
-                self.database,
-                self.config.bulk_import_timeout_seconds,
+            seen = (
+                asyncio.ensure_future(
+                    asyncio.to_thread(_paused, on_prepared, data, fingerprint)
+                )
+                if on_prepared is not None
+                else None
             )
-            await self._await_server(deadline)
-            # The import replaced the database, schema included.
-            await setup_schema(
-                self.driver,
-                database=self.database,
-                await_seconds=max(1, int(deadline - time.monotonic())),
-            )
+            try:
+                deadline = time.monotonic() + self.config.bulk_import_timeout_seconds
+                await asyncio.to_thread(
+                    run_import,
+                    self.bulk_import,
+                    directory,
+                    self.database,
+                    self.config.bulk_import_timeout_seconds,
+                )
+                await self._await_server(deadline)
+                # The import replaced the database, schema included.
+                await setup_schema(
+                    self.driver,
+                    database=self.database,
+                    await_seconds=max(1, int(deadline - time.monotonic())),
+                )
+            finally:
+                if seen is not None:
+                    await seen
             async with self.driver.session(database=self.database) as session:
                 result = await session.run(
                     "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,status:'complete',content_hash:$fingerprint}) "

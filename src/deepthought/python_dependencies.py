@@ -19,7 +19,9 @@ gives its pins instead of those ranges, so the versions are the ones the
 project runs and do not move when a package is released. Hidden directories,
 ``node_modules`` and virtual environments are not read. One scip-python run
 indexes the workspace, so it gets one set of packages: every directory's
-declarations, installed together. The project itself is never installed. pip reads its
+declarations, installed together, with one release of each package (the
+newest one pinned, when two lockfiles pin different releases; a pin over a
+range on the same package). The project itself is never installed. pip reads its
 usual configuration (``PIP_INDEX_URL``,
 ``PIP_FIND_LINKS``, ``PIP_NO_INDEX``), so an offline mirror works unchanged.
 """
@@ -509,7 +511,7 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
             requirements.update(r for r in provided[name] if not own(r))
         else:
             requirements.add(requirement)
-    requirements = sorted(requirements)
+    requirements, merged = _one_release_each(requirements)
     outcome = {
         "projects": project_directories(root),
         "lockfiles": lockfiles(root),
@@ -522,12 +524,211 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
         "substituted": [],
         "stubs": [],
         "provided": skipped,
+        "merged": merged,
         "detail": None,
         "bin": str(environment / ("Scripts" if os.name == "nt" else "bin")),
         "site": str(site),
     }
     if not requirements:
         return outcome
+    slot = _environment_slot(requirements, env)
+    if _restore_environment(slot, site, outcome):
+        return outcome
+    found = _install(requirements, site, outcome, env, timeout)
+    if slot is not None and _closed(found) and _settled(found, env, timeout):
+        _keep_environment(slot, site, found)
+    return found
+
+
+def _one_release_each(requirements):
+    """The requirements with one release of each package, and what was set
+    aside: ``[{"kept", "dropped"}]``.
+
+    Two lockfiles of one workspace (a library and its examples) can pin a
+    package to different releases, and a library the workspace provides
+    brings its own ranges beside the lockfile pins of the same packages.
+    pip cannot install both pins of a package into one set, so the newest
+    pinned release is kept; a range on a package that is also pinned adds
+    nothing but a chance for pip to choose, so the pin is kept. A pin under
+    a marker (``; python_version < "3.10"``) applies only where the marker
+    holds, so only pins with the same marker are merged, and a range gives
+    way only to an unconditional pin."""
+    pins, others = {}, []
+    for requirement in requirements:
+        exact = _EXACT.fullmatch(requirement.strip())
+        if exact is None:
+            others.append(requirement)
+            continue
+        name, _, rest = requirement.partition("==")
+        name = _normalized(re.sub(r"\[.*\]", "", name).strip())
+        version = re.split(r"[ ;]", rest.strip(), maxsplit=1)[0]
+        marker = (exact.group(1) or "").strip()
+        pins.setdefault((name, marker), []).append((version, requirement))
+    kept, merged = [], []
+    for (name, marker), found in sorted(pins.items()):
+        found.sort(key=lambda pin: (_release(pin[0]) or (), pin[0]))
+        newest = found[-1]
+        kept += [r for v, r in found if v == newest[0]]
+        dropped = sorted({r for v, r in found if v != newest[0]})
+        if dropped:
+            merged.append({"kept": newest[1], "dropped": dropped})
+    unconditional = {name for name, marker in pins if not marker}
+    for requirement in others:
+        name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", requirement)
+        if name is not None and _normalized(name.group(0)) in unconditional:
+            pin = next(
+                r
+                for r in kept
+                if _normalized(re.match(r"[A-Za-z0-9._-]+", r).group(0))
+                == _normalized(name.group(0))
+                and not (_EXACT.fullmatch(r.strip()).group(1) or "").strip()
+            )
+            merged.append({"kept": pin, "dropped": [requirement]})
+        else:
+            kept.append(requirement)
+    return sorted(set(kept)), merged
+
+
+# Bumped when what a kept environment holds changes.
+ENVIRONMENT_VERSION = 1
+# A requirement pinned to one release: name==version, an optional marker.
+_EXACT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\[\],-]*==[^ ;*]+(\s*;.*)?")
+# What a kept environment's install produced, beside the packages.
+_KEPT_FIELDS = (
+    "status",
+    "packages",
+    "failed",
+    "without_dependencies",
+    "substituted",
+    "stubs",
+    "detail",
+    "shadowing",
+)
+
+
+def _environment_slot(requirements, env):
+    """The cache directory of the environment these requirements install,
+    named by the interpreter, pip, the platform, pip's settings in the
+    environment, and the requirements; None without pip's version."""
+    from hashlib import sha256
+    import sysconfig
+
+    try:
+        from importlib.metadata import version
+
+        pip_version = version("pip")
+    except Exception:
+        return None
+    from .go_facts import _cache_directory
+
+    name = sha256(
+        json.dumps(
+            {
+                "version": ENVIRONMENT_VERSION,
+                "python": sys.version,
+                "implementation": sys.implementation.cache_tag,
+                "platform": sysconfig.get_platform(),
+                "pip": pip_version,
+                "settings": sorted(
+                    [k, v] for k, v in env.items() if k.upper().startswith("PIP_")
+                ),
+                "requirements": requirements,
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    return _cache_directory() / "python-environments" / name
+
+
+def _restore_environment(slot, site, outcome):
+    """Fill ``site`` and ``outcome`` from a kept environment; False when
+    there is none."""
+    if slot is None:
+        return False
+    try:
+        kept = json.loads((slot / "outcome.json").read_text())
+        if not (slot / "site-packages").is_dir():
+            return False
+        shutil.rmtree(site)
+        shutil.copytree(slot / "site-packages", site, symlinks=True)
+        outcome.update({k: kept[k] for k in _KEPT_FIELDS if k in kept})
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
+
+
+def _closed(outcome):
+    """Whether every package installed is one a requirement pins to that
+    release, so the requirements left pip no choice and a later install
+    would install the same files."""
+    pinned = set()
+    stand_ins = [swap["installed"] for swap in outcome.get("substituted", ())]
+    for requirement in outcome["requirements"] + stand_ins:
+        if _EXACT.fullmatch(requirement.strip()):
+            name, _, rest = requirement.partition("==")
+            name = _normalized(re.sub(r"\[.*\]", "", name).strip())
+            pinned.add((name, re.split(r"[ ;]", rest.strip(), maxsplit=1)[0]))
+    installed = set()
+    for package in outcome["packages"]:
+        name, _, version = package.partition("==")
+        installed.add((_normalized(name), version.strip()))
+    return bool(installed) and installed <= pinned
+
+
+def _settled(outcome, env, timeout):
+    """Whether another install would come out the same: every requirement
+    installed, or the package index answered for each one that failed (its
+    release, or a wheel it needs, is not there), so none failed for a
+    network fault or a timeout."""
+    if outcome["status"] == "installed":
+        return True
+    if outcome["status"] != "partial":
+        return False
+    for requirement in outcome["failed"] + outcome["without_dependencies"]:
+        name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", requirement)
+        try:
+            listed = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "--disable-pip-version-check",
+                    "--no-input",
+                    "index",
+                    "versions",
+                    name.group(0),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env={**env, "PYTHONNOUSERSITE": "1"},
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError, AttributeError):
+            return False
+        if listed.returncode:
+            return False
+    return True
+
+
+def _keep_environment(slot, site, outcome):
+    """Keep a finished environment (see ``_settled``)."""
+    staged = slot.with_name(slot.name + f".{os.getpid()}")
+    try:
+        shutil.rmtree(staged, ignore_errors=True)
+        staged.mkdir(parents=True)
+        shutil.copytree(site, staged / "site-packages", symlinks=True)
+        (staged / "outcome.json").write_text(
+            json.dumps({k: outcome[k] for k in _KEPT_FIELDS if k in outcome})
+        )
+        shutil.rmtree(slot, ignore_errors=True)
+        os.replace(staged, slot)
+    except OSError:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
+def _install(requirements, site, outcome, env, timeout):
+    """Install ``requirements`` into ``site`` and fill ``outcome``."""
 
     def pip(*arguments):
         try:
@@ -608,7 +809,11 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
                 outcome["failed"].append(requirement)
         # A pinned release the index no longer serves (removed after the
         # lockfile was written): the nearest release it does serve, the
-        # next one up, else the last one below, stands in for it.
+        # next one up, else the last one below, stands in for it. A
+        # lockfile pins the locked release's dependencies too, so with one
+        # the stand-in comes alone: its own dependency ranges would move
+        # those packages off their pins.
+        alone = ("--no-deps",) if outcome["lockfiles"] else ()
         for requirement in list(outcome["failed"]):
             pinned = re.fullmatch(
                 r"([A-Za-z0-9][A-Za-z0-9._-]*)==([^ ;]+)(\s*;.*)?", requirement
@@ -626,7 +831,7 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
             if nearest is None:
                 continue
             stand_in = f"{name}=={nearest}{marker or ''}"
-            done = install_all([stand_in])
+            done = install_all([stand_in], *alone)
             if done is None or done.returncode:
                 continue
             outcome["failed"].remove(requirement)

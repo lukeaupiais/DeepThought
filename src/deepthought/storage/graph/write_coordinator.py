@@ -7,7 +7,7 @@ attests that contributions belong together by selecting a graph revision; their
 original source snapshots and semantic metadata remain recorded separately.
 """
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 import json
 
@@ -23,7 +23,7 @@ from ...analysis_tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from .writer import BatchConfig, GraphWriter, WriteStats
+from .writer import BatchConfig, GraphWriter, WriteStats, _collector_paused
 
 
 @dataclass
@@ -118,7 +118,26 @@ def _reasons(warnings):
     )
 
 
+def _own_containers(relationship):
+    """A copy whose labels, matches and properties can be changed without
+    changing the tool's output. Values inside them are shared: merging only
+    ever replaces them (deep copies took most of a large graph's combine)."""
+    rel = copy(relationship)
+    rel.source_labels = list(relationship.source_labels)
+    rel.target_labels = list(relationship.target_labels)
+    rel.source_match = dict(relationship.source_match)
+    rel.target_match = dict(relationship.target_match)
+    rel.properties = dict(relationship.properties)
+    return rel
+
+
 def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
+    # Millions of fresh acyclic records: a collection pass would walk them all.
+    with _collector_paused():
+        return _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools)
+
+
+def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
     if not outputs:
         raise ValueError("At least one AnalysisTool output is required")
     names = [output.metadata.tool_name for output in outputs]
@@ -163,7 +182,7 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
     for output in outputs:
         source_snapshot = output.metadata.custom_metrics["snapshot_id"]
         for node in output.nodes:
-            props = deepcopy(node.properties)
+            props = dict(node.properties)
             if props.get("repo_url", repo_url) != repo_url:
                 raise ValueError("Node repository differs from selected import")
             if props.get("snapshot_id", source_snapshot) not in {
@@ -180,9 +199,9 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
                     _merge_properties(previous.properties, props, config),
                 )
             else:
-                nodes[qname] = NodeData(deepcopy(node.labels), props)
+                nodes[qname] = NodeData(list(node.labels), props)
         for relationship in output.relationships:
-            rel = deepcopy(relationship)
+            rel = _own_containers(relationship)
             for match in (rel.source_match, rel.target_match):
                 if match.get("repo_url", repo_url) != repo_url:
                     raise ValueError(

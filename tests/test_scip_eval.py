@@ -246,5 +246,28 @@ class CombinedPreparationTests(unittest.TestCase):
         self.assertTrue(given[0])
 
 
+class GoEarlyTests(unittest.TestCase):
+    def test_go_modules_are_checked_beside_the_indexers(self):
+        from deepthought import evaluation, go_callgraph, go_facts
+
+        files = ["go.mod", "a.go", "sub/go.mod", "sub/b.go", "empty/go.mod", "x.ts"]
+        scenario = {"tool": "tree-sitter", "source": {"files": dict.fromkeys(files)}}
+        with (
+            patch.object(go_facts, "collect") as collect,
+            patch.object(go_callgraph, "start_early") as start,
+        ):
+            evaluation._check_go_early(scenario, "/w").join()
+            # A tool that takes no call graph starts none.
+            evaluation._check_go_early(
+                {**scenario, "tool": "data-contracts"}, "/w"
+            ).join()
+        start.assert_called_once_with("/w", tuple(files))
+        # The modules holding Go files, checked once each time.
+        self.assertEqual(
+            [c.args for c in collect.call_args_list],
+            [("/w", ["a.go", "sub/b.go"], ["", "sub"])] * 2,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

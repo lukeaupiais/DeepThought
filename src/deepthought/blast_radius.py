@@ -1535,6 +1535,22 @@ def _carries(entry, lines, received):
     return False
 
 
+def _got_back(node, parent):
+    """The contract whose response ``node`` holds the value from, when a
+    request of its process got it back (``RECEIVES_RESPONSE``), by its
+    parent chain within the process; else None."""
+    seen = set()
+    while node in parent and node not in seen:
+        seen.add(node)
+        hop = parent[node][1]
+        if hop == RECEIVES_RESPONSE:
+            return parent[node][0]
+        if hop in (RECEIVES_VALUE, SENDS_VALUE, RESPONDS_VALUE, "HANDLES", "REQUESTS"):
+            return None
+        node = parent[node][0]
+    return None
+
+
 def _value_changes(value, parent, depth):
     """Whether the walk reached the data node ``value`` as changed: the
     change is it, writes or sets it, or it is read from such a node (a
@@ -3950,6 +3966,15 @@ async def _walk(
                 ):
                     # What receives the value changes with it; its callers, a
                     # contract's other clients, do not.
+                    continue
+                if row["type"] == SENDS_VALUE and _got_back(target, parent) not in (
+                    None,
+                    dependent,
+                ):
+                    # A client that got the changed value back in a response
+                    # and sends something of it in another request makes a
+                    # second request of its own: that contract's handlers
+                    # see requests of their kind, not the changed response.
                     continue
                 if parent.get(target, (None, None))[1] == STORES_VALUE and row[
                     "type"
