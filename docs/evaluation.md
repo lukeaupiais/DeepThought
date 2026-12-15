@@ -22,13 +22,17 @@ Use database-enforced read-only access for the agent's query service after impor
 See [graph setup and scope](graph-port.md).
 
 A fresh, empty database can be loaded offline instead of through transactions,
-which is several times faster for a large graph. Set
-`DEEPTHOUGHT_NEO4J_BULK_IMPORT` to a command that stops the server, runs
-`neo4j-admin database import full @<directory>/import.args <database>` from the
-directory it is given and starts the server again; the engine appends the
-directory and the database name. For a Neo4j container use
-`DEEPTHOUGHT_NEO4J_BULK_IMPORT="tools/neo4j_bulk_import.sh <container>"` (it
-runs the import from the container's own image and volumes). The engine uses it
+which is several times faster for a large graph. When the database is served
+by a local Neo4j Community container (a Docker container publishing the bolt
+port the engine connects to), this happens by default for graphs of 200,000 or
+more records: the engine kills the container, runs `neo4j-admin database import
+full` from the container's own image and volumes, and starts it again. For any
+other setup, set `DEEPTHOUGHT_NEO4J_BULK_IMPORT` to a command that stops the
+server, runs `neo4j-admin database import full @<directory>/import.args
+<database>` from the directory it is given and starts the server again; the
+engine appends the directory and the database name and uses it for every size
+(`tools/neo4j_bulk_import.sh <container>` is the container case as a script).
+Set it to `off` to always write through transactions. The engine bulk-loads
 only when the database holds no nodes at all, writes the snapshot's `complete`
 marker in the same import, reinstalls the schema and checks the stored counts;
 the evaluation readback then compares every record as before. Data without an

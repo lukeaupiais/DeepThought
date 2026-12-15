@@ -18,6 +18,7 @@ next writer of the same snapshot before it writes.
 import asyncio
 import gc
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -31,6 +32,8 @@ from uuid import uuid4
 from ...analysis_tools.evidence import validate_edge_evidence
 from ...canonical_json import json_sha256
 from .encoding import encode_properties
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -269,9 +272,10 @@ class SnapshotConflict(ValueError):
 class GraphWriter:
     def __init__(self, driver, config=None, *, database="neo4j", bulk_import=None):
         """``bulk_import`` is the operator's offline import command (see
-        ``bulk_import``); by default ``$DEEPTHOUGHT_NEO4J_BULK_IMPORT``, and
-        ``False`` turns bulk loading off."""
-        from .bulk_import import configured_command
+        ``bulk_import``); by default ``$DEEPTHOUGHT_NEO4J_BULK_IMPORT``, or,
+        with that unset, the Neo4j container found serving this database for
+        a large graph. ``False`` turns bulk loading off."""
+        from .bulk_import import automatic, configured_command
 
         self.driver = driver
         self.config = config or BatchConfig()
@@ -279,6 +283,8 @@ class GraphWriter:
         self.bulk_import = (
             configured_command() if bulk_import is None else bulk_import or None
         )
+        # Looked up once, at the first large write into an empty database.
+        self._found = None if bulk_import is None and automatic() else False
 
     async def write(
         self,
@@ -322,9 +328,18 @@ class GraphWriter:
                 repo_url = repos.pop()
             with _collector_paused():
                 data, fingerprint = _prepare(output, repo_url, snapshot_id)
-            if self.bulk_import is not None and await self._database_empty():
+            command = self.bulk_import
+            if command is None and self._found is not False:
+                command = await self._found_command(data)
+            if command is not None and await self._database_empty():
                 bulk = await self._bulk_load(
-                    output, data, fingerprint, repo_url, snapshot_id, on_prepared
+                    output,
+                    data,
+                    fingerprint,
+                    repo_url,
+                    snapshot_id,
+                    on_prepared,
+                    command,
                 )
                 if bulk is not None:
                     bulk.total_time_seconds = time.monotonic() - started
@@ -367,8 +382,37 @@ class GraphWriter:
             )
             return (await result.single(strict=True))["empty"]
 
+    async def _found_command(self, data):
+        """The import command for the Neo4j container serving this database,
+        when the graph is large enough to gain from it (see bulk_import)."""
+        from .bulk_import import AUTO_RECORDS, docker_command, docker_container
+
+        if len(data["nodes"]) + len(data["relationships"]) < AUTO_RECORDS:
+            return None
+        if self._found is None:
+            self._found = False
+            try:
+                info = await self.driver.get_server_info()
+                async with self.driver.session(database="system") as session:
+                    result = await session.run(
+                        "CALL dbms.components() YIELD edition RETURN edition"
+                    )
+                    editions = [record["edition"] async for record in result]
+            except Exception:
+                logger.debug("No server facts for a bulk import", exc_info=True)
+                return None
+            # Community servers hold one user database: a restart stops
+            # nothing but the empty database being loaded.
+            if editions != ["community"]:
+                return None
+            host, port = info.address[0], info.address[1]
+            container = await asyncio.to_thread(docker_container, host, port)
+            if container is not None:
+                self._found = docker_command(container)
+        return self._found or None
+
     async def _bulk_load(
-        self, output, data, fingerprint, repo_url, snapshot_id, on_prepared=None
+        self, output, data, fingerprint, repo_url, snapshot_id, on_prepared, command
     ):
         """Load the prepared snapshot offline, complete marker included, then
         reinstall the schema and check the stored counts like a transactional
@@ -409,7 +453,7 @@ class GraphWriter:
                 deadline = time.monotonic() + self.config.bulk_import_timeout_seconds
                 await asyncio.to_thread(
                     run_import,
-                    self.bulk_import,
+                    command,
                     directory,
                     self.database,
                     self.config.bulk_import_timeout_seconds,
