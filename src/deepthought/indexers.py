@@ -1216,9 +1216,13 @@ def run_indexer(
                 continue
             if spec.name != "scip-typescript" or indexed_root == root:
                 break
-            missing = _missing_generated_configs(
-                result.stdout + result.stderr, indexed_root
-            )
+            output_log = result.stdout + result.stderr
+            missing = _missing_generated_configs(output_log, indexed_root)
+            missing += [
+                m
+                for m in _missing_package_configs(output_log, indexed_root)
+                if m not in _placeholder_configs(indexed_root)
+            ]
             if not missing:
                 break
             _write_placeholder_configs(indexed_root, missing)
@@ -1806,6 +1810,87 @@ def _missing_generated_configs(log, indexed_root):
     return sorted(found)
 
 
+# The compiler's report of an ``extends`` it could not resolve: a package
+# path (``expo/tsconfig.base``) is reported as written.
+_UNRESOLVED_CONFIG = re.compile(r"error TS6053: File '([^']+)' not found")
+
+
+def _extends_of(config):
+    from .syntax import _strip_jsonc
+
+    try:
+        data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
+    except (OSError, ValueError):
+        return []
+    extends = data.get("extends") if isinstance(data, dict) else None
+    if isinstance(extends, str):
+        return [extends]
+    return [e for e in extends or () if isinstance(e, str)]
+
+
+def _workspace_package_file(indexed_root, specifier):
+    """The file a package specifier (``tsconfig/react-library.json``) names
+    in a package of the workspace itself, matched by its package.json name,
+    or None."""
+    parts = specifier.split("/")
+    for size in (2, 1) if specifier.startswith("@") else (1,):
+        name, rest = "/".join(parts[:size]), "/".join(parts[size:])
+        if not rest:
+            continue
+        for package in Path(indexed_root).rglob("package.json"):
+            relative = package.relative_to(indexed_root)
+            if "node_modules" in relative.parts:
+                continue
+            try:
+                declared = json.loads(package.read_text(errors="replace")).get("name")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if declared != name:
+                continue
+            for candidate in (rest, rest + ".json"):
+                if (package.parent / candidate).is_file():
+                    return package.parent / candidate
+    return None
+
+
+def _missing_package_configs(log, indexed_root):
+    """Workspace-relative paths, inside the workspace copy, at which an
+    ``extends`` naming a package the install did not provide would resolve:
+    ``<project>/node_modules/<specifier>`` (``.json`` added when it has no
+    extension), for each tsconfig.json that extends a specifier the compiler
+    reported unresolved.
+
+    A project outside the package manager's workspace (an example app) or a
+    package that extends a sibling it does not declare gets nothing
+    installed for its ``extends``, and scip-typescript then indexes none of
+    its files. A stand-in (``_write_placeholder_configs``) takes that
+    configuration's place: one extending the sibling's file when a package
+    of the workspace has that name, else an empty one."""
+    copy = Path(indexed_root).resolve()
+    unresolved = {
+        m.group(1)
+        for m in _UNRESOLVED_CONFIG.finditer(log)
+        if not m.group(1).startswith((".", "/")) and ":" not in m.group(1)
+    }
+    if not unresolved:
+        return []
+    found = []
+    for config in sorted(copy.rglob("tsconfig*.json")):
+        relative = config.relative_to(copy)
+        if "node_modules" in relative.parts:
+            continue
+        for specifier in _extends_of(config):
+            if specifier not in unresolved:
+                continue
+            name = (
+                specifier if Path(specifier).suffix == ".json" else specifier + ".json"
+            )
+            target = config.parent / "node_modules" / name
+            if not target.exists():
+                found.append(target.relative_to(copy).as_posix())
+    return sorted(set(found))
+
+
 def _placeholder_record(indexed_root):
     return Path(indexed_root).parent / "placeholder-configs.json"
 
@@ -1820,7 +1905,18 @@ def _write_placeholder_configs(indexed_root, missing):
     for relative in missing:
         path = Path(indexed_root) / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("{}\n")
+        parts = Path(relative).parts
+        sibling = None
+        if "node_modules" in parts:
+            specifier = "/".join(parts[parts.index("node_modules") + 1 :])
+            sibling = _workspace_package_file(indexed_root, specifier) or (
+                _workspace_package_file(indexed_root, specifier[: -len(".json")])
+                if specifier.endswith(".json")
+                else None
+            )
+        path.write_text(
+            json.dumps({"extends": str(sibling)}) + "\n" if sibling else "{}\n"
+        )
     written = sorted(set(_placeholder_configs(indexed_root)) | set(missing))
     _placeholder_record(indexed_root).write_text(json.dumps(written))
 
