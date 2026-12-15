@@ -460,8 +460,12 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         radius = await self.service.get_blast_radius(
             target, repo, snapshot_id=snapshot, view="places"
         )
+        # One line for the wrapper's file; other places may name it as the
+        # step their value comes through.
         wrapper = [
-            line for line in radius["paste"].splitlines() if "LocalCache" in line
+            line
+            for line in radius["paste"].splitlines()
+            if line.startswith("cache/channel.go:")
         ]
         self.assertEqual(len(wrapper), 1, radius["paste"])
         self.assertIn("wraps ChannelStore.Get", wrapper[0])
@@ -520,8 +524,12 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         radius = await self.service.get_blast_radius(
             names["SqlChannelStore.Get"], repo, snapshot_id=snapshot, view="places"
         )
+        # One line for the wrapper's file; other places may name it as the
+        # step their value comes through.
         wrapper = [
-            line for line in radius["paste"].splitlines() if "LocalCache" in line
+            line
+            for line in radius["paste"].splitlines()
+            if line.startswith("cache/channel.go:")
         ]
         self.assertEqual(len(wrapper), 1, radius["paste"])
         self.assertIn(
