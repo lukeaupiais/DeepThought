@@ -2114,6 +2114,8 @@ def _index_workspace(
         typescript_projects(root) if present & {"typescript", "javascript"} else []
     )
     python = python_projects(root) if "python" in present else []
+    # First passes: (spec, module, name, nested directories) in order.
+    first = []
     for spec in INDEXERS.values():
         if not present & set(spec.languages):
             continue
@@ -2132,21 +2134,40 @@ def _index_workspace(
                 name += "-" + module.replace("/", "__")
             nested = python if spec.name == "scip-python" else projects
             inner = [p for p in nested if module is None or p.startswith(module + "/")]
-            runs.append(
-                run_indexer(
-                    spec,
-                    root,
-                    directory / f"{name}.scip",
-                    project_name=project_name,
-                    timeout=timeout,
-                    environ=environ,
-                    module=module,
-                    dependencies_dir=packages,
-                    exclude_dirs=inner
-                    if spec.name in {"scip-typescript", "scip-python"}
-                    else (),
-                )
-            )
+            first.append((spec, module, name, inner))
+
+    def index(job):
+        spec, module, name, inner = job
+        return run_indexer(
+            spec,
+            root,
+            directory / f"{name}.scip",
+            project_name=project_name,
+            timeout=timeout,
+            environ=environ,
+            module=module,
+            dependencies_dir=packages,
+            exclude_dirs=inner
+            if spec.name in {"scip-typescript", "scip-python"}
+            else (),
+        )
+
+    # Each indexer's runs one after another (they share its installed
+    # packages); different indexers side by side, each mostly waiting on a
+    # compiler of its own. The runs keep their order.
+    by_indexer = {}
+    for job in first:
+        by_indexer.setdefault(job[0].name, []).append(job)
+    if len(by_indexer) > 1:
+        with ThreadPoolExecutor(max_workers=len(by_indexer)) as pool:
+            indexed = {
+                name: pool.submit(lambda jobs: [index(j) for j in jobs], jobs)
+                for name, jobs in by_indexer.items()
+            }
+            done = {name: iter(future.result()) for name, future in indexed.items()}
+        runs.extend(next(done[job[0].name]) for job in first)
+    else:
+        runs.extend(index(job) for job in first)
     by_language = {
         language: run
         for run in runs
