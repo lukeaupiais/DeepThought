@@ -5,11 +5,18 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from uuid import uuid4
 from unittest import mock
 
 import test_plan_check
 from test_plan_check import READY, SOURCES
-from deepthought import blast_radius, call_budget, plan_loop, plan_session
+from deepthought import (
+    blast_radius,
+    call_budget,
+    plan_loop,
+    plan_session,
+    plan_statements,
+)
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.storage.graph import WriteCoordinator
 
@@ -4281,3 +4288,81 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("not_added", refused, refused)
         self.assertIn("no same", refused["not_added"][0]["says"])
+
+
+@unittest.skipUnless(
+    os.environ.get("DEEPTHOUGHT_NEO4J_URI"), "Provision isolated Neo4j"
+)
+class MiddlewareClientTests(unittest.IsolatedAsyncioTestCase):
+    """A check that runs in front of routes as middleware reaches the
+    clients of those routes, as a check inside their handlers does."""
+
+    asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
+    remove = test_plan_check.PlanCheckTests.remove
+
+    async def test_a_changed_middleware_check_reaches_the_clients_of_its_routes(self):
+        repo = "plan-" + uuid4().hex
+        self.repos.append(repo)
+        scope = {"repo_url": repo, "snapshot_id": "s"}
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "CREATE (check:Function $s) SET check.name = 'check', "
+                    "check.qualified_name = 'r::auth.go::check', "
+                    "check.file_path = 'auth.go' "
+                    "CREATE (guard:Function $s) SET guard.name = 'guard', "
+                    "guard.qualified_name = 'r::auth.go::guard', "
+                    "guard.file_path = 'auth.go' "
+                    "CREATE (guard)-[:CALLS {line: 3}]->(check) "
+                    # Middleware made by a function: the function it
+                    # returns runs the check.
+                    "CREATE (made:Function $s) SET made.name = 'session', "
+                    "made.qualified_name = 'r::auth.go::session', "
+                    "made.file_path = 'auth.go' "
+                    "CREATE (inner:Function $s) SET inner.name = 'session.(returned)', "
+                    "inner.file_path = 'auth.go' "
+                    "CREATE (made)-[:CONTAINS]->(inner) "
+                    "CREATE (inner)-[:CALLS {line: 7}]->(check) "
+                    "CREATE (admin:Function $s) SET admin.name = 'admin', "
+                    "admin.file_path = 'admin.go' "
+                    "CREATE (settings:Contract $s) SET settings.name = 'PUT /settings' "
+                    "CREATE (admin)-[:HANDLES {middleware: "
+                    "['r::auth.go::session']}]->(settings) "
+                    "CREATE (form:Function $s) SET form.name = 'saveSettings', "
+                    "form.file_path = 'ui/settings.ts' "
+                    "CREATE (form)-[:REQUESTS {line: 2}]->(settings) "
+                    "CREATE (handler:Function $s) SET handler.name = 'list', "
+                    "handler.file_path = 'items.go' "
+                    "CREATE (open:Function $s) SET open.name = 'health', "
+                    "open.file_path = 'items.go' "
+                    "CREATE (guarded:Contract $s) SET guarded.name = 'GET /items' "
+                    "CREATE (public:Contract $s) SET public.name = 'GET /health' "
+                    "CREATE (handler)-[:HANDLES {middleware: "
+                    "['r::auth.go::guard']}]->(guarded) "
+                    "CREATE (open)-[:HANDLES {middleware: []}]->(public) "
+                    "CREATE (screen:Function $s) SET screen.name = 'loadItems', "
+                    "screen.file_path = 'ui/items.ts' "
+                    "CREATE (probe:Function $s) SET probe.name = 'ping', "
+                    "probe.file_path = 'ui/ping.ts' "
+                    "CREATE (screen)-[:REQUESTS {line: 9}]->(guarded) "
+                    "CREATE (probe)-[:REQUESTS {line: 4}]->(public)",
+                    s=scope,
+                )
+            ).consume()
+            ids = [
+                r["id"]
+                async for r in await session.run(
+                    "MATCH (n {repo_url: $repo, name: 'check'}) "
+                    "RETURN elementId(n) AS id",
+                    repo=repo,
+                )
+            ]
+            rows = await plan_statements.reached(
+                session, {"kind": "range"}, ids, [], repo, "s"
+            )
+        self.assertEqual(
+            {(r["name"], r["via"]) for r in rows},
+            {("loadItems", "GET /items"), ("saveSettings", "PUT /settings")},
+        )
