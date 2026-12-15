@@ -25,6 +25,7 @@ import subprocess
 import time
 
 from .._version import __version__
+from ..background import Background
 from ..data_contracts import (
     GO_SQL_PACKAGES,
     PYTHON_SQL_MODULES,
@@ -6440,6 +6441,10 @@ class ServiceContractTool(AnalysisTool):
             (test_sources if test else sources).append(
                 (coverage, content, parsers[key].parse(content))
             )
+        # The TypeScript compiler's facts and Jelly's client calls need only
+        # the sources: their programs run while the readers below go on.
+        scripts_early = Background(_script_constants, root, sources)
+        library_calls_early = Background(_library_calls, root, result, sources)
         # Java constants other classes name (Queues.NAME), by qualified class;
         # a class declared in two files gives none.
         constants, seen = {}, set()
@@ -6978,7 +6983,7 @@ class ServiceContractTool(AnalysisTool):
         # Environment values texts folded once hold (environment_from).
         self._compiler_stack.enter_context(environment_memory())
 
-        scripts = _script_constants(root, sources)
+        scripts = scripts_early.result()
         script_files = {
             c.file: (tree, content)
             for c, content, tree in [*sources, *test_sources]
@@ -6996,7 +7001,7 @@ class ServiceContractTool(AnalysisTool):
             return compiled or resolve_script_module(file, specifier, script_files)
 
         ts_rest = TsRest(script_files, indexed, resolve_script)
-        library_calls, library_failure = _library_calls(root, result, sources)
+        library_calls, library_failure = library_calls_early.result()
         if scripts is not None:
             self._compiler_stack.enter_context(
                 compiler_values(
