@@ -19,8 +19,12 @@ that says none of them is asked "what exactly?" instead of being added.
   theirs through callers that only pass the value on, three calls deep.
 - ``every``: the same change applies to every user of one shared
   declaration (``of``). Reaches every other user of it.
-- ``same``: its users see no difference. Needs ``why``; reaches nothing
-  more than the step already reaches.
+
+There is no "nothing changes" statement: whether a user sees a difference
+is the graph's to answer, not the step's. Every behaviour step on shared
+code reaches every user of what it changes in other files (``users``),
+and the clients of the contracts it serves, as places to decide; the
+statements above add the places further away that the change travels to.
 
 The places a statement reaches are not changes: each needs a decision (a
 step, or not affected with a reason), group by group. The plan is green
@@ -36,9 +40,11 @@ from __future__ import annotations
 
 import re
 
-KINDS = ("shape", "range", "check", "input", "every", "same")
-# Statements that reach places of their own.
-REACHING = ("range", "check", "input", "every")
+KINDS = ("shape", "range", "check", "input", "every")
+# Statements that reach places of their own. ``users`` is the engine's
+# own: every behaviour step on shared code makes it, whatever else the
+# step says.
+REACHING = ("users", "range", "check", "input", "every")
 
 FUNCTION_KINDS = ("Function", "Method", "Constructor", "StaticMethod")
 
@@ -111,8 +117,17 @@ _USERS_OF = (
     "RETURN DISTINCT t.name AS via, k.line AS line, " + _NODE
 )
 
-_REFUSAL = re.compile(
-    r"\b(throw|raise|panic)\b|return\s+[^;\n]*\b(err|error|Error|Exception)\b"
+# Code in other files that uses what the step changes: calls it, takes it
+# as a value, or reads or writes it. Type-only mentions are left out: a
+# change of behaviour reaches the code that runs it, not code that names it.
+_OTHER_USERS = (
+    "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
+    "MATCH (d)-[k:CALLS|REFERENCES_FUNCTION|READS_FIELD|WRITES_FIELD|"
+    "READS_COLUMN|WRITES_COLUMN|READS_CONFIG]->(t) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "AND coalesce(d.file_path, d.path) <> t.file_path "
+    "AND NOT elementId(d) IN $ids "
+    "RETURN DISTINCT t.name AS via, k.line AS line, " + _NODE
 )
 
 
@@ -126,15 +141,17 @@ def parse(exactly):
     for item in items:
         one = {"kind": item} if isinstance(item, str) else dict(item or {})
         kind = str(one.get("kind") or "").strip().lower()
+        if kind == "same":
+            raise ValueError(
+                "exactly: there is no same. Whether users of shared code see a "
+                "difference is the graph's to answer: it lists every user of "
+                "what the step changes, by group, to decide"
+            )
         if kind not in KINDS:
             raise ValueError(
                 f"exactly: kind is one of {', '.join(KINDS)} (got {kind or 'none'})"
             )
         one["kind"] = kind
-        if kind == "same" and not str(one.get("why") or "").strip():
-            raise ValueError(
-                "exactly same needs why: why every user of it sees no difference"
-            )
         if kind == "every" and not one.get("of"):
             raise ValueError(
                 "exactly every needs of: the shared declaration whose every "
@@ -169,45 +186,6 @@ def seams(facts):
     return [f for f in facts if (f.get("users") or 0) > 0]
 
 
-def _likely(f):
-    """The statements the code suggests for one seam, most likely first."""
-    out = []
-    if f.get("contracts"):
-        out.append(f"range (it answers {f['contracts']} endpoint(s) or topic(s))")
-    if f.get("writes") and _REFUSAL.search(f.get("code") or ""):
-        out.append("check (it refuses some cases and writes data others read)")
-    if f.get("kind") in FUNCTION_KINDS and "(" in (f.get("signature") or "()"):
-        sig = f.get("signature") or ""
-        if sig[sig.find("(") + 1 :].lstrip()[:1] not in (")", ""):
-            out.append("input (if it now needs more from what it is given)")
-    out.append("same (if no user sees a difference)")
-    return out
-
-
-def question(facts):
-    """What a vague step at a seam is asked: what exactly changes there."""
-    lines = []
-    for f in seams(facts)[:6]:
-        lines.append(
-            f"{f['name']} ({f['users']} user(s) in {f['user_files']} other "
-            f"file(s)): likely {'; or '.join(_likely(f))}"
-        )
-    return (
-        "What exactly changes? This step changes code other files use: "
-        + " | ".join(lines)
-        + '. Add exactly=[{"kind": ..., "part": name (when the step names '
-        'several), "why": ...}] with one statement per changed seam: shape '
-        "(a parameter, result or member changes: give the new header in "
-        "signature, or the record's members), range (what it returns or "
-        "answers now means something else or covers more or less), check (a "
-        "check it makes is added, removed or moved), input (it needs more "
-        "from what it is given), every (the change applies to every user of "
-        "one shared declaration: give of), same (no user sees a difference: "
-        "give why). Each statement lists the places it reaches, by group, "
-        "to decide."
-    )
-
-
 async def _rows(tx, query, **params):
     result = await tx.run(query, params)
     return [r.data() async for r in result]
@@ -221,6 +199,9 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
     ids = sorted(ids)
     if not ids or kind not in REACHING:
         return []
+    if kind == "users":
+        rows = await _rows(tx, _OTHER_USERS, ids=ids, **scope)
+        return rows + await _rows(tx, _CLIENTS, ids=ids, **scope)
     if kind == "every":
         return await _rows(tx, _USERS_OF, of=sorted(of_ids), ids=ids, **scope)
     if kind == "input":

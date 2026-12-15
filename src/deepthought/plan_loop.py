@@ -345,6 +345,7 @@ async def _refresh_holds(plan):
 
 def _statement_words(x):
     words = {
+        "users": "changes what it uses",
         "range": "says what it returns or answers changes",
         "check": "says a check it makes changes",
         "input": "says it needs more from what it is given",
@@ -373,6 +374,9 @@ async def _refresh_stated(plan):
         state = session["edits"].get(c["id"])
         if not state:
             continue
+        if c.get("op") == "modify" and c.get("aspect") == "behaviour":
+            # The graph, not the step, answers who sees a difference.
+            said = [{"kind": "users"}, *said]
         for x in said:
             if x["kind"] in st.REACHING:
                 wanted.append((c["id"], x, sorted(state.get("seeds") or ())))
@@ -2691,11 +2695,12 @@ async def _seam_facts(plan, ids):
 
 
 async def _vague(plan, c, edit, shaped):
-    """Ask "what exactly?" of a behaviour step on code other files use that
-    makes no statement (``plan_statements``): the step is not added, and
-    the answer names each seam with the statements its code suggests. A
-    step the engine already found changes a shape (a header or a record's
-    members) has made its statement. Returns what the step was refused
+    """Refuse a behaviour step whose statements cannot stand: a step on a
+    data record (members, no code of its own) other files use must give
+    the record's members, unless it says a member accepts other values
+    (check or range); a lone shape statement needs the header. Every other
+    behaviour step is added: the graph lists who sees a difference
+    (``users`` in ``_refresh_stated``). Returns what the step was refused
     with, or None."""
     if not _exact() or c.get("op") != "modify" or c.get("aspect") != "behaviour":
         return None
@@ -2718,7 +2723,7 @@ async def _vague(plan, c, edit, shaped):
     state = ps._session(service, session_id)["edits"].get(c["id"]) or {}
     facts = await _seam_facts(plan, state.get("seeds") or ())
     held = st.records(st.seams(facts))
-    if held and all(x["kind"] == "same" for x in stated):
+    if held and not any(x["kind"] in ("range", "check") for x in stated):
         return await refuse(st.record_question(sorted({f["name"] for f in held})))
     if stated:
         if any(x["kind"] == "shape" for x in stated) and len(stated) == 1:
@@ -2726,12 +2731,10 @@ async def _vague(plan, c, edit, shaped):
                 "exactly shape: give the new header in signature (or "
                 "signatures per part), or the record's members, so the "
                 "engine can tell which users break; a header that keeps the "
-                "shape is a range, check, input or same statement instead"
+                "shape is a range, check or input statement instead"
             )
         return None
-    if not st.seams(facts):
-        return None
-    return await refuse(st.question(facts))
+    return None
 
 
 async def _settle(plan, c, edit, added, earlier, changed, stays, beside, needs, lines):

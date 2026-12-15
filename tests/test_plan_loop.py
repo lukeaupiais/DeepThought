@@ -4140,21 +4140,25 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_a_vague_step_on_shared_code_is_asked_what_exactly(self):
+    async def test_the_graph_lists_who_uses_the_shared_code_a_step_changes(self):
         plan, names = await self.open()
         answer = await self.step(plan, names)
-        self.assertIn("not_added", answer, answer)
-        says = answer["not_added"][0]["says"]
-        self.assertIn("What exactly changes?", says)
-        self.assertIn("pick", says)
-        self.assertIn("input", says)
-        # Code no other file uses needs no statement.
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertEqual(stated, {"page", "outer"}, stated)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertTrue(report["green"].startswith("not yet"), report["green"])
+        # Code only its own file uses reaches no one new.
         private = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             steps=[{"op": "change_behaviour", "target": names["_norm"]}],
         )
         self.assertNotIn("not_added", private, private)
+        exported = await plan_loop.export_plan(self.service, plan)
+        again = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertEqual(again, {"page", "outer"}, again)
 
     async def test_a_record_step_gives_its_members_not_a_statement(self):
         repo, snapshot, names = await self.write(
@@ -4190,7 +4194,6 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "op": "change_behaviour",
                     "target": names["Box"],
-                    "exactly": [{"kind": "same", "why": "a new optional member"}],
                 }
             ],
         )
@@ -4235,13 +4238,10 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
         self.assertTrue({"page", "outer"} <= stated, stated)
 
-    async def test_same_needs_why_and_reaches_nothing_more(self):
+    async def test_a_step_cannot_say_nothing_changes(self):
         plan, names = await self.open()
-        refused = await self.step(plan, names, exactly=["same"])
-        self.assertIn("why", refused["not_added"][0]["says"])
-        answer = await self.step(
+        refused = await self.step(
             plan, names, exactly=[{"kind": "same", "why": "only faster"}]
         )
-        self.assertNotIn("not_added", answer, answer)
-        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertEqual(report["green"], "yes", report)
+        self.assertIn("not_added", refused, refused)
+        self.assertIn("no same", refused["not_added"][0]["says"])
