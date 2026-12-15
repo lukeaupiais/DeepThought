@@ -277,10 +277,18 @@ def ingest_scip(
 _PYTHON_VALUE_TYPE = re.compile(r"```python\n([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\n```")
 
 
+_FIELD_NAMES = {}
+
+
 def _fields(record):
     """The record's fields as vars() gives them for a dataclass without
     slots, in declaration order."""
-    return {f.name: getattr(record, f.name) for f in _dataclass_fields(record)}
+    names = _FIELD_NAMES.get(type(record))
+    if names is None:
+        names = _FIELD_NAMES[type(record)] = tuple(
+            f.name for f in _dataclass_fields(record)
+        )
+    return {name: getattr(record, name) for name in names}
 
 
 def _implemented_by(index, definitions):
