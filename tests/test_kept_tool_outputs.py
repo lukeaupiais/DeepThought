@@ -302,5 +302,38 @@ class FingerprintTests(unittest.TestCase):
         self.assertNotEqual(level(first), level(third))
 
 
+class ForkedSinkTests(unittest.TestCase):
+    def test_a_child_forked_before_exec_writes_nothing(self):
+        # Package code a forked child runs before exec (preexec_fn) must not
+        # write to the trace stream: another thread may have held its lock
+        # at the fork, and nothing in the child would release it.
+        parent = os.getpid()
+        written = []
+
+        class Stream:
+            def write(self, text):
+                if os.getpid() != parent:
+                    raise RuntimeError("trace written from a forked child")
+                written.append(text)
+
+            def flush(self):
+                pass
+
+        saved = dict(code_trace._ACTIVE)
+        code_trace._ACTIVE.update(sink=Stream(), sink_pid=parent, programs=set())
+        try:
+            subprocess.run(
+                ["true"],
+                check=True,
+                preexec_fn=lambda: code_trace._sink(["program", "x"]),
+            )
+            code_trace._sink(["program", "y"])
+        finally:
+            code_trace._ACTIVE.clear()
+            code_trace._ACTIVE.update(saved)
+        self.assertIn('["program", "y"]\n', written)
+        self.assertNotIn('["program", "x"]\n', written)
+
+
 if __name__ == "__main__":
     unittest.main()

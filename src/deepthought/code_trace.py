@@ -42,6 +42,11 @@ _ACTIVE = {
     # started program is written to at once, so a child that is killed
     # (a worker pool stopped at the end of a walk) has still recorded them.
     "sink": None,
+    # The process that opened the sink. A child forked from it (a
+    # ``preexec_fn`` that runs package code between fork and exec) writes
+    # nothing: another thread may have held the stream's lock at the fork,
+    # which the child would then wait on forever.
+    "sink_pid": None,
 }
 # Every package function and program this process has run since recording
 # began (``record_process``): what a trace names besides its own, since a
@@ -115,7 +120,7 @@ def _audit(event, arguments):
 
 def _sink(entry):
     stream = _ACTIVE["sink"]
-    if stream is None:
+    if stream is None or _ACTIVE["sink_pid"] != os.getpid():
         return
     try:
         stream.write(json.dumps(entry) + "\n")
@@ -256,7 +261,7 @@ def trace_child():
         stream = open(Path(directory) / f"{os.getpid()}.jsonl", "a")
     except OSError:
         return
-    _ACTIVE["sink"] = stream
+    _ACTIVE["sink"], _ACTIVE["sink_pid"] = stream, os.getpid()
     if not _start(set(), set()):
         _ACTIVE["sink"] = None
         stream.close()
