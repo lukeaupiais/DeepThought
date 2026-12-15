@@ -19,6 +19,7 @@ import time
 from copy import deepcopy
 
 from .._version import __version__
+from ..background import Background
 from .. import calls as call_rules
 from .. import imports as import_rules
 from .. import go_interfaces
@@ -1073,18 +1074,12 @@ _CHECKER_RULES = {
 }
 
 
-def _checker_dispatches(root, result):
-    """(member id, class method id) pairs of ``ts_implements``, for the
-    JavaScript and TypeScript files whose classes have implements clauses,
-    and {call site id: function ids} of its property calls; none without
-    the pinned compiler."""
+def _checker_members(root, result):
+    """``ts_implements.implemented_members`` for the JavaScript and
+    TypeScript files whose classes have implements clauses, and the class
+    values any analyzed file converts to an interface."""
     from .. import ts_implements
 
-    methods = {}
-    for d in result.definitions:
-        if d.kind == "Method":
-            name = (d.symbol or "").rpartition(".")[2]
-            methods.setdefault((d.file, d.line, name), []).append(d.id)
     typescript = (".ts", ".tsx", ".mts", ".cts")
     files = sorted(
         {
@@ -1106,8 +1101,23 @@ def _checker_dispatches(root, result):
             and not c.file.endswith(".d.ts")
         }
     )
+    return ts_implements.implemented_members(root, files, conversions=conversions)
+
+
+def _checker_dispatches(root, result, members=None):
+    """(member id, class method id) pairs of ``_checker_members``, and
+    {call site id: function ids} of its property calls; none without the
+    pinned compiler. ``members``: a Background already running
+    ``_checker_members`` for them."""
+    methods = {}
+    for d in result.definitions:
+        if d.kind == "Method":
+            name = (d.symbol or "").rpartition(".")[2]
+            methods.setdefault((d.file, d.line, name), []).append(d.id)
     try:
-        found = ts_implements.implemented_members(root, files, conversions=conversions)
+        found = (
+            _checker_members(root, result) if members is None else members.result()
+        )
     except ts_modules.TypeScriptUnavailable:
         return [], {}
     pairs = {}
@@ -1600,6 +1610,8 @@ class TreeSitterTool(AnalysisTool):
         # Jelly needs only the analyzed scripts: it runs while the passes
         # below bind the rest.
         points_to_early = _EarlyPointsTo(result, self.repo_path)
+        # So does the TypeScript checker's answer on implemented members.
+        checker_early = Background(_checker_members, self.repo_path, result)
         self.last_analysis = result
         self.last_scip_report = None
         if scip_indexes is None and result.status == "failed":
@@ -2512,7 +2524,9 @@ class TreeSitterTool(AnalysisTool):
         # clause that names an alias or a mapped type over an interface,
         # which the index does not record.
         indexed = set(recorded.typescript_dispatches)
-        checker_pairs, checker_calls = _checker_dispatches(self.repo_path, result)
+        checker_pairs, checker_calls = _checker_dispatches(
+            self.repo_path, result, checker_early
+        )
         dispatched += [
             (
                 pair,
