@@ -138,6 +138,12 @@ def prepare_neo4j(
     settings contains explicit connection configuration or comes from the normal
     DEEPTHOUGHT_NEO4J_* environment. Credentials never enter the handoff/receipt.
     Caller supplies the actual agent transport and isolates the private oracle.
+
+    A database holding another graph of the same snapshot (from other engine
+    code) is emptied and written afresh. With ``$DEEPTHOUGHT_NEO4J_TRUST_VERIFIED``
+    set to 1, a database already holding exactly this graph, written and read
+    back in full by an earlier preparation, is not read back again: nothing
+    detects a change made to it in between, so it is off by default.
     """
     from ..graph_cli import connection_settings
 
@@ -252,6 +258,7 @@ def prepare_neo4j(
 
         manager = Neo4jConnectionManager(**settings)
         database = manager.database
+        scope = {"repo_url": repo, "snapshot_id": snapshot}
         async with manager:
             async with manager.driver.session(database=database) as session:
                 rows = await session.run(
@@ -265,44 +272,78 @@ def prepare_neo4j(
                     raise ValueError(
                         "Neo4j evaluations require a dedicated repository/snapshot database"
                     )
+                held = await _stored_marker(session, scope)
             await setup_schema(manager.driver, database=database)
             coordinator = WriteCoordinator(manager.driver, database=database)
+
+            def compare_held(payload, fingerprint):
+                keep_digests(payload, fingerprint)
+                if held is not None and held["hash"] != fingerprint:
+                    # An earlier graph of this snapshot (made by other code):
+                    # nothing is written over it (see below).
+                    expected["held_elsewhere"] = True
+                    raise _HeldElsewhere
+
             # Several tools' outputs were combined above into ``output``
             # (under the revision ``snapshot``); it is written as it is, not
             # combined a second time.
             result = await coordinator.write_tool_output(
-                output.metadata.tool_name, output, repo, on_prepared=keep_digests
+                output.metadata.tool_name, output, repo, on_prepared=compare_held
             )
+            if not result.success and expected.get("held_elsewhere"):
+                # The database is this snapshot's alone (checked above), and
+                # it holds another graph of it: it is emptied and the graph
+                # written afresh, so an offline bulk import can load it.
+                await _empty(manager.driver, database)
+                held = None
+                result = await coordinator.write_tool_output(
+                    output.metadata.tool_name, output, repo, on_prepared=keep_digests
+                )
             if not result.success:
                 raise ValueError(
                     "Neo4j evaluation import failed: " + "; ".join(result.errors)
                 )
-            scope = {"repo_url": repo, "snapshot_id": snapshot}
             async with manager.driver.session(database=database) as session:
-                rows = await session.run(
-                    "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,status:'complete'}) RETURN s.content_hash AS hash",
-                    scope,
-                )
-                marker = await rows.single(strict=True)
+                marker = await _stored_marker(session, scope)
             fingerprint = expected["fingerprint"]
-            if marker["hash"] != fingerprint:
+            if marker is None or marker["hash"] != fingerprint:
                 raise ValueError("Neo4j publication does not match extracted facts")
-            # Every stored record is read back and digested, in worker
-            # processes that each read one range of the nodes.
-            actual_nodes, actual_edges = await asyncio.to_thread(
-                read_digests,
-                {**settings, "database": database},
-                repo,
-                snapshot,
-                expected["ranges"],
-                verification_timeout,
-            )
-            if actual_nodes != expected["nodes"]:
-                raise ValueError("Neo4j node readback differs from extracted facts")
-            if actual_edges != expected["edges"]:
-                raise ValueError(
-                    "Neo4j relationship readback differs from extracted facts"
+            counts = (len(expected["nodes"]), len(expected["edges"]))
+            if (
+                _trust_verified()
+                and result.stats.reused
+                and marker["verified"] == fingerprint
+                and (marker["nodes"], marker["relationships"]) == counts
+            ):
+                # Stored and read back in full by an earlier preparation, and
+                # complete snapshots are never written again: the same graph,
+                # unless something else changed the database since.
+                actual_nodes, actual_edges = expected["nodes"], expected["edges"]
+            else:
+                # Every stored record is read back and digested, in worker
+                # processes that each read one range of the nodes.
+                actual_nodes, actual_edges = await asyncio.to_thread(
+                    read_digests,
+                    {**settings, "database": database},
+                    repo,
+                    snapshot,
+                    expected["ranges"],
+                    verification_timeout,
                 )
+                if actual_nodes != expected["nodes"]:
+                    raise ValueError("Neo4j node readback differs from extracted facts")
+                if actual_edges != expected["edges"]:
+                    raise ValueError(
+                        "Neo4j relationship readback differs from extracted facts"
+                    )
+                async with manager.driver.session(database=database) as session:
+                    await session.run(
+                        "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,"
+                        "snapshot_id:$snapshot_id,status:'complete'}) "
+                        "WHERE s.content_hash=$hash SET s.verified_content_hash=$hash",
+                        scope,
+                        hash=fingerprint,
+                    )
         return {
             "backend": "neo4j",
             "interface": INTERFACE,
@@ -341,6 +382,45 @@ def prepare_neo4j(
     prepared["input_id"] = _digest(provenance)
     prepared["preparation"]["neo4j_wall_seconds"] = receipt["wall_seconds"]
     return prepared
+
+
+TRUST_VERIFIED_VARIABLE = "DEEPTHOUGHT_NEO4J_TRUST_VERIFIED"
+
+
+def _trust_verified():
+    import os
+
+    return os.environ.get(TRUST_VERIFIED_VARIABLE) == "1"
+
+
+class _HeldElsewhere(Exception):
+    """The database holds another graph of the snapshot being written."""
+
+
+async def _stored_marker(session, scope):
+    """The snapshot's complete publication marker: its content hash, the
+    hash an evaluation read back and verified, and its counts; None when
+    the snapshot is not complete in the database."""
+    rows = await session.run(
+        "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+        "status:'complete'}) RETURN s.content_hash AS hash, "
+        "s.verified_content_hash AS verified, s.node_count AS nodes, "
+        "s.relationship_count AS relationships",
+        scope,
+    )
+    found = await rows.single()
+    return None if found is None else dict(found)
+
+
+async def _empty(driver, database):
+    """Delete everything in the database in bounded transactions,
+    relationships first, so no transaction detaches a hub node."""
+    async with driver.session(database=database) as session:
+        for query in (
+            "MATCH ()-[r]->() CALL { WITH r DELETE r } IN TRANSACTIONS OF 10000 ROWS",
+            "MATCH (n) CALL { WITH n DELETE n } IN TRANSACTIONS OF 10000 ROWS",
+        ):
+            await (await session.run(query)).consume()
 
 
 class QueryRecorder:
