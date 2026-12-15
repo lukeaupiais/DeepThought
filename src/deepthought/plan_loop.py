@@ -2441,30 +2441,18 @@ async def _shape_step(plan, c, edit, added, earlier):
         if any(_new_members(c, t) for t in whole):
             return await _member_adds(plan, c, whole, added, earlier)
         return {"steps": [c]}
+    # A declaration the step gives no header for keeps the header it has
+    # (the graph holds it): the step writes only what it changes. A step
+    # that says nothing about what its code newly uses uses nothing new.
     used = [d for d in decls if d["users"]]
-    missing = [d for d in used if not shape.given_for(c, d)]
-    if missing or (used and c.get("uses") is None):
-        await ps.drop_edit(service, session_id, c["id"])
-        current = "; ".join(
-            f"{d['name']}: {d['signature']} ({d['users']} user(s))"
-            for d in (missing or used)
-        )
-        return {
-            "refused": {
-                "target": edit.get("target"),
-                "says": (
-                    "Say what the header of each declaration this step changes "
-                    "becomes: signature (the step's one declaration) or "
-                    "signatures {name: header}. Give the current header when it "
-                    "stays; the engine compares them and decides which users "
-                    "must change. Say what the new behaviour uses that the "
-                    "code does not use today: uses [names] (code, or names the "
-                    "plan adds; [] when nothing new). Used through their "
-                    f"signature: {current}"
-                ),
-            }
-        }
+    kept = [d["name"] for d in used if not shape.given_for(c, d)]
     changed, stays, beside, asks, lines = [], [], [], [], []
+    if kept:
+        lines.append(
+            f"{c['id']}: no header given for {', '.join(kept[:5])}"
+            + (f" and {len(kept) - 5} more" if len(kept) > 5 else "")
+            + "; kept as they are (a behaviour change)"
+        )
     for d in decls:
         given = shape.given_for(c, d)
         if not given:
@@ -2741,7 +2729,19 @@ def _answer(plan, reached, decided, before=None, says=""):
         if new:
             out["newly_reached"] = _reach(new)
     if contradicted:
-        out["contradicted"] = contradicted
+        # Answers stay in the conversation: a contradiction an earlier
+        # answer named is counted, not repeated.
+        named = set(plan.get("named_contradicted") or ())
+        keys = [json.dumps(c, sort_keys=True, default=str) for c in contradicted]
+        new = [c for c, k in zip(contradicted, keys) if k not in named]
+        plan["named_contradicted"] = sorted(named | set(keys))
+        if new:
+            out["contradicted"] = new
+        if len(new) < len(contradicted):
+            out["still_contradicted"] = (
+                f"{len(contradicted) - len(new)} contradiction(s) named in an "
+                "earlier answer still stand; checkPlan lists them all."
+            )
     items = _overlay(plan)
     if items:
         out["proposed_code"] = ov.counts(items)
@@ -3721,8 +3721,10 @@ _GROUP_QUESTIONS_NEXT = (
 )
 _ANSWER_NEXT = (
     "Nothing reached is undecided. final_answer is the plan's answer, written "
-    'from the plan: checkPlan(report=true, parts=["final_answer"]) gives it '
-    "whole; give it as your final answer as it is. If a line is wrong "
+    "from the plan and handed in from the plan when you finish: there is no "
+    "need to copy it into your reply, which can say in one line that the "
+    'plan is done. checkPlan(report=true, parts=["final_answer"]) shows it '
+    "(after the first time, only its lines new since then). If a line is wrong "
     "or a change is missing, change the plan (a step, or a decision with its "
     "reason) and ask for the report again; do not rewrite the text. Every "
     "place you found that changes and final_answer does not name goes in "
@@ -3804,10 +3806,13 @@ def _report_parts(out, full, parts, record=None):
     for key, value in out.items():
         digest = json.dumps(value, sort_keys=True)
         if key == "final_answer" and _engine_answer() and key in asked:
-            # The text to hand in: always whole when asked for, so it is
-            # handed in as written, never pieced together.
-            shown[key] = value
+            # The plan's answer is handed in from the plan itself, so the
+            # agent reads it to check it, never to copy it: once given, a
+            # later report gives only its lines new since then.
+            lines = _report_lines(value)
+            shown[key] = _since(value, lines, seen.get(key))
             given[key] = digest
+            lines_given[key] = lines
         elif full and key not in _REPORT_SMALL and last.get(key) == digest:
             # A full report repeats nothing an earlier report gave whole:
             # reports stay in the conversation, so a part given again is

@@ -832,6 +832,36 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     by_name.get("label", {}).get("kind"), "forced", exported
                 )
 
+    async def test_the_final_answer_is_given_whole_once_then_only_what_is_new(self):
+        # The plan's answer is handed in from the plan: the agent reads it to
+        # check it, so a later report gives only its new lines.
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
+        )
+        first = await plan_loop.check_plan(
+            self.service, plan=plan, report=True, parts=["final_answer"]
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["top"]}],
+        )
+        again = await plan_loop.check_plan(
+            self.service, plan=plan, report=True, parts=["final_answer"]
+        )
+        self.assertIn("Since this part was last given", again["final_answer"], again)
+        self.assertLess(len(again["final_answer"]), len(first["final_answer"]) + 200)
+
     async def test_clients_of_a_handler_a_step_forces_to_change_are_retested(self):
         # A helper's signature changes, so the route handler calling it must
         # change; the client of that route, in another service, observes the
@@ -1203,12 +1233,13 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                         "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
                     )
                 step = {"op": "change_behaviour", "target": target}
-                # No header: refused, with the current one to copy.
+                # No header: the declaration keeps the one it has, so the
+                # step is a behaviour change and nothing is refused.
                 bare = await plan_loop.edit_plan(
                     self.service, plan=plans[0], steps=[step]
                 )
-                self.assertIn("not_added", bare, bare)
-                self.assertIn("signature", bare["not_added"][0]["says"])
+                self.assertNotIn("not_added", bare, bare)
+                self.assertIn("kept as they are", " ".join(bare["shape"]), bare)
                 # A header that breaks users without saying how to treat
                 # them: refused, with the break counted and the narrower
                 # ways offered.
