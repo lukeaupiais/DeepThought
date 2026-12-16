@@ -820,6 +820,16 @@ def create_server(instructions=None):
             A plan is refined in rounds, never settled in one answer. Open it
             with ``intent`` (the change, in your words, at any size),
             ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
+            Give ``target`` (or ``targets``) with the intent and no ``op``,
+            and the graph drafts the first steps: a behaviour step on each,
+            with its current header. Change the design on top of the draft;
+            a drafted step is reworded (``replaces``) on the same code or
+            code inside or around it, never removed or withdrawn. Every
+            step also reaches the code on the same seam as what it changes:
+            other code writing the same data or reading the same table,
+            the interface member it implements and its other
+            implementations, and the code serving the same contract or the
+            contract it calls.
             Then, per call:
 
             - a step: what the code should become, as general moves on any
@@ -941,6 +951,12 @@ def create_server(instructions=None):
             ``contradicted`` (decisions the graph disagrees with) and
             ``next``.
             """
+            draft = None
+            if intent and not plan and not op and not steps and (target or targets):
+                # Opening with the code the change is about: the graph drafts
+                # the plan's first steps from it.
+                draft = [t for t in [target, *(targets or [])] if t]
+                target, targets = None, None
             try:
                 step = plan_steps(
                     op,
@@ -981,6 +997,7 @@ def create_server(instructions=None):
                     covered_by=covered_by,
                     revert=revert,
                     document=document,
+                    draft=draft,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}

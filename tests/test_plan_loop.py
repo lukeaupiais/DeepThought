@@ -4171,6 +4171,114 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         again = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
         self.assertEqual(again, {"page", "top"}, again)
 
+    async def test_the_graph_drafts_the_plan_and_keeps_the_draft(self):
+        repo, snapshot, names = await self.write(SHARED)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Cap how many items a page shows",
+            repo_url=repo,
+            snapshot_id=snapshot,
+            draft=[names["pick"]],
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        self.assertIn("drafted", opened, opened)
+        exported = await plan_loop.export_plan(self.service, plan)
+        steps = {s["id"]: s for s in exported["steps"]}
+        self.assertEqual(len(steps), 1, exported["steps"])
+        (drafted,) = steps
+        self.assertEqual(steps[drafted]["target"], names["pick"])
+        # The draft reaches what changing pick reaches, with nothing said.
+        stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertEqual(stated, {"page", "top"}, stated)
+        # A drafted step is not dropped...
+        gone = await plan_loop.edit_plan(self.service, plan=plan, remove_step=[drafted])
+        self.assertIn("not_removed", gone, gone)
+        # ... nor reworded onto other code: the new step is added, the
+        # drafted one stays.
+        moved = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["_norm"],
+                    "replaces": [drafted],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertIn(drafted, {s["id"] for s in exported["steps"]}, moved)
+        # Reworded on the same code, it is replaced.
+        again = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["pick"],
+                    "signature": "def pick(items, limit, *, strict=False)",
+                    "uses": [],
+                    "replaces": [drafted],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertNotIn(drafted, {s["id"] for s in exported["steps"]}, again)
+        self.assertIn(names["pick"], {s["target"] for s in exported["steps"]})
+
+    async def test_the_graph_starts_from_code_on_the_same_seam(self):
+        # Two functions in different files write the same field and nothing
+        # calls one from the other: a step on one reaches the other because
+        # they share the data, not because the agent named it.
+        repo, snapshot, names = await self.write(
+            {
+                "order.py": "class Order:\n"
+                "    def __init__(self):\n"
+                "        self.status = 'new'\n",
+                "pay.py": "from order import Order\n"
+                "\n"
+                "def mark_paid(o: Order):\n"
+                "    o.status = 'paid'\n",
+                "refund.py": "from order import Order\n"
+                "\n"
+                "def mark_refunded(o: Order):\n"
+                "    o.status = 'refunded'\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Paid orders get a new status",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["mark_paid"]}],
+        )
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        seam = {
+            p["name"]: p.get("how") or ""
+            for p in exported["places"]
+            if p.get("kind") == "stated"
+        }
+        self.assertIn("mark_refunded", seam, exported["places"])
+        self.assertIn("writes the same data", seam["mark_refunded"])
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertIn("mark_refunded", report["final_answer"])
+
     async def test_the_graph_clears_code_that_ignores_the_answer(self):
         repo, snapshot, names = await self.write(
             {
