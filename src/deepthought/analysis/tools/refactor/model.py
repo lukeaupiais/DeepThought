@@ -19,15 +19,19 @@ OPERATIONS = frozenset({RENAME, ADD_PARAMETER, REMOVE_PARAMETER, MOVE})
 @dataclass(frozen=True)
 class Parameter:
     """A parameter to add: ``name``; ``type`` as the language writes it
-    (None when the language does not need one); ``default``, the value
-    callers pass in its place (an expression in the language's syntax,
-    also used as the parameter's default where the language has them);
-    ``index``, its position counted from 0 among the declared parameters
-    (None = last)."""
+    (None when the language does not need one); ``default``, the default
+    value the declaration gives it, in the language's syntax (None for
+    none); ``value``, the argument written into every existing call (None
+    leaves calls alone, which only works when the parameter has a
+    default); ``index``, its position counted from 0 among the parameters
+    as the declaration writes them, a method's receiver parameter
+    (``self``) included where the language writes one (None = after the
+    last ordinary parameter)."""
 
     name: str
     type: str | None = None
     default: str | None = None
+    value: str | None = None
     index: int | None = None
 
 
