@@ -201,7 +201,7 @@ class CorePortDatabaseReview(unittest.TestCase):
         from neo4j import AsyncGraphDatabase
         from deepthought.storage.graph import setup_schema
         from deepthought.storage.graph.encoding import decode_properties
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

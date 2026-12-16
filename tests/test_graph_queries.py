@@ -16,7 +16,7 @@ from deepthought.core.tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.graph_queries import (
+from deepthought.query.service import (
     GraphQueryService,
     _bounds,
     _cypher_code,

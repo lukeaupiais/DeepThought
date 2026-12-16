@@ -126,7 +126,7 @@ class RegistryTests(unittest.TestCase):
 import sys
 import deepthought.analysis_tools as tools
 import deepthought.storage.graph
-import deepthought.graph_queries
+import deepthought.query.service
 import deepthought.graph_cli
 import deepthought.graph_mcp
 assert [m.name for m in tools.tool_registry.list_tools()] == ['components', 'data-contracts', 'scip', 'service-contracts', 'tree-sitter']

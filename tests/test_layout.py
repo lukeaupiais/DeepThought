@@ -14,13 +14,11 @@ PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deepthought"
 # Modules at the package root that have not moved into their layer yet.
 LEGACY_ROOT = frozenset(
     """
-    answer_format arch_rules architecture_view blast_radius checkout_cypher
-    cli contract_checks data_view edit_check field_view graph_cli graph_map
-    graph_mcp graph_queries impact_groups layer_checks layers lens_view
-    navigation plan_apply plan_check plan_docs plan_gate plan_layer plan_loop
-    plan_overlay plan_review plan_session plan_shape plan_statements
-    plan_verify plan_view query_guide result_text scope_view system_view
-    view_server
+    arch_rules architecture_view cli contract_checks data_view edit_check
+    field_view graph_cli graph_mcp layer_checks layers lens_view plan_apply
+    plan_check plan_docs plan_gate plan_layer plan_loop plan_overlay
+    plan_review plan_session plan_shape plan_statements plan_verify plan_view
+    scope_view system_view view_server
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
@@ -265,6 +263,10 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.engine.orchestrator",
         "deepthought.evaluation",
     ): "the kept tool-output cache lives in evaluation; it moves into the engine",
+    (
+        "deepthought.query.blast_radius",
+        "deepthought.analysis.adapters.frameworks.observability.libraries",
+    ): "reads which libraries are observability; moves into a registry",
 }
 
 

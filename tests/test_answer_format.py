@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepthought import answer_format as fmt
+from deepthought.query import answer_format as fmt
 
 
 def place(file, line, name, relation="CALLS", target="helper", **extra):
@@ -154,7 +154,7 @@ class PasteTests(unittest.TestCase):
 
 class PasteByFileTests(unittest.TestCase):
     def test_every_place_by_file_and_capped_names_past_the_limit(self):
-        from deepthought.answer_format import Place, paste_by_file
+        from deepthought.query.answer_format import Place, paste_by_file
 
         places = [Place(f"a/f{i % 3}.ts", i + 1, f"N{i}", "calls x") for i in range(30)]
         places.append(Place("gen/x.ts", 1, "G", "calls x", generated=True))
@@ -168,7 +168,7 @@ class PasteByFileTests(unittest.TestCase):
         self.assertIn("how many more a file has", short[0])
 
     def test_members_are_written_inside_their_declaration(self):
-        from deepthought.answer_format import Place, paste_by_file
+        from deepthought.query.answer_format import Place, paste_by_file
 
         places = [
             Place("c.go", 10, "Client", "uses x"),
@@ -185,7 +185,7 @@ class PasteByFileTests(unittest.TestCase):
 
 class PasteSizeTests(unittest.TestCase):
     def test_a_huge_reach_keeps_the_first_files_whole_and_the_rest_as_paths(self):
-        from deepthought.answer_format import Place, paste_by_file
+        from deepthought.query.answer_format import Place, paste_by_file
 
         places = [
             Place(f"dir/file{i:03}.ts", 1, f"LongName{i}.method", "calls x")
@@ -204,7 +204,7 @@ class PasteSizeTests(unittest.TestCase):
 
 class PasteKeepTests(unittest.TestCase):
     def test_the_first_files_keep_their_names_before_the_farthest_go(self):
-        from deepthought.answer_format import Place, paste_by_file
+        from deepthought.query.answer_format import Place, paste_by_file
 
         files = [f"src/area/file{i:03}.go" for i in range(200)]
         places = [
@@ -223,7 +223,7 @@ class PasteKeepTests(unittest.TestCase):
 
 class PasteCutTests(unittest.TestCase):
     def test_files_past_what_fits_become_a_count_with_the_call(self):
-        from deepthought.answer_format import Place, paste_by_file
+        from deepthought.query.answer_format import Place, paste_by_file
 
         places = [
             Place(f"a/very/deep/path/number/{i:04}/file.ts", 1, "N", "x")

@@ -3,7 +3,7 @@
 
 import unittest
 
-from deepthought.blast_radius import STORES_VALUE, _home, _in_process
+from deepthought.query.blast_radius import STORES_VALUE, _home, _in_process
 
 # app and other both use lib; app also uses util.
 ALLOWED = {

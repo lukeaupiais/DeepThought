@@ -26,10 +26,10 @@ import re
 import weakref
 from uuid import uuid4
 
-from . import answer_format as fmt
+from .query import answer_format as fmt
 from .common import call_budget
 from . import plan_shape as shape
-from .blast_radius import (
+from .query.blast_radius import (
     _CONTRACT_KINDS,
     _NODE,
     _components,

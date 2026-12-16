@@ -13,7 +13,7 @@ from deepthought.core.tools.contracts import (
     ToolExecutionMetadata,
 )
 from deepthought.edit_check import parse_diff
-from deepthought.graph_queries import GraphQueryService, _test_commands
+from deepthought.query.service import GraphQueryService, _test_commands
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 
@@ -222,7 +222,7 @@ class SiblingCallsIntegrationTests(unittest.TestCase):
 
     async def exercise(self):
         from neo4j import AsyncGraphDatabase
-        from deepthought.graph_queries import sibling_sentences
+        from deepthought.query.service import sibling_sentences
         from deepthought.storage.graph import setup_schema
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 

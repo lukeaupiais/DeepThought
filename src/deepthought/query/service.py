@@ -14,9 +14,9 @@ from hashlib import sha256
 from pathlib import Path
 
 from . import checkout_cypher
-from .analysis.tools.components.manifests import PACKAGE_KINDS
-from .core.source_roles import GENERATED_ROLE, ROLE_PATTERNS, exclusion_pattern
-from .analysis.tools.tree_sitter.text_check import (
+from ..analysis.tools.components.manifests import PACKAGE_KINDS
+from ..core.source_roles import GENERATED_ROLE, ROLE_PATTERNS, exclusion_pattern
+from ..analysis.tools.tree_sitter.text_check import (
     CODE,
     COMMENT,
     declaration_lines,
@@ -502,7 +502,7 @@ def _declaration(variable):
 
 def _evidence_filter(evidence_types):
     """None keeps every edge; otherwise a nonempty subset of the evidence types."""
-    from .core.tools.evidence import EVIDENCE_TYPES
+    from ..core.tools.evidence import EVIDENCE_TYPES
 
     if evidence_types is None:
         return None
@@ -541,7 +541,7 @@ _SOURCE_DETAIL = (
 def _value(value):
     """Preserve actual graph properties and paths rather than discarding scalars."""
     from neo4j.graph import Node, Path, Relationship
-    from .storage.graph.encoding import decode_properties
+    from ..storage.graph.encoding import decode_properties
 
     if isinstance(value, Node):
         properties = decode_properties(dict(value))
@@ -907,7 +907,7 @@ class GraphQueryService:
                     encoded = _json(response).encode()
                     event = {
                         "backend": "neo4j",
-                        "interface": "deepthought.graph_queries.GraphQueryService",
+                        "interface": "deepthought.query.service.GraphQueryService",
                         "database": self.database,
                         "repo_url": repo_url,
                         "snapshot_id": snapshot_id,
@@ -1007,7 +1007,7 @@ class GraphQueryService:
         A snapshot lists every commit it was linked to; the same content analyzed
         at several commits is one snapshot. Newest publication first.
         """
-        from .core.revisions import is_commit
+        from ..core.revisions import is_commit
 
         if commit is not None and not is_commit(commit):
             raise ValueError("commit must be a full lowercase hex Git object name")
@@ -1704,7 +1704,7 @@ class GraphQueryService:
         change with its breaking edits that no edit covers, its first
         unplanned break, and each edit's retest scope
         (``plan_check.check_plan``)."""
-        from .plan_check import check_plan
+        from ..plan_check import check_plan
 
         return await check_plan(
             self, plan, repo_url, snapshot_id=snapshot_id, **options
@@ -1714,33 +1714,33 @@ class GraphQueryService:
         """``check_plan`` as an agent reads it: missed places by component,
         each edit in one line, completeness and the next edit
         (``plan_session.check``)."""
-        from .plan_session import check
+        from ..plan_session import check
 
         return await check(self, plan, repo_url, snapshot_id=snapshot_id, **options)
 
     async def open_plan(self, repo_url, *, snapshot_id, **options):
         """Start a plan session that answers each edit as it is added
         (``plan_session.open_plan``)."""
-        from .plan_session import open_plan
+        from ..plan_session import open_plan
 
         return await open_plan(self, repo_url, snapshot_id=snapshot_id, **options)
 
     async def add_plan_edit(self, session_id, edit):
         """Add one edit to a plan session; the answer is what it changes."""
-        from .plan_session import add_edit
+        from ..plan_session import add_edit
 
         return await add_edit(self, session_id, edit)
 
     async def add_plan_edits(self, session_id, edits, *, brief=False):
         """Add several edits to a plan session in one call (``brief``: a
         short acknowledgement instead of every place)."""
-        from .plan_session import add_edits
+        from ..plan_session import add_edits
 
         return await add_edits(self, session_id, edits, brief=brief)
 
     async def drop_plan_edit(self, session_id, edit_id):
         """Drop one edit from a plan session; the answer is what reopens."""
-        from .plan_session import drop_edit
+        from ..plan_session import drop_edit
 
         return await drop_edit(self, session_id, edit_id)
 
@@ -1748,13 +1748,13 @@ class GraphQueryService:
         """A whole-plan review: coverage per layer, gap, blind spots,
         re-test scope, components and owners, risks
         (``plan_review.review_plan``)."""
-        from .plan_review import review_plan
+        from ..plan_review import review_plan
 
         return await review_plan(self, **options)
 
     def plan_status(self, session_id, **options):
         """The whole plan a session holds, with its coverage and gap."""
-        from .plan_session import plan_status
+        from ..plan_session import plan_status
 
         return plan_status(self, session_id, **options)
 
@@ -1762,7 +1762,7 @@ class GraphQueryService:
         """Whether an implementation carries out a plan: planned edits not
         done, changes not in the plan, and users of changed code left as
         they were (``plan_gate.gate_plan``)."""
-        from .plan_gate import gate_plan
+        from ..plan_gate import gate_plan
 
         return await gate_plan(
             self, plan, diff, repo_url, snapshot_id=snapshot_id, **options
@@ -2891,8 +2891,8 @@ class GraphQueryService:
         if not isinstance(edge_id, str) or not re.fullmatch(r"[0-9a-f]{64}", edge_id):
             raise ValueError("edge_id must be a 64-character lowercase hex identity")
         # Importing the tools registers their rules in this process.
-        from . import analysis_tools  # noqa: F401
-        from .core.tools.evidence import EVIDENCE_MEANINGS, registered_rules
+        from .. import analysis_tools  # noqa: F401
+        from ..core.tools.evidence import EVIDENCE_MEANINGS, registered_rules
 
         summary = (
             "{.qualified_name,.name,.kind,.path,.file_path,.start_line,.end_line,"
@@ -3111,7 +3111,7 @@ class GraphQueryService:
             max_output_bytes=max_output_bytes,
             timeout=timeout,
         )
-        from .storage.graph.encoding import decode_properties
+        from ..storage.graph.encoding import decode_properties
 
         for item in response["items"]:
             item["coverage"] = [
@@ -3618,7 +3618,7 @@ class GraphQueryService:
 
     def _links_sentence(self, links):
         """``_links_into`` as a sentence: each kind's count and examples."""
-        from .storage.graph.schema import RELATIONSHIP_SENTENCES
+        from ..storage.graph.schema import RELATIONSHIP_SENTENCES
 
         parts = []
         for record in links:

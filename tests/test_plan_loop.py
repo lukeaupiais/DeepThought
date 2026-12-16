@@ -10,7 +10,8 @@ from unittest import mock
 
 import test_plan_check
 from test_plan_check import READY, SOURCES
-from deepthought import blast_radius, plan_loop, plan_session, plan_statements
+from deepthought.query import blast_radius
+from deepthought import plan_loop, plan_session, plan_statements
 from deepthought.common import call_budget
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.analysis.engine.write_coordinator import WriteCoordinator
@@ -3299,7 +3300,7 @@ class OneCallTests(unittest.TestCase):
         self.assertNotIn("`helper`", answer)
 
     def test_places_skipping_a_check_say_what_they_share_once(self):
-        from deepthought import answer_format as fmt
+        from deepthought.query import answer_format as fmt
 
         def exit_row(file, line, name, lead, way):
             return {
@@ -3676,7 +3677,7 @@ class PackageEvidenceTests(unittest.TestCase):
     """What outside packages a place uses, as each listing shows it."""
 
     def row(self, file, name, packages, kind="retest", inside=None):
-        from deepthought import answer_format as fmt
+        from deepthought.query import answer_format as fmt
 
         return {
             "place": fmt.Place(file=file, line=3, name=name, mechanism="calls f"),
@@ -4004,7 +4005,7 @@ class ImpactGroupListingTests(unittest.TestCase):
     """Re-test places listed and decided by impact group."""
 
     def row(self, file, name, group=None, use=None, line=3):
-        from deepthought import answer_format as fmt
+        from deepthought.query import answer_format as fmt
 
         return {
             "place": fmt.Place(file=file, line=line, name=name, mechanism="calls f"),

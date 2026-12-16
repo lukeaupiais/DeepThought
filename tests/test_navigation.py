@@ -1,6 +1,6 @@
 import unittest
 
-from deepthought import navigation
+from deepthought.query import navigation
 
 
 class OutlineTests(unittest.TestCase):

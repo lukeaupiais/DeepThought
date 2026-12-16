@@ -18,9 +18,9 @@ import os
 from pathlib import PurePosixPath
 import subprocess
 
-from .analysis.engine.edge_coverage import EXTERNAL_REASONS
-from .graph_queries import CONTRACT_KINDS, INTERNAL_LABEL
-from .storage.graph.encoding import decode_properties
+from ..analysis.engine.edge_coverage import EXTERNAL_REASONS
+from .service import CONTRACT_KINDS, INTERNAL_LABEL
+from ..storage.graph.encoding import decode_properties
 
 # Labels that every node of a kind carries beside a more specific one, and
 # bookkeeping nodes the text describes in its own words.

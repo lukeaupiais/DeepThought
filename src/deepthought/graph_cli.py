@@ -911,7 +911,7 @@ async def _execute(args, scip_report, scip_indexes):
                 args.workspace,
                 database=config["database"],
             )
-        from .graph_queries import GraphQueryService
+        from .query.service import GraphQueryService
 
         service = GraphQueryService(
             driver,
@@ -951,7 +951,7 @@ async def _execute(args, scip_report, scip_indexes):
         if args.command == "view":
             return await _serve_view(args, driver, config["database"])
         if args.command == "map":
-            from .graph_map import graph_map
+            from .query.graph_map import graph_map
 
             return {"map": await graph_map(service)}
         if args.command == "check-plan":

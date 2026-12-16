@@ -189,7 +189,7 @@ class ImpactCacheTests(unittest.IsolatedAsyncioTestCase):
                 return {"id": f"{path}#{line}", "name": "f", "file": path, "line": line}
 
         views = Here(driver=None)
-        with mock.patch("deepthought.blast_radius.blast_radius", walk):
+        with mock.patch("deepthought.query.blast_radius.blast_radius", walk):
             first = await views.lens_impact("r", "s", "a.go", 3)
             again = await views.lens_impact("r", "s", "a.go", 3)
             await views.lens_impact("r", "s", "a.go", 9)

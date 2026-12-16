@@ -205,7 +205,7 @@ class ParameterCallTests(unittest.TestCase):
 )
 class CallerQueryTests(unittest.IsolatedAsyncioTestCase):
     async def test_callers_include_calls_through_parameters_and_values(self):
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 

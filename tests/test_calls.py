@@ -2059,7 +2059,7 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_callers_and_callees_queries_return_name_matched_edges(self):
         from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2134,7 +2134,7 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_call_sites_of_a_snapshot_without_unlinked_calls_are_unknown(self):
         from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "main.py").write_text("def f(): pass\nf()\n")
@@ -2153,7 +2153,7 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_queries_anchor_on_a_declaration_by_place(self):
         from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2267,7 +2267,7 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
     )
     async def test_call_sites_of_a_go_method_include_calls_through_its_interface(self):
         from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2317,7 +2317,7 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_call_sites_count_linked_and_unlinked_calls_of_a_name(self):
         from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

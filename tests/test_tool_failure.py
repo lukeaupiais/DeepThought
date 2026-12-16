@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepthought.graph_map import render
+from deepthought.query.graph_map import render
 from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
@@ -104,7 +104,7 @@ class IndexToolFailureTests(unittest.TestCase):
         )
 
         async def read():
-            from deepthought.graph_map import snapshot_facts
+            from deepthought.query.graph_map import snapshot_facts
             from neo4j import AsyncGraphDatabase
 
             driver = AsyncGraphDatabase.driver(

@@ -17,7 +17,7 @@ from deepthought.core.tools.evidence import (
 )
 from deepthought.analysis.tools.tree_sitter.calls import CALL_IMPORTED_NAME
 from deepthought.graph_cli import parser
-from deepthought.graph_queries import GraphQueryService, _evidence_filter
+from deepthought.query.service import GraphQueryService, _evidence_filter
 from deepthought.analysis.tools.tree_sitter.imports import PYTHON_ABSOLUTE_MODULE
 from deepthought.storage.graph.writer import _prepare
 

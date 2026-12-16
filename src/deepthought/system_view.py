@@ -26,7 +26,7 @@ import hashlib
 import re
 from collections import OrderedDict
 
-from .graph_queries import GraphQueryService, _text
+from .query.service import GraphQueryService, _text
 from .storage.graph.encoding import decode_properties
 
 VIEW_FORMAT = "deepthought.view/1"
@@ -1312,7 +1312,7 @@ class SystemViews:
     async def lens_impact(self, repo_url, snapshot_id, path, line):
         """What depends on the declaration at ``path:line``, up to the entry
         points that run it: ``blast_radius`` cut to what the Lens shows."""
-        from .blast_radius import blast_radius
+        from .query.blast_radius import blast_radius
         from .lens_view import lens_impact
 
         here = await self._lens_here(repo_url, snapshot_id, path, line)
@@ -1791,7 +1791,7 @@ def _mark_tests(view, files):
 
 
 def _internal_label():
-    from .graph_queries import INTERNAL_LABEL
+    from .query.service import INTERNAL_LABEL
 
     return INTERNAL_LABEL
 

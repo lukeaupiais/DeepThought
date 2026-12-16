@@ -39,12 +39,12 @@ import re
 from pathlib import PurePosixPath
 
 from . import answer_format as fmt
-from .common import call_budget
-from .analysis.engine.edge_coverage import EXTERNAL_REASONS
+from ..common import call_budget
+from ..analysis.engine.edge_coverage import EXTERNAL_REASONS
 from . import impact_groups
-from .analysis.adapters.frameworks.observability import libraries as observability
-from .core.source_roles import source_roles
-from .analysis.tools.components.manifests import PACKAGE_KINDS
+from ..analysis.adapters.frameworks.observability import libraries as observability
+from ..core.source_roles import source_roles
+from ..analysis.tools.components.manifests import PACKAGE_KINDS
 
 # ``tree-sitter.function-literal-value``: code holding a named function
 # literal (``syntax.function_literal``) as a value.
@@ -5596,7 +5596,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
     failure is that check's denial. Code that only reads or shapes data
     (a formatter, a loader) is none of these, so changing it changes no
     one's access to the data."""
-    from .analysis.tools.tree_sitter.result_use import stops_its_caller, tests_result
+    from ..analysis.tools.tree_sitter.result_use import stops_its_caller, tests_result
 
     ids = sorted(seeds)
     if await _applied_to_handlers(tx, ids, repo_url, snapshot_id):

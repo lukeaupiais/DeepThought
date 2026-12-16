@@ -22,9 +22,9 @@ from collections import OrderedDict
 import json
 import re
 
-from .analysis.tools.scip.indexers import LANGUAGE_SUFFIXES
-from .core.source_roles import source_roles
-from .storage.graph.schema import RELATIONSHIP_SENTENCES
+from ..analysis.tools.scip.indexers import LANGUAGE_SUFFIXES
+from ..core.source_roles import source_roles
+from ..storage.graph.schema import RELATIONSHIP_SENTENCES
 
 
 _RESULT_USES = {

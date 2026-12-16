@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepthought.blast_radius import _places
+from deepthought.query.blast_radius import _places
 
 
 def code(name, file, line):
@@ -315,8 +315,8 @@ class SizeTests(unittest.TestCase):
 
 class ConsequenceTests(unittest.TestCase):
     def test_files_that_only_load_come_after_files_with_an_effect(self):
-        from deepthought.answer_format import Place
-        from deepthought.blast_radius import _consequence
+        from deepthought.query.answer_format import Place
+        from deepthought.query.blast_radius import _consequence
 
         near = Place(
             "cmd/ssh.go",
@@ -348,8 +348,8 @@ class ConsequenceTests(unittest.TestCase):
         )
 
     def test_a_line_in_the_code_that_hands_the_value_says_where_it_is(self):
-        from deepthought.answer_format import Place
-        from deepthought.blast_radius import _effect
+        from deepthought.query.answer_format import Place
+        from deepthought.query.blast_radius import _effect
 
         place = Place(
             "pkg/config.go",
