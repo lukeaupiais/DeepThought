@@ -1539,7 +1539,7 @@ the chat model. The port answers from stored edges only:
 
 - `check_plan(plan)` (`deepthought-graph check-plan --plan PLAN.json`, MCP
   checkPlan) checks a proposed change before any code is written
-  (`src/deepthought/plan_check.py`). A plan is a list of typed edits, each
+  (`src/deepthought/planning/check.py`). A plan is a list of typed edits, each
   an `op` and a `target` (anything `get_blast_radius` takes), with an
   optional `id` and `note`. The ops are `change_signature`, `remove`,
   `rename`, `move` and `replace` (the target's users must change; a
@@ -1597,7 +1597,7 @@ the chat model. The port answers from stored edges only:
 - `gate_plan(plan, diff)` (`deepthought-graph gate-plan --plan PLAN.json
   --diff CHANGE.diff [--workspace DIR]`, MCP checkPlanImplementation)
   checks code written for a plan against that plan
-  (`src/deepthought/plan_gate.py`). The diff is the implementation against
+  (`src/deepthought/planning/gate.py`). The diff is the implementation against
   the snapshot's source; through MCP, with a workspace configured and no
   diff, it is the workspace's edits since its HEAD commit. Each removed or
   replaced line maps to the innermost declaration of the snapshot that
@@ -1622,7 +1622,7 @@ the chat model. The port answers from stored edges only:
   files, or a compiler check that did not cover every file) or
   `invalid_plan`.
 
-- Plans in rounds (`src/deepthought/plan_loop.py`; MCP editPlan and
+- Plans in rounds (`src/deepthought/planning/loop.py`; MCP editPlan and
   checkPlan), following "Planning is refined in rounds" in `AGENTS.md`.
   `editPlan` makes exactly one recorded change per call: open a plan from an
   intent of any size, add a step (op and target, as for plan sessions), remove
@@ -1630,7 +1630,7 @@ the chat model. The port answers from stored edges only:
   a required reason, by `file:line`, file or component), or revert a commit.
   Each change is a commit (append-only; a revert is a new commit and replay
   skips the reverted one) in the history of the plan's layer
-  (`src/deepthought/plan_layer.py`, on `src/deepthought/layers.py`): the
+  (`src/deepthought/planning/layer.py`, on `src/deepthought/planning/layers.py`): the
   draft is a `Layer` whose `layer_id` is the plan id, what a person merged is
   `<plan id>@main`, and `Layer.log` holds the commits. The layer's code is
   what the plan proposes: changed copies of the code steps change and of
@@ -1681,7 +1681,7 @@ the chat model. The port answers from stored edges only:
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
   for baseline reruns.
 
-- Plan overlay (`src/deepthought/plan_overlay.py`): a plan says what the code
+- Plan overlay (`src/deepthought/planning/overlay.py`): a plan says what the code
   should become with five general moves on any node the graph holds or any
   link between two: add, remove, modify (name, location, signature or
   behaviour), link and unlink. rename, move, change_signature,
@@ -1715,7 +1715,7 @@ the chat model. The port answers from stored edges only:
   "C holds no T: it must take one"; a field whose every reader the plan
   removes, and what writes it, are must changes too.
 
-- Plan decision documents (`src/deepthought/plan_docs.py`): `editPlan`
+- Plan decision documents (`src/deepthought/planning/docs.py`): `editPlan`
   with `document` records why a plan changes what it changes: `title`,
   `context`, `rationale`, `constraints`, `acceptance` (criteria that say it
   is done), `about` (code, named as for a step target) and `steps` (the
@@ -1737,7 +1737,7 @@ the chat model. The port answers from stored edges only:
   (decisions with stale flags, steps, places by verdict, history). Names the
   snapshot does not hold are kept as code the plan adds and never go stale. A declaration's anchor also records its code fingerprint (`code_identity`), so code renamed or moved to another module is found again on a newer snapshot: the one declaration of the same kind, new since the document's snapshot, holding the same code; the document then concerns it and is not stale. Checked on httpx commit 41597adf (utilities moved from `_utils.py` to `_models.py` with a `_` prefix): a document about `parse_content_type_charset`, `is_known_encoding` and `primitive_value_to_str` stays current and concerns `_parse_content_type_charset`, `_is_known_encoding` and the unchanged `primitive_value_to_str`.
 
-- Contract checkers (`src/deepthought/contract_checks.py`): a proposed
+- Contract checkers (`src/deepthought/planning/contract_checks.py`): a proposed
   change to contract files is checked by the standard tool for its format.
   Protocol Buffers: `buf breaking` with the FILE rule set (buf's default),
   on images protoc compiles from each side with the include roots contract
@@ -1761,7 +1761,7 @@ the chat model. The port answers from stored edges only:
   Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
   checker that cannot run is reported and the result marked incomplete.
 
-- Architecture rules (`src/deepthought/arch_rules.py`): a rule forbids
+- Architecture rules (`src/deepthought/planning/arch_rules.py`): a rule forbids
   links from one set of graph nodes to another. A set is a selector of
   `path` (globs on the node's file), `component` (component name or root),
   `label` (node labels) and `name` (globs on the name); every key given must
@@ -1780,7 +1780,7 @@ the chat model. The port answers from stored edges only:
   its new place. `editPlan` answers `breaks_architecture_rules` for the
   steps just added and `checkPlan` lists newly broken rules.
 
-- Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
+- Plan sessions (`src/deepthought/planning/session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
   snapshot. The MCP server keeps sessions for the life of its process, not
@@ -2036,7 +2036,7 @@ the chat model. The port answers from stored edges only:
   `copy`. Counts are in places and files; names are short, never qualified
   names, relation types or ids, except an id the agent passes back.
 
-- `review_plan` (`src/deepthought/plan_review.py`, MCP reviewPlan) reviews a
+- `review_plan` (`src/deepthought/planning/review.py`, MCP reviewPlan) reviews a
   session or a plan file: `check_plan`'s verdict, coverage per layer, the
   scope gap, blind spots with the unlinked names, each edit's re-test
   scope, the plan by component (nearest package of each edited or gap

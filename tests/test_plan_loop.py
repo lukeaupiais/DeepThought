@@ -11,7 +11,11 @@ from unittest import mock
 import test_plan_check
 from test_plan_check import READY, SOURCES
 from deepthought.query import blast_radius
-from deepthought import plan_loop, plan_session, plan_statements
+from deepthought.planning import (
+    loop as plan_loop,
+    session as plan_session,
+    statements as plan_statements,
+)
 from deepthought.common import call_budget
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.analysis.engine.write_coordinator import WriteCoordinator

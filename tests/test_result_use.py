@@ -351,7 +351,7 @@ class ChangedChannelTests(unittest.TestCase):
     """Which of a call a behaviour step changes, by its statements."""
 
     def test_channels(self):
-        from deepthought.plan_loop import _changed_channels as ch
+        from deepthought.planning.loop import _changed_channels as ch
 
         # Nothing said: what it returns (in Go, the failure beside it too).
         self.assertEqual(ch([], False, True), {"answer"})

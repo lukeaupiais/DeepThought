@@ -9,7 +9,7 @@ from uuid import uuid4
 import test_plan_check
 from test_plan_check import READY
 
-from deepthought import arch_rules, plan_loop
+from deepthought.planning import arch_rules, loop as plan_loop
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 from deepthought.analysis.engine.write_coordinator import WriteCoordinator

@@ -12,7 +12,7 @@ from deepthought.core.tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.edit_check import parse_diff
+from deepthought.planning.edit_check import parse_diff
 from deepthought.query.service import GraphQueryService, _test_commands
 
 from evidence_fixtures import FIXTURE_EVIDENCE

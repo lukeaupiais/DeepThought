@@ -116,7 +116,7 @@ handled like code commits: one small recorded change at a time, append-only
 history with diff and revert, pinned to a code snapshot, drafted on a branch
 and merged by a person.
 
-This is built as `editPlan` and `checkPlan` (`src/deepthought/plan_loop.py`).
+This is built as `editPlan` and `checkPlan` (`src/deepthought/planning/loop.py`).
 Planner and plan-tool work must follow this shape. Do not add tools or
 instructions that require the whole plan to be settled in one answer.
 

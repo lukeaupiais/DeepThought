@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-from .query import checkout_cypher
+from ..query import checkout_cypher
 
 _LAYER_SNAPSHOT = "layer:"
 # A layer's links are stored as LAYER_<type>, so code that walks the shared

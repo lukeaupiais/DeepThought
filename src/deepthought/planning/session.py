@@ -26,10 +26,10 @@ import re
 import weakref
 from uuid import uuid4
 
-from .query import answer_format as fmt
-from .common import call_budget
-from . import plan_shape as shape
-from .query.blast_radius import (
+from ..query import answer_format as fmt
+from ..common import call_budget
+from . import shape as shape
+from ..query.blast_radius import (
     _CONTRACT_KINDS,
     _NODE,
     _components,
@@ -40,8 +40,8 @@ from .query.blast_radius import (
     check_exits,
     passed_on_callers,
 )
-from .analysis.engine.edge_coverage import EXTERNAL_REASONS
-from .plan_check import (
+from ..analysis.engine.edge_coverage import EXTERNAL_REASONS
+from .check import (
     _DEPENDENT,
     _DIRECT,
     _USES,

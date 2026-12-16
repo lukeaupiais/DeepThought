@@ -760,7 +760,7 @@ def create_server(instructions=None):
         """Plan a change in rounds: intent, impact, preparations, decisions."""
         if legacy:
             return PLAN_A_CHANGE.format(change=change)
-        from . import plan_loop
+        from .planning import loop as plan_loop
 
         report = REPORT_BY_ENGINE if plan_loop._engine_answer() else REPORT_BY_AGENT
         return PLAN_IN_ROUNDS.format(change=change, report=report)
@@ -980,7 +980,7 @@ def create_server(instructions=None):
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
-            from . import plan_loop
+            from .planning import loop as plan_loop
 
             try:
                 return await plan_loop.edit_plan(
@@ -1075,7 +1075,7 @@ def create_server(instructions=None):
             check again, send only the lines of the files you changed (they
             replace those files' lines; write a file as not affected to drop
             it), or answer="same" to check the kept draft as it is."""
-            from . import plan_loop
+            from .planning import loop as plan_loop
 
             try:
                 return await plan_loop.check_plan(
@@ -1612,7 +1612,7 @@ def create_server(instructions=None):
 
             format "text" writes the report as short lines, verdict first.
             """
-            from .edit_check import check_edit, check_working_copy
+            from .planning.edit_check import check_edit, check_working_copy
 
             try:
                 if diff.strip():
@@ -1663,7 +1663,7 @@ def create_server(instructions=None):
             # Line texts were for matching calls, not for the reader.
             report.pop("changed_text", None)
             if (format or check_format) == "text":
-                from .edit_check import report_text
+                from .planning.edit_check import report_text
 
                 return report_text(report)
             report.pop("sibling_lines", None)

@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepthought.plan_verify import compare
+from deepthought.planning.verify import compare
 
 
 def decl(file, name, start, end, sha):

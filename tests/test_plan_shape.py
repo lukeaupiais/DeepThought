@@ -3,8 +3,8 @@ header the graph holds, the same in every focus language."""
 
 import unittest
 
-from deepthought import plan_shape
-from deepthought.plan_shape import compare
+from deepthought.planning import shape as plan_shape
+from deepthought.planning.shape import compare
 
 
 class ShapeCompareTests(unittest.TestCase):

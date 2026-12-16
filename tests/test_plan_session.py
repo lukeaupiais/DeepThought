@@ -419,7 +419,7 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("to_view", listed)
 
     async def test_a_title_word_starts_a_library_name_part(self):
-        from deepthought.plan_session import _start
+        from deepthought.planning.session import _start
 
         repo, snapshot, names, plan = await self.open()
         async with self.manager.driver.session(
@@ -550,7 +550,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
 
 class CodegenTests(unittest.TestCase):
     def test_a_grpc_method_names_its_generated_service_code(self):
-        from deepthought.plan_session import _codegen_names
+        from deepthought.planning.session import _codegen_names
 
         names = _codegen_names({"name": "v1.Ledger/Transfer"})
         self.assertEqual(names["service"], "Ledger")
@@ -558,7 +558,7 @@ class CodegenTests(unittest.TestCase):
         self.assertIsNone(_codegen_names({"name": "GET /x"}))
 
     def test_a_long_list_of_places_is_listed_not_edited_one_by_one(self):
-        from deepthought.plan_session import _LIST_PAST, _next
+        from deepthought.planning.session import _LIST_PAST, _next
 
         def site(i):
             return {"name": f"f{i}", "file": f"a/f{i}.go", "edits": {"e1"}}
@@ -570,7 +570,7 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("targets=[...]", said)
 
     def test_unlinked_calls_are_added_in_one_call(self):
-        from deepthought.plan_session import _next
+        from deepthought.planning.session import _next
 
         state = {
             "unseen": {
@@ -583,7 +583,7 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("one addPlanEdit call with targets=[...]", said)
 
     def test_the_grep_step_moves_on_once_given(self):
-        from deepthought.plan_session import _session_next
+        from deepthought.planning.session import _session_next
 
         names = {f"call{i}": 1 for i in range(6)}
         session = {
@@ -606,7 +606,7 @@ class CodegenTests(unittest.TestCase):
         self.assertFalse(third.startswith("Grep"), third)
 
     def test_a_title_names_where_a_top_down_plan_starts(self):
-        from deepthought.plan_session import _start_answer, _title_words
+        from deepthought.planning.session import _start_answer, _title_words
 
         self.assertEqual(
             _title_words("Migrate the ledger from Thrift to gRPC"),
@@ -637,7 +637,7 @@ class CodegenTests(unittest.TestCase):
         )
 
     def test_the_libraries_the_title_names_are_recalled_once_groups_are_done(self):
-        from deepthought.plan_session import _LIST_PAST, _session_next
+        from deepthought.planning.session import _LIST_PAST, _session_next
 
         def edit(root):
             return {
@@ -676,7 +676,7 @@ class CodegenTests(unittest.TestCase):
 
     def test_a_group_pastes_its_own_places_and_a_long_plan_pastes_by_file(self):
         from deepthought.query import answer_format as fmt
-        from deepthought import plan_session
+        from deepthought.planning import session as plan_session
 
         places = [
             fmt.Place(f"{c}/f{i}.go", i + 1, f"F{i}", "calls", component=c)

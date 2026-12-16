@@ -37,7 +37,7 @@ from hashlib import sha256
 import json
 import re
 
-from .core import code_identity as ci
+from ..core import code_identity as ci
 
 STATUSES = ("proposed", "accepted", "superseded", "rejected")
 _TEXT = ("title", "context", "rationale", "status", "supersedes")
@@ -261,7 +261,7 @@ async def anchors(service, specs, repo_url, snapshot_id):
     ``{about, name, qualified_name | path, file, line, fingerprint}``. A name
     the snapshot does not hold is kept as ``new`` (code the plan adds), and is
     never stale."""
-    from . import plan_overlay as ov
+    from . import overlay as ov
 
     out = []
     for spec in specs:

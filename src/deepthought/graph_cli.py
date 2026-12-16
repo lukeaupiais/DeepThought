@@ -962,7 +962,7 @@ async def _execute(args, scip_report, scip_indexes):
                 max_sites=args.max_sites,
             )
         if args.command.startswith("plan-"):
-            from . import plan_loop
+            from .planning import loop as plan_loop
 
             if args.command == "plan-export" and args.format == "markdown":
                 return {
@@ -1016,7 +1016,7 @@ async def _execute(args, scip_report, scip_indexes):
                 return await plan_loop.conform_plan(service, args.plan, args.snapshot)
             return await plan_loop.merge_plan(service, args.plan, args.person)
         if args.command in ("rules-set", "rules-check"):
-            from . import arch_rules
+            from .planning import arch_rules
 
             if args.command == "rules-set":
                 return await arch_rules.set_rules(

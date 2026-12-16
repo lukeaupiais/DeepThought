@@ -10,7 +10,7 @@ from uuid import uuid4
 from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
 from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 from deepthought.query.service import GraphQueryService
-from deepthought.plan_check import parse_plan
+from deepthought.planning.check import parse_plan
 from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
@@ -128,7 +128,7 @@ class PackagePartsTests(unittest.IsolatedAsyncioTestCase):
     """An outside package's parts are the library names its users use."""
 
     async def test_users_of_names_that_stay_are_retested(self):
-        from deepthought.plan_check import UnknownParts, split_by_parts
+        from deepthought.planning.check import UnknownParts, split_by_parts
 
         rows = [
             {"user": "a", "symbols": ["grpc.Dial", "grpc.DialOption"], "total": None},

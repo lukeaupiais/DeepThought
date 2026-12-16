@@ -90,7 +90,7 @@ def locate(spec, environ=None):
             f"{spec['tool']} is required to check contract changes, and building "
             "it needs go, which is not on PATH"
         )
-    from .analysis.adapters.languages.go.facts import build
+    from ..analysis.adapters.languages.go.facts import build
 
     try:
         return build(
@@ -98,7 +98,7 @@ def locate(spec, environ=None):
             timeout=900,
             program=spec["program"],
             package=spec["package"],
-            directory=resources.files(__package__).joinpath(spec["program"]),
+            directory=resources.files(__package__).joinpath("native", spec["program"]),
         )[0]
     except (OSError, subprocess.SubprocessError) as error:
         detail = getattr(error, "stderr", None) or error
@@ -111,7 +111,7 @@ def locate(spec, environ=None):
 
 
 def _is_openapi(path):
-    from .analysis.tools.service_contracts import openapi_specs
+    from ..analysis.tools.service_contracts import openapi_specs
 
     if not openapi_specs.is_candidate(path.name):
         return None
@@ -154,7 +154,7 @@ def _apply(root, diff, reverse):
 
 
 def _protos(root):
-    from .common.walk import kept_directories
+    from ..common.walk import kept_directories
 
     found = []
     for directory, dirs, names in os.walk(root):
@@ -172,7 +172,7 @@ def _image(root, paths, output):
     """Compile ``paths`` (repository paths under ``root``) with their imports
     into a descriptor set with source info. Returns ``(names, error)``:
     ``{descriptor name: repository path}`` of every file in the image."""
-    from .analysis.tools.service_contracts import protoc
+    from ..analysis.tools.service_contracts import protoc
 
     well_known = protoc.available()
     if well_known is None:
@@ -386,7 +386,7 @@ def _check_protos(old, new, changed, scratch, environ):
 
 
 def _check_openapi(old, new, changed, environ):
-    from .analysis.tools.service_contracts import openapi_specs
+    from ..analysis.tools.service_contracts import openapi_specs
 
     check = {"tool": OASDIFF["tool"], "files": changed, "status": "checked"}
     try:
@@ -481,7 +481,7 @@ def check_contracts(workspace, diff=None, *, git_dir=None, environ=None):
     ``{checks: [...], breaks: [...], complete}``. Each break has the tool,
     file, line, rule, message and the contract ``elements`` it is about."""
     from .edit_check import parse_diff, working_copy_diff
-    from .analysis.tools.service_contracts import openapi_specs
+    from ..analysis.tools.service_contracts import openapi_specs
 
     environ = os.environ if environ is None else environ
     own = not (diff or "").strip()
@@ -591,7 +591,7 @@ async def _read(service, query, **params):
 
 
 def _route_key(path):
-    from .analysis.tools.service_contracts import openapi_specs
+    from ..analysis.tools.service_contracts import openapi_specs
 
     return openapi_specs.path_key(path)
 

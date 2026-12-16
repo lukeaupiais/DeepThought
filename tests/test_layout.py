@@ -14,11 +14,8 @@ PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deepthought"
 # Modules at the package root that have not moved into their layer yet.
 LEGACY_ROOT = frozenset(
     """
-    arch_rules architecture_view cli contract_checks data_view edit_check
-    field_view graph_cli graph_mcp layer_checks layers lens_view plan_apply
-    plan_check plan_docs plan_gate plan_layer plan_loop plan_overlay
-    plan_review plan_session plan_shape plan_statements plan_verify plan_view
-    scope_view system_view view_server
+    architecture_view cli data_view field_view graph_cli graph_mcp lens_view
+    plan_view scope_view system_view view_server
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
@@ -27,7 +24,7 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 # helper programs of root modules.
 LEGACY_ROOT_FOLDERS = frozenset(
     """
-    analysis_tools bufcheck gocheck oasdiffcheck
+    analysis_tools
     """.split()
 )
 LAYERS = frozenset(
@@ -267,6 +264,30 @@ KNOWN_EXCEPTIONS = {
         "deepthought.query.blast_radius",
         "deepthought.analysis.adapters.frameworks.observability.libraries",
     ): "reads which libraries are observability; moves into a registry",
+    (
+        "deepthought.planning.contract_checks",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "builds its Go helper with the Go plugin's builder; the builder moves to a shared place",
+    (
+        "deepthought.planning.edit_check",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "builds its Go helper with the Go plugin's builder; the builder moves to a shared place",
+    (
+        "deepthought.query.service",
+        "deepthought.planning.check",
+    ): "the query service serves the plan tools; they move to a planning service",
+    (
+        "deepthought.query.service",
+        "deepthought.planning.gate",
+    ): "the query service serves the plan tools; they move to a planning service",
+    (
+        "deepthought.query.service",
+        "deepthought.planning.review",
+    ): "the query service serves the plan tools; they move to a planning service",
+    (
+        "deepthought.query.service",
+        "deepthought.planning.session",
+    ): "the query service serves the plan tools; they move to a planning service",
 }
 
 
