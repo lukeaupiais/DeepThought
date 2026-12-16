@@ -2159,6 +2159,26 @@ class DataContractTool(AnalysisTool):
                 )
             return tables[key].properties["qualified_name"]
 
+        catalogs = {}
+
+        def catalog(name):
+            """The node of a database system catalog SQL reads
+            (``Statement.catalogs``): a table the database itself declares,
+            one per name for the repository."""
+            if name not in catalogs:
+                catalogs[name] = NodeData(
+                    ["DbTable", "Contract"],
+                    {
+                        "qualified_name": f"{repo_url}::db-catalog::{name}",
+                        "repo_url": repo_url,
+                        "name": name,
+                        "display_name": name,
+                        "protocol": "sql",
+                        "catalog": True,
+                    },
+                )
+            return catalogs[name].properties["qualified_name"]
+
         def symbol(definition_id):
             d = definitions[definition_id]
             name = f"{repo_url}::{d.file}::{d.symbol}::{d.id}"
@@ -2219,7 +2239,11 @@ class DataContractTool(AnalysisTool):
             | {m.file for m in prisma}
             | {m.file for m in mapper_statements}
             | {c.file for c in doctrine_mapped}
-            | {q.file for q in sql_queries if q.statement.reads or q.statement.writes}
+            | {
+                q.file
+                for q in sql_queries
+                if q.statement.reads or q.statement.writes or q.statement.catalogs
+            }
         ):
             file_name = f"{repo_url}::{path}::file"
             files.append(
@@ -3592,6 +3616,10 @@ class DataContractTool(AnalysisTool):
                         if name in complete:
                             extra["columns_resolved"] = True
                     link(kind, source, target, SQL_RULES[item.how], {**extra, **place})
+            for name in () if item.jpql else item.statement.catalogs:
+                # Reads of database system catalogs (Statement.catalogs).
+                sql_counts["catalog_reads"] = sql_counts.get("catalog_reads", 0) + 1
+                link("READS", source, catalog(name), SQL_RULES[item.how], place)
         # MyBatis mapper XML: the namespace names the mapper interface.
         mapper_methods = {}
         for d in result.definitions:
@@ -3629,6 +3657,14 @@ class DataContractTool(AnalysisTool):
                         SQL_RULES["mybatis-mapper-xml"],
                         {"statement": f"{item.namespace}.{item.id}", "line": item.line},
                     )
+            for name in item.statement.catalogs:
+                link(
+                    "READS",
+                    source,
+                    catalog(name),
+                    SQL_RULES["mybatis-mapper-xml"],
+                    {"statement": f"{item.namespace}.{item.id}", "line": item.line},
+                )
         # Queries of SQL files: the file reads and writes their tables, once
         # per query name and table (a seed or dump file inserts into one
         # table many times: the first statement's line stands for them).
@@ -3651,6 +3687,19 @@ class DataContractTool(AnalysisTool):
                         if query.name is not None
                         else {"line": query.line},
                     )
+            for name in query.statement.catalogs:
+                if (query.file, query.name, "catalog", name) in queried:
+                    continue
+                queried.add((query.file, query.name, "catalog", name))
+                link(
+                    "READS",
+                    (["File"], f"{repo_url}::{query.file}::file"),
+                    catalog(name),
+                    SQL_RULES["sql-file-query"],
+                    {"statement": query.name, "line": query.line}
+                    if query.name is not None
+                    else {"line": query.line},
+                )
         entity_counts = {"linked": 0, "not_an_entity": 0}
         for file, content, tree in trees:
             for use in extract_entity_manager(tree, content, file, result.definitions):
@@ -6448,6 +6497,16 @@ class DataContractTool(AnalysisTool):
             tables, relationships, {c.manifest for c in packages}, repo_url
         )
         relationships.extend(shared_links)
+        # A table the repository's own schema, migrations or models declare
+        # (DECLARES, MAPS_TO) is declared; one only its SQL names is not (it
+        # comes from another system's schema, or is made at run time).
+        declared = {
+            rel.target_match["qualified_name"]
+            for rel in relationships
+            if rel.type in ("DECLARES", "MAPS_TO")
+        }
+        for node in tables.values():
+            node.properties["declared"] = node.properties["qualified_name"] in declared
         nodes = (
             [
                 NodeData(
@@ -6463,7 +6522,7 @@ class DataContractTool(AnalysisTool):
             + files
             + sorted(symbols.values(), key=lambda n: n.properties["qualified_name"])
             + sorted(
-                [*tables.values(), *shared_nodes],
+                [*tables.values(), *shared_nodes, *catalogs.values()],
                 key=lambda n: n.properties["qualified_name"],
             )
             + [column_nodes[name] for name in sorted(column_nodes)]
