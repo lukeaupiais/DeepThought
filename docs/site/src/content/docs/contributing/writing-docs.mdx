@@ -1,0 +1,113 @@
+---
+title: Writing documentation
+description: Where pages live, which format to use and how to add a custom HTML page.
+sidebar:
+  order: 1
+---
+
+import { FileTree } from '@astrojs/starlight/components';
+
+The site is built with [Astro Starlight](https://starlight.astro.build) from
+`docs/site/` in the repository.
+
+<FileTree>
+- docs/site/
+  - astro.config.mjs sidebar and site settings
+  - public/ files served as they are
+  - src/
+    - components/
+      - DesignDocument.astro frame for custom HTML documents
+    - content/docs/ Markdown and MDX pages
+      - getting-started/
+      - architecture/
+      - guides/
+      - reference/
+      - research/
+      - contributing/
+    - pages/ custom Astro pages
+      - design/
+        - graph.astro
+        - planning.astro
+</FileTree>
+
+## Run the site
+
+```sh
+cd docs/site
+npm ci
+npm run dev
+```
+
+The site reloads on every save. Before opening a pull request, run both
+checks:
+
+```sh
+npm run check   # type-checks Astro components and page front matter
+npm run build   # builds the static site in dist/ and fails on broken links
+```
+
+The build fails on a link to a page or heading that does not exist. Links to
+custom pages under `/design/` cannot be checked this way and are allowed by
+path.
+
+## Pick a format
+
+| Format | Use it for | Where |
+| --- | --- | --- |
+| Markdown (`.md`) | Most pages: guides, reference, explanations | `src/content/docs/` |
+| MDX (`.mdx`) | A page that needs components such as tabs, cards or a file tree | `src/content/docs/` |
+| Custom Astro page (`.astro`) | A page with its own layout, figures and CSS, such as a design document | `src/pages/` |
+
+### Markdown and MDX pages
+
+A file in `src/content/docs/` becomes a page at the same path:
+`src/content/docs/guides/tracing-impact.md` is served at `/guides/tracing-impact/`.
+Each page starts with front matter:
+
+```md
+---
+title: Tracing the impact of a change
+description: Find every place across services that a change reaches.
+sidebar:
+  order: 2
+---
+```
+
+The sections for guides, reference and research list their pages
+automatically; `sidebar.order` sets the order. Getting started and
+architecture are listed the same way. Starlight's
+[components](https://starlight.astro.build/components/using-components/) can be
+used in MDX pages.
+
+### Custom HTML pages
+
+A design document written as HTML, with its own figures and styles, goes in
+`src/pages/` inside the `DesignDocument` frame. The page keeps the site's
+header, sidebar and search, and its body is left out of the site's content
+styles, so the document looks the way it was written:
+
+```astro
+---
+import DesignDocument from '../../components/DesignDocument.astro';
+---
+
+<DesignDocument title="Graph design" description="One line on what the document covers.">
+	<article class="graph-design">
+		<!-- the document's HTML -->
+	</article>
+	<style>
+		.graph-design figure { margin: 2rem 0; }
+	</style>
+</DesignDocument>
+```
+
+Astro scopes a `<style>` block to the page it is written in. A stylesheet that
+is shared or imported should select under the document's own root class, as
+`.graph-design` does above.
+
+A custom page is not listed in the sidebar by itself: add a `link` entry for
+it in `astro.config.mjs`.
+
+A page that should not use the site's frame at all can be any Astro page in
+`src/pages/` with its own `<html>` document, or a plain HTML file in
+`public/`. Such pages are not part of the site search.
