@@ -360,6 +360,14 @@ def parse(exactly):
                 "exactly every needs of: the shared declaration whose every "
                 "user the change applies to"
             )
+        if kind == "effects" and not one.get("data"):
+            # A write reaches every reader of what it writes: naming which
+            # data changes keeps the readers of the rest out of the plan.
+            raise ValueError(
+                "exactly effects needs data: the fields, columns, tables or "
+                "configuration keys whose writing changes (one name or a "
+                "list; a new one the code does not write yet is named too)"
+            )
         out.append({k: v for k, v in one.items() if v not in (None, "", [])})
     return out
 

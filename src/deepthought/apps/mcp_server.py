@@ -615,7 +615,9 @@ def create_server(instructions=None):
           "of"}] adds places further away: range (what it returns or
           answers covers more or less), failure (how it fails, what it
           refuses or a check it makes changes), effects (what it writes,
-          sends or deletes changes), order (when it runs, or what runs
+          sends or deletes changes; needs ``data``, the fields, columns,
+          tables or keys whose writing changes, so readers of the rest stay
+          out), order (when it runs, or what runs
           before it, changes), input (it needs more from what it is
           given: callers through pass-through callers), every (the
           change applies to every user of one shared declaration:

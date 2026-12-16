@@ -339,6 +339,13 @@ async def roll_down(read, subject, kind, *, part=None, cards=None, **options):
     functions.sort(key=lambda f: (f["at"] or "", f["key"]))
     # Statements name data as the code names it (``statements.names_data``).
     data = about["name"] if level == "data" else None
+    if kind == "effects" and data is None:
+        # An effects step names the data whose writing changes; only the
+        # person knows which, so the steps ask for it.
+        needs = (
+            "each step needs data: the fields, columns, tables or keys whose "
+            "writing changes"
+        )
     steps = [
         {
             "op": "modify",

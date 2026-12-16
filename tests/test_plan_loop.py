@@ -4405,6 +4405,13 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page[0]["tests"], ["tests/test_app.py::test_page"], page)
         self.assertIn("run by 1 test(s)", page[0]["group_label"], page)
 
+    def test_an_effects_statement_names_the_data_it_changes(self):
+        with self.assertRaises(ValueError) as caught:
+            plan_statements.parse([{"kind": "effects", "why": "writes more"}])
+        self.assertIn("needs data", str(caught.exception))
+        (one,) = plan_statements.parse([{"kind": "effects", "data": ["orders.total"]}])
+        self.assertEqual(one["data"], ["orders.total"])
+
     async def test_every_kind_has_a_tier(self):
         for kind in plan_statements.KINDS:
             self.assertIn(plan_statements.tier(kind), ("exact", "grouped"))
