@@ -17,6 +17,7 @@ from deepthought.analysis.engine.post_processing.declaration_binding import (
 from deepthought.analysis.tools.components.tool import (
     bind_components,
     bind_contract_users,
+    bind_table_hosts,
     bind_table_owners,
     bind_shared_settings,
 )
@@ -295,7 +296,9 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
     )
     # Tables owned by the components whose code declares them (resolved).
     owns, ownership = bind_table_owners(nodes.values(), list(edges.values()), repo_url)
-    for rel in part_of + consumes + owns:
+    # Tables held by the database a Compose service runs.
+    hosts, hosting = bind_table_hosts(nodes.values(), repo_url)
+    for rel in part_of + consumes + owns + hosts:
         for match in (rel.source_match, rel.target_match):
             match["snapshot_id"] = revision
         edges.setdefault(
@@ -342,6 +345,7 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
             **({"component_membership": membership} if part_of else {}),
             **({"component_contracts": consumers} if consumes else {}),
             **({"table_owners": ownership} if owns else {}),
+            **({"table_hosts": hosting} if hosts else {}),
             **({"saved_field_writes": saved_counts} if saved_counts else {}),
             # Tools that crashed: the snapshot holds the others' facts.
             **(
