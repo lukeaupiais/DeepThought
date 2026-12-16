@@ -550,7 +550,9 @@ DJANGO_TABLE_RULE = register_rule(
         "data-contracts.django-db-table",
         "pattern_matched",
         "The class is a Django model (a django.db.models.Model base, directly "
-        "or through models of the repository named by unique class name) "
+        "or through models of the repository named by unique class name, or "
+        "through a class of an installed package the SCIP index names, read "
+        "in that release's source) "
         "whose own Meta sets db_table to this table.",
     )
 )
@@ -2553,6 +2555,7 @@ class DataContractTool(AnalysisTool):
             found = extract_django(tree, content, file, result.definitions)
             models.extend(found[0])
             accesses.extend(found[1])
+        models, library_counts = _library_model_bases(root, models, references)
         model_tables, m2m = resolve_django(models, labels)
         by_id = {m.model_id: m for m in models}
         django_by_model = {}
@@ -7066,6 +7069,7 @@ class DataContractTool(AnalysisTool):
                     "repositories": len(repositories),
                     "repository_resolution": counts,
                     "django_models": len(model_tables),
+                    "django_library_bases": library_counts,
                     "django_access_resolution": django_counts,
                     "sqlalchemy_mappings": len(sa_mappings),
                     "sqlalchemy_tables": len(sa_tables),
@@ -7199,6 +7203,43 @@ def _script_module_constants(result, script_trees):
         if text is not None:
             found.setdefault(file, {})[local] = text
     return found
+
+
+def _library_model_bases(root, models, references):
+    """``models`` with ``django_base`` set on each whose written base the
+    SCIP index resolves to a class of an installed distribution that is a
+    Django model (``frameworks.django.data_contracts.library_models``), and
+    the counts: bases read, models found, releases unread."""
+    from dataclasses import replace
+
+    from deepthought.analysis.adapters.frameworks.django.data_contracts import (
+        library_class,
+        library_models,
+    )
+    from ..scip.indexers import DEFAULT_PROJECT_NAME
+
+    declared = {m.name for m in models}
+    wanted = {}
+    for model in models:
+        if model.django_base or any(b in declared for b in model.bases):
+            continue
+        for line, column in model.base_at:
+            if references.definition_places(model.file, line, column):
+                continue  # a class the project declares
+            found = library_class(references.symbols(model.file, line, column))
+            if found is not None and found[0] != DEFAULT_PROJECT_NAME:
+                # (The index names the analyzed project itself so.)
+                wanted.setdefault(model.model_id, set()).add(found)
+    counts = {"bases": sum(len(v) for v in wanted.values())}
+    if not wanted:
+        return models, counts
+    found, unread = library_models(root, set().union(*wanted.values()))
+    counts["models"] = len(found)
+    counts["unread_releases"] = sorted(unread)
+    return [
+        replace(m, django_base=True) if wanted.get(m.model_id, set()) & found else m
+        for m in models
+    ], counts
 
 
 def _name_text_families(script_trees, go_trees):

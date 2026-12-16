@@ -2585,6 +2585,9 @@ class DjangoModel:
     line: int
     column: int
     fields: tuple = ()  # DjangoField, in class order
+    # (line, column) of each written base's last name, where an index
+    # resolves it.
+    base_at: tuple = ()
 
 
 # Django's relation fields: those holding a foreign key column, and those
@@ -2846,6 +2849,17 @@ def extract_django(tree, content, file, definitions):
                 node.start_point.row + 1,
                 node.start_point.column,
                 tuple(fields),
+                tuple(
+                    (last.start_point.row + 1, last.start_point.column)
+                    for c in superclasses.named_children
+                    if c.type in ("identifier", "attribute")
+                    and (
+                        last := c
+                        if c.type == "identifier"
+                        else c.child_by_field_name("attribute")
+                    )
+                    is not None
+                ),
             )
         )
     stack = [root]
