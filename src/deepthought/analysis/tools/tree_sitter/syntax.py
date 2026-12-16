@@ -5292,6 +5292,80 @@ def _callee_at(node):
     return (target.start_point.row + 1, target.start_point.column)
 
 
+# Loops binding a variable to each item of a collection: the node type, and
+# the fields naming the bound variable and the collection.
+_ITEM_LOOPS = {
+    "for_statement": ("left", "right"),  # Python
+    "for_in_statement": ("left", "right"),  # JavaScript, TypeScript for...of
+}
+
+
+def _field_read(node):
+    """(line, name) of a member read (``x.f``) node, or None."""
+    if node is None or node.type not in _MEMBER_NAMES:
+        return None
+    name = node.child_by_field_name(_MEMBER_NAMES[node.type])
+    if name is None:
+        return None
+    return (name.start_point.row + 1, name.text.decode("utf-8", "replace"))
+
+
+def _bound_names(node):
+    """The plain names a loop's left side binds."""
+    if node is None:
+        return set()
+    if node.type == "identifier":
+        return {node.text.decode("utf-8", "replace")}
+    found = set()
+    for child in node.named_children:
+        if child.type in {"identifier", "variable_declarator", "expression_list"}:
+            found |= (
+                _bound_names(child)
+                if child.type != "identifier"
+                else {child.text.decode("utf-8", "replace")}
+            )
+    return found
+
+
+def _callee_read(node):
+    """``CallSite.callee_read`` of the call ``node``: the field read whose
+    value it calls, directly (``x.f(...)``) or through the variable of the
+    nearest loop over it that binds the callee's name."""
+    target = _call_function(node)
+    if target is None:
+        return None
+    if target.type in _MEMBER_NAMES:
+        return _field_read(target)
+    if target.type != "identifier":
+        return None
+    name = target.text.decode("utf-8", "replace")
+    at = node.parent
+    while at is not None:
+        if at.type in _ITEM_LOOPS:
+            left, right = _ITEM_LOOPS[at.type]
+            if name in _bound_names(at.child_by_field_name(left)):
+                return _field_read(at.child_by_field_name(right))
+            # Go: ``for _, h := range x.f``.
+            for clause in at.named_children:
+                if clause.type == "range_clause" and name in _bound_names(
+                    clause.child_by_field_name("left")
+                ):
+                    return _field_read(clause.child_by_field_name("right"))
+        if at.type in {
+            "function_definition",
+            "function_declaration",
+            "method_declaration",
+            "method_definition",
+            "func_literal",
+            "arrow_function",
+            "function_expression",
+            "lambda",
+        }:
+            return None
+        at = at.parent
+    return None
+
+
 _PYTHON_COMPREHENSIONS = {
     "list_comprehension",
     "set_comprehension",
@@ -8386,6 +8460,9 @@ def extract_call_sites(
                         else None,
                         decides=decides,
                         stops_with=stops_with,
+                        callee_read=_callee_read(node)
+                        if script or python or go
+                        else None,
                         forwards=_forwards(node, content, lines.get(caller))
                         if script or python or go
                         else None,

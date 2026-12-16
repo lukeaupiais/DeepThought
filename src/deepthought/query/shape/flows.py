@@ -97,6 +97,7 @@ _FACTS = (
     "r.catch_handling AS handling, "
     "coalesce(x.callee, x.name) AS target, x.reason AS reason, "
     "x.literal_in AS literal_in, x.literal_lines AS literal_lines, "
+    "x.callee_read_line AS callee_read_line, x.callee_read_name AS callee_read_name, "
     "x.call_id AS call_id, "
     "[l IN labels(x) WHERE NOT l IN ['GraphNode', 'Contract']] AS kinds"
 )
@@ -290,6 +291,9 @@ def build_cards(entries, roots, reach, facts, carries, users, truncated, left=No
             for row in facts.get(node, ()):
                 kind = _kind_of(row)
                 if kind is None:
+                    continue
+                if kind == "blind" and row.get("runs_nothing"):
+                    # Its function comes from a field nothing ever fills.
                     continue
                 if kind == "blind" and row.get("literal_in"):
                     if any(holder in depth for holder in row["literal_in"]):
@@ -529,6 +533,106 @@ def _spans(row):
     return out
 
 
+_FIELD_READS = (
+    "MATCH (d)-[r:READS_FIELD]->(f:Field) WHERE elementId(d) IN $ids "
+    "RETURN elementId(d) AS id, r.line AS line, f.name AS name, elementId(f) AS field"
+)
+
+_FIELD_WRITES = (
+    "MATCH (f:Field) WHERE elementId(f) IN $ids "
+    "OPTIONAL MATCH ()-[w:WRITES_FIELD]->(f) "
+    "WITH f, collect(w {.file_path, .line, .sites}) AS writes "
+    "OPTIONAL MATCH (g:Field)-[c:COPIES_FIELD]->(f) "
+    "RETURN elementId(f) AS id, f.writes_complete AS complete, writes, "
+    "collect(c {.file_path, .line, .sites, source: elementId(g)}) AS copies"
+)
+
+
+async def _empty_fields(read, fields):
+    """The ``fields`` (element ids) that never hold a value: the index has
+    all their writes (``writes_complete``) and each write copies a field
+    that never holds one (``COPIES_FIELD`` at the same place), or there is
+    none. A write the index counts more than once at one place is not
+    matched, so the field holds a value."""
+    info = {}
+    ask = set(fields)
+    while ask:
+        batch = sorted(ask - set(info))
+        ask = set()
+        for at in range(0, len(batch), 500):
+            for row in await read(_FIELD_WRITES, ids=batch[at : at + 500]):
+                info[row["id"]] = row
+                ask |= {c["source"] for c in row["copies"] if c.get("source")}
+        ask -= set(info)
+
+    empty = {}
+
+    def holds_nothing(field, seen):
+        if field in empty:
+            return empty[field]
+        row = info.get(field)
+        if row is None or not row["complete"] or field in seen:
+            # A cycle of copies holds what enters it from elsewhere, which
+            # the other writes decide; on its own, it is left undecided.
+            return field in seen and row is not None and row["complete"]
+        seen = seen | {field}
+        copies = {}
+        for c in row["copies"]:
+            if c.get("source") and (c.get("sites") or 1) == 1:
+                copies.setdefault((c["file_path"], c["line"]), []).append(c["source"])
+        result = True
+        for w in row["writes"]:
+            sources = copies.get((w["file_path"], w["line"]))
+            if (
+                w.get("line") is None
+                or (w.get("sites") or 1) != 1
+                or not sources
+                or not all(holds_nothing(g, seen) for g in sources)
+            ):
+                result = False
+                break
+        empty[field] = result
+        return result
+
+    return {f for f in fields if holds_nothing(f, frozenset())}
+
+
+async def _runs_nothing(read, facts):
+    """Mark the unlinked calls whose callee is read from a field that never
+    holds a value (``runs_nothing``): the call, or the loop over the field
+    it sits in, never runs a function."""
+    asked = {
+        node
+        for node, rows in facts.items()
+        for r in rows
+        if r["how"] == "HAS_UNRESOLVED_CALL" and r.get("callee_read_name")
+    }
+    if not asked:
+        return
+    reads = defaultdict(list)
+    ids = sorted(asked)
+    for at in range(0, len(ids), 500):
+        for row in await read(_FIELD_READS, ids=ids[at : at + 500]):
+            reads[(row["id"], row["line"])].append(row)
+    candidates = {}
+    for node in asked:
+        for r in facts[node]:
+            if r["how"] != "HAS_UNRESOLVED_CALL" or not r.get("callee_read_name"):
+                continue
+            name = r["callee_read_name"]
+            matched = [
+                x["field"]
+                for x in reads.get((node, r["callee_read_line"]), ())
+                if (x["name"] or "").rsplit(".", 1)[-1] == name
+            ]
+            if len(matched) == 1:
+                candidates[id(r)] = (r, matched[0])
+    empty = await _empty_fields(read, {f for _, f in candidates.values()})
+    for r, field in candidates.values():
+        if field in empty:
+            r["runs_nothing"] = True
+
+
 async def flow_cards(
     read, *, max_depth=12, max_nodes=5000, max_roots=500, keep_nodes=False
 ):
@@ -586,6 +690,7 @@ async def flow_cards(
             facts[row["id"]].append(row)
     await _drop_linked(read, ids, facts)
     await _literal_holders(read, facts, max_depth, max_nodes)
+    await _runs_nothing(read, facts)
     contracts = sorted({e["contract_id"] for e in entries})
     carries, users = defaultdict(list), defaultdict(list)
     for row in await read(_CONTRACT_USERS, ids=contracts):

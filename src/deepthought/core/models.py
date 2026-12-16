@@ -524,6 +524,12 @@ class CallSite:
     # (``raise HTTPException(status_code=404)``, ``return nil, ErrClosed``),
     # cut to ``result_use.STOP_TEXT`` characters. None elsewhere.
     stops_with: str | None = None
+    # Python, JavaScript, TypeScript and Go calls of a value read from a
+    # field: (line, name) of that field read, where the callee is the field
+    # itself (``x.f(...)``) or a loop variable over it (``for h in x.f:
+    # h(...)``, ``for _, h := range x.f``, ``for (const h of x.f)``). None
+    # elsewhere.
+    callee_read: tuple[int, str] | None = None
     # The same calls: ``"i:name"`` for each argument at position ``i``
     # (from 0, or ``"name=name"`` for a keyword argument) that is the
     # caller's own parameter ``name`` passed on as it is. None when there is
@@ -1094,6 +1100,8 @@ class AnalysisResult:
                 del item["decides"]
             if item.get("stops_with", 0) is None:
                 del item["stops_with"]
+            if item.get("callee_read", 0) is None:
+                del item["callee_read"]
             if item["forwards"] is None:
                 del item["forwards"]
             if item["runs_in"] is None:
@@ -1235,6 +1243,11 @@ class AnalysisResult:
                         **(
                             {"callee_at": tuple(item["callee_at"])}
                             if isinstance(item.get("callee_at"), list)
+                            else {}
+                        ),
+                        **(
+                            {"callee_read": tuple(item["callee_read"])}
+                            if isinstance(item.get("callee_read"), list)
                             else {}
                         ),
                         **(
