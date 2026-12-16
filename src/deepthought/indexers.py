@@ -16,6 +16,7 @@ from contextlib import closing, contextmanager
 import dataclasses
 from dataclasses import dataclass, field
 from hashlib import sha256
+import importlib
 import json
 import math
 import os
@@ -1706,9 +1707,9 @@ _KEPT_AFTER_INSTALL = {"scip-python"}
 # The engine's code that installs or fetches what each indexer's runs read
 # beside the workspace (``deepthought.js_dependencies`` and so on).
 _DEPENDENCY_STEPS = {
-    "scip-typescript": ("js_dependencies.py",),
-    "scip-go": ("go_dependencies.py",),
-    "scip-python": ("python_dependencies.py",),
+    "scip-typescript": ("deepthought.js_dependencies",),
+    "scip-go": ("deepthought.go_dependencies",),
+    "scip-python": ("deepthought.python_dependencies",),
 }
 
 
@@ -1719,7 +1720,7 @@ def _dependency_steps(spec):
     indexer are the same."""
     digest = sha256()
     for name in _DEPENDENCY_STEPS.get(spec.name, ()):
-        digest.update((Path(__file__).with_name(name)).read_bytes())
+        digest.update(Path(importlib.import_module(name).__file__).read_bytes())
     if spec.name == "scip-typescript":
         # The stand-ins written for configurations nothing provides change
         # what the compiler resolves.
