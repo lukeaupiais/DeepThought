@@ -10,7 +10,7 @@ import unittest
 
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
-from deepthought.engine import analyze_repository
+from deepthought.analysis.engine.orchestrator import analyze_repository
 
 FILES = {
     "tsconfig.json": json.dumps(

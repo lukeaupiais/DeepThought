@@ -23,15 +23,15 @@ from deepthought.common.background import Background
 from . import calls as call_rules
 from . import imports as import_rules
 from deepthought.analysis.adapters.languages.go import interfaces as go_interfaces
-from deepthought import grammar_gaps
+from deepthought.analysis.engine import grammar_gaps
 from . import inheritance as base_rules
-from deepthought.engine import (
+from deepthought.analysis.engine.orchestrator import (
     RUST_ITEM_MACROS,
     analyze_repository,
     announce_analysis,
     map_in_workers,
 )
-from deepthought.generated_files import generated_files
+from deepthought.analysis.engine.generated_files import generated_files
 from deepthought.analysis.adapters.languages.typescript import (
     callgraph as js_callgraph,
     modules as ts_modules,
@@ -50,7 +50,7 @@ from ..scip import implements as scip_implements
 from deepthought.analysis.adapters.languages.go import (
     types_implements as go_types_implements,
 )
-from deepthought.edge_coverage import edge_coverage
+from deepthought.analysis.engine.edge_coverage import edge_coverage
 from deepthought.analysis.adapters.frameworks.fastapi.dependencies import (
     dependency_uses,
 )

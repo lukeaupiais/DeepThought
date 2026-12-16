@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from deepthought import code_trace
+from deepthought.analysis.engine import code_trace
 from deepthought.analysis_tools import AnalysisTool, ToolCapability, ToolMetadata
 from deepthought.core.tools.contracts import StandardizedOutput, ToolExecutionMetadata
 from deepthought.core.tools.registry import ToolRegistry
@@ -276,7 +276,7 @@ class FingerprintTests(unittest.TestCase):
         code_trace.record_process()
         program = (
             "import os, time\n"
-            "import deepthought.code_trace as t\n"
+            "import deepthought.analysis.engine.code_trace as t\n"
             "t.package_digest()\n"
             "print('ready', flush=True)\n"
             "time.sleep(60)\n"

@@ -1,12 +1,12 @@
 """Syntax errors the tree-sitter grammar reports in source the language's
-own parser accepts (``deepthought.grammar_gaps``)."""
+own parser accepts (``deepthought.analysis.engine.grammar_gaps``)."""
 
 import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.engine import analyze_repository
-from deepthought.grammar_gaps import GRAMMAR_GAP, with_grammar_gaps
+from deepthought.analysis.engine.orchestrator import analyze_repository
+from deepthought.analysis.engine.grammar_gaps import GRAMMAR_GAP, with_grammar_gaps
 
 FILES = {
     # Go 1.26's new(expr): tree-sitter-go 0.25 cannot parse it.
@@ -133,7 +133,7 @@ class GrammarGapTests(unittest.TestCase):
         self.assertEqual({g.file for g in gaps}, {"deadline.go", "sandbox.test.mjs"})
 
     def test_a_template_engines_source_is_left_out(self):
-        from deepthought.grammar_gaps import TEMPLATE_SOURCE, settled
+        from deepthought.analysis.engine.grammar_gaps import TEMPLATE_SOURCE, settled
 
         files = {
             # A code generator's template, named for what it renders.
@@ -265,7 +265,7 @@ class RubyGrammarGapTests(unittest.TestCase):
 
 class OutsideFocusTests(unittest.TestCase):
     def test_a_syntax_error_outside_the_focus_languages_is_a_warning(self):
-        from deepthought.grammar_gaps import OUTSIDE_FOCUS, settled
+        from deepthought.analysis.engine.grammar_gaps import OUTSIDE_FOCUS, settled
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -301,7 +301,7 @@ class GeneratedOversizeTests(unittest.TestCase):
     def test_an_oversized_generated_file_is_left_out(self):
         import subprocess
 
-        from deepthought.grammar_gaps import GENERATED_OVERSIZE, settled
+        from deepthought.analysis.engine.grammar_gaps import GENERATED_OVERSIZE, settled
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

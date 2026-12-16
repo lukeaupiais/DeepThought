@@ -250,7 +250,7 @@ class CombinedPreparationTests(unittest.TestCase):
 
 class SideBySideToolTests(unittest.TestCase):
     def test_additional_tools_beside_the_first_prepare_what_one_by_one_does(self):
-        from deepthought import engine
+        from deepthought.analysis.engine import orchestrator as engine
         from deepthought.common import tool_processes
         from deepthought.evaluation.neo4j import _prepare_tools
 

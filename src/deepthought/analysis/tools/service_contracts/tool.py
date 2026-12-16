@@ -33,8 +33,11 @@ from ..data_contracts.tables import (
     resolve_script_module,
 )
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
-from deepthought import grammar_gaps
-from deepthought.engine import analyze_repository, source_languages
+from deepthought.analysis.engine import grammar_gaps
+from deepthought.analysis.engine.orchestrator import (
+    analyze_repository,
+    source_languages,
+)
 from deepthought.analysis.adapters.languages.go import (
     callgraph as go_callgraph,
     facts as go_facts,

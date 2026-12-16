@@ -252,7 +252,7 @@ class EngineTests(unittest.TestCase):
             )
 
     def test_link_out_of_the_repository_is_noted_and_settled(self):
-        from deepthought.grammar_gaps import settled
+        from deepthought.analysis.engine.grammar_gaps import settled
         from deepthought.common.repo_files import LINK_OUTSIDE
 
         with tempfile.TemporaryDirectory() as directory:

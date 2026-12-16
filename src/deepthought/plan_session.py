@@ -40,7 +40,7 @@ from .blast_radius import (
     check_exits,
     passed_on_callers,
 )
-from .edge_coverage import EXTERNAL_REASONS
+from .analysis.engine.edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
     _DEPENDENT,
     _DIRECT,

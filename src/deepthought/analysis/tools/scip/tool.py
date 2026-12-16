@@ -19,7 +19,7 @@ import time
 
 from deepthought.common.path_patterns import matches_any
 from deepthought._version import __version__
-from deepthought.graph import compose_graph
+from deepthought.analysis.engine.composition import compose_graph
 from .ingest import ingest_scip
 from .indexers import INDEXERS, LANGUAGE_SUFFIXES, validate_receipt
 from .indexing import validate_index

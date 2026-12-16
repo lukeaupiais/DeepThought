@@ -23,14 +23,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .core.models import Diagnostic
-from .common.repo_files import LINK_OUTSIDE
+from deepthought.core.models import Diagnostic
+from deepthought.common.repo_files import LINK_OUTSIDE
 
 SYNTAX_ERROR = "syntax_error"
 GRAMMAR_GAP = "grammar_gap"
 _HELPER = (
-    Path(__file__).parent
-    / "analysis/adapters/languages/typescript/native/tsmodules/parse.js"
+    Path(__file__).parents[1]
+    / "adapters/languages/typescript/native/tsmodules/parse.js"
 )
 _SCRIPT_LANGUAGES = {"javascript", "typescript"}
 
@@ -69,7 +69,7 @@ def _go_rejected(root, files, environ, timeout):
 def _script_rejected(root, files, environ, timeout):
     """The files of ``files`` the TypeScript compiler's parser finds a
     syntax error in, or None when it cannot be run."""
-    from .analysis.adapters.languages.typescript.modules import (
+    from ..adapters.languages.typescript.modules import (
         TypeScriptUnavailable,
         locate_typescript,
     )
@@ -78,7 +78,7 @@ def _script_rejected(root, files, environ, timeout):
         node, typescript = locate_typescript(environ)
     except TypeScriptUnavailable:
         return None
-    from .analysis.tools.tree_sitter.syntax import component_reader, script_source
+    from ..tools.tree_sitter.syntax import component_reader, script_source
 
     # A component (Vue, Svelte) is read as its script blocks, and so is
     # what the compiler parses of it.
@@ -341,7 +341,7 @@ _TEMPLATE_TAG = re.compile(rb"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}|<%.*?%>")
 def _template_tag_in_code(root, file, language):
     """Whether ``file`` has a template engine's tag where its language
     would have code: outside every string and comment of its parse tree."""
-    from .analysis.tools.tree_sitter.syntax import (
+    from ..tools.tree_sitter.syntax import (
         LANGUAGES,
         make_parser,
         parse_source,

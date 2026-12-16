@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought._version import __version__
-from deepthought.engine import analyze_repository, reusable_files
+from deepthought.analysis.engine.orchestrator import analyze_repository, reusable_files
 
 READY = all(
     importlib.util.find_spec(name)

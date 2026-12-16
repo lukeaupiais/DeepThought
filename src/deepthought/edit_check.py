@@ -1392,7 +1392,7 @@ def _declarations(root, file, cache):
     """[(start line, end line, name)] of the declarations in ``file``."""
     if file in cache:
         return cache[file]
-    from .engine import _source_language
+    from .analysis.engine.orchestrator import _source_language
     from .analysis.tools.tree_sitter.syntax import (
         LANGUAGES,
         extract,

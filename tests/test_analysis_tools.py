@@ -196,7 +196,10 @@ class ContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "sample.py").write_text("class Available: pass\n")
             tool = TreeSitterTool(Path(root))
-            with patch("deepthought.engine.make_parser", side_effect=ImportError):
+            with patch(
+                "deepthought.analysis.engine.orchestrator.make_parser",
+                side_effect=ImportError,
+            ):
                 result = asyncio.run(tool.analyze("fixture", {"python"}))
             self.assertEqual(
                 result.metadata.custom_metrics["analysis_status"], "failed"

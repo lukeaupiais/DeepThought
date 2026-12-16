@@ -24,7 +24,7 @@ from deepthought._version import __version__
 from deepthought.analysis.adapters.languages.go import facts as gofacts
 from . import document_stores
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
-from deepthought import grammar_gaps
+from deepthought.analysis.engine import grammar_gaps
 from deepthought.analysis.adapters.frameworks.gorm.naming import (
     NOT_SELECTED as GORM_NOT_SELECTED,
 )
@@ -177,7 +177,10 @@ from .tables import (
     ruby_namespaces,
 )
 from ..tree_sitter.calls import name_bindings
-from deepthought.engine import DEFAULT_MAX_FILES, analyze_repository
+from deepthought.analysis.engine.orchestrator import (
+    DEFAULT_MAX_FILES,
+    analyze_repository,
+)
 from deepthought.analysis.adapters.frameworks.prisma.schema import (
     SchemaRead,
     read_schemas,

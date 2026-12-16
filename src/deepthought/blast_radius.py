@@ -40,7 +40,7 @@ from pathlib import PurePosixPath
 
 from . import answer_format as fmt
 from .common import call_budget
-from .edge_coverage import EXTERNAL_REASONS
+from .analysis.engine.edge_coverage import EXTERNAL_REASONS
 from . import impact_groups
 from .analysis.adapters.frameworks.observability import libraries as observability
 from .core.source_roles import source_roles

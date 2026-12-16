@@ -15,12 +15,11 @@ PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deepthought"
 LEGACY_ROOT = frozenset(
     """
     answer_format arch_rules architecture_view blast_radius checkout_cypher
-    cli code_trace consistency contract_checks data_view edge_coverage
-    edit_check engine field_view generated_files grammar_gaps graph graph_cli
-    graph_map graph_mcp graph_queries impact_groups layer_checks layers
-    lens_view navigation plan_apply plan_check plan_docs plan_gate plan_layer
-    plan_loop plan_overlay plan_review plan_session plan_shape plan_statements
-    plan_verify plan_view query query_guide result_text scope_view system_view
+    cli contract_checks data_view edit_check field_view graph_cli graph_map
+    graph_mcp graph_queries impact_groups layer_checks layers lens_view
+    navigation plan_apply plan_check plan_docs plan_gate plan_layer plan_loop
+    plan_overlay plan_review plan_session plan_shape plan_statements
+    plan_verify plan_view query_guide result_text scope_view system_view
     view_server
     """.split()
 )
@@ -30,7 +29,7 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 # helper programs of root modules.
 LEGACY_ROOT_FOLDERS = frozenset(
     """
-    analysis_tools bufcheck genfiles gocheck oasdiffcheck
+    analysis_tools bufcheck gocheck oasdiffcheck
     """.split()
 )
 LAYERS = frozenset(
@@ -246,6 +245,26 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.languages.typescript.modules",
     ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.engine.generated_files",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "language and framework parts of the engine; move into plugins with registration",
+    (
+        "deepthought.analysis.engine.grammar_gaps",
+        "deepthought.analysis.adapters.languages.typescript.modules",
+    ): "language and framework parts of the engine; move into plugins with registration",
+    (
+        "deepthought.analysis.engine.orchestrator",
+        "deepthought.analysis.adapters.frameworks.svelte.sfc",
+    ): "language and framework parts of the engine; move into plugins with registration",
+    (
+        "deepthought.analysis.engine.orchestrator",
+        "deepthought.analysis.adapters.frameworks.vue.sfc",
+    ): "language and framework parts of the engine; move into plugins with registration",
+    (
+        "deepthought.analysis.engine.orchestrator",
+        "deepthought.evaluation",
+    ): "the kept tool-output cache lives in evaluation; it moves into the engine",
 }
 
 

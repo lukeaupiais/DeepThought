@@ -20,7 +20,7 @@ from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_TS_EXPORT_CONFLICT,
     resolve_calls,
 )
-from deepthought.engine import analyze_repository
+from deepthought.analysis.engine.orchestrator import analyze_repository
 
 FILES = {
     "tsconfig.json": json.dumps(
