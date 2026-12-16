@@ -187,6 +187,23 @@ class GoPayloadTypeTests(unittest.TestCase):
         )
         self.assertEqual(self.unresolved, 1)
 
+    def test_pocketbase_binds_the_body_and_writes_json(self):
+        # The methods are the router Event's, which core.RequestEvent embeds.
+        found = self.carried(
+            {
+                **go_stub_files(),
+                "svc/go.mod": go_mod(
+                    "example.com/shop", "github.com/pocketbase/pocketbase"
+                ),
+                "svc/api/types.go": TYPES,
+                "svc/main.go": POCKETBASE,
+            }
+        )
+        self.assertEqual(
+            [f[1:3] for f in found],
+            [("CreateOrder", "request"), ("Order", "response")],
+        )
+
     def test_func_literal_handlers(self):
         # The handler written inline is read; a middleware literal before
         # it (gin runs the handler last) is not.
@@ -581,6 +598,28 @@ func main() {
 }
 """
 
+POCKETBASE = """package main
+
+import (
+\t"net/http"
+
+\t"github.com/pocketbase/pocketbase/core"
+
+\t"example.com/shop/api"
+)
+
+func create(e *core.RequestEvent) error {
+\tvar in api.CreateOrder
+\tif err := e.BindBody(&in); err != nil {
+\t\treturn err
+\t}
+\treturn e.JSON(http.StatusOK, api.Order{ID: in.Item})
+}
+
+func register(se *core.ServeEvent) {
+\tse.Router.POST("/orders", create)
+}
+"""
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ A handler's call of one of these methods carries that argument's type:
 - request: gin's ``Context.Bind``/``ShouldBind``/``BindJSON``/
   ``ShouldBindJSON``, echo's ``Context.Bind``, fiber's ``Ctx.BodyParser``
   (v3: ``Ctx.Bind().Body`` and its JSON, XML, Form, MultipartForm,
-  MsgPack and CBOR)
+  MsgPack and CBOR), PocketBase's router ``Event.BindBody``
   (the first argument), and ``encoding/json``'s ``Decoder.Decode`` on a
   decoder made by ``json.NewDecoder(r.Body)`` where ``r`` is the handler's
   ``*http.Request`` parameter, and go-chi/render's ``Bind``, ``Decode``
@@ -17,7 +17,8 @@ A handler's call of one of these methods carries that argument's type:
   ``DecodeJSON`` (with the request's ``Body`` first);
 - response: gin's ``Context.JSON`` (and ``IndentedJSON``, ``PureJSON``,
   ``SecureJSON``, ``AsciiJSON``) and echo's ``Context.JSON``/``JSONPretty``
-  (the second argument), fiber's ``Ctx.JSON`` (the first), and
+  (the second argument), PocketBase's router ``Event.JSON`` (the
+  second), fiber's ``Ctx.JSON`` (the first), and
   ``Encoder.Encode`` on ``json.NewEncoder(w)`` where ``w`` is the
   handler's ``http.ResponseWriter`` parameter, and go-chi/render's
   ``JSON``, ``Render`` and ``Respond`` (the third argument, with the
@@ -34,6 +35,12 @@ from .go_modules import nearest
 _GIN = "github.com/gin-gonic/gin"
 _ECHO = ("github.com/labstack/echo/v4", "github.com/labstack/echo")
 _FIBER = ("github.com/gofiber/fiber/v2", "github.com/gofiber/fiber/v3")
+# PocketBase's router event (core.RequestEvent embeds it), under both
+# module paths the library has been published at.
+_POCKETBASE = (
+    "github.com/pocketbase/pocketbase/tools/router",
+    "ganigeorgiev.com/pocketbase/pocketbase/tools/router",
+)
 
 # (declaring package, receiver type, method) -> (direction, argument index)
 _CALLS = {
@@ -53,6 +60,8 @@ _CALLS = {
     },
     **{(fiber, "Ctx", "BodyParser"): ("request", 0) for fiber in _FIBER},
     **{(fiber, "Ctx", "JSON"): ("response", 0) for fiber in _FIBER},
+    **{(pocketbase, "Event", "BindBody"): ("request", 0) for pocketbase in _POCKETBASE},
+    **{(pocketbase, "Event", "JSON"): ("response", 1) for pocketbase in _POCKETBASE},
     # Fiber v3 binds the body through c.Bind(): Body by the content type,
     # or one format.
     **{
@@ -69,6 +78,14 @@ _CALLS = {
     },
 }
 _PACKAGES = frozenset(package for package, _, _ in _CALLS)
+# A method promoted from a library type another package's type embeds
+# (PocketBase's core.RequestEvent embeds router.Event): the call's receiver
+# is the embedding type, its declaring package the library's. (package,
+# method) -> the key of the one listed type of the package declaring it.
+_PROMOTED = {}
+for _key in _CALLS:
+    _PROMOTED.setdefault((_key[0], _key[2]), []).append(_key)
+_PROMOTED = {k: v[0] for k, v in _PROMOTED.items() if len(v) == 1}
 _CHI_RENDER = "github.com/go-chi/render"
 # go-chi/render's package functions: (declaring package, function) ->
 # (direction, argument index, handler parameter type the first argument
@@ -223,7 +240,10 @@ def handler_payloads(function, content, calls, bound=None):
                 call.receiver[1],
                 call.method,
             )
-        ) in _CALLS:
+        ) in _CALLS or (
+            call.receiver[0] != call.declared
+            and (key := _PROMOTED.get((key[0], call.method))) is not None
+        ):
             direction, index = _CALLS[key]
         elif call.declared == "encoding/json" and key[1:] in _JSON:
             direction, index = _JSON[key[1:]], 0

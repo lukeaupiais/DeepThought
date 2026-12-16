@@ -709,6 +709,11 @@ func (r *Router) HandlerFunc(method, path string, handler http.HandlerFunc) {}
 STUBS["github.com/pocketbase/pocketbase"] = {
     "tools/router/router.go": """package router
 
+type Event struct{}
+
+func (e *Event) JSON(status int, data any) error { return nil }
+func (e *Event) BindBody(dst any) error           { return nil }
+
 type Route[T any] struct{}
 
 func (r *Route[T]) BindFunc(fs ...func(e T) error) *Route[T] { return r }
@@ -733,7 +738,9 @@ type Router[T any] struct {
 
 import "github.com/pocketbase/pocketbase/tools/router"
 
-type RequestEvent struct{}
+type RequestEvent struct {
+\trouter.Event
+}
 
 type ServeEvent struct {
 \tRouter *router.Router[*RequestEvent]

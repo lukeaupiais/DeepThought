@@ -4892,6 +4892,10 @@ _GO_HTTP_PAYLOAD_IMPORTS = (
     b'"github.com/labstack/echo',
     b'"github.com/gofiber/fiber',
     b'"github.com/go-chi/render"',
+    # PocketBase handlers take a core.RequestEvent, whose methods its
+    # router package declares.
+    b'"github.com/pocketbase/pocketbase/',
+    b'"ganigeorgiev.com/pocketbase/pocketbase/',
 )
 
 
