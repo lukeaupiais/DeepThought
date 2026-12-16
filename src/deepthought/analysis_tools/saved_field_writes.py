@@ -38,9 +38,7 @@ def saved_field_writes(nodes, relationships):
     """The ``until_saved`` WRITES_COLUMN relationships to leave out, and
     counts ``{"kept": n, "left_out": n}``."""
     tables = {
-        node.properties["qualified_name"]
-        for node in nodes
-        if "DbTable" in node.labels
+        node.properties["qualified_name"] for node in nodes if "DbTable" in node.labels
     } | {
         rel.source_match["qualified_name"]
         for rel in relationships

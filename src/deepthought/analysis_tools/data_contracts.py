@@ -2780,6 +2780,7 @@ class DataContractTool(AnalysisTool):
                         django_models[related]["reverse"].setdefault(
                             model_name, (target, name)
                         )
+
         # Attribute accesses the index resolves to a field.
         def assigned_attribute(node):
             """Whether the access at ``node`` is the target of an assignment
