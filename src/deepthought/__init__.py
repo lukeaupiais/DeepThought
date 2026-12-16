@@ -19,7 +19,7 @@ from .engine import analyze_repository
 from .core.models import AnalysisResult
 from .graph import GraphSnapshot, compose_graph
 from ._version import __version__ as __version__
-from .scip import ingest_scip
+from .analysis.tools.scip.ingest import ingest_scip
 from .query import QueryRequest, QueryResult, query_graph
 
 __all__ = [

@@ -4,7 +4,7 @@ in (a module of definitions only)."""
 import types
 import unittest
 
-from deepthought.scip_calls import ScipReferences
+from deepthought.analysis.tools.scip.calls import ScipReferences
 
 
 class DefinedTest(unittest.TestCase):

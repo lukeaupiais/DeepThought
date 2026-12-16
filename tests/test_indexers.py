@@ -13,8 +13,8 @@ import time
 import unittest
 from unittest import mock
 
-from deepthought import indexers
-from deepthought._scip import scip_pb2
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.scip.proto import scip_pb2
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -25,7 +25,7 @@ FAKE = textwrap.dedent(
     #!{python}
     import json, os, sys, time
     sys.path.insert(0, {src!r})
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
     argv = sys.argv[1:]
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     if os.environ.get("FAKE_ADJUST"):
@@ -624,7 +624,7 @@ class IndexersTest(unittest.TestCase):
         # The passes cover disjoint files, so the scip tool reads both.
         import asyncio
 
-        from deepthought.analysis_tools.scip import ScipAnalysisTool
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
         tool = ScipAnalysisTool(
             self.root, index_paths=[first["index"], second["index"]]
@@ -883,7 +883,7 @@ class IndexersTest(unittest.TestCase):
     def test_own_indexes_are_read_whole_and_checked_against_their_receipts(self):
         from unittest import mock
 
-        from deepthought import scip
+        from deepthought.analysis.tools.scip import ingest as scip
 
         self.fake("scip-python")
         report = indexers.index_workspace(
@@ -935,7 +935,7 @@ class IndexersTest(unittest.TestCase):
     def test_scip_tool_composes_indexes_of_several_languages(self):
         import asyncio
 
-        from deepthought.analysis_tools.scip import ScipAnalysisTool
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
         (self.root / "go.mod").write_text("module example.com/m\n")
         (self.root / "main.go").write_text("package main\n\nfunc main() {}\n")
@@ -981,9 +981,9 @@ class IndexersTest(unittest.TestCase):
         import asyncio
         from unittest import mock
 
-        from deepthought import scip
-        from deepthought.analysis_tools import scip as tool_module
-        from deepthought.analysis_tools.scip import ScipAnalysisTool
+        from deepthought.analysis.tools.scip import ingest as scip
+        from deepthought.analysis.tools.scip import tool as tool_module
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
         self.fake("scip-python")
         self.out.mkdir()

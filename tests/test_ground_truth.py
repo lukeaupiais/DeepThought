@@ -486,7 +486,7 @@ class AliasTruthTest(unittest.TestCase):
     )
 
     def test_aliases_and_cls_are_followed(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
@@ -547,7 +547,7 @@ class ImportTruthTests(unittest.TestCase):
     }
 
     def setUp(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
@@ -725,7 +725,9 @@ class RequirementTests(unittest.TestCase):
         }
         with (
             mock.patch("importlib.util.find_spec", return_value=object()),
-            mock.patch("deepthought.indexers.locate", return_value=None),
+            mock.patch(
+                "deepthought.analysis.tools.scip.indexers.locate", return_value=None
+            ),
         ):
             missing = ground_truth.missing_requirements(manifest)
             self.assertEqual(len(missing), 1)
@@ -753,7 +755,9 @@ class RequirementTests(unittest.TestCase):
         }
         with (
             mock.patch("importlib.util.find_spec", return_value=object()),
-            mock.patch("deepthought.indexers.locate", return_value=None),
+            mock.patch(
+                "deepthought.analysis.tools.scip.indexers.locate", return_value=None
+            ),
         ):
             # Without --scip the parser alone is scored: no indexer needed.
             self.assertEqual(ground_truth.missing_requirements(manifest), [])
@@ -1128,7 +1132,7 @@ class OverloadTargetTests(unittest.TestCase):
     )
 
     def test_overloads_and_implementation_are_targets(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)

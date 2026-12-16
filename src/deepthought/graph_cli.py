@@ -553,7 +553,7 @@ def index_scip(args, directory):
     missing, failing or wrong-version indexer stops the run; each file without
     an index is named on stderr with the reason."""
     from .analysis.adapters.languages.go.callgraph import start_early
-    from .indexers import IndexerFailure, index_for_analysis
+    from .analysis.tools.scip.indexers import IndexerFailure, index_for_analysis
 
     if args.language is None or "go" in args.language:
         # Before the indexers: the Go call graph needs only the packages,
@@ -585,7 +585,7 @@ def _report_coverage(report):
                 f"({run['reason']})" + (f": {run['detail']}" if run["detail"] else ""),
                 file=sys.stderr,
             )
-        from .indexers import missing_dependencies
+        from .analysis.tools.scip.indexers import missing_dependencies
 
         missing = missing_dependencies(run)
         if missing is not None:

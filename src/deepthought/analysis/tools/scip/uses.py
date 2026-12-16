@@ -19,19 +19,20 @@ Session = createDecorator(...)``):
 
 The source is the innermost parsed declaration around the reference, or its
 file. Targets are read back from the index's definitions as calls are
-(``deepthought.scip_calls``). Fields are not parsed declarations: each field
-the index defines inside a parsed type becomes a ``Field`` of that type.
-Whether a field use writes is read from the syntax around it (the indexers
-mark every reference ``ReadAccess`` or nothing): the target of an assignment,
-augmented assignment, ``++``/``--``, ``del``, or a Go keyed composite literal
-element. Module-level values (a TypeScript or JavaScript ``const``, ``let`` or
-``var``, a Python module assignment, a Go package ``var`` or ``const``) are
-not parsed declarations either: each such term the index defines, where no
-parsed declaration (a function held in a ``const``) is named, becomes a
-``Value`` of its file. Uses of one kind from one source to one target are one edge, with
-the first site and the number of sites. References in import statements are
-left to the import edges, the bases a class declaration names to its
-INHERITS_FROM edges, and local variables have no declaration to link.
+(``deepthought.analysis.tools.scip.calls``). Fields are not parsed
+declarations: each field the index defines inside a parsed type becomes a
+``Field`` of that type. Whether a field use writes is read from the syntax
+around it (the indexers mark every reference ``ReadAccess`` or nothing): the
+target of an assignment, augmented assignment, ``++``/``--``, ``del``, or a Go
+keyed composite literal element. Module-level values (a TypeScript or
+JavaScript ``const``, ``let`` or ``var``, a Python module assignment, a Go
+package ``var`` or ``const``) are not parsed declarations either: each such
+term the index defines, where no parsed declaration (a function held in a
+``const``) is named, becomes a ``Value`` of its file. Uses of one kind from one
+source to one target are one edge, with the first site and the number of sites.
+References in import statements are left to the import edges, the bases a class
+declaration names to its INHERITS_FROM edges, and local variables have no
+declaration to link.
 """
 
 import re
@@ -39,9 +40,9 @@ from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from .core.models import AnalysisResult
-from .scip_calls import _declaration, _IndexView, _key, _Lines, _to_index, _to_utf8
-from .syntax import LANGUAGES, make_parser, parse_source, script_source
+from deepthought.core.models import AnalysisResult
+from .calls import _declaration, _IndexView, _key, _Lines, _to_index, _to_utf8
+from deepthought.syntax import LANGUAGES, make_parser, parse_source, script_source
 
 USES_TYPE = "USES_TYPE"
 REFERENCES_FUNCTION = "REFERENCES_FUNCTION"
@@ -849,7 +850,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
     them) give the declarations of ``result``; ``root`` holds the sources."""
     from pathlib import Path
 
-    from .syntax import identifier
+    from deepthought.syntax import identifier
 
     root = Path(root)
     lines = _Lines(root)

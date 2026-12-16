@@ -248,7 +248,7 @@ def _injected(path, call, references):
 def dependency_uses(facts, references):
     """Every FastAPI dependency use in ``facts`` (repository-relative path
     to ``dependency_facts`` of that file). ``references`` is a
-    ``deepthought.scip_calls.ScipReferences``; files no index covers are
+    ``deepthought.analysis.tools.scip.calls.ScipReferences``; files no index covers are
     skipped."""
     covered = sorted(path for path in facts if references.covers(path))
     uses, aliases = [], {}

@@ -22,7 +22,7 @@ from pathlib import Path
 import re
 import weakref
 
-from .calls import (
+from deepthought.calls import (
     CALL_IMPORTED_NAME,
     CALL_MODULE_ATTRIBUTE,
     CALL_TS_COMPILER_EXPORT,
@@ -30,8 +30,8 @@ from .calls import (
     CallResolution,
     resolve_calls,
 )
-from .inheritance import resolve_supertypes
-from .core.models import AnalysisResult
+from deepthought.inheritance import resolve_supertypes
+from deepthought.core.models import AnalysisResult
 
 SCIP_CALL_OCCURRENCE = "scip.call-occurrence"
 SCIP_CALL_CONSTRUCTOR = "scip.call-constructor"

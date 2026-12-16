@@ -11,7 +11,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis_tools import ServiceContractTool
 
 from deploy_tools_ready import needs_deploy_tools

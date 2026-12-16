@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.adapters.languages.typescript import (
     dependencies as js_dependencies,
 )
@@ -379,7 +379,7 @@ class InstalledPackagesTest(unittest.TestCase):
             self.root, self.out, languages=("typescript",), environ=self.environ
         )
         run = report["runs"][0]
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(run["index"]).read_bytes())
@@ -638,7 +638,7 @@ class InstalledPackagesTest(unittest.TestCase):
         self.assertEqual(run["dependencies"]["status"], "installed")
         self.assertEqual(report["coverage"]["app.js"]["status"], "covered")
         self.assertFalse((self.root / "tsconfig.json").exists())
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(run["index"]).read_bytes())
@@ -799,7 +799,7 @@ class UnreachableLockfileHostTest(unittest.TestCase):
         self.assertEqual(install["status"], "installed", install)
         self.assertIn("--replace-registry-host=always", install["command"])
         self.assertNotIn("warning", report["coverage"]["app.ts"])
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(run["index"]).read_bytes())
@@ -1310,7 +1310,7 @@ class JsconfigTest(unittest.TestCase):
         report = indexers.index_workspace(
             self.root, self.out, languages=("javascript", "typescript")
         )
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         found = set()
         for run in report["runs"]:
@@ -1491,7 +1491,7 @@ class TypeAcquisitionTest(unittest.TestCase):
         finally:
             js_dependencies._types_registry = original
         (run,) = report["runs"]
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(run["index"]).read_bytes())

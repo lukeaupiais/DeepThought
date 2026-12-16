@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 
 
 def write(root, files):
@@ -70,7 +70,7 @@ class ProjectsTest(unittest.TestCase):
 )
 class NestedProjectIndexTest(unittest.TestCase):
     def test_a_nested_project_resolves_through_its_own_base_url(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         with tempfile.TemporaryDirectory() as scratch:
             root, out = Path(scratch) / "work", Path(scratch) / "out"
@@ -132,7 +132,7 @@ class PnpmVersionTest(unittest.TestCase):
         # hono pins packageManager pnpm@12.6.0: pnpm 10 switched to that
         # release, the download failed, and scip-typescript's `pnpm ls`
         # with it. The pnpm on PATH lists the workspaces instead.
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         with tempfile.TemporaryDirectory() as scratch:
             root, out = Path(scratch) / "work", Path(scratch) / "out"
@@ -184,7 +184,7 @@ class GeneratedConfigTest(unittest.TestCase):
         # `svelte-kit sync` writes, by running the repository's own
         # svelte.config.js; the compiler could not read it and no web file
         # indexed (immich).
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         with tempfile.TemporaryDirectory() as scratch:
             root, out = Path(scratch) / "work", Path(scratch) / "out"
@@ -226,7 +226,7 @@ class GeneratedConfigTest(unittest.TestCase):
         # written by running the framework's config file. The project's own
         # imports show them: "~/..." names files under app/ every time, while
         # "kit/..." is a declared package and "#virtual/..." names no file.
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         with tempfile.TemporaryDirectory() as scratch:
             root, out = Path(scratch) / "work", Path(scratch) / "out"

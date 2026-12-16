@@ -306,7 +306,7 @@ def _index_scip(scenario, workspace, directory, repository):
     receipt of each run and the ingested indexes. A scenario file left
     without an index by a missing, failing or wrong-version indexer stops
     the preparation."""
-    from deepthought.indexers import required_indexes
+    from deepthought.analysis.tools.scip.indexers import required_indexes
 
     report, indexes = required_indexes(
         workspace,
@@ -335,7 +335,7 @@ def _index_scip(scenario, workspace, directory, repository):
             if entry["status"] != "covered"
         ),
     }
-    from deepthought.indexers import _dependencies_complete
+    from deepthought.analysis.tools.scip.indexers import _dependencies_complete
 
     while len(_INDEXED_COMPLETE) >= 8:
         _INDEXED_COMPLETE.pop(next(iter(_INDEXED_COMPLETE)))
@@ -400,7 +400,7 @@ def _check_go_early(scenario, workspace):
         # none of the packages that import them, and keep those failures.
         # The indexers' own download then finds them in the cache.
         from deepthought.analysis.adapters.languages.go.dependencies import download
-        from deepthought.indexers import go_modules
+        from deepthought.analysis.tools.scip.indexers import go_modules
 
         with tempfile.TemporaryDirectory(prefix="deepthought-go-early-") as scratch:
             try:

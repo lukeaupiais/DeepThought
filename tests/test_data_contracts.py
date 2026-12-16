@@ -19,7 +19,7 @@ from deepthought.analysis_tools import (
     TreeSitterTool,
 )
 from deepthought.core.tools.evidence import get_rule
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.adapters.languages.go.facts import GoFacts, GoMissing
 from deepthought.data_contracts import (
     extract_sql_queries,
@@ -1309,7 +1309,7 @@ class DjangoTests(unittest.TestCase):
         """A scip-python index of DJANGO's model names, ingested. Urgent is
         not imported in views.py, so the index records no reference there."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         orders = "scip-python python site 0 `shop.models.orders`/"
         documents = {
@@ -1482,7 +1482,7 @@ class SqlAlchemyTests(unittest.TestCase):
         """A scip-python index of SQLALCHEMY_CORE's table variables; the
         parameter users of shadow.py is a local of its own."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         tables = "scip-python python app 0 `app.tables`/"
         documents = {
@@ -1698,7 +1698,7 @@ class SqlModelTests(unittest.TestCase):
     def index(self, directory):
         """A scip-python index of SQLMODEL's names, ingested."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         package = "scip-python python app 0 "
         models = package + "`app.models`/"
@@ -2413,7 +2413,7 @@ class DrizzleColumnTests(unittest.TestCase):
         import re
 
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         drizzle = "scip-typescript npm drizzle-orm 0.45.3 pg-core/"
         database = drizzle + "`db.d.ts`/PgDatabase#"
@@ -2560,7 +2560,7 @@ class DrizzleScipTests(unittest.TestCase):
         import re
 
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         drizzle = "scip-typescript npm drizzle-orm 0.45.3 pg-core/"
         database = drizzle + "`db.d.ts`/PgDatabase#"
@@ -2689,7 +2689,7 @@ class TypeormScipTests(unittest.TestCase):
         import re
 
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         typeorm = "scip-typescript npm typeorm 0.3.28 "
         repository = typeorm + "repository/`Repository.d.ts`/Repository#"
@@ -2974,7 +2974,7 @@ class KyselyTests(unittest.TestCase):
         """A scip-typescript index whose method references are Kysely's,
         except add()'s insertInto and other.ts's selectFrom."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         kysely = "scip-typescript npm kysely 0.29.8 dist/`query-creator.d.ts`/"
         builder = (
@@ -3616,7 +3616,7 @@ class ScriptOrmTests(unittest.TestCase):
         of the prisma-client-js generator (namespace Prisma in index.d.ts),
         or of the prisma-client generator (a file per model)."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         client = (
             "scip-typescript npm app 1.0.0 src/generated/prisma/models/`User.ts`/"
@@ -6837,7 +6837,7 @@ func UpdateUsage(conn *gorm.DB, records ...Usage) {
     @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
     def test_columns_and_field_accesses(self):
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         m = "scip-go gomod example.com/shop v0 `example.com/shop/models`/"
         documents = {
@@ -8605,7 +8605,7 @@ class TypeormColumnTests(unittest.TestCase):
         import re
 
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         typeorm = "scip-typescript npm typeorm 0.3.28 "
         repository = typeorm + "repository/`Repository.d.ts`/Repository#"
@@ -8862,7 +8862,7 @@ class DjangoColumnTests(unittest.TestCase):
 
     def index(self, directory):
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         models = "scip-python python site 0 `blog.models`/"
         documents = {
@@ -9036,7 +9036,7 @@ class SqlalchemyColumnTests(unittest.TestCase):
 
     def index(self, directory):
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         m = "scip-python python site 0 `app.models`/"
         documents = {
@@ -9226,7 +9226,7 @@ class TypedRepositoryAcrossLanguagesTests(unittest.TestCase):
         # into a copy it removes; the checker typing this.repo's
         # Repository<User> installs its own. The Go module inside the
         # package reads the same table node.
-        from deepthought.indexers import index_for_analysis
+        from deepthought.analysis.tools.scip.indexers import index_for_analysis
 
         def unchecked(root, files, modules):
             return GoFacts(uncovered=dict.fromkeys(files, "not_checked"))
@@ -9405,7 +9405,7 @@ class TypeormNamedEntityTests(unittest.TestCase):
         # nothing. A repository kept in a variable is read or written as the
         # methods later called on it say (held: find reads); one handed on
         # (passed) is used in a way not seen here: both.
-        from deepthought.indexers import index_for_analysis
+        from deepthought.analysis.tools.scip.indexers import index_for_analysis
 
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -9603,8 +9603,8 @@ class GoTableTextTests(unittest.TestCase):
         # callers' texts on to it (through two helpers for star), and the
         # chain after Table says whether the table is read or written. A
         # text that reaches no Table (Label) names nothing.
-        from deepthought import indexers
-        from deepthought.indexers import index_for_analysis
+        from deepthought.analysis.tools.scip import indexers
+        from deepthought.analysis.tools.scip.indexers import index_for_analysis
 
         if not indexers.locate(indexers.INDEXERS["scip-go"]):
             self.skipTest("Install scip-go")

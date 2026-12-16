@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 
 FILES = {

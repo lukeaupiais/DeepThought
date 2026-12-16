@@ -8,13 +8,13 @@ compiler's own rule, with promoted methods, embedded interfaces and
 identical signatures. Each interface method dispatches to the method the
 type's method set selects for it, promoted from an embedded type or not.
 
-This covers what the other two rules leave out: an interface a consumer
-package declares for the methods it needs, satisfied by a type of another
-module of the repository that a replace directive points to; a type that
-gets its methods from an embedded type; types whose packages have
-in-package tests (see ``deepthought.scip_implements``); and fakes declared
-in test files, read from each package's test variant. Declarations are
-matched by file, line and name.
+This covers what the other two rules leave out: an interface a consumer package
+declares for the methods it needs, satisfied by a type of another module of the
+repository that a replace directive points to; a type that gets its methods
+from an embedded type; types whose packages have in-package tests (see
+``deepthought.analysis.tools.scip.implements``); and fakes declared in test
+files, read from each package's test variant. Declarations are matched by file,
+line and name.
 """
 
 from dataclasses import dataclass

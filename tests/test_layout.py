@@ -20,14 +20,12 @@ LEGACY_ROOT = frozenset(
     data_contracts data_view declared_areas deploy_facts deployments
     document_stores edge_coverage edit_check engine environment
     field_store_facts field_view generated_files grammar_gaps graph graph_cli
-    graph_map graph_mcp graph_queries impact_groups imports indexers
-    inheritance layer_checks layers lens_view library_env name_texts
-    navigation plan_apply plan_check plan_docs plan_gate plan_layer plan_loop
-    plan_overlay plan_review plan_session plan_shape plan_statements
-    plan_verify plan_view query query_guide result_text result_use scip
-    scip_bases scip_calls scip_implements scip_imports scip_indexing scip_uses
-    scope_view signature_types syntax system_view text_check view_server
-    wire_values
+    graph_map graph_mcp graph_queries impact_groups imports inheritance
+    layer_checks layers lens_view library_env name_texts navigation plan_apply
+    plan_check plan_docs plan_gate plan_layer plan_loop plan_overlay
+    plan_review plan_session plan_shape plan_statements plan_verify plan_view
+    query query_guide result_text result_use scope_view syntax system_view
+    text_check view_server wire_values
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
@@ -36,8 +34,8 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 # helper programs of root modules.
 LEGACY_ROOT_FOLDERS = frozenset(
     """
-    _scip analysis_tools bufcheck deployfacts genfiles gocheck oasdiffcheck
-    scipgo service_contracts
+    analysis_tools bufcheck deployfacts genfiles gocheck oasdiffcheck
+    service_contracts
     """.split()
 )
 LAYERS = frozenset(
@@ -77,6 +75,42 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.languages.python.ast_facts",
         "deepthought.analysis.adapters.frameworks.fastapi.dependencies",
     ): "one ast pass for every Python reader; goes once frameworks register",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.frameworks.pytest.fixture_probes",
+    ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.languages.go.callgraph",
+    ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.languages.go.dependencies",
+    ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.languages.python.dependencies",
+    ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.languages.python.protocols",
+    ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.languages.python.pyright_calls",
+    ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.languages.typescript.callgraph",
+    ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.scip.indexers",
+        "deepthought.analysis.adapters.languages.typescript.dependencies",
+    ): "language parts of indexing; move into plugins with registration",
 }
 
 

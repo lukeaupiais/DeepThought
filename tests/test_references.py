@@ -6,7 +6,7 @@ import unittest
 import json
 
 from deepthought import AnalysisResult, ingest_scip
-from deepthought._scip import scip_pb2 as wire
+from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
 
 class ReferenceTests(unittest.TestCase):

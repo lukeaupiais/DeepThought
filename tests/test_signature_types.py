@@ -1,4 +1,5 @@
-"""Types a signature names, from SCIP references (deepthought.signature_types)."""
+"""Types a signature names, from SCIP references
+(deepthought.analysis.tools.scip.signature_types)."""
 
 import asyncio
 import importlib.util

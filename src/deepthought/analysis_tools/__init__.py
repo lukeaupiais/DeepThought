@@ -9,7 +9,7 @@ from ..core.tools.contracts import (
 )
 from ..core.tools.registry import ToolRegistry, register_tool, tool_registry
 from .tree_sitter import TreeSitterTool
-from .scip import ScipAnalysisTool
+from ..analysis.tools.scip.tool import ScipAnalysisTool
 from .components import ComponentsTool
 from .data_contracts import DataContractTool
 from .service_contracts import ServiceContractTool

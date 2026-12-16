@@ -26,7 +26,7 @@ class PackagingTests(unittest.TestCase):
         paths = [str(item) for item in package.files]
         for suffix in (
             "deepthought/NOTICE",
-            "deepthought/_scip/scip.proto",
+            "deepthought/analysis/tools/scip/proto/scip.proto",
             "licenses/LICENSE",
             "deepthought-original-MIT.txt",
         ):

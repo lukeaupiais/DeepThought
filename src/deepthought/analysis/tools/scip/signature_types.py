@@ -6,7 +6,7 @@ parameters and, for a function assigned to a variable, the variable's
 annotation. The parser gives that span (the tree-sitter node of the
 declaration, up to its ``body``; all of it for a signature without a body).
 Every SCIP reference an index records inside the span is read back to the
-parsed declaration its symbol is defined at (``deepthought.scip_calls``),
+parsed declaration its symbol is defined at (``deepthought.analysis.tools.scip.calls``),
 and the declarations that are types (classes, interfaces, structs, type
 aliases, enums) are the types the signature names. A function's own name
 and its parameters are definitions, not references, and are skipped.
@@ -25,8 +25,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from .scip_calls import _IndexView, _Lines, _declaration, _key, _to_utf8
-from .syntax import LANGUAGES, make_parser, parse_source, script_source
+from .calls import _IndexView, _Lines, _declaration, _key, _to_utf8
+from deepthought.syntax import LANGUAGES, make_parser, parse_source, script_source
 
 # Declarations whose signatures are read, and the ones that are types.
 FUNCTION_KINDS = frozenset({"Function", "Method", "Constructor"})

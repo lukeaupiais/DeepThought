@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from deepthought.analysis.adapters.frameworks.pytest import fixture_probes
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 
 CONFTEST = """\
 import pytest
@@ -134,7 +134,7 @@ class PlanTest(unittest.TestCase):
 )
 class FixtureIndexTest(unittest.TestCase):
     def test_calls_on_fixture_parameters_get_the_fixture_types(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         with tempfile.TemporaryDirectory() as scratch:
             root, out = Path(scratch) / "work", Path(scratch) / "out"

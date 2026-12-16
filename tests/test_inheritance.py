@@ -17,7 +17,7 @@ from deepthought.inheritance import (
     resolve_supertypes,
 )
 from deepthought.core.models import AnalysisResult
-from deepthought.scip_bases import SCIP_TYPESCRIPT_BASE
+from deepthought.analysis.tools.scip.bases import SCIP_TYPESCRIPT_BASE
 from deepthought.analysis.adapters.languages.typescript.modules import (
     with_compiler_modules,
 )

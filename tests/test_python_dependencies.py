@@ -8,7 +8,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.adapters.languages.python.dependencies import (
     _one_release_each,
     _drop_standard_modules,
@@ -333,7 +333,7 @@ class InstalledDependenciesTest(unittest.TestCase):
         return report, run
 
     def external_symbols(self, run):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(run["index"]).read_bytes())
@@ -396,7 +396,7 @@ class InstalledDependenciesTest(unittest.TestCase):
         self.assertEqual(
             report["coverage"]["probe.py"]["warning"], "dependencies_unavailable"
         )
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(run["index"]).read_bytes())
@@ -486,7 +486,7 @@ class InstalledDependenciesTest(unittest.TestCase):
         self.assertEqual(
             report["coverage"]["examples/app/app/views.py"]["status"], "covered"
         )
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         def occurrences(run):
             index = scip_pb2.Index()

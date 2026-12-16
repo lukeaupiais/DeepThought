@@ -1,11 +1,11 @@
 """SCIP AnalysisTool using the existing ingestion and reference composer.
 
 Consumes source-bound indexes: the TypeScript v1 profile from scip_indexing,
-and the v2 profiles deepthought.indexers writes for Python, TypeScript,
-JavaScript and Go. Several indexes (one per indexer) compose into one
-snapshot. Analysis itself neither installs nor invokes tools.
-Every edge is ``resolved``: it comes from the indexer's symbol identities and
-document occurrences, checked against the bound source files.
+and the v2 profiles deepthought.analysis.tools.scip.indexers writes for Python,
+TypeScript, JavaScript and Go. Several indexes (one per indexer) compose into
+one snapshot. Analysis itself neither installs nor invokes tools. Every edge is
+``resolved``: it comes from the indexer's symbol identities and document
+occurrences, checked against the bound source files.
 """
 
 from copy import deepcopy
@@ -17,21 +17,21 @@ import re
 from pathlib import Path
 import time
 
-from ..common.path_patterns import matches_any
-from .._version import __version__
-from ..graph import compose_graph
-from ..scip import ingest_scip
-from ..indexers import INDEXERS, LANGUAGE_SUFFIXES, validate_receipt
-from ..scip_indexing import validate_index
-from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
-from ..core.tools.contracts import (
+from deepthought.common.path_patterns import matches_any
+from deepthought._version import __version__
+from deepthought.graph import compose_graph
+from .ingest import ingest_scip
+from .indexers import INDEXERS, LANGUAGE_SUFFIXES, validate_receipt
+from .indexing import validate_index
+from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from ..core.tools.evidence import EvidenceRule, register_rule
-from ..core.tools.registry import register_tool
+from deepthought.core.tools.evidence import EvidenceRule, register_rule
+from deepthought.core.tools.registry import register_tool
 
 CONTAINS_RULE = register_rule(
     EvidenceRule(
@@ -86,7 +86,7 @@ IMPLEMENTS_RULE = register_rule(
 def _implementations(index_path):
     """(document, symbol, related symbol) for each is_implementation
     relationship of an index whose receipt was validated."""
-    from .._scip import scip_pb2
+    from .proto import scip_pb2
 
     content = Path(index_path).read_bytes()
     index = scip_pb2.Index()

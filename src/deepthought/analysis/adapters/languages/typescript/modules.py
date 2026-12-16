@@ -138,7 +138,7 @@ class CompilerModules:
 def locate_typescript(environ=None):
     """(node, lib/typescript.js) of the TypeScript the pinned scip-typescript
     installs, checked to be ``TYPESCRIPT_VERSION``."""
-    from deepthought.indexers import INDEXERS, locate
+    from deepthought.analysis.tools.scip.indexers import INDEXERS, locate
 
     environ = os.environ if environ is None else environ
     node = shutil.which("node", path=environ.get("PATH"))
@@ -322,7 +322,7 @@ def bind_imports(result, root, found):
 def _bind(result, root, found):
     """(``bind_imports``, {import id: workspace-relative file the compiler
     resolves it to, or None})."""
-    from deepthought.scip_calls import _Lines, _to_utf8
+    from deepthought.analysis.tools.scip.calls import _Lines, _to_utf8
 
     root = Path(root).resolve()
     languages = {c.file: c.language for c in result.coverage}
@@ -375,7 +375,7 @@ def with_compiler_modules(result, root, environ=None):
     """``result`` carrying the compiler's view of its JavaScript and
     TypeScript modules (``CompilerModules``), which import resolution and
     call binding then use for those languages."""
-    from deepthought.scip_calls import _Lines, _to_utf8
+    from deepthought.analysis.tools.scip.calls import _Lines, _to_utf8
 
     languages = {c.file: c.language for c in result.coverage}
     scripts = sorted(f for f, language in languages.items() if language in _LANGUAGES)

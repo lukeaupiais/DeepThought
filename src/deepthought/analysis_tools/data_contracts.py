@@ -169,7 +169,7 @@ from ..data_contracts import (
 from ..calls import name_bindings
 from ..engine import DEFAULT_MAX_FILES, analyze_repository
 from ..analysis.adapters.frameworks.prisma.schema import SchemaRead, read_schemas
-from ..scip_calls import ScipReferences
+from ..analysis.tools.scip.calls import ScipReferences
 from .. import deploy_facts
 from ..deployments import compose_databases, compose_init_scripts
 from ..service_contracts.spring import SpringConfig, _module_root, java_constants
@@ -7258,7 +7258,7 @@ def _checked_receivers(root, result, references, calls):
     receiver of each call the index resolves to a TypeORM repository
     method (``Repository<E>``). The checker runs once, on those calls."""
     from ..data_contracts import TYPEORM_METHOD_SYMBOL, _TYPEORM_BUILDER_START
-    from ..scip_calls import _Lines, _to_index
+    from ..analysis.tools.scip.calls import _Lines, _to_index
     from ..analysis.adapters.languages.typescript.receivers import checked_calls
 
     lines = _Lines(Path(root))
@@ -7343,7 +7343,7 @@ def _generic_bindings(root, result, lookups):
     bases (``class Users extends Store<User>``), as the TypeScript checker
     resolves it. ``root`` is the workspace or its prepared copy, whose
     paths are the workspace's."""
-    from ..scip_calls import _Lines, _to_index
+    from ..analysis.tools.scip.calls import _Lines, _to_index
     from ..analysis.adapters.languages.typescript.receivers import class_bindings
 
     if not lookups:
@@ -7403,7 +7403,10 @@ def _receiver_facts(root, wanted, checked_calls, after=None):
     (``deepthought.analysis.adapters.languages.typescript.dependencies``), and
     the checker runs on the copy,
     whose paths are the workspace's."""
-    from ..indexers import INSTALL_TIMEOUT_FLOOR_SECONDS, install_timeout
+    from ..analysis.tools.scip.indexers import (
+        INSTALL_TIMEOUT_FLOOR_SECONDS,
+        install_timeout,
+    )
     from ..analysis.adapters.languages.typescript.dependencies import prepare
     from ..common.scratch import temporary_directory
 

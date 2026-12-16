@@ -117,7 +117,7 @@ from ..service_contracts import (
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import nats as nats_subjects
 from ..service_contracts import python_payloads
-from ..scip_calls import ScipReferences
+from ..analysis.tools.scip.calls import ScipReferences
 from ..service_contracts.gateways import (
     caddy_routes,
     nginx_routes,
@@ -7918,7 +7918,7 @@ class ServiceContractTool(AnalysisTool):
         jobs = {}
         beat = set(python_jobs.BEAT_SETTINGS)
         dotted, imported = set(), {}
-        from ..indexers import python_source_roots
+        from ..analysis.tools.scip.indexers import python_source_roots
 
         job_roots = python_source_roots(Path(root)) if job_sources else ()
         for c, content, tree in job_sources:
@@ -8138,7 +8138,7 @@ class ServiceContractTool(AnalysisTool):
             if c.language == "python" and c.file not in tests and b"faust" in content
         ]
         if faust_sources:
-            from ..indexers import python_source_roots
+            from ..analysis.tools.scip.indexers import python_source_roots
 
             faust_declared = faust_streams.Declarations()
             faust_roots = python_source_roots(Path(root))

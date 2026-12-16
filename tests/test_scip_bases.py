@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 
 
 def write(root, files):

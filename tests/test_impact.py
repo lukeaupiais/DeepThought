@@ -1821,7 +1821,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # load stores total's result in a field: the field holds the changed
         # value, so show, reading it, changes too; fetch hands the result
         # back to its callers.
-        from deepthought import indexers
+        from deepthought.analysis.tools.scip import indexers
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -1871,7 +1871,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
     async def test_blast_radius_follows_a_variable_from_its_setter_to_its_readers(
         self,
     ):
-        from deepthought import indexers
+        from deepthought.analysis.tools.scip import indexers
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
         from go_stubs import go_mod, go_stub_files
 

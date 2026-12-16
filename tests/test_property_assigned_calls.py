@@ -91,7 +91,7 @@ INLINE_OCCURRENCES = {"client/provider.ts": [(2, "callEndpoint", 0, MEMBER, 0)]}
 
 def scip_index(directory, files=FILES, occurrences=OCCURRENCES):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-typescript"

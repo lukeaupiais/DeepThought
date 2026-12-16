@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 
 FILES = {
     "go.mod": "module example.com/m\n\ngo 1.22\n",
@@ -50,7 +50,7 @@ class GoModulesTest(unittest.TestCase):
 )
 class IgnoredDirectoriesTest(unittest.TestCase):
     def test_packages_the_wildcard_skips_get_a_pass_of_their_own(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         with tempfile.TemporaryDirectory() as scratch:
             root, out = Path(scratch) / "work", Path(scratch) / "out"

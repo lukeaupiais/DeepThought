@@ -1,4 +1,4 @@
-"""Call targets read from SCIP indexes (deepthought.scip_calls)."""
+"""Call targets read from SCIP indexes (deepthought.analysis.tools.scip.calls)."""
 
 import asyncio
 import dataclasses
@@ -13,10 +13,10 @@ import unittest
 import deepthought
 from deepthought.core.models import Diagnostic
 import deepthought.calls
-import deepthought.indexers
+import deepthought.analysis.tools.scip.indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.engine import analyze_repository as _analyze_repository
-from deepthought import scip_calls
+from deepthought.analysis.tools.scip import calls as scip_calls
 from deepthought.analysis.adapters.languages.typescript.modules import (
     TYPESCRIPT_TOOL,
     with_compiler_modules,
@@ -99,7 +99,7 @@ def _column(line, text, encoding, start=0):
 @unittest.skipUnless(fixtures.PROTOBUF, "Provision the scip extra")
 class ScipCallTests(unittest.TestCase):
     def setUp(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         self.wire = scip_pb2
         temporary = tempfile.TemporaryDirectory()
@@ -253,7 +253,7 @@ class ScipCallTests(unittest.TestCase):
         )
         # An index made without the module's dependencies cannot type a
         # call into them: the reason says so, and builtins stay builtins.
-        missing = deepthought.indexers.missing_dependencies(
+        missing = deepthought.analysis.tools.scip.indexers.missing_dependencies(
             {
                 "indexer": "scip-go",
                 "module": "svc",
@@ -268,7 +268,9 @@ class ScipCallTests(unittest.TestCase):
         self.assertIn("scip-go (svc): dependencies failed", missing.message)
         self.assertIn("example.com/dep@v1.0.0: not found", missing.message)
         index, receipt = ingested
-        without = deepthought.indexers.with_diagnostic(index, missing)
+        without = deepthought.analysis.tools.scip.indexers.with_diagnostic(
+            index, missing
+        )
         self.assertEqual(without.status, "partial")
         self.assertEqual(
             reasons((without, receipt)),
@@ -284,7 +286,7 @@ class ScipCallTests(unittest.TestCase):
             ],
         )
         self.assertIsNone(
-            deepthought.indexers.missing_dependencies(
+            deepthought.analysis.tools.scip.indexers.missing_dependencies(
                 {"indexer": "scip-go", "dependencies": {"status": "downloaded"}}
             )
         )
@@ -304,13 +306,19 @@ class ScipCallTests(unittest.TestCase):
                 ],
             },
         }
-        self.assertEqual(deepthought.indexers.left_out_packages(run), ("@acme/kit",))
-        index = deepthought.indexers.with_diagnostic(
-            index, deepthought.indexers.missing_dependencies(run)
+        self.assertEqual(
+            deepthought.analysis.tools.scip.indexers.left_out_packages(run),
+            ("@acme/kit",),
         )
-        index = deepthought.indexers.with_diagnostic(
+        index = deepthought.analysis.tools.scip.indexers.with_diagnostic(
+            index, deepthought.analysis.tools.scip.indexers.missing_dependencies(run)
+        )
+        index = deepthought.analysis.tools.scip.indexers.with_diagnostic(
             index,
-            Diagnostic(deepthought.indexers.DEPENDENCY_LEFT_OUT, "@acme/kit"),
+            Diagnostic(
+                deepthought.analysis.tools.scip.indexers.DEPENDENCY_LEFT_OUT,
+                "@acme/kit",
+            ),
         )
 
         def no_occurrence():
@@ -332,7 +340,9 @@ class ScipCallTests(unittest.TestCase):
         # Anything else missing (a directory that did not install) leaves
         # every file without its dependencies.
         run["dependencies"]["installs"].append({"directory": "web", "status": "failed"})
-        self.assertEqual(deepthought.indexers.left_out_packages(run), ())
+        self.assertEqual(
+            deepthought.analysis.tools.scip.indexers.left_out_packages(run), ()
+        )
 
     def test_typescript_rules_encodings_and_uncovered_files(self):
         ingested = self.typescript()
@@ -1747,7 +1757,9 @@ MERGED_NAMESPACE = {
 
 
 @unittest.skipUnless(
-    deepthought.indexers.locate(deepthought.indexers.INDEXERS["scip-typescript"]),
+    deepthought.analysis.tools.scip.indexers.locate(
+        deepthought.analysis.tools.scip.indexers.INDEXERS["scip-typescript"]
+    ),
     "Install scip-typescript",
 )
 class MergedNamespaceTests(unittest.TestCase):

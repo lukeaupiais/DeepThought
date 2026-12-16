@@ -256,7 +256,7 @@ def callables(index, source=None, spans=None):
     indentation. ``spans`` (``{(file, name_line): (first, last)}``, from
     the language's own parser) supplies spans the index does not record.
     """
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
 
     data = scip_pb2.Index()
     data.ParseFromString(Path(index).read_bytes())

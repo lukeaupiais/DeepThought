@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 
-from .indexers import LANGUAGE_SUFFIXES
+from .analysis.tools.scip.indexers import LANGUAGE_SUFFIXES
 from .text_check import _parser
 
 RETURNS = "returns"

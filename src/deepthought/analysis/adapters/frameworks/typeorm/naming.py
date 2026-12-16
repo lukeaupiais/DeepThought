@@ -272,7 +272,7 @@ def project_strategy(root, scripts):
 def _indexer_typescript():
     """The typescript package scip-typescript runs with, for a project
     whose own is not installed."""
-    from deepthought.indexers import INDEXERS, locate
+    from deepthought.analysis.tools.scip.indexers import INDEXERS, locate
 
     found = locate(INDEXERS["scip-typescript"], install=False)
     if found is None:

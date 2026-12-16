@@ -8,10 +8,10 @@ external and names its package and version.
 
 Python: pyright searches the interpreter's path, the workspace's source roots
 (each project's own directory and its ``src``, see
-``deepthought.indexers.python_path``), its installed dependencies and the
-standard library. The module symbol is `` `a.b`/__init__: ``, recorded at each
-module name, the submodules ``from a import b`` names included; external
-modules name ``python-stdlib 3.13`` or ``pydantic 2.12.5``.
+``deepthought.analysis.tools.scip.indexers.python_path``), its installed
+dependencies and the standard library. The module symbol is `` `a.b`/__init__:
+``, recorded at each module name, the submodules ``from a import b`` names
+included; external modules name ``python-stdlib 3.13`` or ``pydantic 2.12.5``.
 
 Go: the go command's package loading, through go.mod, replace directives and
 the module cache. The package symbol is `` `example.com/m/pkg`/ ``, defined by
@@ -46,8 +46,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from .imports import PYTHON_FROM_IMPORT_SUBMODULE, ImportLink, ImportResolution
-from .scip_calls import SharedDefinitions, _IndexView, _key, _Lines, _to_utf8
+from deepthought.imports import (
+    PYTHON_FROM_IMPORT_SUBMODULE,
+    ImportLink,
+    ImportResolution,
+)
+from .calls import SharedDefinitions, _IndexView, _key, _Lines, _to_utf8
 
 SCIP_PYTHON_IMPORT_MODULE = "scip.python-import-module"
 SCIP_PYTHON_IMPORT_PACKAGE = "scip.python-import-package"

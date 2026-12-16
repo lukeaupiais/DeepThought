@@ -36,23 +36,23 @@ from ..analysis.adapters.languages.typescript import (
     callgraph as js_callgraph,
     modules as ts_modules,
 )
-from .. import scip_calls
+from ..analysis.tools.scip import calls as scip_calls
 from ..analysis.adapters.languages.python import value_calls as python_value_calls
 from ..analysis.adapters.languages.python.pyright_calls import PyrightDefinitions
-from ..signature_types import signature_types
-from ..scip_calls import ScipReferences, bind_calls
-from .. import scip_bases
-from .. import scip_implements
+from ..analysis.tools.scip.signature_types import signature_types
+from ..analysis.tools.scip.calls import ScipReferences, bind_calls
+from ..analysis.tools.scip import bases as scip_bases
+from ..analysis.tools.scip import implements as scip_implements
 from ..analysis.adapters.languages.go import types_implements as go_types_implements
 from ..edge_coverage import edge_coverage
 from ..analysis.adapters.frameworks.fastapi.dependencies import dependency_uses
 from ..analysis.adapters.frameworks.pytest.fixtures import FixtureUse
 from ..analysis.adapters.languages.python.ast_facts import ast_facts
 from ..analysis.adapters.languages.python.runtime import read_ast_facts
-from .. import scip_uses
+from ..analysis.tools.scip import uses as scip_uses
 from ..service_contracts import environment_reads
 from .components import environment_name
-from .. import scip_imports
+from ..analysis.tools.scip import imports as scip_imports
 from ..analysis.adapters.languages.go import callgraph as go_callgraph
 from ..syntax import (
     DEFAULT_LANGUAGES,
@@ -1148,7 +1148,7 @@ def _property_calls(root, result, found):
     """{call site id: function ids}: the parsed call site spanning each
     property call, and the innermost function or method declaration of
     the name it runs that holds the function's name."""
-    from ..scip_calls import _Lines, _to_utf8
+    from ..analysis.tools.scip.calls import _Lines, _to_utf8
 
     if not found:
         return {}
@@ -1506,7 +1506,7 @@ class TreeSitterTool(AnalysisTool):
     def _index(self, repo_url, languages, file_patterns, skip_patterns):
         import shutil
 
-        from ..indexers import index_for_analysis
+        from ..analysis.tools.scip.indexers import index_for_analysis
         from ..common.scratch import make_directory, remove_abandoned
 
         remove_abandoned()
@@ -1571,9 +1571,10 @@ class TreeSitterTool(AnalysisTool):
         """Analyze the workspace; ``previous`` is an earlier AnalysisResult.
 
         Call sites in the files a SCIP index covers take their targets from it
-        (``deepthought.scip_calls``). By default the analysis first runs the
-        pinned indexers (``deepthought.indexers.index_for_analysis``) into a
-        scratch directory, and a missing or failing indexer stops it; the
+        (``deepthought.analysis.tools.scip.calls``). By default the analysis
+        first runs the pinned indexers
+        (``deepthought.analysis.tools.scip.indexers.index_for_analysis``) into
+        a scratch directory, and a missing or failing indexer stops it; the
         report is kept on ``last_scip_report``. ``scip_indexes`` instead passes
         indexes a caller already ran: pairs of an ingested index (with the
         workspace's file paths) and the digest of its receipt.

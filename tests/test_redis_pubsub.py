@@ -205,7 +205,7 @@ OCCURRENCES = [
 
 def _index(root, directory):
     """A scip-typescript index of OCCURRENCES."""
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-typescript"

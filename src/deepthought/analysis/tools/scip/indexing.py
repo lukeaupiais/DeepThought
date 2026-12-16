@@ -13,8 +13,8 @@ import subprocess
 import tempfile
 import time
 
-from .common import scratch as scratch_directories
-from .core.models import is_relative_file
+from deepthought.common import scratch as scratch_directories
+from deepthought.core.models import is_relative_file
 
 
 def _digest(value):
@@ -104,7 +104,7 @@ def index_typescript(workspace, *, node, indexer, output=None, timeout=180):
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("SCIP indexer timeout must be finite and positive")
     try:
-        from ._scip import scip_pb2
+        from .proto import scip_pb2
     except ImportError as exc:
         raise RuntimeError(
             "SCIP indexing requires protobuf, a core dependency; reinstall "

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 
 
 def write(root, files):
@@ -75,7 +75,7 @@ class PythonProjectsTest(unittest.TestCase):
 )
 class ServiceIndexTest(unittest.TestCase):
     def test_each_service_resolves_its_own_bare_imports(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         with tempfile.TemporaryDirectory() as scratch:
             root, out = Path(scratch) / "work", Path(scratch) / "out"

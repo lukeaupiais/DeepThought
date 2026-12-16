@@ -935,7 +935,7 @@ def go_kubernetes(root, skipped=frozenset()):
     text it does not fix is PLACEHOLDER. A namespace that is not fixed is
     left out, and an object whose name is not fixed is skipped."""
     from .analysis.adapters.languages.go import facts as go_facts
-    from .indexers import go_modules
+    from .analysis.tools.scip.indexers import go_modules
 
     root = Path(root)
     modules = []

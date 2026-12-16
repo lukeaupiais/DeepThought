@@ -9,14 +9,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.adapters.languages.go.interfaces import (
     GO_INTERFACE_METHOD_SET,
 )
 from deepthought.analysis.adapters.languages.go.types_implements import (
     GO_TYPES_IMPLEMENTATION,
 )
-from deepthought.scip_implements import (
+from deepthought.analysis.tools.scip.implements import (
     SCIP_GO_IMPLEMENTATION,
     SCIP_PYTHON_IMPLEMENTATION,
     SCIP_TYPESCRIPT_IMPLEMENTATION,
