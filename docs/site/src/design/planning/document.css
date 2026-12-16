@@ -1,0 +1,62 @@
+/* Scoped port of the document's own stylesheet: every rule is limited to .dt-planning. */
+.dt-planning{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#eee);--mute:light-dark(#5d5d5d,#a8a8a8);--line:light-dark(#d9d9d9,#333);--red:light-dark(#c62828,#ff6b6b);--ind:light-dark(#3949ab,#8c9eff);--soft:light-dark(#f3f3f3,#1a1a1a);--redsoft:light-dark(#fdecea,#3a1616);--amb:light-dark(#fff6e0,#2e2610);--ambl:light-dark(#9a6a00,#e6b84a)}
+:root[data-theme=light] .dt-planning{color-scheme:light}
+:root[data-theme=dark] .dt-planning{color-scheme:dark}
+.dt-planning *{box-sizing:border-box;min-width:0}
+.dt-planning{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 'Archivo Variable',Archivo,system-ui,sans-serif;overflow-x:clip}
+.dt-planning pre,.dt-planning .scroll{overflow-x:auto}
+.dt-planning code{overflow-wrap:anywhere;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace}
+.dt-planning{max-width:1240px;margin:0 auto;padding:0 20px 80px}
+.dt-planning header.top{border-top:10px solid var(--ink);padding:28px 0 8px}
+.dt-planning h1{font-size:clamp(32px,5vw,52px);line-height:1.05;font-weight:800;font-stretch:112%;margin:.2em 0 .3em;max-width:22ch}
+.dt-planning h2{font-size:clamp(24px,3vw,32px);line-height:1.1;font-weight:800;font-stretch:112%;margin:2.2em 0 .5em;padding-top:14px;border-top:3px solid var(--ink)}
+.dt-planning h3{font-size:19px;margin:1.6em 0 .3em;font-weight:750}
+.dt-planning p,.dt-planning li{max-width:74ch}
+.dt-planning .lede{font-size:19px;max-width:68ch}
+.dt-planning .meta{color:var(--mute);font-size:14px}
+.dt-planning nav.scroll{display:flex;gap:18px;white-space:nowrap;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}
+.dt-planning nav.scroll a{color:var(--ink);text-decoration:none;flex:none}
+.dt-planning nav.scroll a:hover{color:var(--red)}
+@media(min-width:900px){.dt-planning nav.scroll{position:sticky;top:0;background:var(--bg);z-index:5}}
+.dt-planning figure{margin:24px 0}
+.dt-planning figure svg{width:100%;height:auto;display:block}
+.dt-planning figcaption{font-size:14px;color:var(--mute);margin-top:8px;max-width:80ch}
+.dt-planning .canon{border-left:6px solid var(--ink);background:var(--soft);padding:12px 18px;margin:16px 0;font-size:15px}
+.dt-planning .proposed{border:2px dashed var(--ambl);background:var(--amb);padding:4px 22px 18px;margin:20px 0}
+.dt-planning .proposed .flag{display:inline-block;background:var(--ambl);color:var(--bg);font-weight:800;font-size:13px;padding:2px 10px;margin-top:14px}
+.dt-planning .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:22px}
+.dt-planning .card{border-top:3px solid var(--ink);padding-top:8px}
+.dt-planning .big{font-size:40px;font-weight:800;font-stretch:112%;line-height:1}
+.dt-planning table{border-collapse:collapse;width:100%;font-size:15px;margin:12px 0}
+.dt-planning th,.dt-planning td{border-bottom:1px solid var(--line);padding:8px 10px 8px 0;text-align:left;vertical-align:top}
+.dt-planning th{font-weight:750;border-bottom:2px solid var(--ink)}
+.dt-planning pre{background:var(--soft);padding:14px 16px;border-left:3px solid var(--ind);margin:10px 0}
+.dt-planning .codehead{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--mute);margin-top:16px}
+.dt-planning button.copy{font:inherit;font-size:13px;min-height:36px;padding:4px 12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.dt-planning button.copy:focus-visible{outline:2px solid var(--ind)}
+.dt-planning .tag{display:inline-block;font-size:13px;padding:1px 8px;border:1px solid currentColor;margin-right:4px}
+.dt-planning .t-ch{color:var(--ind)}
+.dt-planning .t-open{color:var(--red)}
+.dt-planning .t-na{color:var(--mute)}
+.dt-planning .note{font-size:14px;color:var(--mute)}
+.dt-planning .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:22px}
+.dt-planning .big.red{color:var(--red)}
+.dt-planning .big.ind{color:var(--ind)}
+.dt-planning ol.check{padding-left:0;list-style:none;counter-reset:c}
+.dt-planning ol.check li{counter-increment:c;padding:10px 0 10px 44px;position:relative;border-bottom:1px solid var(--line);max-width:none}
+.dt-planning ol.check li::before{content:counter(c);position:absolute;left:0;top:8px;font-weight:800;font-size:22px;width:32px;text-align:right}
+.dt-planning .phase{font-weight:800;font-size:13px;color:var(--mute);margin:18px 0 0}
+.dt-planning .proposed h2{border-top-color:var(--ambl)}
+.dt-planning .part{font-size:15px;font-weight:800;color:var(--mute);margin-top:2.4em}
+@media(max-width:600px){.dt-planning table{font-size:13px}
+.dt-planning .stack thead{display:none}
+.dt-planning .stack tr{display:grid;padding-block:10px}
+.dt-planning .stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}
+.dt-planning .stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:700}
+.dt-planning .stack td:empty{display:none}}
+.dt-planning details{margin:10px 0}
+.dt-planning summary{cursor:pointer;font-weight:700;font-size:14px;min-height:32px}
+.dt-planning .short p{max-width:70ch}
+/* Fit the site around the document. */
+.dt-planning{--bg:var(--sl-color-bg);background:transparent;padding:0 0 80px}
+@media(min-width:900px){.dt-planning nav.scroll{top:var(--sl-nav-height)}}
