@@ -40,12 +40,16 @@ class Odd(Unknown):
 
 def health(request):
     pass
+
+class Typed(mixins.ListModelMixin, viewsets.GenericViewSet[int]):
+    pass
 """,
     "shop/routes.py": """from rest_framework.routers import SimpleRouter
 from . import views
 
 extra = SimpleRouter()
 extra.register("extras", views.Tags)
+extra.register("typed", views.Typed)
 """,
     "shop/urls.py": """from django.urls import include, path
 from rest_framework.routers import DefaultRouter
@@ -97,6 +101,22 @@ OCCURRENCES = {
         (13, "action", 0, DRF + "`rest_framework.decorators`/action().", False),
         (17, "Odd", 0, VIEWS + "Odd#", True),
         (20, "health", 0, VIEWS + "health().", True),
+        # A generic base subscripted with a type argument.
+        (23, "Typed", 0, VIEWS + "Typed#", True),
+        (
+            23,
+            "ListModelMixin",
+            0,
+            DRF + "`rest_framework.mixins`/ListModelMixin#",
+            False,
+        ),
+        (
+            23,
+            "GenericViewSet",
+            0,
+            DRF + "`rest_framework.viewsets`/GenericViewSet#",
+            False,
+        ),
     ],
     "shop/routes.py": [
         (3, "extra", 0, EXTRA, True),
@@ -104,6 +124,9 @@ OCCURRENCES = {
         (4, "extra", 0, EXTRA, False),
         (4, "register", 0, REGISTER, False),
         (4, "Tags", 0, VIEWS + "Tags#", False),
+        (5, "extra", 0, EXTRA, False),
+        (5, "register", 0, REGISTER, False),
+        (5, "Typed", 0, VIEWS + "Typed#", False),
     ],
     "shop/urls.py": [
         (4, "router", 0, ROUTER, True),
@@ -221,6 +244,7 @@ class DrfRouterTest(unittest.TestCase):
                 ("/up", ("*",), "health"),
                 # A router another module defines.
                 ("/v2/extras", ("GET",), "Tags"),
+                ("/v2/typed", ("GET",), "Typed"),
             ],
         )
         self.assertIn(("shop/urls.py", 8, "viewset_base_not_resolved"), unread)
