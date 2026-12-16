@@ -31,7 +31,21 @@ project does not use the framework, else ``read(file, tree, content,
 indexed, repository_id, definitions)``, called for each of those sources
 inside its scope, returning ``(endpoints, unread)``: the
 ``MessageEndpoint`` facts and an ``Unread`` for each site not read.
+
+``GENERATED_CLIENTS``: a ``GeneratedClients`` for a code generator that
+writes HTTP clients from an API spec of the repository. ``read(root,
+files)``, given ``{file: content}`` of the sources in the plugin's
+languages, returns ``(operations, unread)``: for each operation, the
+generated function that sends it (``file``, ``line``, ``function``), its
+``http_method`` and ``path``, and where the spec declares it
+(``spec_file``, ``spec_line``); and an item with ``file``, ``line`` and
+``reason`` for each one not read. Each operation becomes a request sent
+by ``client``, in place of the requests that the ``replaces`` clients
+make in the same generated file.
 """
+
+from dataclasses import dataclass
+from typing import Callable
 
 from deepthought.core.plugins import plugin_registry
 
@@ -39,6 +53,14 @@ INDEXED_ROUTE_READERS = "service_contracts.indexed_route_readers"
 FILE_ROUTE_READERS = "service_contracts.file_route_readers"
 PROJECT_ROUTE_READERS = "service_contracts.project_route_readers"
 MESSAGE_READERS = "service_contracts.message_readers"
+GENERATED_CLIENTS = "service_contracts.generated_clients"
+
+
+@dataclass(frozen=True)
+class GeneratedClients:
+    read: Callable
+    client: str
+    replaces: frozenset[str]
 
 
 def _readers(point):
@@ -64,3 +86,13 @@ def project_route_readers():
 
 def message_readers():
     return _readers(MESSAGE_READERS)
+
+
+def client_generators():
+    """``(plugin, languages, GeneratedClients)`` for each generator, in the
+    order the plugins loaded."""
+    contributions = plugin_registry.contributions(GENERATED_CLIENTS)
+    return tuple(
+        (c.plugin, plugin_registry.plugins[c.plugin].languages, c.value)
+        for c in contributions
+    )

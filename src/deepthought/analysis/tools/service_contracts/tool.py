@@ -49,6 +49,7 @@ from deepthought.analysis.adapters.languages.typescript import (
 )
 from .contributions import (
     file_route_readers,
+    client_generators,
     message_readers,
     indexed_route_readers,
     project_route_readers,
@@ -150,9 +151,6 @@ from .messaging import (
     extract_messaging,
     go_broker_file,
     stomp_prefixes,
-)
-from deepthought.analysis.adapters.frameworks.oapi_codegen.clients import (
-    generated_requests,
 )
 from .openapi import generated_apis
 from .csharp_http import (
@@ -8045,38 +8043,46 @@ class ServiceContractTool(AnalysisTool):
                     rpc=f"{binding.service}/{binding.method}",
                 )
             )
-        # Go clients oapi-codegen generates from a spec of the repository:
-        # each operation is sent from its request builder, read from the spec
-        # instead of the generated code's unknown URLs.
-        go_files = {c.file: content for c, content, _ in sources if c.language == "go"}
-        oapi_requests, oapi_unread = (
-            generated_requests(root, go_files) if go_files else ([], [])
-        )
-        outputs = {item.file for item in oapi_requests}
-        requests = [
-            r for r in requests if not (r.file in outputs and r.client == "go-net-http")
-        ]
-        for item in oapi_requests:
-            enclosing = [
-                d
-                for d in result.definitions
-                if d.file == item.file and d.line <= item.line <= d.end_line
+        # Clients a generator writes from an API spec of the repository
+        # (framework plugins): each operation is sent from its generated
+        # function, read from the spec instead of the generated code's
+        # unknown URLs.
+        generated_unread = []
+        for generator, languages, clients in client_generators():
+            files = {
+                c.file: content for c, content, _ in sources if c.language in languages
+            }
+            operations, not_read = clients.read(root, files) if files else ([], [])
+            generated_unread.extend((generator, item) for item in not_read)
+            outputs = {item.file for item in operations}
+            requests = [
+                r
+                for r in requests
+                if not (r.file in outputs and r.client in clients.replaces)
             ]
-            requests.append(
-                HttpRequest(
-                    id=identifier(repo_url, item.file, item.function, "HttpRequest", 0),
-                    file=item.file,
-                    line=item.line,
-                    column=0,
-                    caller_id=max(enclosing, key=lambda d: d.line).id
-                    if enclosing
-                    else None,
-                    method=item.http_method,
-                    url=PLACEHOLDER + item.path,
-                    client="oapi-codegen",
-                    declared_in=f"{item.spec_file}:{item.spec_line}",
+            for item in operations:
+                enclosing = [
+                    d
+                    for d in result.definitions
+                    if d.file == item.file and d.line <= item.line <= d.end_line
+                ]
+                requests.append(
+                    HttpRequest(
+                        id=identifier(
+                            repo_url, item.file, item.function, "HttpRequest", 0
+                        ),
+                        file=item.file,
+                        line=item.line,
+                        column=0,
+                        caller_id=max(enclosing, key=lambda d: d.line).id
+                        if enclosing
+                        else None,
+                        method=item.http_method,
+                        url=PLACEHOLDER + item.path,
+                        client=clients.client,
+                        declared_in=f"{item.spec_file}:{item.spec_line}",
+                    )
                 )
-            )
         gateways, gateway_unread = _gateways(root, config, sources)
         proxied, proxy_unread = ProxyRoutes(
             {
@@ -10051,8 +10057,8 @@ class ServiceContractTool(AnalysisTool):
         for item in openapi_unread:
             key = f"openapi:{item.reason}"
             unread_counts[key] = unread_counts.get(key, 0) + 1
-        for item in oapi_unread:
-            key = f"oapi_codegen:{item.reason}"
+        for generator, item in generated_unread:
+            key = f"{generator}:{item.reason}"
             unread_counts[key] = unread_counts.get(key, 0) + 1
         for item in gateway_unread:
             key = f"gateway:{item.reason}"
