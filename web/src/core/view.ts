@@ -875,6 +875,8 @@ export interface FlowChange {
   changed_code?: string[];
   /** Data it reads that a changed flow writes (look here). */
   reads_changed_data?: string[];
+  /** The route or message it handles, whose sender the plan changes (look here). */
+  trigger_changed?: string;
   /** Calls nothing linked in the flow (blind). */
   blind?: number;
 }

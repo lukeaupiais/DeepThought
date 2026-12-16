@@ -345,9 +345,11 @@ def test_a_flow_to_read_again_is_red_even_where_places_colour_it_grey():
                 "start": {"by": "server.getItem", "at": "catalog/main.go:31"},
                 "mark": "look here",
                 "reads_changed_data": ["items.price"],
+                "trigger_changed": "GET /items/{id}",
             }
         ],
     )
     (flow,) = view["flows"]
     assert flow["plan"] == "red"
     assert flow["change"]["reads_changed_data"] == ["items.price"]
+    assert flow["change"]["trigger_changed"] == "GET /items/{id}"

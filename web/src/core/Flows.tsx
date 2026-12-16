@@ -43,6 +43,7 @@ function changeWhy(change: FlowChange): string {
   return [
     change.changed_code?.length && `runs changed ${change.changed_code.join(', ')}`,
     change.reads_changed_data?.length && `reads data a changed flow writes: ${change.reads_changed_data.join(', ')}`,
+    change.trigger_changed && `the plan changes what sends ${change.trigger_changed}`,
     change.blind && `${change.blind} calls nothing linked`,
   ]
     .filter(Boolean)

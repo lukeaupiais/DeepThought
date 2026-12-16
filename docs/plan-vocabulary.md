@@ -71,7 +71,7 @@ it reaches gets one mark (`query/shape/compare.py`):
 | proven | indigo | what it reads, checks, writes, sends or answers changes; the lines added and removed are listed |
 | added | indigo | the flow exists only with the plan |
 | removed | indigo | the flow exists only without the plan |
-| look here | red | same steps, but it runs changed code or reads data a changed flow writes |
+| look here | red | same steps, but it runs changed code, reads data a changed flow writes, or handles a route or message whose sender the plan changes |
 | blind | red | same steps, runs changed code, and holds calls the graph could not link |
 
 ## After the code exists
