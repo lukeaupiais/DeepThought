@@ -251,24 +251,30 @@ func compose(r request) fact {
 			}
 		})
 	}
-	project, err := load(true)
-	unreadEnvFiles := false
-	if err != nil && strings.Contains(err.Error(), "env file") {
-		// An env_file the checkout lacks (often git-ignored): the services'
-		// own environment is still the project's.
-		project, err = load(false)
-		unreadEnvFiles = true
-	}
-	if err != nil && strings.Contains(err.Error(), "Port") && strings.Contains(err.Error(), Placeholder) {
-		// A port mapping built from variables only the deploy sets
-		// (often a git-ignored .env copied from an example).
-		portShaped = true
-		project, err = load(!unreadEnvFiles)
-	}
 	// The schema's message quotes the rejected value, escaped.
 	escaped := strings.Trim(strconv.QuoteToASCII(Placeholder), `"`)
-	if err != nil && strings.HasPrefix(err.Error(), "validating ") && (strings.Contains(err.Error(), Placeholder) || strings.Contains(err.Error(), escaped)) {
-		unsetValues = true
+	unreadEnvFiles := false
+	project, err := load(true)
+	// Each fallback below is taken at most once, in whatever order the
+	// loader's errors ask for them: one can uncover the next.
+retry:
+	for err != nil {
+		message := err.Error()
+		unset := strings.Contains(message, Placeholder) || strings.Contains(message, escaped)
+		switch {
+		case !unreadEnvFiles && strings.Contains(message, "env file"):
+			// An env_file the checkout lacks (often git-ignored): the
+			// services' own environment is still the project's.
+			unreadEnvFiles = true
+		case !portShaped && strings.Contains(message, "Port") && unset:
+			// A port mapping built from variables only the deploy sets
+			// (often a git-ignored .env copied from an example).
+			portShaped = true
+		case !unsetValues && strings.HasPrefix(message, "validating ") && unset:
+			unsetValues = true
+		default:
+			break retry
+		}
 		project, err = load(!unreadEnvFiles)
 	}
 	if err != nil {
