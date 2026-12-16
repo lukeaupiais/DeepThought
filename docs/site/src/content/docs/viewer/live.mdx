@@ -155,6 +155,17 @@ every file for routes, settings and data contracts again. On the
 [example system](/viewer/overview/#the-example-system) a save takes about
 ten seconds.
 
+The code you changed is marked before that. As soon as a save settles, the
+viewer reads each saved file alone, with the same parser and the same
+declaration ids and text digests the index uses, and marks the files and
+declarations that changed over the live picture. The line above the picture
+says "code changes marked" while the re-index runs; links between parts and
+contracts follow when it lands. On the same 800-file repository the marks
+for a two-function save appear in under half a second and match the ones
+the re-index draws. Saves made while a re-index runs are marked the same
+way and indexed together once it is done. A save that touches more than 50
+files (a checkout or a pull) waits for the re-index.
+
 A snapshot built from part of an earlier index is linked to no commit. When
 the working copy is clean again (after a commit, say), the viewer indexes it
 whole, so commits are always read from a full index.

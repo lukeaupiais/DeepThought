@@ -1071,14 +1071,22 @@ class SystemViews:
         """What changed from ``base_snapshot_id`` to ``snapshot_id``
         (``changes.diff``), as marks keyed by the ids views give boxes, and
         the links between parts that were added, removed or changed.
-        Kept: two snapshots never change."""
+        Kept: two snapshots never change. On the live snapshot, files saved
+        since it was indexed are read alone and marked at once
+        (``changes.quick``); the view lists them as ``read_since``, and its
+        links follow with the re-index."""
         from ..changes.diff import read_changes, with_lines
 
         _text(base_snapshot_id, "base_snapshot_id")
-        key = (repo_url, snapshot_id, base_snapshot_id)
+        live = self.live
+        saved, version = {}, None
+        if live is not None and live.repo_url == repo_url:
+            if live.snapshot_id == snapshot_id:
+                saved, version = live.reads(), live.read_version
+        key = (repo_url, snapshot_id, base_snapshot_id, version if saved else None)
         if key not in self._changes:
             view = await read_changes(
-                self._rows, repo_url, snapshot_id, base_snapshot_id
+                self._rows, repo_url, snapshot_id, base_snapshot_id, saved=saved
             )
             self._changes[key] = with_lines(
                 view,

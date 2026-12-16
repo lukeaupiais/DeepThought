@@ -23,6 +23,12 @@ describe('live bar words', () => {
   it('says what was saved and how long the re-index took', () => {
     expect(liveWords(status(), now)).toEqual({ tone: 'ok', text: 'main.go saved 3 s ago → re-indexed in 8.2 s → picture updated' });
     expect(liveWords(status({ state: 'indexing', saved: ['a', 'b'] }), now).text).toBe('2 files saved → re-indexing… (the picture is behind)');
+    expect(
+      liveWords(
+        status({ state: 'indexing', saved: ['src/a.py'], read_since: { version: 1, files: ['src/a.py'], count: 1, seconds: 0.3 } }),
+        now,
+      ).text,
+    ).toBe('a.py saved → code changes marked in 0.3 s → links and contracts re-indexing…');
     expect(liveWords(status({ state: 'failed', error: 'scip-go failed' }), now).tone).toBe('bad');
     expect(liveWords(status({ version: 1 }), now).text).toBe('Your working copy, indexed 3 s ago');
   });

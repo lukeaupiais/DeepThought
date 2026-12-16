@@ -6,7 +6,7 @@ import json
 import os
 import pickle
 import posixpath
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import stat
 import subprocess
 import sys
@@ -366,6 +366,37 @@ def _read_file(job):
             # Left for the caller to read again, as it would without these.
             pass
     return found
+
+
+def read_source_file(root, relative, *, repository_id, languages=None):
+    """One source file's declarations as ``analyze_repository`` reads them:
+    ``(digest, definitions, {definition id: its declaration_sources})``, or
+    None when ``relative`` is no source file of ``languages`` (every
+    language by default) or cannot be read. The same parse and extraction
+    run as in a full analysis, so ids and text digests equal the index's;
+    what needs other files (calls, imports resolved) is not read."""
+    languages = tuple(sorted(LANGUAGES)) if languages is None else tuple(languages)
+    language = _source_language(PurePosixPath(relative).name, languages)
+    if language is None:
+        return None
+    try:
+        fd = open_repository_file(Path(root), relative)
+        with os.fdopen(fd, "rb") as source:
+            content = source.read()
+        content.decode("utf-8")
+    except (OSError, UnicodeError, LinkOutsideRepository):
+        return None
+    digest = sha256(content).hexdigest()
+    suffix, script = script_source(relative, content)
+    found = _read_file(
+        (language, suffix, script, repository_id, relative, digest, (), True)
+    )
+    if not found.coverage or found.coverage[0].status not in {"analyzed", "partial"}:
+        return None
+    sources = {}
+    for _, _, declared, _ in found.sources:
+        sources.update(declared)
+    return digest, list(found.definitions), sources
 
 
 def _signatures(trees, language, relative, definitions):
