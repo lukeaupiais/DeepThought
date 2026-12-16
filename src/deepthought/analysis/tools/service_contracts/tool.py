@@ -5613,6 +5613,21 @@ def _substituted(compiler, trees, holder, index, chain):
     return None
 
 
+def _argument_reply(compiler, file, at):
+    """The declarations of the type argument that the innermost typed call
+    holding byte ``at`` in its arguments returns (``typed_replies``), or
+    None."""
+    holding = [
+        span for span in compiler.typed_replies.get(file, {}) if span[0] < at < span[1]
+    ]
+    if not holding:
+        return None
+    span = min(holding, key=lambda s: s[1] - s[0])
+    index = compiler.typed_replies[file][span]
+    given = compiler.typed_args.get(file, {}).get(span, ())
+    return given[index] if index < len(given) else None
+
+
 def _caller_replies(request, tree, at, trees, scripts):
     """[(types, rule)]: what each caller of the shared helper that makes
     ``request`` takes the reply as (``argument_from``). When the helper's
@@ -5633,6 +5648,21 @@ def _caller_replies(request, tree, at, trees, scripts):
         ),
         None,
     )
+    helper = _innermost(tree, request.line, request.column, _FUNCTION_NODES["script"])
+    if parameter is None and helper is not None:
+        # The helper returns its own type parameter (``Promise<T>``).
+        index = next(
+            (
+                given
+                for span, given in compiler.return_parameters.get(
+                    request.file, {}
+                ).items()
+                if span[1] == helper.end_byte
+            ),
+            None,
+        )
+        if index is not None:
+            parameter = ((helper.start_byte, helper.end_byte), index)
     replies = []
     for site in request.argument_from:
         file, _, line = site.rpartition(":")
@@ -5692,6 +5722,22 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                             links.append(
                                 (route_name, request, found, CLIENT_REPLY_RULES[rule])
                             )
+                continue
+            given = _argument_reply(scripts.compiler, request.file, at)
+            if given:
+                # Made inside the arguments of a call whose function
+                # returns the type argument (a generated fetcher).
+                for type_file, type_name, type_line, _ in given:
+                    found = declaration(type_file, type_name, type_line)
+                    if found is not None:
+                        links.append(
+                            (
+                                route_name,
+                                request,
+                                found,
+                                CLIENT_REPLY_RULES["script-type-argument"],
+                            )
+                        )
                 continue
             for facts, rule in (
                 (scripts.compiler.typed_calls, "script-type-argument"),
