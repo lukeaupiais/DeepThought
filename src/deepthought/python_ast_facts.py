@@ -24,13 +24,14 @@ except ImportError:  # Run as a script by another interpreter.
     from python_parameter_calls import parameter_facts
     from pytest_fixtures import fixture_uses
 
-# The modules a script run needs beside this one.
-MODULES = (
-    "python_ast_facts.py",
-    "pytest_fixtures.py",
-    "fastapi_dependencies.py",
-    "python_parameter_calls.py",
-)
+# The modules a script run needs, by the flat name it imports each under,
+# with the module each is copied from.
+SCRIPT_MODULES = {
+    "python_ast_facts": __name__,
+    "fastapi_dependencies": dependency_facts.__module__,
+    "python_parameter_calls": parameter_facts.__module__,
+    "pytest_fixtures": fixture_uses.__module__,
+}
 
 
 def ast_facts(sources):
