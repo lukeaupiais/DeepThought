@@ -89,7 +89,7 @@ export function Flows({ client, repo, snapshot, component, plan, goTo }: FlowsPr
                         <button
                           type="button"
                           className={`dt-step is-${step.kind}${step.plan ? ` is-${step.plan}` : ''}`}
-                          title={[step.reason, step.within && `${step.within} · ${step.file}:${step.line}`].filter(Boolean).join('\n') || undefined}
+                          title={[step.reason, step.stops_with && `stops: ${step.stops_with}`, step.within && `${step.within} · ${step.file}:${step.line}`].filter(Boolean).join('\n') || undefined}
                           disabled={!step.file || !step.line}
                           onClick={() => step.file && step.line && goTo(step.file, step.line, step.within ?? undefined)}
                         >

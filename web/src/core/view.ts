@@ -831,6 +831,8 @@ export interface FlowStep {
   detail?: string | null;
   /** A check that stops the flow when it holds. */
   stops?: boolean;
+  /** The statement it stops by, as written (`raise HTTPException(status_code=404)`). */
+  stops_with?: string | null;
   file: string | null;
   line: number | null;
   /** The declaration the step is in. */
