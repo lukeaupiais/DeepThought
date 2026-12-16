@@ -1,7 +1,8 @@
 """Go HTTP routes from the Go type checker's facts (``go_facts``).
 
 A route is a method call whose receiver go/types types as a router of gin,
-Echo, chi, Fiber, httprouter or PocketBase, so the router is known by its type, not by the name the
+Echo, chi, Fiber, httprouter or a library a framework plugin contributes
+(``contributions.GO_ROUTERS``), so the router is known by its type, not by the name the
 code gives it. The router's prefix is followed through the references
 gofacts gives: the variable or struct field it is assigned to, the call it
 is (``r.Group("/v1").GET(...)``), the parameter of a module function a call
@@ -20,12 +21,13 @@ import re
 from dataclasses import dataclass, replace
 
 from .folding import ALTERNATIVES as _ALTERNATIVES
+from .contributions import go_routers
 from .go_modules import nearest
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER
 
 
 @dataclass(frozen=True)
-class _Framework:
+class RouterModel:
     name: str
     # Verb methods: method name -> HTTP method.
     verbs: dict
@@ -56,7 +58,7 @@ class _Framework:
 _UPPER = {m: m for m in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")}
 _TITLE = {m.title(): m for m in HTTP_METHODS}
 
-_GIN = _Framework(
+_GIN = RouterModel(
     "gin",
     _UPPER,
     {"Any": (0, -1)},
@@ -67,7 +69,7 @@ _GIN = _Framework(
     types=frozenset({"Engine", "RouterGroup", "IRouter", "IRoutes"}),
     roots=frozenset({"Engine"}),
 )
-_ECHO = _Framework(
+_ECHO = RouterModel(
     "echo",
     _UPPER,
     {"Any": (0, 1)},
@@ -78,7 +80,7 @@ _ECHO = _Framework(
     types=frozenset({"Echo", "Group"}),
     roots=frozenset({"Echo"}),
 )
-_CHI = _Framework(
+_CHI = RouterModel(
     "chi",
     _TITLE,
     {"Handle": (0, -1), "HandleFunc": (0, -1)},
@@ -95,7 +97,7 @@ _CHI = _Framework(
 # Fiber v2: Get(path, handlers ...Handler), run in order; the endpoint is
 # the first that does not call c.Next() (GoRoute.candidates), by
 # convention the last.
-_FIBER_V2 = _Framework(
+_FIBER_V2 = RouterModel(
     "fiber",
     _TITLE,
     {"All": (0, -1)},
@@ -114,7 +116,7 @@ _FIBER_V2 = _Framework(
 # (auth.Post("/logout", Protected(), Logout)) or first
 # (Get("/x", ctl.Get, Restrict())); Route(path) returns a Register whose
 # verbs take no path.
-_FIBER_V3 = _Framework(
+_FIBER_V3 = RouterModel(
     "fiber",
     _TITLE,
     {"All": (0, -1)},
@@ -129,7 +131,7 @@ _FIBER_V3 = _Framework(
 # julienschmidt/httprouter: GET(path, handle) and the other verbs;
 # Handle/Handler/HandlerFunc(method, path, handler). No groups or
 # middleware: a Router is the root.
-_HTTPROUTER = _Framework(
+_HTTPROUTER = RouterModel(
     "httprouter",
     _UPPER,
     {},
@@ -141,27 +143,11 @@ _HTTPROUTER = _Framework(
     roots=frozenset({"Router"}),
 )
 
-# PocketBase's router (tools/router): GET(path, action) and the other
-# verbs, Any(path, action) and Route(method, path, action) on a
-# RouterGroup, which Router embeds; Group(prefix) is a group under the
-# prefix, and Bind/BindFunc/Unbind return the same group.
-_POCKETBASE = _Framework(
-    "pocketbase",
-    _UPPER,
-    {"Any": (0, 1)},
-    {"Route": (1, 2)},
-    0,
-    frozenset({"Group"}),
-    frozenset({"Bind", "BindFunc", "Unbind"}),
-    types=frozenset({"Router", "RouterGroup"}),
-    roots=frozenset({"Router"}),
-)
-
 # gorilla/mux: Handle/HandleFunc(path, handler) return a Route, whose
 # Methods(...) call names the methods (any method without one);
 # PathPrefix/Path(prefix).Subrouter() is a router under the prefix, and
 # NewRoute() a route with its router's matchers and no path of its own.
-_GORILLA = _Framework(
+_GORILLA = RouterModel(
     "gorilla-mux",
     {},
     {"Handle": (0, 1), "HandleFunc": (0, 1)},
@@ -180,7 +166,7 @@ _GORILLA_ROUTE_HANDLERS = frozenset({"Handler", "HandlerFunc"})
 
 # A router the module writes itself (a type serving HTTP whose method
 # registers a route, see GoRouters._own_registrars): the handler last.
-_OWN = _Framework(
+_OWN = RouterModel(
     "go-own-router",
     {},
     {},
@@ -269,17 +255,25 @@ ROUTER_PACKAGES = {
     "github.com/gofiber/fiber/v2": _FIBER_V2,
     "github.com/gofiber/fiber/v3": _FIBER_V3,
     "github.com/julienschmidt/httprouter": _HTTPROUTER,
-    # PocketBase, under both module paths it has been published at.
-    "github.com/pocketbase/pocketbase/tools/router": _POCKETBASE,
-    "ganigeorgiev.com/pocketbase/pocketbase/tools/router": _POCKETBASE,
 }
 
 
+def router_packages():
+    """{import path: RouterModel} of the routers written here and those the
+    framework plugins contribute (``contributions.GO_ROUTERS``)."""
+    found = dict(ROUTER_PACKAGES)
+    for router in go_routers():
+        for package in router.packages:
+            found[package] = router.model
+    return found
+
+
 def router_framework(package):
-    """The router model of a Go package path: ``ROUTER_PACKAGES``' entry,
+    """The router model of a Go package path: ``router_packages()``' entry,
     or its module's nearest known major version (``go_modules``)."""
-    found = nearest(ROUTER_PACKAGES, package)
-    return None if found is None else ROUTER_PACKAGES[found]
+    packages = router_packages()
+    found = nearest(packages, package)
+    return None if found is None else packages[found]
 
 
 @dataclass(frozen=True)
@@ -378,7 +372,7 @@ class _Registrar:
     index), the router call inside it ("call", call), or a reference the
     function's caller passes ("ref", reference)."""
 
-    framework: _Framework
+    framework: RouterModel
     path: tuple
     methods: tuple
     handlers: tuple

@@ -50,6 +50,9 @@ from deepthought.analysis.adapters.languages.typescript import (
 from .contributions import (
     file_route_readers,
     client_generators,
+    go_handler_bodies,
+    go_routers,
+    script_client_methods,
     message_readers,
     indexed_route_readers,
     project_route_readers,
@@ -919,18 +922,6 @@ ROUTE_RULES = {
             "julienschmidt/httprouter Router declares this path. The Go type "
             "checker types the receiver as the library's Router, so the "
             "router is known by its type, not its name." + _GO_FORWARDED_ROUTES,
-        )
-    ),
-    "pocketbase": register_rule(
-        EvidenceRule(
-            "service-contracts.pocketbase-route",
-            "pattern_matched",
-            "A GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS call (path, action), an "
-            "Any call (path, action) or a Route call (method, path, action) on "
-            "a PocketBase Router or RouterGroup (tools/router) declares this "
-            "path; Group joins its prefix and Bind/BindFunc/Unbind keep it. "
-            "The Go type checker types the receiver as the library's router, "
-            "so the router is known by its type, not its name." + _GO_FORWARDED_ROUTES,
         )
     ),
     "gin": register_rule(
@@ -4443,19 +4434,18 @@ _CLIENT_METHODS = (
         ),
         "openapi-fetch",
     ),
-    (
-        # PocketBase's JavaScript SDK: send(path, options) on its Client.
-        re.compile(r"^scip-typescript npm pocketbase \S+ \S*Client#send\(\)\.$"),
-        "pocketbase",
-    ),
 )
 
 
 def _client_resolver(references):
     """``client_of(file, name node)``: the HTTP client library whose
     request method the SCIP index resolves the called name to
-    (``_CLIENT_METHODS``), else None. The client object is known by its
-    type, wherever it was made."""
+    (``_CLIENT_METHODS``, and the methods framework plugins contribute,
+    ``contributions.SCRIPT_CLIENT_METHODS``), else None. The client object
+    is known by its type, wherever it was made."""
+    methods = _CLIENT_METHODS + tuple(
+        (m.symbol, m.client) for m in script_client_methods()
+    )
 
     def client_of(file, name):
         if name is None or not references.covers(file):
@@ -4465,7 +4455,7 @@ def _client_resolver(references):
             for symbol in references.symbols(
                 file, name.start_point.row + 1, name.start_point.column
             )
-            for pattern, client in _CLIENT_METHODS
+            for pattern, client in methods
             if pattern.match(symbol)
         }
         return found.pop() if len(found) == 1 else None
@@ -4892,10 +4882,6 @@ _GO_HTTP_PAYLOAD_IMPORTS = (
     b'"github.com/labstack/echo',
     b'"github.com/gofiber/fiber',
     b'"github.com/go-chi/render"',
-    # PocketBase handlers take a core.RequestEvent, whose methods its
-    # router package declares.
-    b'"github.com/pocketbase/pocketbase/',
-    b'"ganigeorgiev.com/pocketbase/pocketbase/',
 )
 
 
@@ -4929,7 +4915,15 @@ def _go_messaging_facts(root, sources):
         for c, content, _ in sources
         if c.language == "go"
         and c.file.endswith(".go")
-        and any(marker in content for marker in _GO_HTTP_PAYLOAD_IMPORTS)
+        and any(
+            marker in content
+            for marker in _GO_HTTP_PAYLOAD_IMPORTS
+            + tuple(
+                f'"{prefix}'.encode()
+                for bodies in go_handler_bodies()
+                for prefix in bodies.imports
+            )
+        )
     ]
     # Routes: every Go file when one imports a router package, since a
     # router travels through the module's own functions and fields.
@@ -4943,7 +4937,7 @@ def _go_messaging_facts(root, sources):
         for c, content, _ in sources
         if c.language == "go"
         and (
-            go_modules.imported(content, go_routes_module.ROUTER_PACKAGES)
+            go_modules.imported(content, go_routes_module.router_packages())
             or go_modules.imported(content, go_routes_module.API_PACKAGES)
         )
     ]
@@ -8626,6 +8620,11 @@ class ServiceContractTool(AnalysisTool):
             return [d.kind, "Symbol"], name
 
         route_names = {}
+        # The routers framework plugins contribute bring their own rules.
+        route_rules = {
+            **ROUTE_RULES,
+            **{router.model.name: router.rule for router in go_routers()},
+        }
         for route in routes:
             name = f"{repo_url}::{route.file}::http-route::{route.id}"
             route_names[route.id] = name
@@ -8688,7 +8687,7 @@ class ServiceContractTool(AnalysisTool):
                             else {}
                         ),
                         **_evidence(
-                            ROUTE_RULES[
+                            route_rules[
                                 route.framework
                                 + ("-indexed" if route.receiver_indexed else "")
                                 + (f"-{route.found_by}" if route.found_by else "")
