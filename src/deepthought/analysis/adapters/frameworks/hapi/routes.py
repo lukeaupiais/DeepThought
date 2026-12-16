@@ -21,10 +21,14 @@ import posixpath
 import re
 from pathlib import PurePosixPath
 
-from ..tree_sitter.syntax import identifier
-from .folding import Folder, text
-from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER
-from .model import HttpRoute, Unread
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.http import (
+    ANY_METHOD,
+    HTTP_METHODS,
+    PLACEHOLDER,
+)
+from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 _PACKAGES = ("@hapi/hapi", "hapi")
 _SUFFIXES = ("", ".js", ".ts", ".mjs", ".cjs", "/index.js", "/index.ts")
