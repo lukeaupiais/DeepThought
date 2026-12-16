@@ -2435,6 +2435,15 @@ table only used, or declared outside every package and build context, has
 none (`table_owners` counts both). Like USES_CONTRACT_OF the edges are made
 when outputs are combined.
 
+A table keyed to a Compose database (its `scope` is
+`compose:<directory>#<service>/<database>`: the project's services name it
+in a connection URL whose host is that service, which runs a database
+image) is held by that service: HOSTS_TABLE runs from every Compose file of
+the directory declaring the service to the table
+(`components.compose-table-host`, resolved; `table_hosts` counts tables
+with and without a host). Tables scoped to a package or a Spring datasource
+get none.
+
 The same comparison tool checks REQUIRES against `cargo metadata
 --all-features` resolve graphs, `go mod edit -json` replacements and a Yarn
 Berry `yarn.lock`: every resolved link must be one the build tool made, and
