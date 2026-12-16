@@ -438,6 +438,7 @@ async def _refresh_stated(plan):
                     ids,
                     said=stated.get(ident, ()) if x["kind"] == "users" else [x["kind"]],
                     proven=cleared,
+                    follow=x["kind"] == "users",
                 )
                 proven += [{**r, "step": ident, "statement": x} for r in cleared]
         except Exception:  # noqa: BLE001 - a statement's reach, never a failure
@@ -731,7 +732,7 @@ def _proof(changed, flow):
     return said
 
 
-async def _sorted_users(plan, rows, ids, said=(), proven=None):
+async def _sorted_users(plan, rows, ids, said=(), proven=None, follow=True):
     """Sort the users a behaviour step reaches by what each does with the
     changed call, read from its own syntax and followed through the names
     it keeps the call's answer and failure in (``result_use.value_flow``),
@@ -743,7 +744,9 @@ async def _sorted_users(plan, rows, ids, said=(), proven=None):
     as many calls up as ``input`` follows; a caller that reads one, and
     every user that is not a plain call, stays to decide. Each kept row
     says what it does (``use``); each user left out goes to ``proven`` with
-    the reason (``proven``)."""
+    the reason (``proven``). With ``follow`` off (the places a statement
+    reaches itself), a caller that hands the change back stays listed,
+    saying so, instead of being replaced by its callers."""
     service = plan["service"]
     scope = {"repo_url": plan["repo_url"], "snapshot_id": plan["snapshot_id"]}
     out, seen = [], set(ids)
@@ -798,7 +801,7 @@ async def _sorted_users(plan, rows, ids, said=(), proven=None):
                 # A call returned as it is passes the change to the
                 # callers, reached in its place; one handed back through a
                 # name or a tested failure stays, saying so.
-                if flow.get("direct") and depth < st._INPUT_DEPTH:
+                if follow and flow.get("direct") and depth < st._INPUT_DEPTH:
                     onward[r["id"]] = r
                 else:
                     out.append({**r, "use": _USE_WORDS[result_use_mod.RETURNS]})
