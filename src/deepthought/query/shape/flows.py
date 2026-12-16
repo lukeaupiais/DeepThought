@@ -71,7 +71,16 @@ _ENTRIES = (
     "RETURN elementId(h) AS id, elementId(c) AS contract_id, h.name AS name, "
     "h.file_path AS file, h.start_line AS line, type(r) AS how, "
     "r.line AS at, r.evidence_type AS evidence, c.name AS contract, "
+    "r.middleware AS middleware, "
     "[l IN labels(c) WHERE NOT l IN ['GraphNode', 'Contract']] AS kinds"
+)
+
+# The declarations a route reader names as the route's middleware: code a
+# request runs before the handler (an auth check, a logger, a recovery).
+_MIDDLEWARE = (
+    "MATCH (m) WHERE m.qualified_name IN $names "
+    "RETURN elementId(m) AS id, m.qualified_name AS qualified_name, "
+    "m.name AS name, coalesce(m.file_path, m.path) AS file, m.start_line AS line"
 )
 
 _CALLERS = (
@@ -255,14 +264,19 @@ def signature(card):
     return out
 
 
-def build_cards(entries, roots, reach, facts, carries, users, truncated, left=None):
+def build_cards(
+    entries, roots, reach, facts, carries, users, truncated, left=None, before=None
+):
     """Flow cards from what the reads returned (pure: the unit under test).
 
     ``entries``: rows of ``_ENTRIES``; ``roots``: {node: (name, file, line)}
     of effect-holding roots no entry reaches; ``reach``: {start: {node:
     depth}}; ``left``: {start: hops not followed out of its process};
     ``facts``: {node: [fact rows]}; ``carries``: {(start, contract_id):
-    [rows]}, the types carried as the start's process sees them; ``users``: {contract_id: [rows of _CONTRACT_USERS]}."""
+    [rows]}, the types carried as the start's process sees them; ``users``: {contract_id: [rows of _CONTRACT_USERS]};
+    ``before``: {(start, contract_id): [node]}, the middleware a request to
+    the contract runs before the start, walked as part of its flow."""
+    before = before or {}
     cards = []
     for e in entries:
         cards.append(
@@ -299,7 +313,13 @@ def build_cards(entries, roots, reach, facts, carries, users, truncated, left=No
         )
     for card in cards:
         seen = {kind: {} for kind in KINDS}
-        depth = reach.get(card["_node"], {card["_node"]: 0})
+        ahead = before.get((card["_node"], card["_contract"]), ())
+        depth = {}
+        for node in ahead:
+            for inner, order in reach.get(node, {node: []}).items():
+                depth.setdefault(inner, order)
+        for inner, order in reach.get(card["_node"], {card["_node"]: 0}).items():
+            depth.setdefault(inner, order)
         for node in depth:
             for row in sorted(facts.get(node, ()), key=_fact_order):
                 kind = _kind_of(row)
@@ -358,8 +378,10 @@ def build_cards(entries, roots, reach, facts, carries, users, truncated, left=No
         card["runs"] = len(depth)
         card["_nodes"] = sorted(depth)
         card["_start"] = card["_node"]
-        card["complete"] = card["_node"] not in truncated
-        card["left_process"] = (left or {}).get(card["_node"], 0)
+        card["complete"] = not truncated & {card["_node"], *ahead}
+        card["left_process"] = sum(
+            (left or {}).get(node, 0) for node in (card["_node"], *ahead)
+        )
         card["started_by"] = sorted(
             (
                 {
@@ -661,10 +683,24 @@ async def flow_cards(
     each card names the declarations it runs (``nodes``) and the one it
     starts at (``start_node``), as element ids."""
     entries = [e for e in await read(_ENTRIES) if not is_test(e["file"])]
-    starts = sorted({e["id"] for e in entries})
+    names = sorted({n for e in entries for n in e.get("middleware") or ()})
+    found = defaultdict(list)
+    for row in await read(_MIDDLEWARE, names=names) if names else ():
+        found[row["qualified_name"]].append(row)
+    before = {}
+    for e in entries:
+        rows = [r for n in e.get("middleware") or () for r in found.get(n, ())]
+        if rows:
+            before[(e["id"], e["contract_id"])] = [r["id"] for r in rows]
+    starts = sorted(
+        {e["id"] for e in entries} | {n for ids in before.values() for n in ids}
+    )
     callees, info = await hops(read, starts, max_depth)
     for e in entries:
         info.setdefault(e["id"], (e["name"], e["file"], e["line"]))
+    for rows in found.values():
+        for r in rows:
+            info.setdefault(r["id"], (r["name"], r["file"], r["line"]))
     bounds = await processes(read, {i[1] for i in info.values()})
     reached_by, truncated, left = reach(
         starts, callees, info, bounds, max_depth, max_nodes
@@ -732,7 +768,7 @@ async def flow_cards(
             if bounds.serves(home, row["file"], clients)
         ]
     cards = build_cards(
-        entries, roots, reached_by, facts, carries, users, truncated, left
+        entries, roots, reached_by, facts, carries, users, truncated, left, before
     )
     for card in cards:
         nodes = card.pop("_nodes")

@@ -209,6 +209,29 @@ class DeployFactsTests(unittest.TestCase):
         self.assertEqual(dict(api.environment)["PORT"], "\x00")
         self.assertEqual(dict(api.environment)["LINK"], "\x00:\x00")
 
+    def test_compose_fields_whose_schema_an_unset_variable_breaks(self):
+        # Templates leave names to the deploy; unset, they fail the schema.
+        _write(
+            self.root,
+            {
+                "docker-compose.yaml": "services:\n"
+                "  api:\n"
+                "    build: .\n"
+                "    container_name: ${CONTAINER_NAME}\n"
+                # The port fallback is only asked for once the schema passes.
+                "    ports:\n"
+                "      - ${HTTP_PORT}:8088\n"
+                "    environment:\n"
+                "      PORT: '8080'\n",
+            },
+        )
+        facts = deploy_facts.collect(self.root)
+        self.assertEqual(facts.errors, [])
+        (project,) = facts.compose
+        self.assertEqual(project.missing, ("CONTAINER_NAME", "HTTP_PORT"))
+        (api,) = project.services
+        self.assertEqual(dict(api.environment), {"PORT": "8080"})
+
     def test_compose_units(self):
         _write(self.root, COMPOSE)
         units = {u.label: u for u in compose_units(self.root)}

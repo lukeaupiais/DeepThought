@@ -184,6 +184,12 @@ class GoCall:
     ellipsis: bool = False
     # The call whose func literal argument the call is written in.
     inside: tuple | None = None
+    # Of each argument that is a map literal keyed by constant strings
+    # (gin.H{"data": item}), its entries: (key, named type of the value or
+    # None, (file, line) of that type's declaration or None, whether the
+    # value's static type is an interface, the entries of a value that is
+    # itself such a literal); None for any other argument.
+    entries: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -908,6 +914,24 @@ def _type(value):
     return (value["package"], value["name"]) if value else None
 
 
+def _entries(found, relative):
+    """The map literal entries (GoCall.entries) of a gofacts argument."""
+    if not found:
+        return None
+    return tuple(
+        (
+            e["key"],
+            _type(e.get("type")),
+            (relative(e["type"]["file"]), e["type"]["line"])
+            if (e.get("type") or {}).get("file")
+            else None,
+            bool(e.get("interface")),
+            _entries(e.get("entries"), relative),
+        )
+        for e in found
+    )
+
+
 def collect(root, files, module_directories, *, timeout=1800):
     """GoFacts of the Go ``files`` (relative paths) of ``root``, one gofacts
     run per module directory (relative, "" for the root). ``timeout`` bounds
@@ -1510,6 +1534,7 @@ def _read(text, directory, members, facts):
                     ref(item.get("callee")),
                     bool(item.get("ellipsis")),
                     ref(item.get("inside")),
+                    tuple(_entries(a.get("entries"), relative) for a in arguments),
                 )
             )
         elif kind == "text_param":

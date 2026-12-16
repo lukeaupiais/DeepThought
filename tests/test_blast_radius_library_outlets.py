@@ -65,3 +65,30 @@ class LibraryOutletTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedPieceTests(unittest.TestCase):
+    def test_shared_code_the_subject_uses_is_named_least_used_first(self):
+        async def rows(tx, query, **parameters):
+            self.assertIs(query, blast_radius._SHARED_PIECES)
+            return [
+                {"name": "rowClass", "file": "ui/rows.ts", "line": 7, "users": 1},
+                {
+                    "name": "cellCase",
+                    "file": "ui/table.test.tsx",
+                    "line": 2,
+                    "users": 3,
+                },
+                {"name": "TableCell", "file": "ui/table.tsx", "line": 4, "users": 9},
+            ]
+
+        with mock.patch.object(blast_radius, "_rows", rows):
+            shown = asyncio.run(blast_radius._shared_pieces(None, ["d"], "r", "s"))
+        # Tests are left out.
+        self.assertEqual(
+            shown,
+            [
+                "ui/rows.ts:7 rowClass (used from 1 other file)",
+                "ui/table.tsx:4 TableCell (used from 9 other files)",
+            ],
+        )

@@ -225,6 +225,8 @@ def _reached(plan):
             test=ps._is_test(r["file"]),
         )
         row = put(r["id"], place, "stated", [r["step"]])
+        if row is not None:
+            row.setdefault("statements", set()).add(r["statement"]["kind"])
         tier = r.get("tier") or st.tier(r["statement"]["kind"])
         if (
             row is not None
@@ -387,6 +389,11 @@ def _reached(plan):
 
 # Places a rule or a use reaches that the plan's flows can settle.
 _SETTLE_KINDS = ("stated", "retest")
+# Statements that reach code doing the same thing as the step (writing the
+# same data, another implementation, another user of what the step uses):
+# the question there is whether to make the same change, which no flow's
+# behaviour answers.
+_SAME_THING = ("seam", "peers", "every")
 
 
 def _flow_settled(plan, rows):
@@ -395,7 +402,9 @@ def _flow_settled(plan, rows):
     step covers, run by at least one flow and only by flows the plan's
     layer leaves as they are (same signature, no changed code run, no
     changed data read, walked to the end), when every flow of the
-    checkout was walked."""
+    checkout was walked. A place reached as code doing the same thing as a
+    step (``_SAME_THING``) stays: whether to repeat the change there is not
+    a question of behaviour."""
     flows = plan.get("flows") or {}
     marks = flows.get("marks")
     if not marks or not flows.get("whole") or flows.get("key") != _overlay_key(plan):
@@ -403,6 +412,8 @@ def _flow_settled(plan, rows):
     out = {}
     for key, row in rows.items():
         if row["kind"] not in _SETTLE_KINDS or row["auto"] or row.get("node") is None:
+            continue
+        if row.get("statements", set()) & set(_SAME_THING):
             continue
         found = marks.get(row["node"])
         if found and all(m is None for m in found):
@@ -1002,9 +1013,19 @@ async def _blind_spots(plan):
             suspect, more = await suspects.look_here(
                 s, ids, plan["repo_url"], plan["snapshot_id"]
             )
+            listed, listed_more = await suspects.belongs_in(
+                s, ids, plan["repo_url"], plan["snapshot_id"]
+            )
     except Exception:  # noqa: BLE001 - a note on the report, never a failure
         return None
     out = {}
+    if listed:
+        out["belongs_in"] = suspects.belongs_in_lines(listed, listed_more)
+        out["belongs_in_read"] = (
+            "Each of these lists routes or settings like the ones the plan "
+            "reaches, but not them: decide whether each belongs in the list "
+            "(editPlan add a step on it) or stays out on purpose."
+        )
     if suspect:
         out["look_here"] = suspects.lines(suspect, more)
         out["look_here_read"] = (
@@ -1071,6 +1092,9 @@ def _changed_channels(said, go, answers):
     return out
 
 
+_WRITES_WORDS = "ignores the answer, but the call writes data it may hold"
+
+
 def _proof(changed, flow, answer=None):
     """Why a user that reads none of what changes sees no difference."""
     parts = []
@@ -1119,11 +1143,15 @@ async def _sorted_users(
     out, seen = [], set(ids)
     # The headers of the changed code, by name: which results a call to it
     # gives (a Go failure beside the answer).
-    headers = {
-        h["name"]: h["signature"]
-        for h in await _read(service, _HEADERS, ids=sorted(ids))
-        if h["name"]
-    }
+    found_headers = await _read(service, _HEADERS, ids=sorted(ids))
+    headers = {h["name"]: h["signature"] for h in found_headers if h["name"]}
+    # Changed code that writes fields (of what it is handed, or of its own
+    # object) changes more than its answer: a caller that ignores the
+    # answer still sees the data it handed in or holds change, unless the
+    # statements say only the answer or the failure changes.
+    said_set = set(said or ())
+    side = not said_set or bool(said_set - {"range", "input", "shape", "failure"})
+    writers = {h["name"] for h in found_headers if h["name"] and h["writes"]}
     frontier = list(rows)
     for depth in range(st._INPUT_DEPTH + 1):
         calls = sorted({r["id"] for r in frontier if r.get("link") == "CALLS"})
@@ -1173,6 +1201,8 @@ async def _sorted_users(
                     onward[r["id"]] = r
                 else:
                     out.append({**r, "use": _USE_WORDS[result_use_mod.RETURNS]})
+            elif side and r.get("via") in writers:
+                out.append({**r, "use": _WRITES_WORDS})
             elif proven is not None:
                 proven.append({**r, "proven": _proof(changed, flow, answer)})
         if not onward:
@@ -1195,7 +1225,8 @@ async def _sorted_users(
 
 _HEADERS = """
 UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
-RETURN n.name AS name, n.signature AS signature
+RETURN n.name AS name, n.signature AS signature,
+       EXISTS { MATCH (n)-[:WRITES_FIELD]->() } AS writes
 """
 
 _SOURCES = """

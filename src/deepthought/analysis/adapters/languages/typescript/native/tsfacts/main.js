@@ -1479,6 +1479,8 @@ const ARRAY_CALLBACKS = new Set([
   "every",
 ]);
 
+// Builtin types that keep the members of the type they are given.
+const MEMBER_KEEPING = new Set(["Partial", "Required", "Readonly"]);
 const WRAPPERS = new Set([
   "Promise",
   "PromiseLike",
@@ -1498,14 +1500,65 @@ function declaredTypes(checker, file, offset, out) {
   // name; unresolved counts the written names the compiler resolves to no
   // declaration at all.
   let unresolved = 0;
-  function named(node, depth, found) {
+  // The repository's declarations of the class, interface, alias or enum a
+  // written type name names, as {file, name, line, column}; and whether the
+  // compiler resolves it to any declaration at all.
+  function writtenDeclarations(typeName) {
+    let symbol = checker.getSymbolAtLocation(typeName);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+      try {
+        symbol = checker.getAliasedSymbol(symbol);
+      } catch (error) {
+        symbol = undefined;
+      }
+    }
+    const declarations = ((symbol && symbol.declarations) || []).filter(
+      (d) =>
+        (ts.isClassDeclaration(d) ||
+          ts.isInterfaceDeclaration(d) ||
+          ts.isTypeAliasDeclaration(d) ||
+          ts.isEnumDeclaration(d)) &&
+        d.name,
+    );
+    const local = declarations
+      .filter((d) => {
+        const where = relative(d.getSourceFile().fileName);
+        return !where.startsWith("..") && !where.split("/").includes("node_modules");
+      })
+      .map((d) => {
+        const source = d.getSourceFile();
+        const at = source.getLineAndCharacterOfPosition(d.name.getStart(source));
+        const lineStart = source.getPositionOfLineAndCharacter(at.line, 0);
+        const bytes = byteOffsets(source.text, source.fileName);
+        return {
+          file: relative(source.fileName),
+          name: d.name.text,
+          line: at.line + 1,
+          column: bytes(d.name.getStart(source)) - bytes(lineStart),
+        };
+      });
+    return { local, resolved: declarations.length > 0 };
+  }
+  // The type argument of the repository's generic type that a written type
+  // sits in, as {file, name, line, at: position}, for the type arguments of
+  // a reference naming one declaration of the repository; else the owner
+  // around it (``Promise<Page<T>>``: Page's).
+  function ownerOf(local, position, owner) {
+    if (local.length !== 1) return owner;
+    const { file, name, line } = local[0];
+    return { file, name, line, at: position };
+  }
+  // The repository's declarations of the named types a written type
+  // carries, each with the generic type and position it is a type argument
+  // of (`of`) when there is one.
+  function named(node, depth, found, owner) {
     if (!node || depth > MAX_DEPTH) return;
     if (ts.isParenthesizedTypeNode(node) || ts.isTypeOperatorNode(node)) {
-      named(node.type, depth + 1, found);
+      named(node.type, depth + 1, found, owner);
     } else if (ts.isArrayTypeNode(node)) {
-      named(node.elementType, depth + 1, found);
+      named(node.elementType, depth + 1, found, owner);
     } else if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) {
-      node.types.forEach((t) => named(t, depth + 1, found));
+      node.types.forEach((t) => named(t, depth + 1, found, owner));
     } else if (ts.isTypeLiteralNode(node)) {
       // An inline object type carries the types of its members.
       node.members.forEach((m) => m.type && named(m.type, depth + 1, found));
@@ -1513,50 +1566,23 @@ function declaredTypes(checker, file, offset, out) {
       const written = ts.isIdentifier(node.typeName)
         ? node.typeName.text
         : node.typeName.right.text;
-      let symbol = checker.getSymbolAtLocation(node.typeName);
-      if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
-        try {
-          symbol = checker.getAliasedSymbol(symbol);
-        } catch (error) {
-          symbol = undefined;
-        }
+      const { local, resolved } = writtenDeclarations(node.typeName);
+      for (const entry of local) {
+        found.push(owner ? { ...entry, of: owner } : entry);
       }
-      const declarations = ((symbol && symbol.declarations) || []).filter(
-        (d) =>
-          (ts.isClassDeclaration(d) ||
-            ts.isInterfaceDeclaration(d) ||
-            ts.isTypeAliasDeclaration(d) ||
-            ts.isEnumDeclaration(d)) &&
-          d.name,
-      );
-      const local = declarations.filter((d) => {
-        const where = relative(d.getSourceFile().fileName);
-        return !where.startsWith("..") && !where.split("/").includes("node_modules");
-      });
-      if (local.length > 0) {
-        for (const d of local) {
-          const source = d.getSourceFile();
-          const at = source.getLineAndCharacterOfPosition(d.name.getStart(source));
-          const lineStart = source.getPositionOfLineAndCharacter(at.line, 0);
-          const bytes = byteOffsets(source.text, source.fileName);
-          found.push({
-            file: relative(source.fileName),
-            name: d.name.text,
-            line: at.line + 1,
-            column: bytes(d.name.getStart(source)) - bytes(lineStart),
-          });
-        }
-      } else if (declarations.length === 0 && !WRAPPERS.has(written)) {
+      if (local.length === 0 && !resolved && !WRAPPERS.has(written)) {
         // Neither the repository's nor a library's: a name the compiler
         // cannot resolve (a workspace package that is not installed, say).
         unresolved += 1;
       }
       // Type arguments are carried too: Promise<T>, Page<T>, Map<K, V>.
-      (node.typeArguments || []).forEach((t) => named(t, depth + 1, found));
+      (node.typeArguments || []).forEach((t, position) =>
+        named(t, depth + 1, found, ownerOf(local, position, owner)),
+      );
     }
   }
-  // The type parameter of a function, method, arrow function or class that
-  // a written type name stands for, or null.
+  // The type parameter of a function, method, arrow function, class,
+  // interface or type alias that a written type name stands for, or null.
   function typeParameterOf(name) {
     const symbol = checker.getSymbolAtLocation(name);
     const declaration = ((symbol && symbol.declarations) || []).find((d) =>
@@ -1570,8 +1596,36 @@ function declaredTypes(checker, file, offset, out) {
       ts.isArrowFunction(holder) ||
       ts.isFunctionExpression(holder) ||
       ts.isClassDeclaration(holder) ||
-      ts.isClassExpression(holder);
+      ts.isClassExpression(holder) ||
+      ts.isInterfaceDeclaration(holder) ||
+      ts.isTypeAliasDeclaration(holder);
     return held && holder.typeParameters ? declaration : null;
+  }
+  // The type parameters of a function or class that a written type is,
+  // or is written with: its type arguments, array elements, union and
+  // intersection members (`Page<T>`, `T[]`, `T | null`), as
+  // {node, parameter}.
+  function heldParameters(node, depth, found, owner) {
+    if (!node || depth > MAX_DEPTH) return;
+    if (ts.isTypeReferenceNode(node)) {
+      const parameter = node.typeArguments ? null : typeParameterOf(node.typeName);
+      if (parameter) {
+        found.push({ node, parameter, owner });
+        return;
+      }
+      const { local } = node.typeArguments
+        ? writtenDeclarations(node.typeName)
+        : { local: [] };
+      (node.typeArguments || []).forEach((t, position) =>
+        heldParameters(t, depth + 1, found, ownerOf(local, position, owner)),
+      );
+    } else if (ts.isArrayTypeNode(node)) {
+      heldParameters(node.elementType, depth + 1, found, owner);
+    } else if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) {
+      node.types.forEach((t) => heldParameters(t, depth + 1, found, owner));
+    } else if (ts.isParenthesizedTypeNode(node)) {
+      heldParameters(node.type, depth + 1, found, owner);
+    }
   }
   // The repository's declarations a checker type names: each member of a
   // union, else its own declaration, else those of its type arguments
@@ -1794,14 +1848,27 @@ function declaredTypes(checker, file, offset, out) {
     const members = [];
     const field = (name, at, type) => {
       const found = [];
+      const held = [];
       unresolved = 0;
       try {
         named(type, 0, found);
+        heldParameters(type, 0, held);
       } catch (error) {
         unresolved += 1;
       }
-      if (found.length > 0 || unresolved > 0) {
-        members.push({ name, line: lineOf(at), types: found, unresolved });
+      // The type parameters of the declaration itself the field is written
+      // with (`items: T[]`): what each use of the type gives them.
+      const parameters = held
+        .filter(({ parameter }) => parameter.parent === node)
+        .map(({ parameter }) => node.typeParameters.indexOf(parameter));
+      if (found.length > 0 || unresolved > 0 || parameters.length > 0) {
+        members.push({
+          name,
+          line: lineOf(at),
+          types: found,
+          unresolved,
+          ...(parameters.length > 0 ? { parameters } : {}),
+        });
       }
     };
     for (const clause of node.heritageClauses || []) {
@@ -1966,6 +2033,41 @@ function declaredTypes(checker, file, offset, out) {
           types: taken,
         });
       }
+      // The parameters written as a type parameter of the function or a
+      // class around it, also through a builtin that keeps its members
+      // (`payload: Partial<UpdateType>`): what each caller or subclass gives
+      // that parameter is what the function is given.
+      const parameters = [];
+      for (const parameter of node.parameters) {
+        let written = parameter.type;
+        while (
+          written &&
+          ts.isTypeReferenceNode(written) &&
+          written.typeArguments &&
+          written.typeArguments.length === 1 &&
+          ts.isIdentifier(written.typeName) &&
+          MEMBER_KEEPING.has(written.typeName.text)
+        ) {
+          written = written.typeArguments[0];
+        }
+        const held =
+          written && ts.isTypeReferenceNode(written) && !written.typeArguments
+            ? typeParameterOf(written.typeName)
+            : null;
+        if (held) {
+          parameters.push({
+            holder: { start: offset(held.parent.getStart(file)), end: offset(held.parent.end) },
+            index: held.parent.typeParameters.indexOf(held),
+          });
+        }
+      }
+      if (parameters.length > 0) {
+        emit({
+          file: out,
+          takes_parameters: { start: offset(node.getStart(file)), end: offset(node.end) },
+          parameters,
+        });
+      }
     }
     if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.heritageClauses) {
       let base = null;
@@ -2055,24 +2157,28 @@ function declaredTypes(checker, file, offset, out) {
           reply,
         });
       }
-      // The type arguments that are type parameters of a function or class
-      // around the call (`axios.get<T>(url)` inside `get<T>(url)`), by
-      // position: what each caller, or each subclass, gives at that
-      // parameter is the type the call is made with.
+      // The type parameters of a function or class around the call that
+      // its type arguments are written with (`axios.get<T>(url)` inside
+      // `get<T>(url)`, or wrapped: `get<Page<T>>(url)`), by position: what
+      // each caller, or each subclass, gives at that parameter is the type
+      // the call is made with. A wrapped argument also names the types it
+      // is written with (`args`).
       const parameters = node.typeArguments.map((argument) => {
-        const parameter =
-          ts.isTypeReferenceNode(argument) && !argument.typeArguments
-            ? typeParameterOf(argument.typeName)
-            : null;
-        return parameter
-          ? {
-              holder: {
-                start: offset(parameter.parent.getStart(file)),
-                end: offset(parameter.parent.end),
-              },
-              index: parameter.parent.typeParameters.indexOf(parameter),
-            }
-          : null;
+        const held = [];
+        heldParameters(argument, 0, held);
+        if (held.length === 0) return null;
+        const bare = held.length === 1 && held[0].node === argument;
+        return {
+          wrapped: !bare,
+          held: held.map(({ parameter, owner }) => ({
+            holder: {
+              start: offset(parameter.parent.getStart(file)),
+              end: offset(parameter.parent.end),
+            },
+            index: parameter.parent.typeParameters.indexOf(parameter),
+            ...(owner ? { of: owner } : {}),
+          })),
+        };
       });
       if (parameters.some((parameter) => parameter)) {
         emit({

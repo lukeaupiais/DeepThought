@@ -31,6 +31,33 @@ from deepthought.common.cache import cache_directory
 TYPESCRIPT_VERSION = "5.9.3"
 
 
+class TypeRef(tuple):
+    """A repository declaration a written type names: (file, name, line,
+    column), unpacked as the tuple it is. ``of`` is (file, name, line,
+    position) of the repository's generic type whose type argument it is
+    written as (``ApiResponse<Item>``: Item's is ApiResponse's at 0), else
+    None. Equality and hashing are the tuple's."""
+
+    of = None
+
+    def __new__(cls, values, of=None):
+        made = super().__new__(cls, values)
+        made.of = of
+        return made
+
+    def __reduce__(self):
+        return (TypeRef, (tuple(self), self.of))
+
+
+def _type_ref(entry):
+    """The TypeRef of a declaration entry of tsfacts."""
+    of = entry.get("of")
+    return TypeRef(
+        (entry["file"], entry["name"], entry["line"], entry["column"]),
+        None if of is None else (of["file"], of["name"], of["line"], of["at"]),
+    )
+
+
 class TypeScriptMissing(RuntimeError):
     """Node.js or the TypeScript compiler is not available."""
 
@@ -76,10 +103,13 @@ class TsFacts:
     # the type argument a typed call's function returns, when its written
     # return type is one of its own type parameters.
     typed_replies: dict = field(default_factory=dict)
-    # {file: {(start byte, end byte) of a call: (((start byte, end byte) of
-    # a function or class, index) or None, ...)}}: by position, the type
-    # arguments of a call that are type parameters of a function or class
-    # around it (``axios.get<T>(url)`` inside ``get<T>(url)``).
+    # {file: {(start byte, end byte) of a call: ((wrapped, (((start byte,
+    # end byte) of a function or class, index, of), ...)) or None, ...)}}: by
+    # position, the type parameters of a function or class around a call
+    # that its type arguments are (``axios.get<T>(url)`` inside
+    # ``get<T>(url)``) or are written with (``get<Page<T>>(url)``,
+    # wrapped: the types ``typed_args`` names there are carried too; ``of``
+    # is the generic type and position it sits in, as TypeRef.of).
     type_parameter_args: dict = field(default_factory=dict)
     # {file: {(start byte, end byte) of a class: ((base file, start byte,
     # end byte), (("types", ((file, name, line, column), ...)) or
@@ -91,12 +121,20 @@ class TsFacts:
     # whose written return type is its own type parameter at that index,
     # also inside a Promise (``fetcher<T>(): Promise<T>``).
     return_parameters: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a function: (((start byte, end
+    # byte) of a function or class, index), ...)}}: the type parameters its
+    # parameters are written as (``payload: CreateType``).
+    takes_parameters: dict = field(default_factory=dict)
     # {(file, type name, line of the name): ((field name or None, line,
     # ((file, name, line, column), ...), unresolved), ...)}: the fields of
     # a class, interface or object type alias and the repository's
     # declarations of the named types each carries; None names the classes
     # and interfaces it extends or implements.
     fields: dict = field(default_factory=dict)
+    # {(file, type name, line of the name): {(field name, line): (index,
+    # ...)}}: the fields written with the declaration's own type parameters
+    # (``items: T[]``), and which.
+    field_parameters: dict = field(default_factory=dict)
     # [(file, {generator, ...})]: the protobuf types generated code
     # declares (``protoFacts`` in native/tsfacts/main.js).
     protos: list = field(default_factory=list)
@@ -213,14 +251,20 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
         elif "module" in item:
             facts.modules[(item["file"], item["module"])] = item["resolved"]
         elif "fields" in item:
+            held = {
+                (f["name"], f["line"]): tuple(f["parameters"])
+                for f in item["fields"]
+                if f.get("parameters")
+            }
+            if held:
+                facts.field_parameters[(item["file"], item["name"], item["line"])] = (
+                    held
+                )
             facts.fields[(item["file"], item["name"], item["line"])] = tuple(
                 (
                     f["name"],
                     f["line"],
-                    tuple(
-                        (t["file"], t["name"], t["line"], t["column"])
-                        for t in f["types"]
-                    ),
+                    tuple(_type_ref(t) for t in f["types"]),
                     f["unresolved"],
                 )
                 for f in item["fields"]
@@ -228,16 +272,13 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
         elif "typed_call" in item:
             facts.typed_calls.setdefault(item["file"], {})[
                 (item["typed_call"]["start"], item["typed_call"]["end"])
-            ] = tuple(
-                (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
-            )
+            ] = tuple(_type_ref(t) for t in item["types"])
         elif "typed_args" in item:
             span = (item["typed_args"]["start"], item["typed_args"]["end"])
             if item.get("reply") is not None:
                 facts.typed_replies.setdefault(item["file"], {})[span] = item["reply"]
             facts.typed_args.setdefault(item["file"], {})[span] = tuple(
-                tuple((t["file"], t["name"], t["line"], t["column"]) for t in types)
-                for types in item["args"]
+                tuple(_type_ref(t) for t in types) for types in item["args"]
             )
         elif "type_parameter_args" in item:
             facts.type_parameter_args.setdefault(item["file"], {})[
@@ -248,7 +289,31 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
             ] = tuple(
                 None
                 if p is None
-                else ((p["holder"]["start"], p["holder"]["end"]), p["index"])
+                else (
+                    p["wrapped"],
+                    tuple(
+                        (
+                            (h["holder"]["start"], h["holder"]["end"]),
+                            h["index"],
+                            None
+                            if "of" not in h
+                            else (
+                                h["of"]["file"],
+                                h["of"]["name"],
+                                h["of"]["line"],
+                                h["of"]["at"],
+                            ),
+                        )
+                        for h in p["held"]
+                    ),
+                )
+                for p in item["parameters"]
+            )
+        elif "takes_parameters" in item:
+            facts.takes_parameters.setdefault(item["file"], {})[
+                (item["takes_parameters"]["start"], item["takes_parameters"]["end"])
+            ] = tuple(
+                ((p["holder"]["start"], p["holder"]["end"]), p["index"])
                 for p in item["parameters"]
             )
         elif "return_parameter" in item:
@@ -266,10 +331,7 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
                     if "parameter" in a
                     else (
                         "types",
-                        tuple(
-                            (t["file"], t["name"], t["line"], t["column"])
-                            for t in a["types"]
-                        ),
+                        tuple(_type_ref(t) for t in a["types"]),
                     )
                     for a in base["args"]
                 ),
@@ -277,25 +339,18 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
         elif "takes" in item:
             facts.takes.setdefault(item["file"], {})[
                 (item["takes"]["start"], item["takes"]["end"])
-            ] = tuple(
-                (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
-            )
+            ] = tuple(_type_ref(t) for t in item["types"])
         elif "returns" in item:
             facts.returns.setdefault(item["file"], {})[
                 (item["returns"]["start"], item["returns"]["end"])
-            ] = tuple(
-                (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
-            )
+            ] = tuple(_type_ref(t) for t in item["types"])
         elif "types" in item:
             if item.get("unresolved"):
                 facts.unresolved_types.setdefault(item["file"], {})[
                     (item["start"], item["end"])
                 ] = item["unresolved"]
             facts.types.setdefault(item["file"], {})[(item["start"], item["end"])] = (
-                tuple(
-                    (t["file"], t["name"], t["line"], t["column"])
-                    for t in item["types"]
-                )
+                tuple(_type_ref(t) for t in item["types"])
             )
         elif "assigned" in item:
             facts.assigned.setdefault(item["file"], {})[

@@ -4645,6 +4645,55 @@ def _entry(node, info, handles, consumers, called, parent=None):
     return "uncalled", None
 
 
+# The repository's own code the subject uses that other files use too: a
+# shared piece. A change that misbehaves through one often needs its fix in
+# the shared piece instead (a table cell every table row renders, a helper
+# every caller passes through), which no walk up from the subject reaches.
+_SHARED_PIECES_LIMIT = 10
+_SHARED_PIECES = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (d)-[:CALLS|REFERENCES|USES_TYPE|REFERENCES_FUNCTION]->(t:Symbol "
+    "{repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE t.file_path IS NOT NULL AND t.file_path <> d.file_path "
+    "WITH DISTINCT t, collect(DISTINCT d.file_path) AS own "
+    "MATCH (o)-[:CALLS|REFERENCES|USES_TYPE|REFERENCES_FUNCTION]->(t) "
+    "WHERE o.file_path IS NOT NULL AND o.file_path <> t.file_path "
+    "AND NOT o.file_path IN own "
+    "WITH t, count(DISTINCT o.file_path) AS users WHERE users > 0 "
+    "RETURN t.name AS name, t.file_path AS file, t.start_line AS line, users "
+    "ORDER BY users, file, line"
+)
+
+
+async def _shared_pieces(tx, ids, repo_url, snapshot_id):
+    """``file:line`` lines naming the shared pieces the declarations
+    ``ids`` use (see ``_SHARED_PIECES``), the least widely used first: a
+    piece few files share is more likely where a fix for this change goes
+    than one the whole codebase leans on."""
+    rows = [
+        r
+        for r in await _rows(
+            tx,
+            _SHARED_PIECES,
+            ids=sorted(ids),
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        if not _is_test(r["file"] or "")
+    ]
+    shown = [
+        f"{r['file']}:{r['line']} {r['name']} (used from {r['users']} other "
+        f"file{'s' if r['users'] != 1 else ''})"
+        for r in rows[:_SHARED_PIECES_LIMIT]
+    ]
+    if len(rows) > _SHARED_PIECES_LIMIT:
+        shown.append(
+            f"and {len(rows) - _SHARED_PIECES_LIMIT} more used more widely: read "
+            "them with queryGraph"
+        )
+    return shown
+
+
 async def _completeness(
     tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
 ):
@@ -4703,8 +4752,18 @@ async def _completeness(
     suspect, more = await suspects.look_here(
         tx, list(depth), repo_url, snapshot_id, rows=_rows
     )
+    listed, listed_more = await suspects.belongs_in(
+        tx, list(depth), repo_url, snapshot_id, rows=_rows
+    )
+    shared = await _shared_pieces(tx, seeds, repo_url, snapshot_id)
     return {
         **({"look_here": suspects.lines(suspect, more)} if suspect else {}),
+        **(
+            {"belongs_in": suspects.belongs_in_lines(listed, listed_more)}
+            if listed
+            else {}
+        ),
+        **({"shared_uses": shared} if shared else {}),
         "walk": (
             f"cut: more than {len(depth)} declarations"
             if capped
@@ -5275,6 +5334,14 @@ def _places(
         blind.append(
             "places name what this reaches the way a link would, but the graph "
             "holds no link from them: read each line in look_here"
+        )
+    if completeness.get("shared_uses"):
+        answer["shared_uses"] = completeness["shared_uses"]
+    if completeness.get("belongs_in"):
+        answer["belongs_in"] = completeness["belongs_in"]
+        blind.append(
+            "lists name routes or settings like these but not them: decide "
+            "for each line in belongs_in whether they belong there"
         )
     answer["completeness"] = fmt.completeness(
         unlinked=completeness["unresolved_by_name"],

@@ -173,6 +173,139 @@ def _line(r):
     )
 
 
+# Lists a new or changed route or setting may belong in.
+#
+# The analysis keeps ``Listing`` nodes: literal collections (and deployment
+# files) whose entries name routes or environment variables, linked to what
+# they name by ``LISTS``. A route or setting an answer reaches that a list
+# leaves out, while the list names its siblings, is a place to decide: add
+# it to the list, or keep it out on purpose. Forgetting such a list is a
+# common follow-up fix, and nothing calls through a list, so no other walk
+# reaches it.
+#
+# Siblings are found from the graph alone. A route's siblings are the routes
+# of its service that share its first path segment. A setting's siblings are
+# the settings read in the same files that read it; for a deployment file,
+# which configures a whole component, the settings read anywhere in the
+# innermost component of those files.
+LIST_LIMIT = 10
+
+_LIST_REACHED = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "OPTIONAL MATCH (d)-[:HANDLES|READS_ENV]->(c) "
+    "WITH collect(d) + collect(c) AS found UNWIND found AS n "
+    "WITH DISTINCT n WHERE n:HttpRoute OR n:EnvironmentVariable "
+    "RETURN elementId(n) AS id, n:HttpRoute AS route, "
+    "coalesce(n.path, n.name) AS name, n.service AS service"
+)
+_ROUTE_LISTS = (
+    "MATCH (r) WHERE elementId(r) = $id "
+    "MATCH (l:Listing {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "kind: 'route'})-[e:LISTS]->(s:HttpRoute) "
+    "WHERE s <> r AND NOT (l)-[:LISTS]->(r) "
+    "AND coalesce(s.service, '') = coalesce(r.service, '') "
+    "RETURN l.file_path AS file, l.line AS line, "
+    "collect(DISTINCT s.path) AS siblings, collect(DISTINCT e.entry) AS entries"
+)
+_VARIABLE_LISTS = (
+    "MATCH (v) WHERE elementId(v) = $id "
+    "MATCH ()-[read:READS_ENV]->(v) "
+    "WITH v, collect(DISTINCT read.file_path) AS files "
+    "OPTIONAL MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id})"
+    "-[:PART_OF]->(c:Component) WHERE f.path IN files "
+    "WITH v, files, c ORDER BY size(coalesce(c.root, '')) DESC "
+    "WITH v, files, collect(c)[0] AS component "
+    "OPTIONAL MATCH (g:File)-[:PART_OF]->(component) "
+    "WITH v, files, collect(DISTINCT g.path) AS near "
+    "MATCH ()-[o:READS_ENV]->(s:EnvironmentVariable) "
+    "WHERE s <> v AND (o.file_path IN files OR o.file_path IN near) "
+    "WITH v, s, max(CASE WHEN o.file_path IN files THEN 1 ELSE 0 END) AS same "
+    "MATCH (l:Listing {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "kind: 'environment'})-[:LISTS]->(s) "
+    "WHERE NOT (l)-[:LISTS]->(v) AND NOT v.name IN l.entries "
+    "AND (same = 1 OR l.source = 'deployment') "
+    "RETURN l.file_path AS file, l.line AS line, "
+    "collect(DISTINCT s.name) AS siblings, [] AS entries"
+)
+
+
+def _first_segment(path):
+    for part in (path or "").split(" ")[-1].strip("/").split("/"):
+        if part:
+            return part
+    return None
+
+
+async def belongs_in(tx, ids, repo_url, snapshot_id, rows=None, limit=LIST_LIMIT):
+    """The lists that name siblings of the routes and settings the
+    declarations ``ids`` (element ids) handle or read, but not them:
+    ``[{file, line, subject, siblings, entries}]``, at most ``limit``, and
+    how many more."""
+    run = rows or _rows
+    found = {}
+    for row in await run(tx, _LIST_REACHED, ids=sorted(ids)):
+        if row["route"]:
+            first = _first_segment(row["name"])
+            if first is None:
+                continue
+            listed = await run(
+                tx,
+                _ROUTE_LISTS,
+                id=row["id"],
+                repo_url=repo_url,
+                snapshot_id=snapshot_id,
+            )
+            listed = [
+                {
+                    **r,
+                    "siblings": sorted(
+                        s for s in r["siblings"] if _first_segment(s) == first
+                    ),
+                }
+                for r in listed
+            ]
+        else:
+            listed = await run(
+                tx,
+                _VARIABLE_LISTS,
+                id=row["id"],
+                repo_url=repo_url,
+                snapshot_id=snapshot_id,
+            )
+        for r in listed:
+            if not r["siblings"]:
+                continue
+            key = (r["file"], r["line"], row["name"])
+            found.setdefault(
+                key,
+                {
+                    "file": r["file"],
+                    "line": r["line"],
+                    "subject": row["name"],
+                    "siblings": sorted(r["siblings"]),
+                    "entries": sorted(r["entries"]),
+                },
+            )
+    out = sorted(found.values(), key=lambda r: (r["file"], r["line"], r["subject"]))
+    return out[:limit], max(0, len(out) - limit)
+
+
+def belongs_in_lines(found, more):
+    """``file:line`` lines to decide, saying what each list names."""
+    out = []
+    for r in found:
+        shown = ", ".join(r["siblings"][:3])
+        others = len(r["siblings"]) - 3
+        tail = f" and {others} more" if others > 0 else ""
+        out.append(
+            f"{r['file']}:{r['line']} lists {shown}{tail} but not "
+            f"{r['subject']}: decide whether it belongs there"
+        )
+    if more:
+        out.append(f"and {more} more: read them with queryGraph (Listing)")
+    return out
+
+
 async def _rows(tx, query, **parameters):
     result = await tx.run(query, parameters)
     return [record.data() async for record in result]
