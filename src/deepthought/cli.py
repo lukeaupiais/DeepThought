@@ -14,7 +14,7 @@ from .syntax import DEFAULT_LANGUAGES
 from .scip import ingest_scip
 from .graph import GraphSnapshot, compose_graph
 from .query import QueryRequest, query_graph
-from .models import AnalysisResult
+from .core.models import AnalysisResult
 
 
 def _read_artifact(path, max_bytes):

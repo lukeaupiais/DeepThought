@@ -23,7 +23,7 @@ read as plain parameters.
 
 import re
 
-from ..definition_files import in_file
+from ..core.definition_files import in_file
 from ..syntax import identifier
 from .http import ANY_METHOD, HTTP_METHODS, join_paths
 from .model import HttpRoute, Unread

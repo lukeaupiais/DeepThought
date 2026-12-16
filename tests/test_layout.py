@@ -1,0 +1,239 @@
+"""The package layout contract of docs/architecture.md.
+
+Rules apply to modules that have moved into a layer package. Modules still at
+the root of ``deepthought`` are listed in ``LEGACY_ROOT`` until they move; the
+list may only shrink.
+"""
+
+import ast
+from pathlib import Path
+import unittest
+
+PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deepthought"
+
+# Modules at the package root that have not moved into their layer yet.
+LEGACY_ROOT = frozenset(
+    """
+    answer_format arch_rules architecture_view blast_radius call_facts calls
+    channel_sends checkout_cypher cli code_trace codeowners
+    component_dependencies components consistency contract_checks
+    data_contracts data_view declared_areas deploy_facts deployments
+    django_naming document_stores edge_coverage edit_check engine environment
+    fastapi_dependencies field_store_facts field_view fixture_probes
+    generated_files go_callgraph go_dependencies go_facts go_generated
+    go_interfaces go_types_implements gorm_naming grammar_gaps graph
+    graph_cli graph_map graph_mcp graph_queries impact_groups imports
+    indexers inheritance js_callgraph js_dependencies layer_checks layers
+    lens_view library_env name_texts navigation observability plan_apply
+    plan_check plan_docs plan_gate plan_layer plan_loop plan_overlay
+    plan_review plan_session plan_shape plan_statements plan_verify plan_view
+    prisma_schema pyright_calls pytest_fixtures python_ast_facts
+    python_dependencies python_parameter_calls python_protocols
+    python_runtime python_value_calls query query_guide result_text
+    result_use sa_generic scip scip_bases scip_calls scip_implements
+    scip_imports scip_indexing scip_uses scope_view signature_types
+    sqlc_models svelte_sfc syntax system_view text_check tool_processes
+    tool_provisioning ts_facts ts_implements ts_modules ts_receivers
+    typeorm_naming view_server vue_sfc wire_values
+    """.split()
+)
+ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
+
+# Folders at the package root that have not moved yet: packages and the
+# helper programs of root modules.
+LEGACY_ROOT_FOLDERS = frozenset(
+    """
+    _scip analysis_tools bufcheck deployfacts djangonames genfiles gocallgraph
+    gocheck gofacts gormnames oasdiffcheck prismaschema scipgo
+    service_contracts sveltesfc tsfacts tsmodules typeormnames vuesfc
+    """.split()
+)
+LAYERS = frozenset(
+    {"common", "core", "storage", "analysis", "query", "planning", "apps"}
+)
+# Development tooling, outside the engine's layers.
+TOOLING = frozenset({"evaluation"})
+
+# What each layer may import, besides itself and legacy root modules.
+ALLOWED = {
+    "common": set(),
+    "core": {"common"},
+    "storage": {"core", "common"},
+    "analysis": {"storage", "core", "common"},
+    "query": {"analysis", "storage", "core", "common"},
+    "planning": {"query", "analysis", "storage", "core", "common"},
+    "apps": {"planning", "query", "analysis", "storage", "core", "common"},
+}
+
+# Imports that break a rule today, each with the reason it is allowed for
+# now: (importing module, imported module) -> reason. Remove an entry when
+# the import goes.
+KNOWN_EXCEPTIONS = {}
+
+
+def module_name(path):
+    parts = list(path.relative_to(PACKAGE.parent).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def engine_modules():
+    for path in sorted(PACKAGE.rglob("*.py")):
+        if "native" in path.relative_to(PACKAGE).parts:
+            continue
+        if path.relative_to(PACKAGE).parts[0] in LEGACY_ROOT_FOLDERS:
+            continue
+        yield path
+
+
+def imported(path):
+    """Every ``deepthought`` module ``path`` imports, as dotted names."""
+    name = module_name(path)
+    package = name if path.name == "__init__.py" else name.rsplit(".", 1)[0]
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package.split(".")
+                base = base[: len(base) - node.level + 1]
+                module = ".".join(base + ([node.module] if node.module else []))
+            else:
+                module = node.module or ""
+            if module != "deepthought" and not module.startswith("deepthought."):
+                continue
+            for alias in node.names:
+                target = f"{module}.{alias.name}"
+                found.add(target if _is_module(target) else module)
+        elif isinstance(node, ast.Import):
+            found.update(
+                alias.name
+                for alias in node.names
+                if alias.name.startswith("deepthought.")
+            )
+    return found
+
+
+def _is_module(name):
+    path = PACKAGE.parent.joinpath(*name.split("."))
+    return path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()
+
+
+def layer(name):
+    """The layer of a dotted module name, or None for root modules."""
+    parts = name.split(".")
+    if len(parts) < 2 or parts[1] not in LAYERS | TOOLING:
+        return None
+    return parts[1]
+
+
+def adapter(name):
+    """('languages'|'frameworks', adapter name) of a module, else None."""
+    parts = name.split(".")
+    if parts[1:3] == ["analysis", "adapters"] and len(parts) >= 5:
+        return parts[3], parts[4]
+    return None
+
+
+def violations():
+    found = {}
+    for path in engine_modules():
+        source = module_name(path)
+        source_layer = layer(source)
+        if source_layer is None or source_layer in TOOLING:
+            continue
+        for target in imported(path):
+            target_layer = layer(target)
+            if target_layer is None:
+                continue  # a root module that has not moved yet
+            if target_layer in TOOLING:
+                found[(source, target)] = "imports development tooling"
+            elif target_layer != source_layer and target_layer not in ALLOWED.get(
+                source_layer, set()
+            ):
+                found[(source, target)] = f"{source_layer} imports {target_layer}"
+            elif adapter(target) and adapter(target) != adapter(source):
+                found[(source, target)] = (
+                    "imports another adapter"
+                    if adapter(source)
+                    else "reaches an adapter directly instead of through what it registered"
+                )
+    return found
+
+
+class LayoutTest(unittest.TestCase):
+    def test_no_new_modules_at_the_root(self):
+        root = {path.stem for path in PACKAGE.glob("*.py")} - ROOT_MODULES
+        self.assertEqual(
+            root - LEGACY_ROOT,
+            set(),
+            "new modules belong in a layer package (docs/architecture.md)",
+        )
+        self.assertEqual(
+            LEGACY_ROOT - root,
+            set(),
+            "moved modules must leave LEGACY_ROOT",
+        )
+
+    def test_no_new_folders_at_the_root(self):
+        folders = {
+            path.name
+            for path in PACKAGE.iterdir()
+            if path.is_dir() and path.name != "__pycache__"
+        }
+        self.assertEqual(folders - LEGACY_ROOT_FOLDERS - LAYERS - TOOLING, set())
+        self.assertEqual(
+            LEGACY_ROOT_FOLDERS - folders,
+            set(),
+            "moved folders must leave LEGACY_ROOT_FOLDERS",
+        )
+
+    def test_no_module_beside_a_folder_of_the_same_name(self):
+        pairs = []
+        for directory in [PACKAGE, *PACKAGE.rglob("*")]:
+            if not directory.is_dir() or directory.name == "__pycache__":
+                continue
+            folders = {
+                path.name.replace("_", ""): path.name
+                for path in directory.iterdir()
+                if path.is_dir() and path.name != "__pycache__"
+            }
+            for module in directory.glob("*.py"):
+                twin = folders.get(module.stem.replace("_", ""))
+                if twin is not None:
+                    pairs.append(f"{module.relative_to(PACKAGE)} beside {twin}/")
+        legacy = [pair for pair in pairs if "/" not in pair.split(" beside ")[0]]
+        self.assertEqual(sorted(set(pairs) - set(legacy)), [])
+        for pair in legacy:
+            module = pair.split(".py")[0]
+            self.assertIn(module, LEGACY_ROOT, pair)
+
+    def test_helper_programs_live_in_native_folders(self):
+        misplaced = []
+        for path in PACKAGE.rglob("*"):
+            relative = path.relative_to(PACKAGE)
+            if relative.parts[0] in LEGACY_ROOT_FOLDERS or not path.is_file():
+                continue
+            if "__pycache__" in relative.parts or "native" in relative.parts:
+                continue
+            if path.suffix in (".go", ".js", ".cjs", ".mjs", ".mod", ".sum"):
+                misplaced.append(str(relative))
+        self.assertEqual(misplaced, [], "helper programs belong in native/")
+
+    def test_layers_import_only_what_they_may(self):
+        found = violations()
+        unexpected = {
+            pair: reason
+            for pair, reason in found.items()
+            if pair not in KNOWN_EXCEPTIONS
+        }
+        self.assertEqual(unexpected, {}, "see docs/architecture.md")
+        self.assertEqual(
+            sorted(set(KNOWN_EXCEPTIONS) - set(found)),
+            [],
+            "an exception that no longer happens must leave KNOWN_EXCEPTIONS",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

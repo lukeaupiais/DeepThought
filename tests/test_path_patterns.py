@@ -1,7 +1,7 @@
 from fnmatch import fnmatchcase
 import unittest
 
-from deepthought.path_patterns import matches_any
+from deepthought.common.path_patterns import matches_any
 
 
 class MatchesAnyTests(unittest.TestCase):

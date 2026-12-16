@@ -9,7 +9,7 @@ import unittest
 
 from deepthought import js_callgraph
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.core.tools.evidence import get_rule
 from deepthought.service_contracts.messaging import _NEST_CLIENT_METHOD
 from typescript_ready import needs_typescript
 

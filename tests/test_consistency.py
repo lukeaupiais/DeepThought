@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from deepthought import AnalysisResult, check_source_consistency
 from deepthought.engine import DEFAULT_MAX_TOTAL_BYTES
-from deepthought.models import FileCoverage
+from deepthought.core.models import FileCoverage
 
 
 def artifact(files, *, analyzer="tree-sitter"):

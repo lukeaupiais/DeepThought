@@ -9,14 +9,14 @@ import unittest
 
 from deepthought import analyze_repository
 from deepthought.analysis_tools import TreeSitterTool
-from deepthought.analysis_tools.evidence import registered_rules
+from deepthought.core.tools.evidence import registered_rules
 from deepthought.inheritance import (
     BASE_IMPORTED_NAME,
     BASE_LEXICAL_NAME,
     BASE_MODULE_ATTRIBUTE,
     resolve_supertypes,
 )
-from deepthought.models import AnalysisResult
+from deepthought.core.models import AnalysisResult
 from deepthought.scip_bases import SCIP_TYPESCRIPT_BASE
 from deepthought.ts_modules import with_compiler_modules
 

@@ -601,7 +601,7 @@ async def execute(args):
 
     scip_report, scip_indexes, scratch = None, [], None
     if args.command == "index":
-        from .scratch import make_directory, remove_abandoned
+        from .common.scratch import make_directory, remove_abandoned
 
         # Scratch left by killed runs can fill the disk this run needs.
         for path in remove_abandoned():
@@ -666,7 +666,7 @@ async def _execute(args, scip_report, scip_indexes):
                 raise ValueError("Each AnalysisTool may occur once")
             if len(names) > 1 and not args.snapshot and names[0] != "tree-sitter":
                 raise ValueError("Multiple tools require --snapshot graph revision")
-            from .revisions import CommitLink, commit_link, head_commit
+            from .core.revisions import CommitLink, commit_link, head_commit
 
             # Read HEAD before any file so a commit that moves mid-run is caught.
             commit_before = head_commit(args.workspace)
@@ -678,7 +678,7 @@ async def _execute(args, scip_report, scip_indexes):
             earlier = None
             if args.previous_artifact is not None:
                 from .cli import _read_artifact
-                from .models import AnalysisResult
+                from .core.models import AnalysisResult
 
                 earlier = AnalysisResult.from_json(
                     _read_artifact(args.previous_artifact, 50_000_000).decode("utf-8")

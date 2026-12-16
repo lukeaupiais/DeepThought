@@ -36,7 +36,7 @@ from deepthought.inheritance import (
     resolve_rust_impls,
     resolve_supertypes,
 )
-from deepthought.models import AnalysisResult
+from deepthought.core.models import AnalysisResult
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_rust"

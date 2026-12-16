@@ -170,7 +170,7 @@ export const close = () => ({ type: 'CLOSE' });
     def test_imports_resolve_where_the_compiler_resolves_them(self):
         from types import SimpleNamespace
 
-        from deepthought.models import Import
+        from deepthought.core.models import Import
 
         result = SimpleNamespace(
             imports=(

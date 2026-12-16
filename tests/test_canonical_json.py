@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import unittest
 
-from deepthought.canonical_json import Records, json_sha256
+from deepthought.common.canonical_json import Records, json_sha256
 
 
 def expected(value, **options):

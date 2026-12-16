@@ -7,12 +7,12 @@ from pathlib import Path
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools.contracts import NodeData
+from deepthought.core.tools.contracts import NodeData
 from deepthought.analysis_tools.declaration_binding import (
     BINDING_RULE,
     bind_declarations,
 )
-from deepthought.analysis_tools.evidence import registered_rules
+from deepthought.core.tools.evidence import registered_rules
 
 READY = all(
     importlib.util.find_spec(m)

@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass, replace
 import re
 
-from ..definition_files import in_file
+from ..core.definition_files import in_file
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import decorated_members, identifier

@@ -11,11 +11,8 @@ from unittest.mock import patch
 
 from deepthought import code_trace
 from deepthought.analysis_tools import AnalysisTool, ToolCapability, ToolMetadata
-from deepthought.analysis_tools.contracts import (
-    StandardizedOutput,
-    ToolExecutionMetadata,
-)
-from deepthought.analysis_tools.registry import ToolRegistry
+from deepthought.core.tools.contracts import StandardizedOutput, ToolExecutionMetadata
+from deepthought.core.tools.registry import ToolRegistry
 from deepthought.evaluation import prepare
 
 CALLS = []

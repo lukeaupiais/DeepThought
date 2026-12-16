@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.core.tools.evidence import get_rule
 from deepthought.service_contracts.folding import Folder
 from deepthought.service_contracts.http import PLACEHOLDER
 from deepthought.syntax import make_parser

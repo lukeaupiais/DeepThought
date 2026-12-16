@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 import deepthought
-from deepthought.models import Diagnostic
+from deepthought.core.models import Diagnostic
 import deepthought.calls
 import deepthought.indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
