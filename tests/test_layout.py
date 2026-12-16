@@ -174,7 +174,7 @@ KNOWN_EXCEPTIONS = {
     ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
     (
         "deepthought.analysis.tools.tree_sitter.tool",
-        "deepthought.analysis.adapters.languages.go.types_implements",
+        "deepthought.analysis.adapters.languages.go.toolchain.types_implements",
     ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
     (
         "deepthought.analysis.tools.tree_sitter.tool",

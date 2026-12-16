@@ -19,7 +19,7 @@ line and name.
 
 from dataclasses import dataclass
 
-from . import facts as go_facts
+from .. import facts as go_facts
 from deepthought.analysis.tools.tree_sitter.imports import _go_modules
 
 GO_TYPES_IMPLEMENTATION = "gofacts.go-types-implementation"

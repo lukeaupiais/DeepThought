@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from deepthought import analyze_repository
-from deepthought.analysis.adapters.languages.go import (
+from deepthought.analysis.adapters.languages.go.toolchain import (
     types_implements as go_types_implements,
 )
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool

@@ -3893,7 +3893,7 @@ loses none. An interface declared outside the repository (`io.Reader`,
 
 gofacts, which type-checks every module of the repository from source,
 asks the compiler's own question for every pair it can see
-(`gofacts.go-types-implementation`, `resolved`, `deepthought.analysis.adapters.languages.go.types_implements`):
+(`gofacts.go-types-implementation`, `resolved`, `deepthought.analysis.adapters.languages.go.toolchain.types_implements`):
 for each named type and each interface with methods that the module's
 packages, and the packages they import, declare in the repository,
 `types.Implements` on the type or a pointer to it. Each interface method
