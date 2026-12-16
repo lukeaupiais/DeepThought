@@ -1536,15 +1536,46 @@ function declaredTypes(checker, file, offset, out) {
           line: at.line + 1,
           column: bytes(d.name.getStart(source)) - bytes(lineStart),
         };
-      });
+      })
+      .map((entry, index) =>
+        // Kept out of the facts written: what ownerOf needs to see.
+        Object.defineProperty(entry, "declaration", { value: declarations[index] }),
+      );
     return { local, resolved: declarations.length > 0 };
+  }
+  // Whether a type alias stands for its type parameter at ``position``
+  // itself: its body is that parameter, alone or as a member of a union or
+  // intersection (``type Reply<T> = T``, ``type Maybe<T> = T | null``).
+  function aliasStandsFor(declaration, position) {
+    if (!declaration || !ts.isTypeAliasDeclaration(declaration)) return false;
+    const parameter = (declaration.typeParameters || [])[position];
+    if (!parameter) return false;
+    const target = checker.getSymbolAtLocation(parameter.name);
+    const stands = (node, depth) => {
+      if (!node || depth > MAX_DEPTH) return false;
+      if (ts.isParenthesizedTypeNode(node)) return stands(node.type, depth + 1);
+      if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) {
+        return node.types.some((t) => stands(t, depth + 1));
+      }
+      return (
+        ts.isTypeReferenceNode(node) &&
+        !node.typeArguments &&
+        ts.isIdentifier(node.typeName) &&
+        target !== undefined &&
+        checker.getSymbolAtLocation(node.typeName) === target
+      );
+    };
+    return stands(declaration.type, 0);
   }
   // The type argument of the repository's generic type that a written type
   // sits in, as {file, name, line, at: position}, for the type arguments of
   // a reference naming one declaration of the repository; else the owner
   // around it (``Promise<Page<T>>``: Page's).
+  // A type alias that stands for the parameter itself adds no place: the
+  // argument stands where the alias is written.
   function ownerOf(local, position, owner) {
     if (local.length !== 1) return owner;
+    if (aliasStandsFor(local[0].declaration, position)) return owner;
     const { file, name, line } = local[0];
     return { file, name, line, at: position };
   }
