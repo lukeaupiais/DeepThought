@@ -78,7 +78,6 @@ PLUGINS_BEFORE_TEMPLATE = frozenset(
     frameworks/spring_cloud_stream
     frameworks/sqlalchemy
     frameworks/sqlc
-    frameworks/starlette
     frameworks/svelte
     frameworks/sveltekit
     frameworks/temporal
@@ -436,10 +435,6 @@ KNOWN_EXCEPTIONS = {
     (
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.spring.web",
-    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
-    (
-        "deepthought.analysis.tools.service_contracts.tool",
-        "deepthought.analysis.adapters.frameworks.starlette.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
         "deepthought.analysis.tools.service_contracts.tool",

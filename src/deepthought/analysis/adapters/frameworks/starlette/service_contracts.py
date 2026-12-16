@@ -434,3 +434,26 @@ def extract_starlette(tree, content, repository_id, file, definitions, found, pr
                     )
                 )
     return routes, unread
+
+
+def prepare(sources):
+    """The Starlette route reader for a project, or None when no source
+    imports Starlette: the Mounts and apps holding routes are read across
+    files first, then each file that declares routes under their paths."""
+    found = {
+        coverage.file: scan(tree, content, coverage.file)
+        for coverage, content, tree in sources
+        if b"starlette" in content
+    }
+    if not found:
+        return None
+    prefixes = compose(found)
+
+    def read(tree, content, repository_id, file, definitions):
+        if file not in found:
+            return [], []
+        return extract_starlette(
+            tree, content, repository_id, file, definitions, found, prefixes
+        )
+
+    return read
