@@ -256,6 +256,53 @@ class RopeEngineTest(unittest.TestCase):
             "def g(x):\n    return f(\n        x,\n        b=2,\n        c=3,\n    )\n",
         )
 
+    def test_keyword_only_parameters(self):
+        (self.root / "shop/options.py").write_text(
+            "def fetch(url, *, timeout=5, **extra):\n    return url\n\n\n"
+            "def send(url, *parts, verify=True):\n    return url\n\n\n"
+            "def use():\n    fetch('a', timeout=1)\n    send('b', 'c')\n"
+        )
+        first = EditRequest(
+            "add_parameter",
+            "shop/options.py",
+            1,
+            "fetch",
+            parameter=Parameter("proxy", value="None", index=2),
+        )
+        last = EditRequest(
+            "add_parameter",
+            "shop/options.py",
+            5,
+            "send",
+            parameter=Parameter("retries", default="0", value="2", index=3),
+        )
+        positional = EditRequest(
+            "add_parameter",
+            "shop/options.py",
+            1,
+            "fetch",
+            parameter=Parameter("method", default='"GET"', index=1),
+        )
+        after_extra = EditRequest(
+            "add_parameter",
+            "shop/options.py",
+            1,
+            "fetch",
+            parameter=Parameter("late", default="1", index=5),
+        )
+        result = run(self.root, [first, last, positional, after_extra])
+        self.assertEqual(
+            [o.done for _, o in result.outcomes], [True, True, True, False]
+        )
+        self.assertEqual(
+            self.read("shop/options.py"),
+            'def fetch(url, method="GET", *, timeout=5, proxy, **extra):\n'
+            "    return url\n\n\n"
+            "def send(url, *parts, verify=True, retries=0):\n    return url\n\n\n"
+            "def use():\n    fetch('a', timeout=1, proxy=None)\n"
+            "    send('b', 'c', retries=2)\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
