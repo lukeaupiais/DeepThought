@@ -325,7 +325,14 @@ function parameters(ls, source, file, pos, request, edits, notes) {
     for (const f of family) {
       const s = f.getSourceFile();
       const js = isJs(s.fileName);
-      const written = p.name + (p.type && !js ? `: ${p.type}` : "") + (p.default != null ? ` = ${p.default}` : "");
+      // A default of undefined is what an optional parameter already
+      // means: written "name?: T" (plain "name" in JavaScript).
+      const optional = p.default != null && p.default.trim() === "undefined";
+      const written =
+        p.name +
+        (optional && !js ? "?" : "") +
+        (p.type && !js ? `: ${p.type}` : "") +
+        (p.default != null && !optional ? ` = ${p.default}` : "");
       const list = f.parameters;
       const sep = gap(s.text, [...list], s);
       if (index < list.length) {
