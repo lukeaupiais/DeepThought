@@ -182,7 +182,7 @@ from deepthought.analysis.adapters.frameworks.sveltekit.routes import (
     extract_sveltekit,
     sveltekit_projects,
 )
-from . import trpc as trpc_contracts
+from deepthought.analysis.adapters.frameworks.trpc import procedures as trpc_contracts
 from deepthought.analysis.adapters.frameworks.litestar import routes as litestar_routes
 from deepthought.analysis.adapters.frameworks.starlette import (
     routes as starlette_routes,
