@@ -32,29 +32,56 @@ A layer imports only from layers below it. Nothing imports from `apps`, and
 | `common` | nothing else in `deepthought` |
 | `core` | `common` |
 | `storage` | `core`, `common` |
-| `analysis.adapters.*` | `core`, `common`, and its own package |
-| `analysis.tools.*` | `analysis.engine` helpers, `storage`, `core`, `common`, its own package |
-| `analysis.engine` | `analysis.tools`, `storage`, `core`, `common` |
+| `analysis.tools.<tool>` | other tools, `storage`, `core`, `common` |
+| `analysis.adapters.<kind>.<name>` | `analysis.tools`, `storage`, `core`, `common`, its own package |
+| `analysis.engine` | `analysis.tools`, the `analysis.adapters` loader, `storage`, `core`, `common` |
 | `query` | `analysis`, `storage`, `core`, `common` |
 | `planning` | `query`, `analysis`, `storage`, `core`, `common` |
 | `apps` | everything |
 
-## Adapters are plugins
+Plugins depend on tools and core, never the other way round. No tool and
+no part of the engine imports a language or framework plugin. The engine
+loads the plugins through `deepthought.analysis.adapters`, and each plugin
+registers what it contributes.
 
-An adapter is self-contained. A language adapter (`python`, `go`,
-`typescript`, ...) or a framework adapter (`django`, `prisma`, `gorm`,
-`fastapi`, ...) holds everything specific to that language or framework: its
-parser or compiler bridge, its pinned helper program, and the rules taken from
-its own documentation. When the adapter is loaded, it contributes what it
-brings to the engine through a registry in `core`, just as a tool registers
-with `register_tool`.
+## Three kinds of plugin around one core
 
-- An adapter never imports another adapter. Code that two adapters need is
-  shared, so it belongs in `core` or `common`.
-- The engine and the tools reach an adapter only through what it registered.
-  They never import an adapter module directly.
-- No adapter holds logic that is not specific to it. Anything reusable goes
-  below the adapters.
+**Core** (`core/`, `common/`) knows only general ideas: file, declaration,
+call, route, table, message, component. It holds the graph model, the
+evidence types and the plugin registries. It never names a language, a
+framework or a tool.
+
+**Analysis tools** (`analysis/tools/<tool>/`) answer "how do we get
+facts?". Each tool is a mechanism that works across languages: `scip` reads
+compiler indexes, `tree_sitter` parses syntax, `components` reads manifests
+and deployment files, `data_contracts` reads tables and SQL, and
+`service_contracts` reads HTTP, gRPC and queues. A tool says nothing about
+any particular language or framework.
+
+**Language plugins** (`analysis/adapters/languages/<language>/`) answer
+"what does this language bring?". When one loads, it contributes to the
+tools: its grammar to tree-sitter, its indexer (scip-python, scip-go,
+scip-typescript) to SCIP, how its dependencies install, and its own
+compiler facts (Go's type checker, the TypeScript checker).
+
+**Framework plugins** (`analysis/adapters/frameworks/<framework>/`) answer
+"what does this framework mean?". Each one is that framework's documented
+behaviour, contributed to a tool: Django routes to service contracts,
+Prisma models to data contracts, NestJS injection to calls. Each one
+declares the language it builds on.
+
+The rules:
+
+- A plugin is self-contained. It holds everything specific to its language
+  or framework: the parser or compiler bridge, the pinned helper program,
+  and the rules taken from its own documentation.
+- Plugins never import each other. A framework plugin declares its
+  language, and does not import that language's plugin. Code that two
+  plugins need is shared, so it belongs in a tool, `core` or `common`.
+- Tools and the engine never import a plugin. They use only what plugins
+  registered, so adding a language or a framework only ever adds a folder.
+- No plugin holds logic that is not specific to it. Anything reusable goes
+  into a tool, `core` or `common`.
 
 Framework knowledge must come from the framework's documented behaviour.
 It must work on every repository that uses the framework, never on one
@@ -96,5 +123,6 @@ following:
    docs.
 3. Remove the moved modules from `LEGACY_ROOT` in `tests/test_layout.py`.
 4. Add any import that still breaks a rule to `KNOWN_EXCEPTIONS`, with the
-   reason. Exceptions are temporary. The registry step removes the ones
-   where tools import adapters.
+   reason. Exceptions are temporary. They go once the code moves to the
+   plugin that owns it, or once the tool reads the plugin's contribution
+   from a registry instead of importing it.
