@@ -3715,7 +3715,10 @@ class DataContractTool(AnalysisTool):
                         and (kind, source[1], target) in sql_linked
                     ):
                         continue
-                    sql_linked.add((kind, source[1], target))
+                    if item.how != "sql-text":
+                        # Only other rules' links stand for a text: two
+                        # statements of one declaration each keep theirs.
+                        sql_linked.add((kind, source[1], target))
                     link(kind, source, target, SQL_RULES[item.how], {**extra, **place})
             for name in () if item.jpql else item.statement.catalogs:
                 # Reads of database system catalogs (Statement.catalogs).
@@ -3724,7 +3727,8 @@ class DataContractTool(AnalysisTool):
                     and ("READS", source[1], catalog(name)) in sql_linked
                 ):
                     continue
-                sql_linked.add(("READS", source[1], catalog(name)))
+                if item.how != "sql-text":
+                    sql_linked.add(("READS", source[1], catalog(name)))
                 sql_counts["catalog_reads"] = sql_counts.get("catalog_reads", 0) + 1
                 link("READS", source, catalog(name), SQL_RULES[item.how], place)
         # MyBatis mapper XML: the namespace names the mapper interface.
