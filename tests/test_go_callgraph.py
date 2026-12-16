@@ -9,10 +9,10 @@ import time
 import unittest
 from unittest import mock
 
-from deepthought import go_callgraph
+from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.engine import analyze_repository
-from deepthought.go_callgraph import (
+from deepthought.analysis.adapters.languages.go.callgraph import (
     GO_CALL_VTA,
     GO_CALLGRAPH_ENVIRONMENT_VARIABLE,
     DynamicCall,
@@ -533,7 +533,7 @@ class FailureTests(unittest.TestCase):
         # runs.
         analysis = (
             "import os, subprocess, sys, time\n"
-            "p = subprocess.Popen([sys.executable, '-m', 'deepthought.go_callgraph',"
+            "p = subprocess.Popen([sys.executable, '-m', 'deepthought.analysis.adapters.languages.go.callgraph',"
             f" {str(root)!r}, {str(root / 'out')!r}, {str(binary)!r}, str(os.getpid())],"
             " stdin=subprocess.PIPE, text=True)\n"
             'p.stdin.write(\'{"": ["."]}\'); p.stdin.close()\n'
@@ -834,7 +834,7 @@ class CallgraphToolTests(unittest.TestCase):
         self.assertEqual(child.result(), first)
 
     def test_graph_edges_carry_the_rule_and_the_producer(self):
-        import deepthought.go_callgraph as go_callgraph
+        import deepthought.analysis.adapters.languages.go.callgraph as go_callgraph
 
         returned = []
         early = go_callgraph.early_result

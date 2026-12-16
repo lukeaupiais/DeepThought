@@ -45,7 +45,7 @@ def download(root, modules, scratch, *, environ=None, timeout=600):
     with (``_joined``), when the module requires another module of the
     repository.
     """
-    from .go_facts import module_cache
+    from .facts import module_cache
 
     root = Path(root)
     scratch = Path(scratch)
@@ -56,7 +56,7 @@ def download(root, modules, scratch, *, environ=None, timeout=600):
     # Downloaded files are left writable so that the cache can be removed;
     # each module is downloaded on its own, as scip-go indexes it.
     env.update(GOMODCACHE=str(modcache), GOFLAGS="-modcacherw", GOWORK="off")
-    from .go_facts import held_modules
+    from .facts import held_modules
 
     texts = {}
     for module in modules:
@@ -137,7 +137,7 @@ def _joined(root, module, texts, held):
     that it is indexed against the code of its siblings beside it rather
     than a published release that lacks what they now declare. A module
     replacing a sibling itself, or vendored, is left as it is."""
-    from .go_facts import _go_directives, module_path
+    from .facts import _go_directives, module_path
 
     if (Path(root) / module / "vendor" / "modules.txt").is_file():
         return []
@@ -165,7 +165,7 @@ def _joined(root, module, texts, held):
 def _workfile(root, joined, texts):
     """A go.work using ``joined`` (the first is the module indexed), at the
     newest go version any of them asks for."""
-    from .go_facts import _go_directives
+    from .facts import _go_directives
 
     versions = [
         tokens[0]

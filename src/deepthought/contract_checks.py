@@ -90,7 +90,7 @@ def locate(spec, environ=None):
             f"{spec['tool']} is required to check contract changes, and building "
             "it needs go, which is not on PATH"
         )
-    from .go_facts import build
+    from .analysis.adapters.languages.go.facts import build
 
     try:
         return build(

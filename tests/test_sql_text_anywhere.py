@@ -13,7 +13,7 @@ from unittest import mock
 
 from deepthought.analysis_tools import DataContractTool
 from deepthought.data_contracts import sql_text_statement
-from deepthought.go_facts import GoFacts
+from deepthought.analysis.adapters.languages.go.facts import GoFacts
 
 
 def _grammar(name):
@@ -45,7 +45,10 @@ def analyze(files, languages):
 
     with (
         tempfile.TemporaryDirectory() as directory,
-        mock.patch("deepthought.go_facts.collect", side_effect=unchecked),
+        mock.patch(
+            "deepthought.analysis.adapters.languages.go.facts.collect",
+            side_effect=unchecked,
+        ),
     ):
         write(directory, files)
         return asyncio.run(

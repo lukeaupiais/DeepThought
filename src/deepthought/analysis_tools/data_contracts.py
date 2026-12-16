@@ -21,7 +21,7 @@ import re
 import time
 
 from .._version import __version__
-from .. import go_facts as gofacts
+from ..analysis.adapters.languages.go import facts as gofacts
 from .. import document_stores
 from .. import ts_modules
 from .. import grammar_gaps

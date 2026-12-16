@@ -552,7 +552,7 @@ def index_scip(args, directory):
     report, cut to the files the run analyzes, and the ingested indexes. A
     missing, failing or wrong-version indexer stops the run; each file without
     an index is named on stderr with the reason."""
-    from .go_callgraph import start_early
+    from .analysis.adapters.languages.go.callgraph import start_early
     from .indexers import IndexerFailure, index_for_analysis
 
     if args.language is None or "go" in args.language:

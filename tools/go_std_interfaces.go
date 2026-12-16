@@ -1,7 +1,8 @@
 // Command go_std_interfaces writes the method sets of the standard library's
-// exported interfaces as JSON, for deepthought.go_interfaces: an interface
-// of the analyzed files that embeds one (io.Reader, fmt.Stringer) has its
-// methods too, and a type implements it only with all of them.
+// exported interfaces as JSON, for
+// deepthought.analysis.adapters.languages.go.interfaces: an interface of the
+// analyzed files that embeds one (io.Reader, fmt.Stringer) has its methods
+// too, and a type implements it only with all of them.
 //
 // It reads package paths on stdin, type-checks each from source with the
 // standard library's go/types and lists every exported, non-generic
@@ -13,7 +14,7 @@
 // Usage:
 //
 //	go list std | grep -v -e internal -e vendor |
-//	  go run tools/go_std_interfaces.go > src/deepthought/go_std_interfaces.json
+//	  go run tools/go_std_interfaces.go > src/deepthought/analysis/adapters/languages/go/std_interfaces.json
 package main
 
 import (

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepthought import indexers
-from deepthought.go_dependencies import download
+from deepthought.analysis.adapters.languages.go.dependencies import download
 
 
 def write(root, files):
@@ -210,7 +210,9 @@ class IndexedModulesTest(_ProxyTest):
         self.module(root / "sub", "example.com/dep")
         # Built only on Windows: a platform pass of its own.
         write(root, {"win_windows.go": "package main\n\nfunc win() {}\n"})
-        from deepthought import go_dependencies
+        from deepthought.analysis.adapters.languages.go import (
+            dependencies as go_dependencies,
+        )
 
         with patch.object(
             go_dependencies, "download", wraps=go_dependencies.download
@@ -346,7 +348,10 @@ if __name__ == "__main__":
 
 class ModuleCacheTest(unittest.TestCase):
     def test_one_engine_module_cache_for_every_go_command(self):
-        from deepthought.go_facts import _environment, module_cache
+        from deepthought.analysis.adapters.languages.go.facts import (
+            _environment,
+            module_cache,
+        )
 
         self.assertEqual(
             module_cache({"DEEPTHOUGHT_GO_MODCACHE": "/m", "DEEPTHOUGHT_CACHE": "/c"}),

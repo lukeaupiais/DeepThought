@@ -934,7 +934,7 @@ def go_kubernetes(root, skipped=frozenset()):
     are under its Chart.yaml. A document keeps the fields the source fixes;
     text it does not fix is PLACEHOLDER. A namespace that is not fixed is
     left out, and an object whose name is not fixed is skipped."""
-    from . import go_facts
+    from .analysis.adapters.languages.go import facts as go_facts
     from .indexers import go_modules
 
     root = Path(root)

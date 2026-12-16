@@ -8,7 +8,8 @@ import stat
 import tempfile
 import unittest
 
-from deepthought import go_callgraph, js_callgraph
+from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
+from deepthought import js_callgraph
 from deepthought.analysis.adapters.frameworks.vue import sfc as vue_sfc
 from deepthought.common import tool_provisioning
 
