@@ -218,6 +218,9 @@ class DeployFactsTests(unittest.TestCase):
                 "  api:\n"
                 "    build: .\n"
                 "    container_name: ${CONTAINER_NAME}\n"
+                # The port fallback is only asked for once the schema passes.
+                "    ports:\n"
+                "      - ${HTTP_PORT}:8088\n"
                 "    environment:\n"
                 "      PORT: '8080'\n",
             },
@@ -225,7 +228,7 @@ class DeployFactsTests(unittest.TestCase):
         facts = deploy_facts.collect(self.root)
         self.assertEqual(facts.errors, [])
         (project,) = facts.compose
-        self.assertEqual(project.missing, ("CONTAINER_NAME",))
+        self.assertEqual(project.missing, ("CONTAINER_NAME", "HTTP_PORT"))
         (api,) = project.services
         self.assertEqual(dict(api.environment), {"PORT": "8080"})
 
