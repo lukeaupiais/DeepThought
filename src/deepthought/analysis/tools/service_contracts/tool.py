@@ -177,7 +177,11 @@ from deepthought.analysis.adapters.frameworks.nextjs.routes import (
     route_of,
 )
 from deepthought.analysis.adapters.frameworks.nitro import routes as nitro
-from .sveltekit import endpoint_paths, extract_sveltekit, sveltekit_projects
+from deepthought.analysis.adapters.frameworks.sveltekit.routes import (
+    endpoint_paths,
+    extract_sveltekit,
+    sveltekit_projects,
+)
 from . import trpc as trpc_contracts
 from deepthought.analysis.adapters.frameworks.litestar import routes as litestar_routes
 from deepthought.analysis.adapters.frameworks.starlette import (
