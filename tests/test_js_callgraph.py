@@ -138,6 +138,43 @@ class PointsToTests(unittest.TestCase):
             "unused", {symbols[t] for targets in bound.values() for t in targets}
         )
 
+    def test_an_awaited_call_with_type_arguments_is_bound(self):
+        # The grammar reads ``await f<T>(...)`` as a call of ``await f``:
+        # the parsed call starts at the keyword, Jelly's after it.
+        (self.root / "src/query.ts").write_text(
+            "async function query<T>(sql: string): Promise<T> {\n"
+            "  return null as T;\n"
+            "}\n"
+            "export default { query };\n"
+        )
+        (self.root / "src/reports.ts").write_text(
+            "import db from './query';\n"
+            "export async function report() {\n"
+            "  const { query } = db;\n"
+            "  const rows = await query<\n"
+            "    { name: string }[]\n"
+            "  >('select 1');\n"
+            "  const total = await query<{ n: number }>('select 2');\n"
+            "  return [rows, total];\n"
+            "}\n"
+        )
+        result = analyze_repository(self.root, repository_id="r")
+        calls = js_callgraph.points_to_calls(
+            self.root, js_callgraph.analyzed_scripts(result), _pinned()
+        )
+        symbols = {d.id: d.symbol for d in result.definitions}
+        sites = {s.id: s for s in result.call_sites}
+        bound = js_callgraph.bind_points_to_calls(result, calls, self.root)
+        self.assertEqual(
+            sorted(
+                (sites[s].line, symbols[t])
+                for s, targets in bound.items()
+                if sites[s].file == "src/reports.ts"
+                for t in targets
+            ),
+            [(4, "query"), (7, "query")],
+        )
+
     def test_graph_edges_only_for_calls_no_other_rule_links(self):
         output = asyncio.run(
             TreeSitterTool(self.root).analyze("r", languages=["typescript"])
