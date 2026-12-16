@@ -233,6 +233,19 @@ _VARIABLE_LISTS = (
     "collect(DISTINCT s.name) AS siblings, [] AS entries"
 )
 
+# A package beside the changed one that its workspace's member list leaves
+# out (the components analysis marks it ``left_out_of``).
+_PACKAGE_LISTS = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (f:File {repo_url: d.repo_url, snapshot_id: d.snapshot_id, "
+    "path: d.file_path})-[:PART_OF]->(c:Component) WHERE c.root IS NOT NULL "
+    "WITH DISTINCT c "
+    "MATCH (o:Component {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE o.left_out_of IS NOT NULL AND c.root IN o.listed_siblings "
+    "RETURN DISTINCT o.left_out_of AS file, o.root AS subject, "
+    "collect(DISTINCT c.root) AS siblings"
+)
+
 
 def _first_segment(path):
     for part in (path or "").split(" ")[-1].strip("/").split("/"):
@@ -243,7 +256,9 @@ def _first_segment(path):
 
 async def belongs_in(tx, ids, repo_url, snapshot_id, rows=None, limit=LIST_LIMIT):
     """The lists that name siblings of the routes and settings the
-    declarations ``ids`` (element ids) handle or read, but not them:
+    declarations ``ids`` (element ids) handle or read, but not them, and the
+    workspace lists that name their package but leave out a package beside
+    it:
     ``[{file, line, subject, siblings, entries}]``, at most ``limit``, and
     how many more."""
     run = rows or _rows
@@ -291,6 +306,19 @@ async def belongs_in(tx, ids, repo_url, snapshot_id, rows=None, limit=LIST_LIMIT
                     "entries": sorted(r["entries"]),
                 },
             )
+    for r in await run(
+        tx, _PACKAGE_LISTS, ids=sorted(ids), repo_url=repo_url, snapshot_id=snapshot_id
+    ):
+        found.setdefault(
+            (r["file"], 1, r["subject"]),
+            {
+                "file": r["file"],
+                "line": 1,
+                "subject": r["subject"],
+                "siblings": sorted(r["siblings"]),
+                "entries": [],
+            },
+        )
     out = sorted(found.values(), key=lambda r: (r["file"], r["line"], r["subject"]))
     return out[:limit], max(0, len(out) - limit)
 
