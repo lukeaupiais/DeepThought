@@ -49,6 +49,8 @@ import {
 	LinkAccuracy,
 	MissedLinks,
 	WorkedExampleGraph,
+	ShapeBehaviourElements,
+	FlowSignature,
 } from '../../../components/design/graph';
 
 *Design document · canonical · version 7 (15 December 2026) · describes `main` at 64761a2 (15 December 2026)*
@@ -78,6 +80,7 @@ Read from the code on `main`. Each layer opens with a picture of real code becom
 		{"href": "#structural-facts-for-grouping-a-change", "label": "Grouping facts"},
 		{"href": "#how-far-the-links-can-be-trusted", "label": "Link accuracy"},
 		{"href": "#facts-a-plans-statements-read", "label": "Statement facts"},
+		{"href": "#shape-and-behaviour-derived-from-these-facts", "label": "Shape and behaviour"},
 		{"href": "#the-same-facts-in-four-languages", "label": "Four languages"},
 		{"href": "#worked-example-three-languages-one-system", "label": "Worked example"},
 		{"href": "#reading-the-graph", "label": "Reading it"},
@@ -593,6 +596,30 @@ A plan step that changes code other files use says what exactly changes there. E
 | Every user of one shared declaration | CALLS, REFERENCES_FUNCTION, READS\_\* and WRITES\_\* into it |
 | A client that calls an endpoint directly, with no contract link | REQUESTS from code that builds its request without a generated client: inline HTTP client instances and browser page loads |
 
+## Shape and behaviour, derived from these facts
+
+Direction agreed on 16 December 2026, not yet built. Above functions, the graph is read as the shape and behaviour a developer judges: five elements, each a fixed query over the links in this document, computed per snapshot and per plan layer and never written into a snapshot.
+
+<ShapeBehaviourElements>**Shape and behaviour, read from the layers below.** Nothing here is guessed, clustered or named by a model: each element is a fixed query over links this document already defines, the same in every language.</ShapeBehaviourElements>
+
+| Element | Links it reads | Identity across versions |
+| --- | --- | --- |
+| Parts | Component, DEPLOYS, CONNECTS_TO, USES_CONTRACT_OF; Area above them | manifest name |
+| Contracts | Contract nodes, HANDLES / REQUESTS / PUBLISHES / CONSUMES, CARRIES on both sides, proto fields | contract name |
+| Data | DbTable / DbColumn, READS / WRITES, READS_COLUMN / WRITES_COLUMN, OWNS, MAPS_COLUMN, COPIES_FIELD | store, table, column |
+| Flows | an entry (handler or consumer of a contract, a process start, a UI callback through DISPATCHES_TO), then CALLS and DISPATCHES_TO forward inside the part | the entry's contract, else its declaration |
+| Steps | `decides` and `catch_handling` on calls; the data, contract and setting links of each function in the flow | kind and target |
+
+<FlowSignature>**A flow and its signature.** A flow starts at an entry (a handler or consumer of a contract, a process start, a UI callback) and follows calls and dispatch inside its part. It is shown by its signature, not its members: what it reads, checks, writes, sends and answers. Its identity across versions is the entry's contract, else the entry's declaration.</FlowSignature>
+
+Flows stop at a part's edge; what crosses it is data. A **data journey** follows one datum through WRITES_COLUMN, READS_COLUMN, CARRIES and READS_FIELD across parts and languages, using the same hops the impact walk derives.
+
+| Fact the layer needs | What the graph holds | What would hold it |
+| --- | --- | --- |
+| Checks on values (`if price == 0`) | `decides` only on a call's result | the fields and parameters a branch condition reads, and whether the branch stops; syntax plus the index's field references, all four languages |
+| Contents of literal message payloads | the destination; not the keys sent or read | the keys of a literal payload and of keyed reads at both ends |
+| What a stop answers | that the branch stops; the reply is a library call | the documented reply call and its status, read by each framework plugin |
+
 ## The same facts in four languages
 
 Same facts, same rules in all four focus languages; only the tool that answers differs.
@@ -873,6 +900,7 @@ A link type with no rule listed is written by the snapshot writer itself or exis
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 9 | 16 Dec 2026 | New section, marked as direction and not yet built: shape and behaviour derived from these facts (parts, contracts, data, flows with their signatures, steps), and the three facts it needs that the graph does not hold. |
 | 8 | 16 Dec 2026 | Written as the graph is, without built, in-review or gap markers. New: the same-seam facts a plan step reaches; code reached through indirection (call passes, bound generic repositories and fetched rows, catalogue tables, Go generated from uncommitted .proto, base-constructor routes, reply-only field writes, middleware clients). Limits updated. Main at 15b90c6. |
 | 7 | 15 Dec 2026 | New section: how far the links can be trusted (hand-checked precision per link kind, impact missed on replayed commits and the fixes it led to). Statement facts: the graph's own users statement, what a green plan lists as not seen. Indexing very large workspaces in parts. |
 | 6 | 15 Dec 2026 | New section: the facts a plan's statements read, built and missing (planning's "refine until green"). |
