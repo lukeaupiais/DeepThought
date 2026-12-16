@@ -144,6 +144,9 @@ def _steps(code, order, effects):
             "line": line,
             "key": order + [line],
         }
+        if effect.get("payload_keys"):
+            # The keys of the literal a message is built from: its shape.
+            step["detail"] = ", ".join(effect["payload_keys"])
         if effect.get("answer"):
             step["to"] = effect["answer"]
         steps.append(step)

@@ -343,3 +343,30 @@ class PassedBackTests(unittest.TestCase):
         self.assertIn("2 more failures only handed back", text)
         self.assertIn('errors.New("closed")', text)
         self.assertIn("stops: return  (", text)
+
+
+class PayloadKeyTests(unittest.TestCase):
+    def test_a_sends_keys_are_part_of_its_shape(self):
+        def card(keys):
+            return build_cards(
+                [ENTRY],
+                {},
+                {"h": {"h": []}},
+                {
+                    "h": [
+                        _fact(
+                            "PUBLISHES",
+                            "price-changed",
+                            ["MessageDestination"],
+                            payload_keys=keys,
+                        )
+                    ]
+                },
+                {},
+                {},
+                set(),
+            )[0]
+
+        before, after = card(["id"]), card(["id", "price"])
+        self.assertNotEqual(signature(before), signature(after))
+        self.assertIn("price-changed (keys id, price)", card_text(after))

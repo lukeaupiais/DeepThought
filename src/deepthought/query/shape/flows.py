@@ -93,7 +93,8 @@ _FACTS = (
     "RETURN elementId(d) AS id, d.name AS within, "
     "coalesce(d.file_path, d.path) AS file, type(r) AS how, r.line AS line, "
     "r.evidence_type AS evidence, r.decides AS decides, "
-    "r.stops_with AS stops_with, r.catch_handling AS handling, "
+    "r.stops_with AS stops_with, r.payload_keys AS payload_keys, "
+    "r.catch_handling AS handling, "
     "coalesce(x.callee, x.name) AS target, x.reason AS reason, "
     "[l IN labels(x) WHERE NOT l IN ['GraphNode', 'Contract']] AS kinds"
 )
@@ -169,7 +170,7 @@ def _element(kind, row):
             "within": row["within"],
             "at": place,
         }
-    return {
+    element = {
         "what": target,
         "kind": (row["kinds"] or ["?"])[0],
         "link": how,
@@ -177,6 +178,10 @@ def _element(kind, row):
         "at": place,
         "evidence": row["evidence"],
     }
+    if row.get("payload_keys"):
+        # The keys of the literal the message is built from.
+        element["keys"] = list(row["payload_keys"])
+    return element
 
 
 def _kind_of(row):
@@ -210,7 +215,7 @@ def _key(kind, element):
         return (element["what"], element["at"])
     if kind in ("answers", "takes"):
         return (element["what"],)
-    return (element["link"], element["what"])
+    return (element["link"], element["what"], tuple(element.get("keys") or ()))
 
 
 def signature(card):
@@ -227,6 +232,8 @@ def signature(card):
                 out.add(" ".join(["checks", *(str(w) for w in words if w)]))
             elif kind in ("answers", "takes"):
                 out.add(f"{kind} {e['what']}")
+            elif e.get("keys"):
+                out.add(f"{kind} {e['kind']} {e['what']} keys {', '.join(e['keys'])}")
             else:
                 out.add(f"{kind} {e['kind']} {e['what']}")
     return out
