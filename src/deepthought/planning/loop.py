@@ -571,6 +571,7 @@ MATCH (n:GraphNode {repo_url: $repo_url, snapshot_id: $snapshot_id,
                     qualified_name: qn})
 RETURN qn, coalesce(n.file_path, n.path) AS file,
        coalesce(n.source_start_line, n.start_line) AS line,
+       coalesce(n.source_end_line, n.end_line) AS last,
        n.name AS name, n.signature AS signature
 """
 
@@ -583,7 +584,11 @@ async def _refactored(plan):
     and the ids of the steps it covers (the engine's own text edits skip
     them), or (None, set()) without a workspace or such steps."""
     from deepthought.analysis.tools.refactor.generate import generations, reads
-    from deepthought.analysis.tools.refactor.model import EditRequest, Parameter
+    from deepthought.analysis.tools.refactor.model import (
+        CallValue,
+        EditRequest,
+        Parameter,
+    )
     from deepthought.analysis.tools.refactor.run import run_on_copy
 
     workspace = getattr(plan["service"], "workspace", None)
@@ -598,14 +603,30 @@ async def _refactored(plan):
     ]
     if not wanted:
         return None, set()
+    # The callers a step names in its ``arguments`` ({parameter: {caller:
+    # value}}), read with the steps' own code: a caller's lines say which
+    # calls pass its value.
+    named = {
+        caller
+        for c in wanted
+        for given in (c.get("arguments") or {}).values()
+        if isinstance(given, dict)
+        for caller in given
+        if caller != "*"
+    }
     rows = await _read(
         plan["service"],
         _STEP_TARGETS,
-        qns=sorted({c["target"] for c in wanted}),
+        qns=sorted({c["target"] for c in wanted} | named),
         repo_url=plan["repo_url"],
         snapshot_id=plan["snapshot_id"],
     )
     nodes = {r["qn"]: r for r in rows if r["file"]}
+    spans = {
+        qn: (r["file"], r["line"], r.get("last") or r["line"])
+        for qn, r in nodes.items()
+        if qn in named and r["line"]
+    }
     requests, owners, covered, left, files = [], [], set(), [], set()
     for c in wanted:
         n = nodes.get(c["target"])
@@ -636,18 +657,28 @@ async def _refactored(plan):
             )
         elif aspect == "signature" and c.get("signature") and n["signature"]:
             found, open_ = apply_.parameter_requests(
-                n["file"], n["line"], short, n["signature"], c["signature"]
+                n["file"],
+                n["line"],
+                short,
+                n["signature"],
+                c["signature"],
+                arguments=c.get("arguments"),
+                callers=spans,
             )
             if not found or open_:
                 continue
             for r in found:
+                given = dict(r["parameter"])
+                given["values"] = tuple(
+                    CallValue(**v) for v in given.get("values") or ()
+                )
                 requests.append(
                     EditRequest(
                         r["op"],
                         r["file"],
                         r["line"],
                         r["name"],
-                        parameter=Parameter(**r["parameter"]),
+                        parameter=Parameter(**given),
                     )
                 )
         else:
