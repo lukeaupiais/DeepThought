@@ -1307,6 +1307,18 @@ def run_indexer(
                 (shim / "pnpm").chmod(0o755)
                 env.update(_corepack_environment(env))
                 env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
+        whole = module is None and part is None and files is None
+        exhausted = _heap_exhausted_before(spec, root, before) if whole else None
+        if exhausted is not None and _no_larger_heap(env, exhausted):
+            # An earlier run over this workspace ran out of Node's heap with
+            # no less room than this one has: go straight to the parts.
+            run.reason, run.heap_exhausted = "indexer_failed", True
+            run.detail = (
+                f"An earlier run over this workspace ran out of Node's heap"
+                f" limit ({exhausted} MB), and this one would get no more."
+            )
+            run.wall_seconds = time.monotonic() - started
+            return run
         rerun_after_call_graph = True
         alone = False
         crashed = list(crashes.files) if crashes is not None else []
@@ -1428,6 +1440,8 @@ def run_indexer(
                 spec.name in NODE_INDEXERS
                 and HEAP_EXHAUSTED in result.stdout + result.stderr
             )
+            if run.heap_exhausted and whole:
+                _remember_heap_exhausted(spec, root, before, _node_heap_limit_mb(env))
             run.wall_seconds = time.monotonic() - started
             return run
         if capture_inputs(root, spec, excluded=(output, receipt_path)) != before:
@@ -2208,6 +2222,54 @@ def _indexer_heap_mb():
 
     available = _available_mb()
     return None if available is None else int(available * INDEXER_HEAP_SHARE)
+
+
+def _heap_slot(spec, root):
+    from deepthought.common.cache import cache_directory
+
+    name = _digest({"workspace": str(root), "indexer": spec.name})
+    return cache_directory() / "scip-heap" / f"{name}.json"
+
+
+def _remember_heap_exhausted(spec, root, inputs, limit):
+    """Note that a workspace-wide run of ``spec`` over ``root`` (with these
+    ``inputs``) ran out of Node's heap ``limit`` megabytes."""
+    if limit is None:
+        return
+    slot = _heap_slot(spec, root)
+    try:
+        slot.parent.mkdir(parents=True, exist_ok=True)
+        slot.write_text(json.dumps({"heap_mb": limit, "files": len(inputs)}))
+    except OSError:
+        pass
+
+
+def _heap_exhausted_before(spec, root, inputs):
+    """The heap limit, in megabytes, an earlier workspace-wide run of
+    ``spec`` over ``root`` ran out of, when the workspace has not shrunk
+    much since (at least HEAP_REMEMBERED_SHARE of the files); else None."""
+    if spec.name not in NODE_INDEXERS:
+        return None
+    try:
+        noted = json.loads(_heap_slot(spec, root).read_text())
+        if len(inputs) >= noted["files"] * HEAP_REMEMBERED_SHARE:
+            return int(noted["heap_mb"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+# A workspace that ran out of Node's heap still does with this share of its
+# files: fewer, and the workspace-wide run is tried again.
+HEAP_REMEMBERED_SHARE = 0.9
+
+
+def _no_larger_heap(env, exhausted):
+    """Whether Node run with ``env`` would get no larger heap than the
+    ``exhausted`` megabytes, by its limit or alone with the memory free."""
+    limit = _node_heap_limit_mb(env)
+    heap = _indexer_heap_mb()
+    return all(size is None or size <= exhausted for size in (limit, heap))
 
 
 def _with_heap(env, heap):
