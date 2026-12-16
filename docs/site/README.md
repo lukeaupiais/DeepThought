@@ -12,7 +12,8 @@ Requires Node.js 22.23.4 or newer.
 cd docs/site
 npm ci
 npm run dev       # http://localhost:4321, reloads on save
-npm run build     # static site in dist/
+npm run check     # type-check components and page front matter
+npm run build     # static site in dist/; fails on broken internal links
 npm run preview   # serve the built site
 ```
 

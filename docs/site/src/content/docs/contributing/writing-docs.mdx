@@ -38,8 +38,17 @@ npm ci
 npm run dev
 ```
 
-The site reloads on every save. `npm run build` produces the static site in
-`dist/` and fails on broken pages.
+The site reloads on every save. Before opening a pull request, run both
+checks:
+
+```sh
+npm run check   # type-checks Astro components and page front matter
+npm run build   # builds the static site in dist/ and fails on broken links
+```
+
+The build fails on a link to a page or heading that does not exist. Links to
+custom pages under `/design/` cannot be checked this way and are allowed by
+path.
 
 ## Pick a format
 
