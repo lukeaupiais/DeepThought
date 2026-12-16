@@ -225,6 +225,8 @@ def _reached(plan):
             test=ps._is_test(r["file"]),
         )
         row = put(r["id"], place, "stated", [r["step"]])
+        if row is not None:
+            row.setdefault("statements", set()).add(r["statement"]["kind"])
         tier = r.get("tier") or st.tier(r["statement"]["kind"])
         if (
             row is not None
@@ -387,6 +389,11 @@ def _reached(plan):
 
 # Places a rule or a use reaches that the plan's flows can settle.
 _SETTLE_KINDS = ("stated", "retest")
+# Statements that reach code doing the same thing as the step (writing the
+# same data, another implementation, another user of what the step uses):
+# the question there is whether to make the same change, which no flow's
+# behaviour answers.
+_SAME_THING = ("seam", "peers", "every")
 
 
 def _flow_settled(plan, rows):
@@ -395,7 +402,9 @@ def _flow_settled(plan, rows):
     step covers, run by at least one flow and only by flows the plan's
     layer leaves as they are (same signature, no changed code run, no
     changed data read, walked to the end), when every flow of the
-    checkout was walked."""
+    checkout was walked. A place reached as code doing the same thing as a
+    step (``_SAME_THING``) stays: whether to repeat the change there is not
+    a question of behaviour."""
     flows = plan.get("flows") or {}
     marks = flows.get("marks")
     if not marks or not flows.get("whole") or flows.get("key") != _overlay_key(plan):
@@ -403,6 +412,8 @@ def _flow_settled(plan, rows):
     out = {}
     for key, row in rows.items():
         if row["kind"] not in _SETTLE_KINDS or row["auto"] or row.get("node") is None:
+            continue
+        if row.get("statements", set()) & set(_SAME_THING):
             continue
         found = marks.get(row["node"])
         if found and all(m is None for m in found):
