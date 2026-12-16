@@ -346,7 +346,14 @@ def _signature(root, skipped):
                 "Kustomization",
                 ".env",
             ):
-                stat = (Path(root) / directory / name).stat()
+                try:
+                    stat = (Path(root) / directory / name).stat()
+                except OSError:
+                    # A committed link to a file outside the checkout (an
+                    # ``.env`` pointing at one the developer keeps locally):
+                    # nothing to read.
+                    items.append((_join(directory, name), None, None))
+                    continue
                 items.append((_join(directory, name), stat.st_size, stat.st_mtime_ns))
     return tuple(items)
 

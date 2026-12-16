@@ -329,6 +329,15 @@ class DeployFactsTests(unittest.TestCase):
         self.assertEqual(facts.compose, [])
         self.assertEqual(facts.renderings, [])
 
+    def test_a_committed_link_to_a_missing_file_is_read_as_nothing(self):
+        # A checkout may hold a link to a settings file the developer keeps
+        # outside it (``apps/web/.env -> ../../.env``).
+        _write(self.root, {"docker-compose.yml": "services:\n  web:\n    image: web\n"})
+        (self.root / "apps" / "web").mkdir(parents=True)
+        (self.root / "apps" / "web" / ".env").symlink_to("../../.env")
+        facts = deploy_facts.collect(self.root)
+        self.assertEqual([p.file for p in facts.compose], ["docker-compose.yml"])
+
     def test_no_descriptions_needs_no_tool(self):
         (self.root / "app.py").write_text("x = 1\n", encoding="utf-8")
         self.assertEqual(deploy_facts.requests(self.root), [])
