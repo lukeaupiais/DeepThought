@@ -31,7 +31,7 @@ import { contractKindWords, kindWords, type ArchitectureView, type Box, type Dra
 
 export type Level = 'system' | 'area' | 'service' | 'folder' | 'code' | 'data' | 'field';
 const KIND_WORDS: Record<string, string> = {
-  node_package: 'JavaScript package',
+  node_package: 'Node package',
   go_module: 'Go module',
   python_project: 'Python project',
   python_package: 'Python package',

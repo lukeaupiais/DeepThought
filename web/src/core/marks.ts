@@ -28,7 +28,7 @@ export const MARKS: Mark[] = [SERVICE, STORE, QUEUE, ROUTE, FILE, FUNCTION];
 /** The language each kind of build manifest builds. */
 const LANGUAGE: Record<string, string> = {
   go_module: 'Go',
-  node_package: 'JS',
+  node_package: 'JS/TS',
   python_project: 'Py',
   python_package: 'Py',
   cargo_crate: 'Rust',

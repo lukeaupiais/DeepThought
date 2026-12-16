@@ -85,7 +85,7 @@ const CHAR = 6.9;
 
 /** The second line of a drawn box. */
 const KIND_WORDS: Record<string, string> = {
-  node_package: 'JavaScript package',
+  node_package: 'Node package',
   go_module: 'Go module',
   python_project: 'Python project',
   python_package: 'Python package',
