@@ -13,7 +13,7 @@ from test_plan_check import READY, SOURCES
 from deepthought import blast_radius, plan_loop, plan_session, plan_statements
 from deepthought.common import call_budget
 from deepthought.analysis_tools import TreeSitterTool
-from deepthought.storage.graph import WriteCoordinator
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 # Why a test's shape step changes every user.
 BREAK = "every user must change"

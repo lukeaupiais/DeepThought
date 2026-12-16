@@ -206,11 +206,8 @@ class ParameterCallTests(unittest.TestCase):
 class CallerQueryTests(unittest.IsolatedAsyncioTestCase):
     async def test_callers_include_calls_through_parameters_and_values(self):
         from deepthought.graph_queries import GraphQueryService
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         repo = "https://github.com/deepthought-integration/" + uuid4().hex
         manager = Neo4jConnectionManager(

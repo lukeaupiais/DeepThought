@@ -1,6 +1,6 @@
 import unittest
 
-from deepthought import wire_values as W
+from deepthought.analysis.engine.post_processing import wire_values as W
 
 _GO_MODEL = b"""package model
 

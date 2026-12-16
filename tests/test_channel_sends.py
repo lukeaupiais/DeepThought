@@ -9,7 +9,10 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from deepthought.channel_sends import add_channel_sends, read_sends
+from deepthought.analysis.engine.post_processing.channel_sends import (
+    add_channel_sends,
+    read_sends,
+)
 
 READY = all(
     importlib.util.find_spec(name)

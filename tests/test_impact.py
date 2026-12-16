@@ -17,11 +17,8 @@ from deepthought.core.tools.contracts import (
     ToolExecutionMetadata,
 )
 from deepthought.graph_queries import GraphQueryService
-from deepthought.storage.graph import (
-    Neo4jConnectionManager,
-    WriteCoordinator,
-    setup_schema,
-)
+from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 from go_stubs import go_mod, go_stub_files, needs_go

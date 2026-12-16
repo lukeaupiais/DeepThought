@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.field_store_facts import read_stores
+from deepthought.analysis.engine.post_processing.field_store_facts import read_stores
 from deepthought.analysis.tools.tree_sitter.syntax import (
     declaration_sources,
     make_parser,

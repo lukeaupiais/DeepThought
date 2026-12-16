@@ -278,7 +278,7 @@ class SymbolSourceQueryTests(unittest.IsolatedAsyncioTestCase):
             ).consume()
 
     async def write(self, files):
-        from deepthought.storage.graph import WriteCoordinator
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         with tempfile.TemporaryDirectory() as directory:
             write(directory, files)

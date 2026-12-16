@@ -18,11 +18,8 @@ from deepthought.core.tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.storage.graph import (
-    Neo4jConnectionManager,
-    WriteCoordinator,
-    setup_schema,
-)
+from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 from deepthought.storage.graph.encoding import decode_properties
 from deepthought.storage.graph.writer import BatchConfig, GraphWriter
 

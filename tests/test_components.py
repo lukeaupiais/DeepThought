@@ -18,7 +18,7 @@ from deepthought.analysis.tools.components.manifests import (
     extract_components,
     scan_components,
 )
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )
@@ -1315,11 +1315,8 @@ class KubernetesTests(unittest.TestCase):
 class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from deepthought.graph_queries import GraphQueryService
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],
@@ -1416,7 +1413,7 @@ class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([i["path"] for i in rest["items"]], ["web/src/index.ts"])
 
     async def test_dependencies_and_component_impact(self):
-        from deepthought.storage.graph import WriteCoordinator
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         repo = self.repo + "-deps"
         self.addAsyncCleanup(self.remove_repo, repo)
@@ -1464,7 +1461,7 @@ class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(JAVA, "Provision the java grammar")
     async def test_component_impact_crosses_http_contracts(self):
-        from deepthought.storage.graph import WriteCoordinator
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         repo = self.repo + "-contracts"
         self.addAsyncCleanup(self.remove_repo, repo)
@@ -1504,7 +1501,7 @@ class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(YAML, "Provision PyYAML")
     async def test_component_impact_reaches_deployments(self):
-        from deepthought.storage.graph import WriteCoordinator
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         found = {}
         for name, files in (("k8s", KUBERNETES), ("compose", COMPOSE)):

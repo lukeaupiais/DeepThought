@@ -8,7 +8,7 @@ import unittest
 
 from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )

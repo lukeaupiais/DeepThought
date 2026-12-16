@@ -13,7 +13,7 @@ from test_plan_check import READY
 
 from deepthought import contract_checks, plan_loop
 from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
-from deepthought.storage.graph import WriteCoordinator
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 
 def _tools():

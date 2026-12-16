@@ -430,11 +430,8 @@ class ServerTests(unittest.TestCase):
 class StoredViewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from deepthought.analysis_tools import ComponentsTool
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
         from deepthought.system_view import SystemViews
         from test_components import DEPENDENCIES, contract_outputs, write
 

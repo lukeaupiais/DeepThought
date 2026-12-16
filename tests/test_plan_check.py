@@ -11,11 +11,8 @@ from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
 from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 from deepthought.graph_queries import GraphQueryService
 from deepthought.plan_check import parse_plan
-from deepthought.storage.graph import (
-    Neo4jConnectionManager,
-    WriteCoordinator,
-    setup_schema,
-)
+from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
