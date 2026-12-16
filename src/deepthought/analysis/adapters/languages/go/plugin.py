@@ -3,8 +3,9 @@
 So far it registers its refactoring engine (gopls and go/types), gofmt as
 its formatter and its ``//go:generate`` directives as code generators
 with the refactor tool,
-and the names encoding/json sends struct fields under with the
-service-contracts tool; its other parts still reach the tools directly while the
+the names encoding/json sends struct fields under with the
+service-contracts tool, and the struct field writes that name no field with
+the tree-sitter tool; its other parts still reach the tools directly while the
 language is brought into the plugin template.
 """
 
@@ -14,11 +15,13 @@ from deepthought.analysis.tools.refactor.contributions import (
     GENERATORS,
 )
 from deepthought.analysis.tools.service_contracts.contributions import WIRE_NAMES
+from deepthought.analysis.tools.tree_sitter.contributions import UNNAMED_FIELD_WRITES
 from deepthought.core.plugins import Plugin
 
 from .format import FORMATTER
 from .generate import GENERATOR
 from .refactor import ENGINE
+from .tree_sitter import scan as unnamed_field_writes
 from .wire import WIRE_NAMES as JSON_NAMES
 
 
@@ -27,6 +30,7 @@ def register(registry):
     registry.contribute(FORMATTERS, FORMATTER)
     registry.contribute(GENERATORS, GENERATOR)
     registry.contribute(WIRE_NAMES, JSON_NAMES)
+    registry.contribute(UNNAMED_FIELD_WRITES, unnamed_field_writes)
 
 
 PLUGIN = Plugin(

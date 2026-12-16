@@ -453,3 +453,75 @@ class SetupLiteralTests(unittest.TestCase):
         self.assertEqual([e["what"] for e in shown["writes"]], ["audit_log"])
         # Lines unknown: still a blind spot.
         self.assertEqual([e["what"] for e in card(None)["blind"]], ["onError"])
+
+
+class EmptyFieldTests(unittest.TestCase):
+    """A call through a function field nothing fills runs nothing."""
+
+    FIELDS = {
+        # Never written, every write known.
+        "never": {"complete": True, "writes": [], "copies": []},
+        # Written only by copying ``never``, at the same place.
+        "copy": {
+            "complete": True,
+            "writes": [{"file_path": "a.go", "line": 9, "sites": 1}],
+            "copies": [{"file_path": "a.go", "line": 9, "sites": 1, "source": "never"}],
+        },
+        # Written with a value.
+        "set": {
+            "complete": True,
+            "writes": [{"file_path": "a.go", "line": 3, "sites": 1}],
+            "copies": [],
+        },
+        # Copied from ``set``.
+        "copy_set": {
+            "complete": True,
+            "writes": [{"file_path": "a.go", "line": 5, "sites": 1}],
+            "copies": [{"file_path": "a.go", "line": 5, "sites": 1, "source": "set"}],
+        },
+        # Writes not all known (written positionally, or its address taken).
+        "unsure": {"complete": None, "writes": [], "copies": []},
+        # A write the index places nowhere.
+        "nowhere": {
+            "complete": True,
+            "writes": [{"file_path": "a.go", "line": None, "sites": 1}],
+            "copies": [],
+        },
+    }
+
+    async def read(self, query, **params):
+        if "WRITES_FIELD" in query:
+            return [{"id": i, **self.FIELDS[i]} for i in params["ids"]]
+        return [
+            {"id": "d", "line": 4, "name": "S.mws", "field": f}
+            for f in ("never", "copy", "set", "copy_set", "unsure", "nowhere")
+            if f in self.reads
+        ]
+
+    def test_empty_fields(self):
+        from deepthought.query.shape.flows import _empty_fields
+
+        empty = asyncio.run(_empty_fields(self.read, set(self.FIELDS)))
+        self.assertEqual(empty, {"never", "copy"})
+
+    def run_nothing(self, fields, **extra):
+        from deepthought.query.shape.flows import _runs_nothing
+
+        self.reads = fields
+        row = _fact(
+            "HAS_UNRESOLVED_CALL",
+            "m",
+            ["UnresolvedCall"],
+            **{"callee_read_line": 4, "callee_read_name": "mws", **extra},
+        )
+        asyncio.run(_runs_nothing(self.read, {"d": [row]}))
+        return bool(row.get("runs_nothing"))
+
+    def test_runs_nothing(self):
+        self.assertTrue(self.run_nothing({"never"}))
+        self.assertTrue(self.run_nothing({"copy"}))
+        self.assertFalse(self.run_nothing({"set"}))
+        self.assertFalse(self.run_nothing({"unsure"}))
+        # Two reads of the name on that line: which one is called is unknown.
+        self.assertFalse(self.run_nothing({"never", "copy"}))
+        self.assertFalse(self.run_nothing({"never"}, callee_read_line=5))

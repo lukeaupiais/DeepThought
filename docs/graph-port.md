@@ -921,7 +921,19 @@ the chat model. The port answers from stored edges only:
   facts on the literal's own lines and those of the code it calls instead
   of a blind call. An
   unlinked call whose site a call graph linked after all (a CALLS link with
-  the same `call_id`) is not blind either: the walk follows that link. Flows join across services: a send
+  the same `call_id`) is not blind either: the walk follows that link.
+  Nor is a call whose function is read from a field that never holds one:
+  the tree-sitter tool records which field read a call takes its function
+  from (`UnresolvedCall.callee_read_line`, `callee_read_name`: `x.f(...)`,
+  or the variable of a loop over `x.f`), and marks a `Field`
+  `writes_complete` where every write of it names it, so the index has them
+  all. A language plugin says where its code writes a field without naming
+  it (`tree_sitter.unnamed_field_writes`); Go's are positional composite
+  literals, `&x.f`, types defined from another (`type T U`), and exported
+  fields of a package other modules may import, and a field of a language
+  with no such scan is never marked. A field marked so is empty when none
+  of its writes exists or each copies a field that is empty (COPIES_FIELD
+  at the same place), and a call through it runs nothing. Flows join across services: a send
   continues in the flows serving its contract, and a write is shared with
   the flows reading the same table or column. `signature(card)` gives a
   flow's signature without places, for comparing two versions of it.

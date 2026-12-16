@@ -62,6 +62,7 @@ from deepthought.analysis.tools.service_contracts import environment_reads
 from ..components.tool import environment_name
 from ..scip import imports as scip_imports
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
+from .contributions import unnamed_field_writes
 from .syntax import (
     declaration_owners,
     DEFAULT_LANGUAGES,
@@ -1504,6 +1505,40 @@ def _within(resolution, analysed):
     )
 
 
+def _unnamed_field_writes(root, coverage):
+    """``{language: (types, fields)}`` the plugins' scans of the analyzed
+    files find (``contributions.UNNAMED_FIELD_WRITES``); a language with
+    no scan is absent, and so is one with a file that could not be read."""
+    found = {}
+    for languages, scan in unnamed_field_writes():
+        for language in languages:
+            files = [c for c in coverage if c.language == language]
+            if not files:
+                continue
+            types, fields = set(), set()
+            parsers = {}
+            try:
+                for item in files:
+                    if item.status != "analyzed":
+                        raise OSError(item.file)
+                    content = (Path(root) / item.file).read_bytes()
+                    suffix, content = script_source(item.file, content)
+                    if suffix not in parsers:
+                        parsers[suffix] = make_parser(language, suffix)
+                    scan(item.file, parsers[suffix].parse(content), types, fields)
+            except OSError:
+                continue
+            found[language] = (types, fields)
+    return found
+
+
+def _writes_complete(unnamed, language, owner, name):
+    if language not in unnamed:
+        return False
+    types, fields = unnamed[language]
+    return owner not in types and name not in fields
+
+
 @register_tool
 class TreeSitterTool(AnalysisTool):
     def __init__(self, repo_path):
@@ -2113,6 +2148,14 @@ class TreeSitterTool(AnalysisTool):
                                 ),
                                 **(
                                     {
+                                        "callee_read_line": site.callee_read[0],
+                                        "callee_read_name": site.callee_read[1],
+                                    }
+                                    if site.callee_read
+                                    else {}
+                                ),
+                                **(
+                                    {
                                         "candidates": [
                                             qualified[c] for c in resolution.candidates
                                         ]
@@ -2192,6 +2235,11 @@ class TreeSitterTool(AnalysisTool):
         )
         field_names = {}
         value_names = {}
+        # Fields whose every write names them, so the index holds all of
+        # them: those of a language whose plugin scans for the writes that
+        # name no field, outside what the scan found (``contributions``).
+        unnamed = _unnamed_field_writes(self.repo_path, result.coverage)
+        languages_of = {c.file: c.language for c in result.coverage}
         environment_nodes = {}
         line_cache = {}
         for field in fields:
@@ -2217,6 +2265,16 @@ class TreeSitterTool(AnalysisTool):
                         "coordinate_encoding": "utf-8",
                         "native_id": field.native_id,
                         **_produced(field.producer),
+                        **(
+                            {"writes_complete": True}
+                            if _writes_complete(
+                                unnamed,
+                                languages_of.get(field.file),
+                                symbols[field.owner_id].rsplit(".", 1)[-1],
+                                field.name,
+                            )
+                            else {}
+                        ),
                     },
                 )
             )
