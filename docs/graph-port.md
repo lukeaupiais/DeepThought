@@ -3622,7 +3622,7 @@ import in these corpora names the standard library or a third-party module
 ### pytest fixtures
 
 pytest hands a test the fixtures its parameters name, so the test depends on
-them without calling them (`deepthought.pytest_fixtures`). Each test function
+them without calling them (`deepthought.analysis.adapters.frameworks.pytest.fixtures`). Each test function
 (`test*`), test method (`test*` in a class named `Test*`) and fixture in a
 test module (`test_*.py`, `*_test.py`) or `conftest.py` has a USES_FIXTURE
 edge to each fixture it requests, with the `line` and `name` written:
@@ -5268,9 +5268,9 @@ A pytest test gets a fixture's value through a parameter without an
 annotation (`def test_x(app): app.route(...)`), which pyright cannot type,
 so scip-python records nothing at `route` or at anything reached from it.
 Each scip-python run whose documents include such tests indexes them a
-second time (`deepthought.fixture_probes`), in a copy of the workspace's
+second time (`deepthought.analysis.adapters.frameworks.pytest.fixture_probes`), in a copy of the workspace's
 Python files where each parameter
-that `deepthought.pytest_fixtures` resolves to a module-level fixture defaults to that fixture's value (`def test_x(*,
+that `deepthought.analysis.adapters.frameworks.pytest.fixtures` resolves to a module-level fixture defaults to that fixture's value (`def test_x(*,
 app=_f0()):`, with the fixture imported at the end of an earlier line;
 generator and async fixtures through helpers that give what they yield or
 return). Fixtures that request fixtures are rewritten the same way, and the

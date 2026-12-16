@@ -41,7 +41,7 @@ from .. import scip_implements
 from .. import go_types_implements
 from ..edge_coverage import edge_coverage
 from ..analysis.adapters.frameworks.fastapi.dependencies import dependency_uses
-from ..pytest_fixtures import FixtureUse
+from ..analysis.adapters.frameworks.pytest.fixtures import FixtureUse
 from ..python_ast_facts import ast_facts
 from ..python_runtime import read_ast_facts
 from .. import scip_uses
@@ -289,7 +289,7 @@ FIXTURE_PARAMETER_RULE = register_rule(
         "pattern_matched",
         "A test or fixture parameter names a pytest fixture, found as pytest "
         "looks it up: the class, the module, then conftest.py in each "
-        "directory up to the root (deepthought.pytest_fixtures).",
+        "directory up to the root (deepthought.analysis.adapters.frameworks.pytest.fixtures).",
     )
 )
 FIXTURE_MARK_RULE = register_rule(

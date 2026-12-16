@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import fixture_probes, indexers
+from deepthought.analysis.adapters.frameworks.pytest import fixture_probes
+from deepthought import indexers
 
 CONFTEST = """\
 import pytest
