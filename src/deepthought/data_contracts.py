@@ -1243,6 +1243,11 @@ class Statement:
     # holds the application's tables.
     catalogs: tuple[str, ...] = _field(default=(), compare=False, repr=False)
 
+    def names_tables(self):
+        """Whether it names any table: the application's or a system
+        catalog."""
+        return bool(self.reads or self.writes or self.catalogs)
+
 
 def _word(token):
     return token.lower() if token[:1].isalpha() or token[:1] == "_" else None
@@ -2323,7 +2328,7 @@ def extract_java_sql(tree, content, file, definitions, constants=None):
             if text is None or text.replace(PLACEHOLDER, "").strip() == ""
             else statement_tables(text, jpql=jpql)
         )
-        if statement and not (statement.reads or statement.writes):
+        if statement and not statement.names_tables():
             if PLACEHOLDER in text:
                 statement = None  # Its tables are in text the file does not fix.
         found.append(
@@ -4176,7 +4181,7 @@ def extract_python_sql(tree, content, file, definitions):
             continue  # Not a statement that reads or writes tables.
         # Driver parameter markers (%s, %(name)s) never name a table.
         statement = statement_tables(re.sub(r"%(?:\([^)]*\))?s", "?", text))
-        if not (statement.reads or statement.writes) and PLACEHOLDER in text:
+        if not statement.names_tables() and PLACEHOLDER in text:
             statement = None
         found.append(
             SqlUse(
@@ -6332,7 +6337,7 @@ def extract_go_sql(tree, content, file, definitions):
             if not words or words[0].lower() not in SQL_VERBS:
                 continue
             statement = statement_tables(text)
-            if not (statement.reads or statement.writes) and PLACEHOLDER in text:
+            if not statement.names_tables() and PLACEHOLDER in text:
                 statement = None
             uses.append(
                 SqlUse(
@@ -6427,7 +6432,7 @@ def go_sql_from_facts(calls, definitions):
                 ),
             )
         )
-        if not (statement.reads or statement.writes) and any(
+        if not statement.names_tables() and any(
             PLACEHOLDER in text for text, _ in statements
         ):
             statement = None
@@ -9231,7 +9236,7 @@ def _sql_statement(text):
     if text is None or text.replace(PLACEHOLDER, "").strip() == "":
         return None
     statement = statement_tables(text)
-    if not (statement.reads or statement.writes) and PLACEHOLDER in text:
+    if not statement.names_tables() and PLACEHOLDER in text:
         return None
     return statement
 
@@ -9868,10 +9873,7 @@ def extract_php_eloquent(tree, content, file, definitions):
                 )
                 if words and words[0].lower() in SQL_VERBS:
                     statement = statement_tables(text)
-                    if (
-                        not (statement.reads or statement.writes)
-                        and PLACEHOLDER in text
-                    ):
+                    if not statement.names_tables() and PLACEHOLDER in text:
                         statement = None
                     sql_uses.append(
                         SqlUse(
@@ -14062,7 +14064,7 @@ def extract_script_sql(tree, content, file, definitions, references=None):
             if not words or words[0].lower() not in SQL_VERBS:
                 continue
             statement = statement_tables(re.sub(r"\$\d+", "?", text))
-            if not (statement.reads or statement.writes) and PLACEHOLDER in text:
+            if not statement.names_tables() and PLACEHOLDER in text:
                 statement = None
             found.append(
                 SqlUse(
@@ -14104,7 +14106,7 @@ def extract_script_sql(tree, content, file, definitions, references=None):
             continue  # Not a statement that reads or writes tables.
         # Driver parameter markers ($1, ?, :name, @name) never name a table.
         statement = statement_tables(re.sub(r"\$\d+", "?", text))
-        if not (statement.reads or statement.writes) and PLACEHOLDER in text:
+        if not statement.names_tables() and PLACEHOLDER in text:
             statement = None
         found.append(
             SqlUse(

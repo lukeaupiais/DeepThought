@@ -4491,6 +4491,9 @@ export class Users {
   fragment() {
     return sql`, `;
   }
+  columns(table: string) {
+    return this.pool.any(sql`SELECT attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relname = ${table}`);
+  }
 }
 """,
     "other/package.json": "{}",
@@ -4525,6 +4528,9 @@ class ScriptSqlTests(unittest.TestCase):
             rows,
             [
                 ("READS", "Users.byEmail", "users", rule),
+                # Catalogs read with text the code does not fix are kept.
+                ("READS", "Users.columns", "pg_catalog.pg_attribute", rule),
+                ("READS", "Users.columns", "pg_catalog.pg_class", rule),
                 ("READS", "getVotes", "votes", rule),
                 ("WRITES", "Users.remove", "wallets", rule),
                 ("WRITES", "record", "audit", rule),
