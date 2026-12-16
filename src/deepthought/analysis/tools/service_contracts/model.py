@@ -3,6 +3,21 @@
 from dataclasses import dataclass
 
 
+class CallSite(str):
+    """A call ("file:line") that gives a value folded through the
+    parameters of the functions around a site, and ``through``: the calls
+    ("file:line") between it and the site, outermost first. It compares,
+    hashes and serializes as the plain "file:line"."""
+
+    def __new__(cls, site, through=()):
+        made = super().__new__(cls, site)
+        made.through = tuple(through)
+        return made
+
+    def __reduce__(self):
+        return (CallSite, (str(self), self.through))
+
+
 @dataclass(frozen=True)
 class HttpRoute:
     """A route a server declares, such as a Spring ``@GetMapping``.

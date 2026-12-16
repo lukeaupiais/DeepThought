@@ -15,12 +15,22 @@ def is_go_vendor(path):
     return path.name == "vendor" and (path / "modules.txt").is_file()
 
 
+def is_nested_checkout(path):
+    """Whether ``path`` is another repository's checkout inside this one: a
+    folder holding ``.git``, as a clone, a ``git worktree`` or a submodule
+    does. Its files belong to that checkout; walking them would index a
+    second copy of code, once per worktree."""
+    return (Path(path) / ".git").exists()
+
+
 def kept_directories(directory, dirs):
     """The subdirectories of ``directory`` a walk of the repository's own
-    files enters, sorted: neither one of ``SKIPPED_DIRECTORIES`` nor a Go
-    vendor directory."""
+    files enters, sorted: neither one of ``SKIPPED_DIRECTORIES``, a Go vendor
+    directory, nor a nested checkout."""
     return sorted(
         d
         for d in dirs
-        if d not in SKIPPED_DIRECTORIES and not is_go_vendor(Path(directory) / d)
+        if d not in SKIPPED_DIRECTORIES
+        and not is_go_vendor(Path(directory) / d)
+        and not is_nested_checkout(Path(directory) / d)
     )

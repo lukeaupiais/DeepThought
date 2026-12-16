@@ -72,11 +72,17 @@ class TsFacts:
     # column), ...), ...)}}: the same declarations for each of a call's
     # type arguments, by position.
     typed_args: dict = field(default_factory=dict)
-    # {file: {(start byte, end byte) of a call: ((start byte, end byte) of
-    # a function, index)}}: a call whose first type argument is the
-    # function's own type parameter at that index (``axios.get<T>(url)``
-    # inside ``get<T>(url)``).
-    type_parameter_calls: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a call: (((start byte, end byte) of
+    # a function or class, index) or None, ...)}}: by position, the type
+    # arguments of a call that are type parameters of a function or class
+    # around it (``axios.get<T>(url)`` inside ``get<T>(url)``).
+    type_parameter_args: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a class: ((base file, start byte,
+    # end byte), (("types", ((file, name, line, column), ...)) or
+    # ("parameter", index), ...))}}: what a class gives each type parameter
+    # of the generic repository class it extends, by position: the
+    # declarations a type names, or one of its own type parameters.
+    class_bases: dict = field(default_factory=dict)
     # {(file, type name, line of the name): ((field name or None, line,
     # ((file, name, line, column), ...), unresolved), ...)}: the fields of
     # a class, interface or object type alias and the repository's
@@ -224,13 +230,37 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
                 tuple((t["file"], t["name"], t["line"], t["column"]) for t in types)
                 for types in item["args"]
             )
-        elif "type_parameter_call" in item:
-            facts.type_parameter_calls.setdefault(item["file"], {})[
+        elif "type_parameter_args" in item:
+            facts.type_parameter_args.setdefault(item["file"], {})[
                 (
-                    item["type_parameter_call"]["start"],
-                    item["type_parameter_call"]["end"],
+                    item["type_parameter_args"]["start"],
+                    item["type_parameter_args"]["end"],
                 )
-            ] = ((item["function"]["start"], item["function"]["end"]), item["index"])
+            ] = tuple(
+                None
+                if p is None
+                else ((p["holder"]["start"], p["holder"]["end"]), p["index"])
+                for p in item["parameters"]
+            )
+        elif "class_base" in item:
+            base = item["base"]
+            facts.class_bases.setdefault(item["file"], {})[
+                (item["class_base"]["start"], item["class_base"]["end"])
+            ] = (
+                (base["class"]["file"], base["class"]["start"], base["class"]["end"]),
+                tuple(
+                    ("parameter", a["parameter"])
+                    if "parameter" in a
+                    else (
+                        "types",
+                        tuple(
+                            (t["file"], t["name"], t["line"], t["column"])
+                            for t in a["types"]
+                        ),
+                    )
+                    for a in base["args"]
+                ),
+            )
         elif "takes" in item:
             facts.takes.setdefault(item["file"], {})[
                 (item["takes"]["start"], item["takes"]["end"])

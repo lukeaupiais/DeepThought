@@ -19,9 +19,16 @@ places to look:
 - ``environment_whole``: the whole process environment read at once
   (iterated, listed or copied), so the settings read from it are matched by
   code at run time and have no name the graph can link.
+- ``sequence_number``: two files of a numbered sequence (a folder whose
+  files are named by an ordinal prefix: ``0005_add_index.sql``,
+  ``0006_rename.py``) that take the same number under different names. A
+  tool that runs the sequence in order (a migration runner) refuses or
+  misorders them; two changes made side by side each take the next free
+  number this way.
 
 The shapes are syntax only, the same in Python, Go, TypeScript and
-JavaScript; they carry no library, framework or project name.
+JavaScript (file names, for numbered sequences); they carry no library,
+framework or project name.
 """
 
 import re
@@ -62,6 +69,16 @@ RULES = {
             "have no name the graph can link.",
         )
     ),
+    "sequence_number": register_rule(
+        EvidenceRule(
+            "service-contracts.suspect-sequence-number",
+            "pattern_matched",
+            "Two files of a folder whose files are numbered in order (most of "
+            "them named by an ordinal prefix) take the same number under "
+            "different names: whatever runs the sequence in order refuses or "
+            "misorders them.",
+        )
+    ),
 }
 
 _CALLS = {
@@ -99,7 +116,7 @@ class Suspect:
     file: str
     line: int
     column: int  # 0-based
-    kind: str  # path | shared_key | environment_whole
+    kind: str  # path | shared_key | environment_whole | sequence_number
     text: str
 
 
@@ -253,3 +270,66 @@ def suspects(sources, linked):
         for file, _, line, column in uses:
             found.append(Suspect(file, line, column, "shared_key", key))
     return sorted(set(found), key=lambda s: (s.file, s.line, s.column, s.kind))
+
+
+# An ordinal prefix: digits, or groups of digits a separator joins (a date
+# and time), after an optional one-letter version marker; then the rest of
+# the name.
+_ORDINAL = re.compile(r"^[A-Za-z]?(\d+(?:[-_.]\d+)*)(?=$|[-_.])(.*)$")
+# A numbered sequence: at least this many numbers, held by at least this
+# share of the folder's files.
+_SEQUENCE_NUMBERS = 3
+_SEQUENCE_SHARE = 0.8
+
+
+def sequence_collisions(paths):
+    """The ``sequence_number`` suspects among ``paths`` (repository-relative
+    posix paths): in each folder most of whose files carry an ordinal
+    prefix, the files whose number another file takes under a different
+    name. A name is what follows the number up to its first dot, so the
+    halves of one step (``0006_x.up.sql``, ``0006_x.down.sql``) are one, and
+    so are a step's files in two languages (``05.go``, ``05.sql``). A file
+    named by the number alone is the step, and the other files of its
+    number its parts (``05.go``, ``05_test.go``, ``05_indexes.sql``). A
+    date and time (``2023-08-16-0000-create.js``) orders steps by the whole
+    name, so a shared date is no collision."""
+    folders = defaultdict(list)
+    for path in paths:
+        folder, _, name = path.rpartition("/")
+        folders[folder].append(name)
+    found = []
+    for folder, names in folders.items():
+        numbered = defaultdict(lambda: defaultdict(list))
+        for name in names:
+            match = _ORDINAL.match(name)
+            if match:
+                rest = match.group(2)
+                # A dot right after the number starts the extension: the
+                # step has no name (``05.go`` and ``05.sql`` are one step).
+                step = "" if rest.startswith(".") else rest[1:].split(".", 1)[0]
+                number = tuple(int(n) for n in re.split(r"[-_.]", match.group(1)))
+                numbered[number][step].append(name)
+        held = sum(len(f) for steps in numbered.values() for f in steps.values())
+        if len(numbered) < _SEQUENCE_NUMBERS or held < _SEQUENCE_SHARE * len(names):
+            continue
+        for number, steps in sorted(numbered.items()):
+            if len(steps) < 2 or len(number) > 1 or "" in steps:
+                # A date and time orders by the whole name, so two steps of
+                # one day are both run; a file named by the number alone is
+                # the step, and the others of its number are its parts.
+                continue
+            for step, files in sorted(steps.items()):
+                others = sorted(f for s, fs in steps.items() if s != step for f in fs)
+                for name in files:
+                    found.append(
+                        Suspect(
+                            f"{folder}/{name}" if folder else name,
+                            1,
+                            0,
+                            "sequence_number",
+                            f"number {number[0]} also taken by {', '.join(others)}"[
+                                :_TEXT_LIMIT
+                            ],
+                        )
+                    )
+    return found

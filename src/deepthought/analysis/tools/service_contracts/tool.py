@@ -193,6 +193,7 @@ from .web import (
     express_routers,
     extract_web,
     nest_settings,
+    python_module_listers,
     python_routers,
     typed_python_routers,
     python_router_parameters,
@@ -421,6 +422,9 @@ PYTHON_PAYLOAD_RULES = {
 # What a client takes the reply of a route it requests as: CARRIES edges
 # from the route marked ``side: client``, beside the types its handler
 # writes, so the reply's fields reach both sides' types.
+# How many generic classes or helpers a reply type is followed through.
+_TYPE_PARAMETER_DEPTH = 8
+
 CLIENT_REPLY_RULES = {
     "script-type-argument": register_rule(
         EvidenceRule(
@@ -2835,6 +2839,13 @@ SQL_FILE_RULE = register_rule(
         "The repository has this SQL file (*.sql) at this path.",
     )
 )
+LISTED_FILE_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.repository-contains-file",
+        "resolved",
+        "The repository has this file at this path.",
+    )
+)
 GRAPHQL_CLIENT_RULE = register_rule(
     EvidenceRule(
         "service-contracts.graphql-client-operation",
@@ -4045,6 +4056,22 @@ def _workspace_projects(root):
     return roots
 
 
+def _repository_paths(root):
+    """Every file of the repository at ``root``, as posix paths relative to
+    it, leaving out hidden folders and installed dependencies."""
+    found = []
+    for directory, folders, names in os.walk(root):
+        folders[:] = [
+            f
+            for f in folders
+            if not f.startswith(".") and f not in ("node_modules", "vendor")
+        ]
+        base = Path(directory).relative_to(root).as_posix()
+        for name in names:
+            found.append(name if base == "." else f"{base}/{name}")
+    return found
+
+
 def _projects(root, sources=()):
     """file -> the nearest directory above it with a build manifest (or a
     .csproj); None when there is none, or when it is a Go module holding
@@ -4252,9 +4279,17 @@ def _python_mounts(sources, typed=None, scope=None):
             found[coverage.file] = python_routers(
                 tree, content, (typed or {}).get(coverage.file)
             )
+    trees = {
+        coverage.file: (tree, content)
+        for coverage, content, tree in sources
+        if coverage.language == "python"
+    }
+
     mounts = {}
     if any(m for _, m, _ in found.values()):
-        for (file, name), prefixes in compose_python_prefixes(found).items():
+        for (file, name), prefixes in compose_python_prefixes(
+            found, python_module_listers(trees, found)
+        ).items():
             mounts.setdefault(file, {})[name] = prefixes
     routers = {
         (file, name): (framework, mounts.get(file, {}).get(name, [own]))
@@ -4264,11 +4299,6 @@ def _python_mounts(sources, typed=None, scope=None):
     # Routers reaching a function as an argument (``setup_routes(app)``).
     parameters = {}
     if found:
-        trees = {
-            coverage.file: (tree, content)
-            for coverage, content, tree in sources
-            if coverage.language == "python"
-        }
         held = python_router_parameters(trees, found, routers)
         for (file, function, parameter), values in held.items():
             parameters.setdefault(file, {})[(function, parameter)] = values
@@ -5512,57 +5542,117 @@ def _typed_call_start(tree, request, at):
     return at
 
 
+def _line_span(content, line):
+    """(first byte, end byte) of a 1-based line, or None."""
+    first = _byte_offset(content, line, 0)
+    if first is None:
+        return None
+    end = content.find(b"\n", first)
+    return first, len(content) if end < 0 else end
+
+
+def _class_argument(compiler, file, cls, holder, index, depth=0):
+    """What the class ``cls`` (span) of ``file`` gives the type parameter
+    ``index`` of the generic class ``holder`` (file, span) it extends,
+    directly or through other generic bases: ("types", declarations), or
+    ("parameter", index) of its own type parameters; None when it does not
+    extend it."""
+    base = compiler.class_bases.get(file, {}).get(cls)
+    if base is None or depth > _TYPE_PARAMETER_DEPTH:
+        return None
+    (base_file, start, end), given = base
+    if (base_file, (start, end)) == holder:
+        return given[index] if index < len(given) else None
+    found = _class_argument(compiler, base_file, (start, end), holder, index, depth + 1)
+    if found is not None and found[0] == "parameter":
+        return given[found[1]] if found[1] < len(given) else None
+    return found
+
+
+def _substituted(compiler, trees, holder, index, chain):
+    """The declarations the type parameter ``index`` of ``holder`` (file,
+    span of a function or class) stands for, followed out through
+    ``chain``, the calls ("file:line") from the site outward: a call
+    typed at that position gives its type argument, or passes on a type
+    parameter of its own function or class; a subclass declaration gives
+    what it extends the class with. None when the chain gives no type."""
+    for call in chain:
+        file, _, line = call.rpartition(":")
+        _, content = trees.get(file, (None, None))
+        span = (
+            None
+            if content is None or not line.isdigit()
+            else _line_span(content, int(line))
+        )
+        if span is None:
+            return None
+        first, end = span
+        classes = [
+            cls for cls in compiler.class_bases.get(file, {}) if first <= cls[0] < end
+        ]
+        if len(classes) == 1:
+            found = _class_argument(compiler, file, classes[0], holder, index)
+            if found is None:
+                return None
+            if found[0] == "types":
+                return found[1] or None
+            holder, index = (file, classes[0]), found[1]
+            continue
+        typed = compiler.typed_args.get(file, {})
+        parameters = compiler.type_parameter_args.get(file, {})
+        calls = {span for span in (*typed, *parameters) if first <= span[0] < end}
+        if len(calls) != 1:
+            return None
+        (call_span,) = calls
+        passed = parameters.get(call_span, ())
+        if index < len(passed) and passed[index] is not None:
+            holder, index = (file, passed[index][0]), passed[index][1]
+            continue
+        given = typed.get(call_span, ())
+        return (given[index] or None) if index < len(given) else None
+    return None
+
+
 def _caller_replies(request, tree, at, trees, scripts):
     """[(types, rule)]: what each caller of the shared helper that makes
     ``request`` takes the reply as (``argument_from``). When the helper's
-    request call is typed with the helper's own type parameter
-    (``axios.get<T>(url)`` inside ``get<T>(url)``), the type argument the
-    caller's call gives at that position; else the caller function's
-    written return type."""
+    request call is typed with a type parameter of the function or class
+    around it (``axios.get<T>(url)`` inside ``get<T>(url)``), the type
+    the calls between each caller and the site give it, a subclass's
+    declaration included; else the caller function's written return
+    type."""
     compiler = scripts.compiler
     start = _typed_call_start(tree, request, at)
     parameter = next(
         (
-            given
-            for span, given in compiler.type_parameter_calls.get(
+            given[0]
+            for span, given in compiler.type_parameter_args.get(
                 request.file, {}
             ).items()
             if span[0] == start
         ),
         None,
     )
-    if parameter is not None:
-        helper = _innermost(
-            tree, request.line, request.column, _FUNCTION_NODES["script"]
-        )
-        if helper is None or helper.end_byte != parameter[0][1]:
-            parameter = None
     replies = []
-    for file, _, line in (a.rpartition(":") for a in request.argument_from):
+    for site in request.argument_from:
+        file, _, line = site.rpartition(":")
         if not line.isdigit() or not file.endswith(_SCRIPT_SUFFIXES):
             continue
+        if parameter is not None:
+            chain = (*reversed(getattr(site, "through", ())), site)
+            types = _substituted(
+                compiler, trees, (request.file, parameter[0]), parameter[1], chain
+            )
+            if types:
+                replies.append((types, "script-type-argument"))
+                continue
         line = int(line)
         caller_tree, content = trees.get(file, (None, None))
-        first = None if caller_tree is None else _byte_offset(content, line, 0)
-        if first is None:
+        span = None if caller_tree is None else _line_span(content, line)
+        if span is None:
             continue
-        end = content.find(b"\n", first)
-        end = len(content) if end < 0 else end
-        if parameter is not None:
-            calls = [
-                given
-                for span, given in compiler.typed_args.get(file, {}).items()
-                if first <= span[0] < end
-            ]
-            if (
-                len(calls) == 1
-                and parameter[1] < len(calls[0])
-                and calls[0][parameter[1]]
-            ):
-                replies.append((calls[0][parameter[1]], "script-type-argument"))
-                continue
         # Read at the line's end, inside the call.
-        column = max(len(content[first:end].rstrip()) - 1, 0)
+        column = max(len(content[span[0] : span[1]].rstrip()) - 1, 0)
         function = _innermost(caller_tree, line, column, _FUNCTION_NODES["script"])
         if function is None:
             continue
@@ -6688,6 +6778,8 @@ class ServiceContractTool(AnalysisTool):
         graphql_requests = []
         graphql_documents = {}
         sql_documents = {}
+        # Files no language tool reads that a suspect site names.
+        listed_documents = {}
         client_packages = {}
         server_packages = {}
         changed = []
@@ -8615,6 +8707,34 @@ class ServiceContractTool(AnalysisTool):
                         _evidence(SQL_FILE_RULE),
                     )
                 )
+            if path not in files and path in listed_documents:
+                # A file no language tool reads that a suspect site names
+                # (a numbered migration): the repository contains it.
+                qualified = f"{repo_url}::{path}::file"
+                files[path] = NodeData(
+                    ["File"],
+                    {
+                        "qualified_name": qualified,
+                        "repo_url": repo_url,
+                        "path": path,
+                        "file_path": path,
+                        "name": path,
+                        "file_sha256": listed_documents[path],
+                    },
+                )
+                relationships.append(
+                    RelationshipData(
+                        "CONTAINS",
+                        ["Repository"],
+                        {
+                            "qualified_name": f"{repo_url}::repository",
+                            "repo_url": repo_url,
+                        },
+                        ["File"],
+                        {"qualified_name": qualified, "repo_url": repo_url},
+                        _evidence(LISTED_FILE_RULE),
+                    )
+                )
             if path not in files and grpc.proto_readers.get(path) == "protoc":
                 # A .proto file protoc reads: the repository contains it.
                 qualified = f"{repo_url}::{path}::file"
@@ -10466,6 +10586,13 @@ class ServiceContractTool(AnalysisTool):
             ),
             linked_lines,
         )
+        sequence_found = suspect_sites.sequence_collisions(_repository_paths(root))
+        for suspect in sequence_found:
+            if suspect.file not in languages_by_file:
+                listed_documents[suspect.file] = sha256(
+                    (root / suspect.file).read_bytes()
+                ).hexdigest()
+        suspect_found = [*suspect_found, *sequence_found]
         for suspect in suspect_found:
             point = (suspect.line, suspect.column)
             around = [

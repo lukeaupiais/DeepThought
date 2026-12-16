@@ -290,6 +290,53 @@ class SharedHelperReplyTests(unittest.TestCase):
         )
 
 
+GENERIC_BASE_FILES = {
+    **{k: v for k, v in HELPER_FILES.items() if k != "src/api.ts"},
+    "src/base.ts": (
+        'import { get } from "./http";\n'
+        "export abstract class ReadOnlyApi<Read> {\n"
+        "  abstract baseRoute: string;\n"
+        "  getAll() {\n"
+        "    return get<Read>(this.baseRoute);\n"
+        "  }\n"
+        "}\n"
+        "export abstract class CrudApi<Create, Read> extends ReadOnlyApi<Read> {}\n"
+    ),
+    "src/items.ts": (
+        'import { CrudApi } from "./base";\n'
+        "export interface ItemCreate { name: string; }\n"
+        "export interface Item { name: string; }\n"
+        "export class ItemApi extends CrudApi<ItemCreate, Item> {\n"
+        "  baseRoute = '/items';\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class GenericBaseReplyTests(unittest.TestCase):
+    def test_the_subclass_type_argument_is_the_reply(self):
+        # The base class requests with its own type parameter, which each
+        # subclass gives through the classes it extends.
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, GENERIC_BASE_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertEqual(
+            sorted({(f, t, r) for f, t, _, _, r in client_side(output)}),
+            [
+                (
+                    "src/items.ts",
+                    "Item",
+                    "service-contracts.client-reply-type-argument",
+                )
+            ],
+        )
+
+
 PY_FILES = {
     "server/go.mod": "module example.com/svc\n\ngo 1.22\n",
     "server/main.go": GO_SERVER,
