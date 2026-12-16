@@ -323,6 +323,53 @@ class GoPayloadTypeTests(unittest.TestCase):
         )
         self.assertIn(["Envelope.Data"], self.via)
 
+    def test_a_positional_envelope_literal_holds_what_the_helper_was_handed(self):
+        # Result builds the envelope in place, fields in declaration order.
+        found = self.carried(
+            {
+                **go_stub_files(),
+                "svc/go.mod": go_mod("example.com/shop", "github.com/gin-gonic/gin"),
+                "svc/api/types.go": TYPES,
+                "svc/main.go": GIN_ENVELOPE.replace(
+                    "\tresp := NewEnvelope(0, data)\n\tc.JSON(200, resp)\n",
+                    "\tc.JSON(200, Envelope{0, data})\n",
+                ),
+            }
+        )
+        self.assertEqual(
+            sorted({(f[1].rsplit(".", 1)[-1], f[2]) for f in found}),
+            [("Envelope", "response"), ("Order", "response")],
+        )
+        self.assertIn(["Envelope.Data"], self.via)
+
+    def test_a_page_field_holds_the_type_of_the_value_written_there(self):
+        # The handler builds a page whose any field holds its order list.
+        handler = (
+            "type Page struct {\n\tList  any   `json:\"list\"`\n\tTotal int64 `json:\"total\"`\n}\n\n"
+            "func create(c *gin.Context) {\n"
+            "\torders := []api.Order{{ID: \"1\"}}\n"
+            "\tSuccess(c, Page{List: orders, Total: 1})\n"
+            "}\n"
+        )
+        source = GIN_ENVELOPE.replace(
+            'func create(c *gin.Context) {\n\tSuccess(c, &api.Order{ID: "1"})\n}\n',
+            handler,
+        )
+        self.assertNotEqual(source, GIN_ENVELOPE)
+        found = self.carried(
+            {
+                **go_stub_files(),
+                "svc/go.mod": go_mod("example.com/shop", "github.com/gin-gonic/gin"),
+                "svc/api/types.go": TYPES,
+                "svc/main.go": source,
+            }
+        )
+        self.assertEqual(
+            sorted({(f[1].rsplit(".", 1)[-1], f[2]) for f in found}),
+            [("Envelope", "response"), ("Order", "response"), ("Page", "response")],
+        )
+        self.assertIn(["Envelope.Data", "Page.List"], self.via)
+
     def test_fiber_v3_binds_the_body_and_writes_json(self):
         # A body bound into an any (raw) is not known: unresolved.
         found = self.carried(
