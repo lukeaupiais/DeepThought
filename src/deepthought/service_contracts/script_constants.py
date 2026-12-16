@@ -18,6 +18,7 @@ from .folding import (
     Fields,
     Folder,
     _heritage,
+    _returned,
     ALTERNATIVES,
     ITEMS,
     lists_fold,
@@ -385,12 +386,70 @@ def _assigns_this(cls, name, content):
     return False
 
 
+def _constructor_value(cls, name, content):
+    """The value node of the one ``this.NAME = value`` statement written
+    directly in the body of the constructor of ``cls``, when nothing else in
+    the class assigns ``this.NAME``; None otherwise."""
+    body = cls.child_by_field_name("body")
+    constructor = next(
+        (
+            m
+            for m in (body.named_children if body is not None else ())
+            if m.type == "method_definition"
+            and text(m.child_by_field_name("name"), content) == "constructor"
+        ),
+        None,
+    )
+    block = constructor.child_by_field_name("body") if constructor else None
+    if block is None:
+        return None
+    found = []
+    for statement in block.named_children:
+        expression = (
+            statement.named_children[0]
+            if statement.type == "expression_statement" and statement.named_children
+            else None
+        )
+        if expression is None or expression.type != "assignment_expression":
+            continue
+        target = expression.child_by_field_name("left")
+        if (
+            target is not None
+            and target.type == "member_expression"
+            and target.child_by_field_name("object").type == "this"
+            and text(target.child_by_field_name("property"), content) == name
+        ):
+            found.append(expression)
+    if len(found) != 1:
+        return None
+    count, stack = 0, [cls]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        target = None
+        if node.type in ("assignment_expression", "augmented_assignment_expression"):
+            target = node.child_by_field_name("left")
+        elif node.type == "update_expression":
+            target = node.child_by_field_name("argument")
+        if (
+            target is not None
+            and target.type == "member_expression"
+            and target.child_by_field_name("object").type == "this"
+            and text(target.child_by_field_name("property"), content) == name
+        ):
+            count += 1
+    return found[0].child_by_field_name("right") if count == 1 else None
+
+
 class _SubclassFields:
     """The values a concrete subclass gives instance members: the
     initializer of the nearest field declaration from the subclass up to
-    (not including) the class whose members are read, folded in the
-    declaring module. A member a constructor parameter property declares,
-    or that the declaring module assigns through ``this``, has none."""
+    (not including) the class whose members are read, or the one value its
+    own constructor assigns the member, folded in the declaring module.
+    Field initializers and constructor bodies of a subclass run after the
+    base constructor returns, so either wins over what the base assigns. A
+    member a constructor parameter property declares, or that the declaring
+    module assigns through ``this`` elsewhere, has none."""
 
     def __init__(self, folder_of, node, file, above, files):
         self.folder_of = folder_of
@@ -415,6 +474,11 @@ class _SubclassFields:
             fields, parameter = folder._fields(node, name)
             if parameter is not None or len(fields) > 1:
                 return None
+            assigned = _constructor_value(node, name, content)
+            if assigned is not None and not (
+                fields and fields[0].child_by_field_name("value") is not None
+            ):
+                return folder.argument(assigned)
             if fields:
                 value = fields[0].child_by_field_name("value")
                 if value is None or any(
@@ -430,6 +494,42 @@ class _SubclassFields:
             )
             if node is not None and file is None:
                 return None  # the class whose members are read
+        return None
+
+    def called(self, name, arguments, depth=0):
+        """What ``this.NAME(...)`` returns for this subclass's instances when
+        the nearest declaration of NAME from the subclass up to (not
+        including) the class whose code calls it is a field holding a
+        function (written in place or named: ``itemRoute = routes.itemOf``),
+        with that function's parameters taking ``arguments``; None
+        otherwise."""
+        node, file = self.node, self.file
+        while node is not None:
+            folder = self.folder_of(file)
+            fields, parameter = folder._fields(node, name)
+            if parameter is not None or len(fields) > 1:
+                return None
+            if not fields and folder._methods(node, name):
+                return None  # a method of its own: not followed here
+            if fields:
+                value = fields[0].child_by_field_name("value")
+                function = folder.function_value(value) if value is not None else None
+                if function is None:
+                    return None
+                returned = _returned(function.child_by_field_name("body"))
+                if returned is None:
+                    return None
+                found = folder.with_arguments(function, arguments).evaluate(
+                    returned, depth + 1
+                )
+                return found if isinstance(found, str) else None
+            node, file = (
+                (self.above[node.id][1], self.files.get(self.above[node.id][1].id))
+                if node.id in self.above
+                else (None, None)
+            )
+            if node is not None and file is None:
+                return None
         return None
 
     def __eq__(self, other):
