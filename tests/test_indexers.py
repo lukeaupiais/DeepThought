@@ -296,9 +296,13 @@ class IndexersTest(unittest.TestCase):
             self.assertEqual(project["include"], [])
 
     def test_a_workspace_run_no_heap_holds_is_indexed_in_parts(self):
+        from deepthought import python_dependencies
+
         self.fake("scip-python")
         (self.root / "top.py").write_text("x = 1\n")
+        install = mock.Mock(wraps=python_dependencies.install)
         with (
+            mock.patch.object(python_dependencies, "install", install),
             mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
             mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
             mock.patch.object(indexers, "PART_FLOOR", 1),
@@ -321,6 +325,8 @@ class IndexersTest(unittest.TestCase):
             self.assertEqual(entry["status"], "covered", (path, entry))
             self.assertEqual(entry["pass"], "part")
         self.assertEqual(indexers.failed_files(report), {})
+        # The workspace-wide run and its parts share one install.
+        self.assertEqual(install.call_count, 1)
 
     def test_heap_limit_set_replaces_one_already_given(self):
         env = indexers._with_heap({"NODE_OPTIONS": "--a --max-old-space-size=100"}, 7)

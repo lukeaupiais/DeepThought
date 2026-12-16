@@ -1139,6 +1139,12 @@ def run_indexer(
 
             # A nested project's own declarations, not the whole workspace's;
             # the workspace's own packages are read from its source.
+            if installed is None and module is None and dependencies_dir:
+                # The workspace-wide run's environment stays for the parts
+                # that may follow it (``_index_in_parts``).
+                installed = _prepared_python(
+                    root, Path(dependencies_dir), environ, timeout
+                )
             dependencies = installed or install(
                 base,
                 scratch,
@@ -1962,6 +1968,27 @@ def _prepared_packages(root, directory, environ, timeout):
     return prepared
 
 
+def _prepared_python(root, directory, environ, timeout):
+    """The workspace's Python environment for scip-python
+    (``python_dependencies.install``), installed once per ``directory``."""
+    from .python_dependencies import install, workspace_distributions
+
+    record = directory / "python-environment.json"
+    if record.is_file():
+        return json.loads(record.read_text())
+    target = directory / "python-environment"
+    target.mkdir(parents=True, exist_ok=True)
+    installed = install(
+        root,
+        target,
+        environ=environ,
+        timeout=install_timeout(timeout, environ),
+        provided=workspace_distributions(root),
+    )
+    record.write_text(json.dumps(installed))
+    return installed
+
+
 def _prepared_go_modules(root, directory, environ, timeout):
     """What the workspace's Go modules require, downloaded once per
     ``directory`` (see ``deepthought.go_dependencies``)."""
@@ -2418,42 +2445,36 @@ def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **opt
     if depth and len(plan) < 2:
         # Nothing smaller to index: the part that failed stays failed.
         return []
-    with scratch_directories.temporary_directory("deepthought-parts-") as scratch:
-        if spec.name == "scip-python" and "installed" not in options:
-            # The parts share one installed environment.
-            from .python_dependencies import install, workspace_distributions
-
-            options["installed"] = install(
-                root,
-                scratch,
-                environ=options.get("environ"),
-                timeout=install_timeout(
-                    options.get("timeout", 600), options.get("environ")
-                ),
-                provided=workspace_distributions(root),
-            )
-        runs = []
-        for part, chosen in plan:
-            name = sha256(json.dumps([part, chosen]).encode()).hexdigest()[:16]
-            extra = run_indexer(
+    if spec.name == "scip-python" and "installed" not in options:
+        # The parts share the workspace-wide run's installed environment.
+        options["installed"] = _prepared_python(
+            root,
+            Path(options["dependencies_dir"]),
+            options.get("environ"),
+            options.get("timeout", 600),
+        )
+    runs = []
+    for part, chosen in plan:
+        name = sha256(json.dumps([part, chosen]).encode()).hexdigest()[:16]
+        extra = run_indexer(
+            spec,
+            root,
+            Path(directory) / f"{spec.name}-part-{name}.scip",
+            files=chosen,
+            part=project if spec.name == "scip-typescript" else part,
+            **options,
+        )
+        runs.append(extra)
+        if extra.heap_exhausted and len(chosen) > 1 and depth < PART_DEPTH:
+            runs += _index_in_parts(
                 spec,
                 root,
-                Path(directory) / f"{spec.name}-part-{name}.scip",
-                files=chosen,
-                part=project if spec.name == "scip-typescript" else part,
+                directory,
+                chosen,
+                depth=depth + 1,
+                project=project,
                 **options,
             )
-            runs.append(extra)
-            if extra.heap_exhausted and len(chosen) > 1 and depth < PART_DEPTH:
-                runs += _index_in_parts(
-                    spec,
-                    root,
-                    directory,
-                    chosen,
-                    depth=depth + 1,
-                    project=project,
-                    **options,
-                )
     return runs
 
 
