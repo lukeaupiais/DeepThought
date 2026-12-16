@@ -16,7 +16,9 @@ from deepthought.analysis_tools.data_contracts import DataContractTool
 from deepthought.analysis_tools.service_contracts import ServiceContractTool
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.engine import analyze_repository
-from deepthought.ts_modules import with_compiler_modules
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    with_compiler_modules,
+)
 
 from typescript_ready import needs_typescript
 

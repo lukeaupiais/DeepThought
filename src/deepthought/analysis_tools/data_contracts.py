@@ -23,7 +23,7 @@ import time
 from .._version import __version__
 from ..analysis.adapters.languages.go import facts as gofacts
 from .. import document_stores
-from .. import ts_modules
+from ..analysis.adapters.languages.typescript import modules as ts_modules
 from .. import grammar_gaps
 from ..analysis.adapters.frameworks.gorm.naming import NOT_SELECTED as GORM_NOT_SELECTED
 from ..analysis.adapters.frameworks.gorm.naming import lookup as gorm_lookup
@@ -3204,7 +3204,8 @@ class DataContractTool(AnalysisTool):
 
         for access in sa_accesses:
             if access.model.startswith(("self.", "cls.")):
-                continue  # A held model: deepthought.analysis.adapters.frameworks.sqlalchemy.generic_models reads it.
+                # A held model: the SQLAlchemy plugin's generic_models reads it.
+                continue
             core = core_table(access)
             if core is not None:
                 target, scip = core
@@ -7258,7 +7259,7 @@ def _checked_receivers(root, result, references, calls):
     method (``Repository<E>``). The checker runs once, on those calls."""
     from ..data_contracts import TYPEORM_METHOD_SYMBOL, _TYPEORM_BUILDER_START
     from ..scip_calls import _Lines, _to_index
-    from ..ts_receivers import checked_calls
+    from ..analysis.adapters.languages.typescript.receivers import checked_calls
 
     lines = _Lines(Path(root))
     wanted, methods = {}, {}
@@ -7343,7 +7344,7 @@ def _generic_bindings(root, result, lookups):
     resolves it. ``root`` is the workspace or its prepared copy, whose
     paths are the workspace's."""
     from ..scip_calls import _Lines, _to_index
-    from ..ts_receivers import class_bindings
+    from ..analysis.adapters.languages.typescript.receivers import class_bindings
 
     if not lookups:
         return {}
@@ -7393,16 +7394,17 @@ def _generic_bindings(root, result, lookups):
 
 
 def _receiver_facts(root, wanted, checked_calls, after=None):
-    """The checker's facts for ``wanted`` calls, and how the packages it
-    types them with were found; ``after(prepared root, facts)`` then runs
-    in the same prepared workspace. The checker types ``Repository<E>`` only
-    with TypeORM's declarations in ``node_modules``: a workspace that
-    declares packages and has none (a fresh checkout; the indexers install
-    into a copy they remove) is copied and installed as for scip-typescript
-    (``deepthought.js_dependencies``), and the checker runs on the copy,
+    """The checker's facts for ``wanted`` calls, and how the packages it types
+    them with were found; ``after(prepared root, facts)`` then runs in the same
+    prepared workspace. The checker types ``Repository<E>`` only with TypeORM's
+    declarations in ``node_modules``: a workspace that declares packages and
+    has none (a fresh checkout; the indexers install into a copy they remove)
+    is copied and installed as for scip-typescript
+    (``deepthought.analysis.adapters.languages.typescript.dependencies``), and
+    the checker runs on the copy,
     whose paths are the workspace's."""
     from ..indexers import INSTALL_TIMEOUT_FLOOR_SECONDS, install_timeout
-    from ..js_dependencies import prepare
+    from ..analysis.adapters.languages.typescript.dependencies import prepare
     from ..common.scratch import temporary_directory
 
     if not wanted:

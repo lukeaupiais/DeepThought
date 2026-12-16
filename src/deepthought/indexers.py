@@ -38,7 +38,7 @@ from .analysis.adapters.languages.go.callgraph import (
     early_call_graph_running,
     wait_early,
 )
-from .js_dependencies import pnpm_workspace
+from .analysis.adapters.languages.typescript.dependencies import pnpm_workspace
 from .core.models import Diagnostic, is_relative_file
 
 PROFILE_VERSION = 2
@@ -1214,7 +1214,10 @@ def run_indexer(
             # meet, `pnpm ls` too: the exact release named there (or, for a
             # range, the one packageManager pins) lists the workspaces,
             # through corepack, as it installed them.
-            from .js_dependencies import _corepack_environment, pnpm_release
+            from .analysis.adapters.languages.typescript.dependencies import (
+                _corepack_environment,
+                pnpm_release,
+            )
 
             release = pnpm_release(cwd)
             corepack = shutil.which("corepack", path=env.get("PATH"))
@@ -1589,12 +1592,12 @@ def _probe_fixtures(
     parsed,
     inputs,
 ):
-    """Add to ``parsed`` what scip-python gives the code of tests and
-    fixtures once their fixture parameters are typed
-    (``deepthought.analysis.adapters.frameworks.pytest.fixture_probes``): a second run over a rewritten copy of
-    the workspace's Python files, limited to the directory holding this
-    run's rewritten files. Returns the counts for the receipt, or None when
-    nothing is rewritten."""
+    """Add to ``parsed`` what scip-python gives the code of tests and fixtures
+    once their fixture parameters are typed
+    (``deepthought.analysis.adapters.frameworks.pytest.fixture_probes``): a
+    second run over a rewritten copy of the workspace's Python files, limited
+    to the directory holding this run's rewritten files. Returns the counts for
+    the receipt, or None when nothing is rewritten."""
     from ._scip import scip_pb2
     from .analysis.adapters.frameworks.pytest.fixture_probes import (
         HELPERS,
@@ -1692,7 +1695,9 @@ def _library_env(spec, parsed, dependencies, directories):
         if spec.name == "scip-python":
             site = (dependencies or {}).get("site")
             return python_symbol_env(site, packages) if site else {}
-        from .js_dependencies import install_directories
+        from .analysis.adapters.languages.typescript.dependencies import (
+            install_directories,
+        )
 
         # The project's own folder first, then each folder packages were
         # installed in (a nested service's package.json installs beside it).
@@ -1739,9 +1744,13 @@ _KEPT_AFTER_INSTALL = {"scip-python"}
 
 
 # The engine's code that installs or fetches what each indexer's runs read
-# beside the workspace (``deepthought.js_dependencies`` and so on).
+# beside the workspace
+# (``deepthought.analysis.adapters.languages.typescript.dependencies`` and so
+# on).
 _DEPENDENCY_STEPS = {
-    "scip-typescript": ("deepthought.js_dependencies",),
+    "scip-typescript": (
+        "deepthought.analysis.adapters.languages.typescript.dependencies",
+    ),
     "scip-go": ("deepthought.analysis.adapters.languages.go.dependencies",),
     "scip-python": ("deepthought.analysis.adapters.languages.python.dependencies",),
 }
@@ -1969,7 +1978,7 @@ def _node_heap_limit_mb(env):
 def _indexer_heap_mb():
     """The heap a Node indexer run alone gets: a share of the memory free
     now (see js_callgraph._available_mb), or None when that is unknown."""
-    from .js_callgraph import _available_mb
+    from .analysis.adapters.languages.typescript.callgraph import _available_mb
 
     available = _available_mb()
     return None if available is None else int(available * INDEXER_HEAP_SHARE)
@@ -1996,8 +2005,9 @@ def _without_logs(value):
 
 def _prepared_packages(root, directory, environ, timeout):
     """The workspace's packages for scip-typescript, installed once per
-    ``directory`` (see ``deepthought.js_dependencies``)."""
-    from .js_dependencies import prepare
+    ``directory`` (see
+    ``deepthought.analysis.adapters.languages.typescript.dependencies``)."""
+    from .analysis.adapters.languages.typescript.dependencies import prepare
 
     record = directory / "typescript-packages.json"
     if record.is_file():

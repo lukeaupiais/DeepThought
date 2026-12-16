@@ -1,6 +1,7 @@
-// The TypeScript checker's view of method calls (deepthought.ts_receivers):
-// for each call, the declaration the call resolves to and the type
-// arguments of its receiver's type. Nothing is emitted.
+// The TypeScript checker's view of method calls
+// (deepthought.analysis.adapters.languages.typescript.receivers): for each
+// call, the declaration the call resolves to and the type arguments of its
+// receiver's type. Nothing is emitted.
 //
 // argv: path of the pinned typescript package's lib/typescript.js.
 // stdin: {"root": absolute workspace, "calls": [{"file", "line",

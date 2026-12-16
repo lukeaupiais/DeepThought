@@ -93,7 +93,7 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
         if forked:
             gc.unfreeze()
 
-    from .. import ts_modules
+    from ..analysis.adapters.languages.typescript import modules as ts_modules
 
     # The tools ask the TypeScript compiler the same question of one tree:
     # the forked ones take the first tool's answer.

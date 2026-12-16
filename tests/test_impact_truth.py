@@ -308,7 +308,9 @@ class NestedFunctionTests(unittest.TestCase):
             "})\n",
             "utf-8",
         )
-        from deepthought.ts_modules import with_compiler_modules
+        from deepthought.analysis.adapters.languages.typescript.modules import (
+            with_compiler_modules,
+        )
 
         # TypeScript imports are the compiler's.
         result = with_compiler_modules(

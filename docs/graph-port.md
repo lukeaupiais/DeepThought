@@ -188,7 +188,7 @@ are reported instead: each File node lists its `unresolved_imports` and
 unresolved imports.
 
 JavaScript and TypeScript imports take their target from the TypeScript
-compiler (`deepthought.ts_modules`); no hand rule resolves them. For each
+compiler (`deepthought.analysis.adapters.languages.typescript.modules`); no hand rule resolves them. For each
 file, `tsmodules/resolve.js` finds the project the language service would
 use: the nearest `tsconfig.json`, else `jsconfig.json`, directory by
 directory up to the workspace root, whose file list includes it, a solution
@@ -3400,7 +3400,7 @@ a hook registered and run later. What such a call runs is whatever function
 flows to it. The engine reads that from the pinned Jelly call graph
 (`@cs-au-dk/jelly` 0.13.0: `DEEPTHOUGHT_JELLY`, else `jelly` on PATH at that
 version, else the engine installs it itself, see "Pinned tools" below;
-`src/deepthought/js_callgraph.py`). Jelly is a static
+`src/deepthought/analysis/adapters/languages/typescript/callgraph.py`). Jelly is a static
 points-to analysis of the analyzed JavaScript and TypeScript files (declaration
 files left out). It is required where those languages are analyzed.
 
@@ -5511,7 +5511,7 @@ instana 3.21.0 is installed and the import binds to it. `uwsgi` and
 
 The TypeScript compiler likewise types a call into a package only when its
 declarations are in `node_modules`. When the workspace declares packages and
-`node_modules` is missing (`deepthought.js_dependencies`), the workspace is
+`node_modules` is missing (`deepthought.analysis.adapters.languages.typescript.dependencies`), the workspace is
 copied to a scratch directory (without `.git` and `node_modules`) and each
 directory with a lockfile installs exactly what it pins, with scripts off:
 `pnpm install --frozen-lockfile --ignore-scripts` (`pnpm-lock.yaml`), `bun
@@ -6706,7 +6706,7 @@ a constant another module exports (`deepthought.service_contracts.web`,
   an MQTT topic whose unknown parts are whole levels is that family, unless
   its first level is unknown (a variable root may span several levels).
 - **Constants across modules.** The TypeScript compiler resolves them
-  (`deepthought.ts_facts`, `src/deepthought/tsfacts/main.js`). The engine
+  (`deepthought.analysis.adapters.languages.typescript.facts`, `src/deepthought/analysis/adapters/languages/typescript/native/tsfacts/main.js`). The engine
   builds one program per `tsconfig.json`/`jsconfig.json` (the compiler parses
   `extends`, `paths`, `baseUrl`, `include` and `exclude`) and one inferred
   program (`allowJs`) for the other files. A config's project `references`

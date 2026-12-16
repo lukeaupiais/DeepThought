@@ -49,7 +49,9 @@ def dump(workspace, languages, repository_id="determinism"):
     from deepthought.imports import resolve_imports
     from deepthought.inheritance import resolve_rust_impls, resolve_supertypes
 
-    from deepthought.ts_modules import with_compiler_modules
+    from deepthought.analysis.adapters.languages.typescript.modules import (
+        with_compiler_modules,
+    )
 
     result = with_compiler_modules(
         deepthought.analyze_repository(

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from deepthought import ts_modules
+from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
 
 
 class CompilerSharingTests(unittest.TestCase):

@@ -1,9 +1,10 @@
 // The TypeScript checker's view of what a class implements
-// (deepthought.ts_implements): for each class method (its own, or one it
-// inherits from a base class), the interface or type members of the same
-// name that the types in its ``implements`` clause give it, through type aliases and mapped types (``implements
-// WithContext<Server>``, ``Partial<Server>``), which scip-typescript does
-// not record. Nothing is emitted.
+// (deepthought.analysis.adapters.languages.typescript.implements): for each
+// class method (its own, or one it inherits from a base class), the interface
+// or type members of the same name that the types in its ``implements`` clause
+// give it, through type aliases and mapped types (``implements
+// WithContext<Server>``, ``Partial<Server>``), which scip-typescript does not
+// record. Nothing is emitted.
 //
 // It also reads, in the ``conversions`` files, each place a value of a class
 // of the analyzed files is converted to an interface or object type (a

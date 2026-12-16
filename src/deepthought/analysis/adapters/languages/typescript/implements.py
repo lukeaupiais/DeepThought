@@ -6,7 +6,7 @@ mapped type or a utility type over the interface (``implements
 WithTraceContext<Server>``, ``Partial<Server>``) records nothing, though
 the checker gives the class the interface's members: a mapped type over
 ``keyof T`` keeps the declarations of ``T``'s members.
-``tsmodules/implements.js`` asks the checker for the members each
+``native/tsmodules/implements.js`` asks the checker for the members each
 ``implements`` type gives a class, and pairs each class method with the
 members of its name. Nothing is emitted.
 
@@ -30,10 +30,10 @@ from pathlib import Path
 import posixpath
 import subprocess
 
-from .ts_modules import locate_typescript
-from .ts_receivers import Site, _site
+from .modules import locate_typescript
+from .receivers import Site, _site
 
-_HELPER = Path(__file__).with_name("tsmodules") / "implements.js"
+_HELPER = Path(__file__).with_name("native") / "tsmodules" / "implements.js"
 
 
 @dataclass(frozen=True)
@@ -110,7 +110,7 @@ def workspace_packages(root):
     file and its tsconfig.json's outDir and rootDir: an import of the
     package resolves there when it is not installed or not built. A name
     two package.json files carry is left out."""
-    from .data_contracts import read_tsconfig_out
+    from deepthought.data_contracts import read_tsconfig_out
 
     root = Path(root)
     found, seen = {}, set()
@@ -187,7 +187,7 @@ def _source(root, path, out, source):
 
 def _out_dir(relative, text):
     """A tsconfig's own ``compilerOptions.outDir``, workspace-relative."""
-    from .data_contracts import _strip_jsonc
+    from deepthought.data_contracts import _strip_jsonc
 
     try:
         config = json.loads(_strip_jsonc(text.decode("utf-8", "replace")))

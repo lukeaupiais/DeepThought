@@ -820,12 +820,14 @@ def resolve_imports(result: AnalysisResult) -> tuple[ImportResolution, ...]:
                 ImportResolution(item.id, "unresolved", reason=RESOLUTION_CONFIGURATION)
             )
         elif language in _SCRIPT_LANGUAGES:
-            # The TypeScript compiler's (deepthought.ts_modules).
+            # The TypeScript compiler's
+            # (deepthought.analysis.adapters.languages.typescript.modules).
             if compiled is None:
                 raise TypeScriptModulesRequired(
                     "JavaScript and TypeScript imports resolve through the "
                     "TypeScript compiler: pass the result through "
-                    "deepthought.ts_modules.with_compiler_modules first"
+                    "deepthought.analysis.adapters.languages.typescript.modules"
+                    ".with_compiler_modules first"
                 )
             resolutions.append(compiled[item.id])
         elif language == "python":

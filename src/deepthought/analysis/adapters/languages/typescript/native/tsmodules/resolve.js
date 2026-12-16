@@ -1,18 +1,20 @@
 // The TypeScript compiler's module resolution for each import of the given
-// files (deepthought.ts_modules). Nothing is type-checked or emitted.
+// files (deepthought.analysis.adapters.languages.typescript.modules). Nothing
+// is type-checked or emitted.
 //
 // argv: path of the pinned typescript package's lib/typescript.js.
 // stdin: {"root": absolute workspace, "files": [workspace-relative paths],
 //         "components": {workspace-relative .vue or .svelte path:
 //         {"text", "jsx"}}}.
 // A Vue or Svelte component is read as its script (``text``, every byte
-// outside its script blocks blanked; deepthought.analysis.adapters.frameworks.vue.sfc,
-// deepthought.analysis.adapters.frameworks.svelte.sfc): the program holds it as the TypeScript (or, with
-// ``jsx``, TSX) file ``X.vue.ts`` beside it, so the compiler's own resolver
-// resolves ``./X.vue`` and aliases to it, as the frameworks' language tools
-// do. Every path written out names the component.
-// stdout: one JSON object per line, per import the compiler records in a
-// file (import, export ... from, side-effect import, import(), require() in
+// outside its script blocks blanked;
+// deepthought.analysis.adapters.frameworks.vue.sfc,
+// deepthought.analysis.adapters.frameworks.svelte.sfc): the program holds it
+// as the TypeScript (or, with ``jsx``, TSX) file ``X.vue.ts`` beside it, so
+// the compiler's own resolver resolves ``./X.vue`` and aliases to it, as the
+// frameworks' language tools do. Every path written out names the component.
+// stdout: one JSON object per line, per import the compiler records in a file
+// (import, export ... from, side-effect import, import(), require() in
 // JavaScript, import x = require()), with the file's project:
 //   {"file", "line", "character", "specifier", "resolved", "project",
 //    "options_from"}

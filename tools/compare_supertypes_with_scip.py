@@ -33,7 +33,9 @@ def main():
     parser.add_argument("--include", action="append")
     parser.add_argument("--path-prefix", default="")
     args = parser.parse_args()
-    from deepthought.ts_modules import with_compiler_modules
+    from deepthought.analysis.adapters.languages.typescript.modules import (
+        with_compiler_modules,
+    )
 
     result = with_compiler_modules(
         deepthought.analyze_repository(

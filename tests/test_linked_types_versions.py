@@ -13,7 +13,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import js_dependencies
+from deepthought.analysis.adapters.languages.typescript import (
+    dependencies as js_dependencies,
+)
 from deepthought._scip import scip_pb2
 from typescript_ready import needs_typescript
 

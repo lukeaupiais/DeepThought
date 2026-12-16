@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import ts_facts
+from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
 from typescript_ready import needs_typescript
 
 CONFIG = """interface Config {

@@ -8,7 +8,7 @@ PATH carries it (#323, #344)."""
 
 import unittest
 
-from deepthought import ts_facts
+from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
 
 
 def _ready():

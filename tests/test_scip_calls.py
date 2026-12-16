@@ -17,7 +17,10 @@ import deepthought.indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.engine import analyze_repository as _analyze_repository
 from deepthought import scip_calls
-from deepthought.ts_modules import TYPESCRIPT_TOOL, with_compiler_modules
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    TYPESCRIPT_TOOL,
+    with_compiler_modules,
+)
 import test_scip_tool as fixtures
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))

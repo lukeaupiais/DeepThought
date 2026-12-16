@@ -1,5 +1,5 @@
 """JavaScript and TypeScript calls through function values, from the pinned
-Jelly call graph (deepthought.js_callgraph)."""
+Jelly call graph (deepthought.analysis.adapters.languages.typescript.callgraph)."""
 
 import asyncio
 import json
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepthought import js_callgraph
+from deepthought.analysis.adapters.languages.typescript import callgraph as js_callgraph
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.engine import analyze_repository
 

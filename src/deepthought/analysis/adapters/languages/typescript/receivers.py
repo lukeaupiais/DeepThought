@@ -1,12 +1,12 @@
 """The TypeScript checker's view of method calls: the declaration each call
 resolves to and the classes its receiver's type arguments name.
 
-``tsmodules/receivers.js`` builds a program for each project, as
-``deepthought.ts_modules`` does, and asks the checker for each call's
-resolved signature and its receiver's type. Generic inference is the
-checker's: ``connection.getRepository(ctx, Order).find()`` has a receiver of
-type ``Repository<Order>`` whatever the wrapper's overloads, which no SCIP
-index records. Nothing is emitted.
+``native/tsmodules/receivers.js`` builds a program for each project, as
+``deepthought.analysis.adapters.languages.typescript.modules`` does, and asks
+the checker for each call's resolved signature and its receiver's type. Generic
+inference is the checker's: ``connection.getRepository(ctx, Order).find()`` has
+a receiver of type ``Repository<Order>`` whatever the wrapper's overloads,
+which no SCIP index records. Nothing is emitted.
 """
 
 from dataclasses import dataclass
@@ -14,10 +14,10 @@ import json
 from pathlib import Path
 import subprocess
 
-from .ts_modules import TYPESCRIPT_TOOL, locate_typescript
+from .modules import TYPESCRIPT_TOOL, locate_typescript
 
 TOOL = TYPESCRIPT_TOOL
-_HELPER = Path(__file__).with_name("tsmodules") / "receivers.js"
+_HELPER = Path(__file__).with_name("native") / "tsmodules" / "receivers.js"
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,9 @@ from deepthought.inheritance import (
 )
 from deepthought.core.models import AnalysisResult
 from deepthought.scip_bases import SCIP_TYPESCRIPT_BASE
-from deepthought.ts_modules import with_compiler_modules
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    with_compiler_modules,
+)
 
 READY = {
     language: importlib.util.find_spec("tree_sitter")

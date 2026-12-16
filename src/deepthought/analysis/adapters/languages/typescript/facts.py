@@ -1,6 +1,6 @@
 """String values of JavaScript/TypeScript names from the TypeScript compiler.
 
-``tsfacts/main.js`` builds the repository's programs with the TypeScript
+``native/tsfacts/main.js`` builds the repository's programs with the TypeScript
 compiler (one per tsconfig.json or jsconfig.json, which the compiler parses
 with ``extends``, ``paths`` and ``baseUrl``, and one inferred program for the
 other files) and prints, for each name or member access in the analyzed
@@ -26,7 +26,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from .common.cache import cache_directory
+from deepthought.common.cache import cache_directory
 
 TYPESCRIPT_VERSION = "5.9.3"
 
@@ -71,7 +71,7 @@ class TsFacts:
     # and interfaces it extends or implements.
     fields: dict = field(default_factory=dict)
     # [(file, {generator, ...})]: the protobuf types generated code
-    # declares (``protoFacts`` in tsfacts/main.js).
+    # declares (``protoFacts`` in native/tsfacts/main.js).
     protos: list = field(default_factory=list)
     # {file: {(start byte, end byte): (file, line)}}: members written there
     # that another file declares by assignment (CommonJS ``exports.name =
@@ -154,7 +154,7 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None):
     files = sorted(files)
     if not files:
         return facts
-    script = resources.files(__package__).joinpath("tsfacts/main.js")
+    script = resources.files(__package__).joinpath("native/tsfacts/main.js")
     with resources.as_file(script) as path:
         run = subprocess.run(
             [

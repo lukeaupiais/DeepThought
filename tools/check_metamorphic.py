@@ -137,7 +137,9 @@ def source_files(root, languages):
 
 def analyze(root, languages):
     import deepthought
-    from deepthought.ts_modules import with_compiler_modules
+    from deepthought.analysis.adapters.languages.typescript.modules import (
+        with_compiler_modules,
+    )
 
     return with_compiler_modules(
         deepthought.analyze_repository(
