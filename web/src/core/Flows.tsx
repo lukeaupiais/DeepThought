@@ -8,7 +8,8 @@ export function stepWords(step: FlowStep): [string, string] {
   const target = step.target ?? '';
   switch (step.kind) {
     case 'checks':
-      return ['checks', `${target} ${step.detail === 'fails' ? 'fails' : 'answer'}${step.stops ? ' · stops' : ''}`];
+      // What the branch tests: a call's answer or failure, a value, a missing value.
+      return ['checks', `${target} ${step.detail || 'answer'}${step.stops ? ' · stops' : ''}`];
     case 'reads':
     case 'writes':
       return [step.kind, step.detail ? `${target} (${step.detail})` : target];
