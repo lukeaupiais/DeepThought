@@ -169,7 +169,11 @@ from deepthought.analysis.adapters.frameworks.laravel.routes import (
     extract_laravel,
     route_loaders,
 )
-from .nextjs import extract_nextjs, next_projects, route_of
+from deepthought.analysis.adapters.frameworks.nextjs.routes import (
+    extract_nextjs,
+    next_projects,
+    route_of,
+)
 from . import nitro
 from .sveltekit import endpoint_paths, extract_sveltekit, sveltekit_projects
 from . import trpc as trpc_contracts

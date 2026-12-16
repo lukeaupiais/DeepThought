@@ -22,9 +22,9 @@ import json
 import re
 from pathlib import PurePosixPath
 
-from ..tree_sitter.syntax import identifier
-from .http import ANY_METHOD
-from .model import HttpRoute
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.http import ANY_METHOD
+from deepthought.analysis.tools.service_contracts.model import HttpRoute
 
 _VERBS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 _PAGES = re.compile(r"^(?:src/)?pages/(api(?:/.*)?)\.(?:js|jsx|ts|tsx|mjs|cjs)$")
