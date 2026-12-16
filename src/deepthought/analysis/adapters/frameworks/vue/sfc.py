@@ -1,7 +1,7 @@
 """The script of Vue single-file components (``.vue``), as Vue's own parser
 reads it.
 
-``vuesfc/blocks.js`` asks the pinned ``@vue/compiler-sfc`` (the parser Vue's
+``native/blocks.js`` asks the pinned ``@vue/compiler-sfc`` (the parser Vue's
 build tools and its language tools use) where each component's
 ``<script>`` and ``<script setup>`` blocks are and what language they are
 written in. The engine reads a component as TypeScript: its source with
@@ -16,14 +16,14 @@ or different version raises ``VueUnavailable``.
 
 from pathlib import Path
 
-from .analysis.tools.tree_sitter.embedded_scripts import read_components
-from .common.npm import locate_package
+from deepthought.analysis.tools.tree_sitter.embedded_scripts import read_components
+from deepthought.common.npm import locate_package
 
 VUE_COMPILER_SFC_VERSION = "3.5.45"
 VUE_COMPILER_SFC_TOOL = f"@vue/compiler-sfc@{VUE_COMPILER_SFC_VERSION}"
 ENVIRONMENT_VARIABLE = "DEEPTHOUGHT_VUE_COMPILER_SFC"
 SUFFIX = ".vue"
-_HELPER = Path(__file__).with_name("vuesfc") / "blocks.js"
+_HELPER = Path(__file__).with_name("native") / "blocks.js"
 
 
 class VueUnavailable(RuntimeError):

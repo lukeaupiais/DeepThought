@@ -3490,7 +3490,7 @@ build tools and language tools use: `DEEPTHOUGHT_VUE_COMPILER_SFC` naming its
 package directory, else the global package beside node at that version, else
 the engine installs it itself, see "Pinned tools" above), finds the
 `<script>` and `<script setup>` blocks and their `lang`
-(`src/deepthought/vue_sfc.py`, `vuesfc/blocks.js`). Every byte outside those
+(`src/deepthought/analysis/adapters/frameworks/vue/sfc.py`, `vuesfc/blocks.js`). Every byte outside those
 blocks is blanked, line breaks kept, so every line and column of a fact is the
 component's own. The source is read as TypeScript, or as TSX when a block is
 `lang="tsx"` or `"jsx"`. The template and styles are not read, and a block
