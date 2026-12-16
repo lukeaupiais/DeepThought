@@ -42,6 +42,11 @@ endpoints over ``SystemViews``:
   against a snapshot. ``plan=`` on a view draws that plan's places on it.
 - ``GET /api/plan/history?repo=&plan=graph:PLAN_ID``: a graph plan's commits
   and what its draft changes from what a person last merged.
+- ``GET /api/live``: with ``--live DIR``, the live picture's state (see
+  ``live.py``): the snapshot each save was indexed into, the base it is
+  compared with and the files changed since; ``{"live": null}`` otherwise.
+  ``GET /api/live/compare?ref=`` makes a branch, tag or commit of that
+  workspace the base (indexing it once, in the background);
 - ``POST /api/plan/merge`` with the JSON body ``{"repo", "plan", "person"}``:
   a person accepts a graph plan's draft. Served only when the viewer was
   started with ``--allow-merge``, and only to a JSON request from the
@@ -75,8 +80,10 @@ _MISSING_APP = (
 
 
 class ViewServer:
-    def __init__(self, views, *, app_dir=APP_DIR):
+    def __init__(self, views, *, app_dir=APP_DIR, live=None):
         self.views = views
+        # The watched workspace (``live.LiveWorkspace``), with ``--live``.
+        self.live = live
         self.app_dir = Path(app_dir).resolve()
 
     async def handle(self, reader, writer):
@@ -139,7 +146,16 @@ class ViewServer:
         path = unquote(url.path)
         try:
             if path == "/api/repositories":
-                return _json(200, {"repositories": await self.views.repositories()})
+                return _json(200, {"repositories": await self._repositories()})
+            if path == "/api/live":
+                return _json(200, {"live": self.live.status() if self.live else None})
+            if path == "/api/live/compare":
+                if self.live is None:
+                    return _json(
+                        404, {"error": "the viewer was not started with --live"}
+                    )
+                status = await self.live.compare_with(_required(query, "ref"))
+                return _json(200, {"live": status})
             if path == "/api/view/services":
                 return _json(
                     200,
@@ -318,6 +334,18 @@ class ViewServer:
             return _json(404, {"error": "no such endpoint"})
         return self.static(path)
 
+    async def _repositories(self):
+        """Each repository's latest snapshot; the watched one's is its live
+        snapshot, whatever was indexed after it (a base, say)."""
+        repositories = await self.views.repositories()
+        live = self.live
+        if live is None or live.snapshot_id is None:
+            return repositories
+        for entry in repositories:
+            if entry.get("repo_url") == live.repo_url:
+                entry.update(snapshot_id=live.snapshot_id, live=True)
+        return repositories
+
     async def merge(self, headers, body):
         """A person at the viewer's own page merges a graph plan's draft."""
         host = headers.get("host", "")
@@ -390,11 +418,14 @@ def _json(status, payload):
     return status, {"Content-Type": "application/json"}, body
 
 
-async def serve(views, *, host="127.0.0.1", port=8765, app_dir=APP_DIR, ready=None):
-    """Serve until cancelled. ``ready`` is called with the bound URL."""
+async def serve(
+    views, *, host="127.0.0.1", port=8765, app_dir=APP_DIR, ready=None, live=None
+):
+    """Serve until cancelled. ``ready`` is called with the bound URL;
+    ``live`` (a ``LiveWorkspace``) is watched while serving."""
     if host not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("the viewer serves the loopback interface only")
-    server = ViewServer(views, app_dir=app_dir)
+    server = ViewServer(views, app_dir=app_dir, live=live)
     listener = await asyncio.start_server(
         server.handle, host, port, limit=MAX_REQUEST_BYTES
     )
@@ -402,5 +433,10 @@ async def serve(views, *, host="127.0.0.1", port=8765, app_dir=APP_DIR, ready=No
     url = f"http://{'[' + bound[0] + ']' if ':' in bound[0] else bound[0]}:{bound[1]}/"
     if ready is not None:
         ready(url)
-    async with listener:
-        await listener.serve_forever()
+    watching = asyncio.ensure_future(live.run()) if live is not None else None
+    try:
+        async with listener:
+            await listener.serve_forever()
+    finally:
+        if watching is not None:
+            watching.cancel()
