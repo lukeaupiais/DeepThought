@@ -933,7 +933,15 @@ the chat model. The port answers from stored edges only:
   or reads data a flow with a changed signature writes, or serves a
   contract such a flow starts or stops sending to). Text
   answers fold a table's columns into one line and count the failures a
-  flow only hands back to its caller.
+  flow only hands back to its caller. The marks are rolled up
+  (`shape/levels.py`): each changed function lists the flows that run it;
+  each part (the package a build manifest declares, where a flow starts),
+  each area the repository declares over its parts, and the system take
+  the strongest mark of the flows they hold, with counts; a contract or a
+  table or column is proven where a changed flow starts or stops sending to
+  it or reading or writing it, and look here where a flow reads data a
+  changed flow writes. The answer reads top down: system, areas, parts,
+  contracts, data, changed code, then each flow.
 
 - `get_blast_radius(subject)` (`deepthought-graph blast-radius --subject`,
   MCP getBlastRadius) answers "what can this change reach, up to what runs
