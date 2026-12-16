@@ -1,0 +1,27 @@
+---
+/**
+ * The planning engine design document. Its body is plain HTML with its own
+ * figures in src/design/planning/document.html, styled by document.css, which
+ * is scoped to the .dt-planning root so it cannot reach the rest of the site.
+ */
+import DesignDocument from '../../components/DesignDocument.astro';
+import body from '../../design/planning/document.html?raw';
+import '../../design/planning/document.css';
+---
+
+<DesignDocument
+	title="The planning engine: how a change is planned on the graph"
+	description="How a change plan is opened, refined in rounds, stored on the graph as a layer of proposed code, checked, turned into an answer and compared with the code once written."
+>
+	<!-- Labels each cell of a stacked table with its column name, for the narrow-screen layout. -->
+	<script is:inline>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+	<div class="dt-planning" set:html={body} />
+	<!-- Draws the dot grid figure and wires the copy buttons. -->
+	<script is:inline>{
+const ns='http://www.w3.org/2000/svg';
+const mk=(g,tag,a)=>{const e=document.createElementNS(ns,tag);for(const k in a)e.setAttribute(k,a[k]);g.appendChild(e);return e};
+const dots=document.getElementById('dots');
+if(dots){let n=0;for(let r=0;r<30;r++)for(let c=0;c<52;c++){const x=24+c*10,y=78+r*10.3;const i=n++;const open=(i*7919)%3==0;const pasted=!open&&(i*104729)%7==0;mk(dots,'rect',{x,y,width:7,height:7,fill:open?'#c62828':pasted?'#3949ab':'currentColor',opacity:open?.9:pasted?.85:.35})}}
+for(const b of document.querySelectorAll('button.copy'))b.addEventListener('click',async()=>{const pre=b.parentElement.nextElementSibling;try{await navigator.clipboard.writeText(pre.innerText);b.textContent='Copied'}catch(e){b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1500)});
+}</script>
+</DesignDocument>

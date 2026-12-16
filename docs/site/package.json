@@ -1,0 +1,28 @@
+{
+  "name": "@deepthought/docs",
+  "private": true,
+  "version": "0.1.0",
+  "description": "DeepThought documentation site (Astro Starlight).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "check": "astro check",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.3",
+    "@fontsource-variable/archivo": "5.3.1",
+    "astro": "7.5.2",
+    "starlight-links-validator": "0.27.2"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "typescript": "5.9.3"
+  }
+}
