@@ -2835,6 +2835,13 @@ SQL_FILE_RULE = register_rule(
         "The repository has this SQL file (*.sql) at this path.",
     )
 )
+LISTED_FILE_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.repository-contains-file",
+        "resolved",
+        "The repository has this file at this path.",
+    )
+)
 GRAPHQL_CLIENT_RULE = register_rule(
     EvidenceRule(
         "service-contracts.graphql-client-operation",
@@ -4043,6 +4050,22 @@ def _workspace_projects(root):
             if isinstance(where, str) and where.strip("./"):
                 roots.add(posixpath.normpath((base / where).as_posix()))
     return roots
+
+
+def _repository_paths(root):
+    """Every file of the repository at ``root``, as posix paths relative to
+    it, leaving out hidden folders and installed dependencies."""
+    found = []
+    for directory, folders, names in os.walk(root):
+        folders[:] = [
+            f
+            for f in folders
+            if not f.startswith(".") and f not in ("node_modules", "vendor")
+        ]
+        base = Path(directory).relative_to(root).as_posix()
+        for name in names:
+            found.append(name if base == "." else f"{base}/{name}")
+    return found
 
 
 def _projects(root, sources=()):
@@ -6688,6 +6711,8 @@ class ServiceContractTool(AnalysisTool):
         graphql_requests = []
         graphql_documents = {}
         sql_documents = {}
+        # Files no language tool reads that a suspect site names.
+        listed_documents = {}
         client_packages = {}
         server_packages = {}
         changed = []
@@ -8615,6 +8640,34 @@ class ServiceContractTool(AnalysisTool):
                         _evidence(SQL_FILE_RULE),
                     )
                 )
+            if path not in files and path in listed_documents:
+                # A file no language tool reads that a suspect site names
+                # (a numbered migration): the repository contains it.
+                qualified = f"{repo_url}::{path}::file"
+                files[path] = NodeData(
+                    ["File"],
+                    {
+                        "qualified_name": qualified,
+                        "repo_url": repo_url,
+                        "path": path,
+                        "file_path": path,
+                        "name": path,
+                        "file_sha256": listed_documents[path],
+                    },
+                )
+                relationships.append(
+                    RelationshipData(
+                        "CONTAINS",
+                        ["Repository"],
+                        {
+                            "qualified_name": f"{repo_url}::repository",
+                            "repo_url": repo_url,
+                        },
+                        ["File"],
+                        {"qualified_name": qualified, "repo_url": repo_url},
+                        _evidence(LISTED_FILE_RULE),
+                    )
+                )
             if path not in files and grpc.proto_readers.get(path) == "protoc":
                 # A .proto file protoc reads: the repository contains it.
                 qualified = f"{repo_url}::{path}::file"
@@ -10466,6 +10519,13 @@ class ServiceContractTool(AnalysisTool):
             ),
             linked_lines,
         )
+        sequence_found = suspect_sites.sequence_collisions(_repository_paths(root))
+        for suspect in sequence_found:
+            if suspect.file not in languages_by_file:
+                listed_documents[suspect.file] = sha256(
+                    (root / suspect.file).read_bytes()
+                ).hexdigest()
+        suspect_found = [*suspect_found, *sequence_found]
         for suspect in suspect_found:
             point = (suspect.line, suspect.column)
             around = [

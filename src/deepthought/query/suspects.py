@@ -4,7 +4,8 @@ way a link would, but that no reader linked.
 
 The analysis keeps such places as ``SuspectSite`` nodes (a path-shaped
 string handed to a call, a name handed to method calls in several files,
-the whole environment read at once). An answer lists those that match the
+the whole environment read at once, two files of a numbered sequence
+taking one number). An answer lists those that match the
 contracts it reaches, so a link the graph does not hold is a line to read,
 not a silent miss.
 """
@@ -29,6 +30,7 @@ _MATCHING = (
     "WHERE (s.kind = 'shared_key' AND s.text IN $names) "
     "OR (s.kind = 'path' AND s.text IS NOT NULL) "
     "OR (s.kind = 'environment_whole' AND $environment AND s.file_path IN $files) "
+    "OR (s.kind = 'sequence_number' AND s.file_path IN $files) "
     "RETURN s.kind AS kind, s.text AS text, s.file_path AS file, s.line AS line "
     "ORDER BY file, line"
 )
@@ -104,8 +106,6 @@ async def look_here(tx, ids, repo_url, snapshot_id, rows=None, limit=LIMIT):
             if row["name"]:
                 names.add(row["name"])
             environment = environment or "EnvironmentVariable" in labels
-    if not routes and not names:
-        return [], 0
     files = [r["file"] for r in await run(tx, _FILES, ids=sorted(ids)) if r["file"]]
     found = []
     every = None
@@ -119,6 +119,8 @@ async def look_here(tx, ids, repo_url, snapshot_id, rows=None, limit=LIMIT):
         files=files,
     ):
         if row["kind"] == "path":
+            if not routes:
+                continue
             # Text names the routes it matches best: one that writes out
             # more of another route's path names that route, not these.
             written = segments(row["text"])
@@ -137,6 +139,8 @@ async def look_here(tx, ids, repo_url, snapshot_id, rows=None, limit=LIMIT):
             row = {**row, "names": "/" + "/".join(hit[0])}
         elif row["kind"] == "shared_key":
             row = {**row, "names": row["text"]}
+        elif row["kind"] == "sequence_number":
+            row = {**row, "names": "its place in a numbered sequence"}
         else:
             row = {**row, "names": "settings read from the whole environment"}
         found.append(row)
@@ -145,17 +149,28 @@ async def look_here(tx, ids, repo_url, snapshot_id, rows=None, limit=LIMIT):
 
 def lines(found, more):
     """``file:line`` lines to read, saying what each names."""
-    out = [
-        f"{r['file']}:{r['line']} writes {r['text']!r}, naming {r['names']}, "
-        "with no link the graph holds"
-        if r["kind"] != "environment_whole"
-        else f"{r['file']}:{r['line']} reads the whole environment: the "
-        "settings it matches have no name the graph can link"
-        for r in found
-    ]
+    out = [_line(r) for r in found]
     if more:
         out.append(f"and {more} more: read them with queryGraph (SuspectSite)")
     return out
+
+
+def _line(r):
+    if r["kind"] == "environment_whole":
+        return (
+            f"{r['file']}:{r['line']} reads the whole environment: the "
+            "settings it matches have no name the graph can link"
+        )
+    if r["kind"] == "sequence_number":
+        return (
+            f"{r['file']} is numbered like the files beside it, but its "
+            f"{r['text']}: whatever runs them in order refuses or misorders "
+            "them; give one the next free number"
+        )
+    return (
+        f"{r['file']}:{r['line']} writes {r['text']!r}, naming {r['names']}, "
+        "with no link the graph holds"
+    )
 
 
 async def _rows(tx, query, **parameters):
