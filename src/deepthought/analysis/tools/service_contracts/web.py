@@ -3733,8 +3733,12 @@ def nest_settings(tree, content, language):
     ``x.setGlobalPrefix("text")``, ("versioning", ...) for a literal
     ``enableVersioning`` (``_nest_versioning``), and ("unread", reason) for a
     prefix that is not one literal argument, versioning options that are
-    not literal, or ``RouterModule``."""
+    not literal, or a ``RouterModule`` call it cannot read. ``RouterModule``
+    and ``@Module`` count only where imported from Nest (@nestjs/core and
+    @nestjs/common), so another framework's same-named router is not read
+    as Nest's."""
     folder = Folder(language, tree.root_node, content)
+    modules = _js_modules(tree.root_node, content)
     found = []
     for node in _walk(tree.root_node):
         if node.type != "call_expression":
@@ -3767,7 +3771,7 @@ def nest_settings(tree, content, language):
                     )
         elif name == "enableVersioning":
             found.append(_nest_versioning(folder, positional, content))
-        elif owner == "RouterModule":
+        elif modules.get(owner) == "@nestjs/core.RouterModule":
             routes = (
                 _nest_router_routes(folder, positional[0], content, "")
                 if name == "register" and len(positional) == 1
@@ -3790,7 +3794,7 @@ def nest_settings(tree, content, language):
             call = decorator.named_children[0] if decorator.named_children else None
             if call is None or call.type != "call_expression":
                 continue
-            if text(call.child_by_field_name("function"), content) != "Module":
+            if _nest_decorator(decorator, modules, content)[0] != "Module":
                 continue
             arguments = call.child_by_field_name("arguments")
             options = _js_object(
