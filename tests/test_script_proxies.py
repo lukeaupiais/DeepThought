@@ -248,7 +248,9 @@ class FastifyProxyTests(unittest.TestCase):
     def test_registered_proxies_forward_with_the_prefix_replaced(self):
         from types import SimpleNamespace
 
-        from deepthought.analysis.tools.service_contracts.fastify import FastifyPlugins
+        from deepthought.analysis.adapters.frameworks.fastify.plugins import (
+            FastifyPlugins,
+        )
         from deepthought.analysis.tools.service_contracts.script_proxies import (
             ProxyRoutes,
         )
