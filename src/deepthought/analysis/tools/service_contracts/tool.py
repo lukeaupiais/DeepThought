@@ -173,7 +173,7 @@ from .nextjs import extract_nextjs, next_projects, route_of
 from . import nitro
 from .sveltekit import endpoint_paths, extract_sveltekit, sveltekit_projects
 from . import trpc as trpc_contracts
-from . import litestar as litestar_routes
+from deepthought.analysis.adapters.frameworks.litestar import routes as litestar_routes
 from . import starlette as starlette_routes
 from deepthought.analysis.adapters.frameworks.hapi import routes as hapi
 from .php import extract_php, php_wrapper_facts, symfony_argument_name
