@@ -4443,6 +4443,11 @@ _CLIENT_METHODS = (
         ),
         "openapi-fetch",
     ),
+    (
+        # PocketBase's JavaScript SDK: send(path, options) on its Client.
+        re.compile(r"^scip-typescript npm pocketbase \S+ \S*Client#send\(\)\.$"),
+        "pocketbase",
+    ),
 )
 
 

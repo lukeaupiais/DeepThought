@@ -34,12 +34,20 @@ async def push(client: httpx.AsyncClient, cache):
     "web/me.js": """import { api } from "./client"
 export const me = () => api.GET("/v1/users/{id}", { params: { path: { id: 1 } } })
 """,
+    # PocketBase's SDK client: send(path, options), GET without a method.
+    "web/info.js": """import { pb } from "./api"
+export const info = () => pb.send("/api/app/info", {})
+export const save = (body) => pb.send("/api/app/settings", { method: "PATCH", body })
+""",
 }
 
 HTTPX = "scip-python python httpx 0.27.0 `httpx._client`/AsyncClient#post()."
 # What scip-typescript writes for a method axios declares on its class.
 AXIOS = "scip-typescript npm axios 1.20.0 `index.d.ts`/Axios#get()."
 OPENAPI_FETCH = "scip-typescript npm openapi-fetch 0.13.4 dist/`index.d.ts`/Client#GET."
+POCKETBASE = (
+    "scip-typescript npm pocketbase 0.26.2 dist/`pocketbase.es.d.mts`/Client#send()."
+)
 
 # (0-based line, name, nth occurrence on the line, symbol)
 OCCURRENCES = {
@@ -47,6 +55,7 @@ OCCURRENCES = {
     "javascript": {
         "web/api.js": [(1, "get", 0, AXIOS)],
         "web/me.js": [(1, "GET", 0, OPENAPI_FETCH)],
+        "web/info.js": [(1, "send", 0, POCKETBASE), (2, "send", 0, POCKETBASE)],
     },
 }
 
@@ -107,6 +116,8 @@ class TypedClientTest(unittest.TestCase):
             [
                 ("app/sync.py", "POST", "/v1/items", "httpx"),
                 ("web/api.js", "GET", "/api/orders", "axios"),
+                ("web/info.js", "GET", "/api/app/info", "pocketbase"),
+                ("web/info.js", "PATCH", "/api/app/settings", "pocketbase"),
                 ("web/me.js", "GET", "/v1/users/\x00", "openapi-fetch"),
             ],
         )
