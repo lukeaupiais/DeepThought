@@ -207,9 +207,8 @@ def _tokens(template, controller, action, area):
         return None
 
 
-def extract_aspnet(tree, content, repository_id, file, definitions):
-    """(routes, requests, unread) of one C# file; requests are not read
-    yet."""
+def aspnet_routes(tree, content, repository_id, file, definitions):
+    """(routes, unread) of one C# file."""
     root = tree.root_node
     file_definitions = in_file(definitions, file)
     spans = {(d.line, d.column, d.end_line, d.end_column): d for d in file_definitions}
@@ -458,4 +457,4 @@ def extract_aspnet(tree, content, repository_id, file, definitions):
             caller(node),
             base_unknown=not known,
         )
-    return routes, [], unread
+    return routes, unread
