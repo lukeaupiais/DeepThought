@@ -24,17 +24,6 @@ from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 BREAK = "every user must change"
 
 
-# Plans that ask about every reached place (no suggested edits).
-ASKING = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SUGGEST": "off"})
-# Steps accepted as typed: tests of other mechanics give no headers.
-AS_TYPED = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SHAPE": "off"})
-# Steps accepted without saying what exactly changes where code is shared:
-# tests of other mechanics make no statements (``plan_statements``).
-NO_STATEMENTS = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_EXACT": "off"})
-# The agent writes the final answer itself (the engine checks it).
-AGENT_ANSWER = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_ANSWER": "agent"})
-
-
 SHOP = {
     "pyproject.toml": '[project]\nname = "shop"\n',
     "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
@@ -129,7 +118,6 @@ PASSED_ON = {
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
 )
-@NO_STATEMENTS
 class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
     remove = test_plan_check.PlanCheckTests.remove
@@ -194,8 +182,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
             )
 
-    # The asking mode: every reached place is a decision to make.
-    @ASKING
     async def test_the_viewer_reads_a_graph_plan_without_writing(self):
         from deepthought.apps.viewer.system_view import SystemViews
 
@@ -370,7 +356,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("answer_omits", whole, omitted)
 
-    @AGENT_ANSWER
     async def test_the_places_a_draft_names_go_into_the_plan(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -486,29 +471,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         check = await plan_loop.check_plan(self.service, plan)
         self.assertIn("suggested edit(s)", check["summary"], check)
         self.assertNotIn("app.py:4", json.dumps(check.get("open") or ""))
-        # A note over its file does not reject it ...
-        noted = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["app.py"],
-            verdict="not_affected",
-            reason="reads only",
-        )
-        self.assertIn("kept_open", noted, noted)
-        # ... its own place with a reason does, and is not contradicted.
-        await plan_loop.edit_plan(
+        # A proven break is not waved off by a verdict, by its file or its
+        # own place: a compatible header or a narrower step takes it out.
+        refused = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[use[0]["place"]],
             verdict="not_affected",
             reason="the new parameter has a default",
         )
-        exported = await plan_loop.export_plan(self.service, plan)
-        use = [p for p in exported["places"] if p["name"].endswith("use")]
-        self.assertEqual(use[0]["verdict"], "not_affected", use)
-        check = await plan_loop.check_plan(self.service, plan)
-        self.assertFalse(check.get("contradicted"), check)
-        self.assertNotIn("`use`", plan_loop.final_answer(exported))
+        self.assertIn("not_decided", refused, refused)
 
     async def test_generated_code_is_regenerated_not_a_suggested_edit(self):
         # Code a generator writes changes when it is regenerated from its
@@ -1485,70 +1457,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     ]
                     self.assertEqual(show[0]["auto"], "suggested", exported["places"])
 
-    @AS_TYPED
-    async def test_a_behaviour_step_counts_re_tests_without_asking(self):
-        # A behaviour change keeps the shape: its users are re-tested and
-        # counted, never a list of places to clear one by one.
-        plan, names = await self.open()
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["helper"]}],
-        )
-        exported = await plan_loop.export_plan(self.service, plan)
-        use = [p for p in exported["places"] if p["name"].endswith("use")]
-        self.assertEqual(use[0]["kind"], "retest", use)
-        self.assertEqual(use[0]["verdict"], "open", use)
-        check = await plan_loop.check_plan(self.service, plan)
-        self.assertIn("re-test place(s) counted, not asked about", check["summary"])
-        self.assertIn("0 still without a decision", check["summary"], check)
-        # Asking mode lists the same place as open.
-        with ASKING:
-            asked = await plan_loop.check_plan(self.service, plan)
-        self.assertNotIn("0 still without a decision", asked["summary"], asked)
-
-    # The asking mode: every reached place is a decision to make.
-    @ASKING
-    async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
-        plan, names = await self.open()
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[
-                {
-                    "op": "change_signature",
-                    "target": names["helper"],
-                    "callers": "change",
-                    "reason": BREAK,
-                }
-            ],
-        )
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["app.py"],
-            verdict="not_affected",
-            reason="reads only",
-        )
-        self.assertIn("kept_open", answer, answer)
-        self.assertIn("a step makes a must change", answer["kept_open"][0])
-        exported = await plan_loop.export_plan(self.service, plan)
-        use = [p for p in exported["places"] if p["name"].endswith("use")]
-        self.assertTrue(use, exported["places"])
-        self.assertEqual(use[0]["verdict"], "open", use)
-        # Nor by its own file:line.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[f"app.py:{use[0]['line']}"],
-            verdict="not_affected",
-            reason="reads only",
-        )
-        self.assertIn("kept_open", answer, answer)
-        exported = await plan_loop.export_plan(self.service, plan)
-        use = [p for p in exported["places"] if p["name"].endswith("use")]
-        self.assertEqual(use[0]["verdict"], "open", use)
-
     async def test_a_contract_changed_with_its_other_side_left_alone(self):
         repo, snapshot, names = await self.write(
             test_plan_check.SERVICES, contracts=True
@@ -1573,43 +1481,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             any("not in the plan" in c and "fetch" in c for c in lines), report
         )
-
-    @AS_TYPED
-    async def test_re_test_places_can_be_kept_until_decided_one_by_one(self):
-        plan, names = await self.open()
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["helper"]}],
-        )
-        exported = await plan_loop.export_plan(self.service, plan)
-        retest = [p for p in exported["places"] if p["kind"] == "retest"]
-        self.assertTrue(retest, exported["places"])
-        os.environ["DEEPTHOUGHT_PLAN_RETEST"] = "keep"
-        self.addCleanup(os.environ.pop, "DEEPTHOUGHT_PLAN_RETEST", None)
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[retest[0]["file"]],
-            verdict="not_affected",
-            reason="reads only",
-        )
-        self.assertTrue(
-            any("stay re-test" in k for k in answer.get("kept_open", [])), answer
-        )
-        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertIn("re-test", report["plan_places"], report)
-        # Decided by its own file:line, it is settled.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[f"{retest[0]['file']}:{retest[0]['line']}"],
-            verdict="not_affected",
-            reason="reads only the unchanged return value",
-        )
-        self.assertIn("1 place(s) decided not affected", answer["says"], answer)
-        # A decision opens nothing, so the hint does not list the areas again.
-        self.assertNotIn("(open places in each)", answer["next"], answer)
 
     async def test_a_reloaded_plan_reads_its_intent_again(self):
         plan, names = await self.open()
@@ -1741,7 +1612,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(answer)
 
-    @AS_TYPED
     async def test_changing_a_check_lists_where_its_data_leaves_without_it(self):
         repo, snapshot, names = await self.write(
             SHOP,
@@ -1776,16 +1646,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("share [skips", reached)
         self.assertIn("read the data a changed check guards", answer["next"])
-        # A note over the whole file does not settle it: each is decided by
-        # its own place.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["app/api.py"],
-            verdict="not_affected",
-            reason="the check change is local",
-        )
-        self.assertIn("skip the changed check stay open", answer["kept_open"][0])
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -1794,7 +1654,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("skips the changed check", answer.get("next", ""))
 
-    @AS_TYPED
     async def test_code_passing_on_a_checks_denial_is_a_check_too(self):
         repo, snapshot, names = await self.write(PASSED_ON, contracts=True, data=True)
         opened = await plan_loop.edit_plan(
@@ -1817,7 +1676,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         reached = "\n".join(answer["newly_reached"])
         self.assertIn("digest [skips the changed check]", reached)
 
-    @AS_TYPED
     async def test_data_too_slow_to_follow_is_said_on_the_step_not_failed(self):
         repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
         opened = await plan_loop.edit_plan(
@@ -1885,7 +1743,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 call_budget.limit(30)
             self.assertTrue(plan_session._timed_out(raised.exception))
 
-    @AS_TYPED
     async def test_a_step_naming_a_check_among_a_files_parts_opens_its_exits(self):
         repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
         opened = await plan_loop.edit_plan(
@@ -1914,66 +1771,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         reached = "\n".join(answer["newly_reached"])
         self.assertIn("app/api.py:34 digest [skips the changed check]", reached)
         self.assertIn("places read the data it checks without it", answer["says"])
-
-    @AS_TYPED
-    async def test_a_report_asks_about_undecided_places_in_files_the_plan_changes(
-        self,
-    ):
-        repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
-        opened = await plan_loop.edit_plan(
-            self.service,
-            intent="Load accounts from a cache",
-            repo_url=repo,
-            snapshot_id=snapshot,
-        )
-        plan = opened["plan"]
-        self.addAsyncCleanup(
-            self.plan_nodes,
-            plan,
-            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
-        )
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[
-                {"op": "change_behaviour", "target": "app/api.py", "parts": ["load"]}
-            ],
-        )
-        out = await plan_loop.check_plan(
-            self.service, plan, report=True, parts=["final_answer"]
-        )
-        # The callers of the changed code in the file the plan changes are
-        # counted as changing until decided; the report asks about them,
-        # each with the line that uses the changed code.
-        (question,) = out["questions"]
-        self.assertTrue(question.startswith("app/api.py: the plan changes load;"))
-        self.assertIn("app/api.py:33 digest [re-test]: calls load", question)
-        self.assertIn("L33: account = load(conn, 1)", question)
-        self.assertIn("`digest` (33)", out["final_answer"])
-        # The part the step names is the step's own change, named with it.
-        self.assertIn("`load` (", out["final_answer"])
-        self.assertIn("questions lists", out["next"])
-        # The summary says how much was asked of the agent.
-        self.assertIn("Asked of you: 3 place(s) in 1 file(s)", out["summary"])
-        self.assertNotIn("counted, not asked", out["summary"])
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[
-                {
-                    "places": ["app/api.py:33"],
-                    "verdict": "not_affected",
-                    "reason": "reads the account the same way from the cache",
-                }
-            ],
-        )
-        again = await plan_loop.check_plan(
-            self.service, plan, report=True, parts=["final_answer"]
-        )
-        # Answered: no longer asked, and no longer in the answer.
-        self.assertNotIn("digest", json.dumps(again.get("questions")))
-        self.assertNotIn("digest", again["final_answer"])
-        self.assertIn("`share` (28)", again["final_answer"])
 
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
@@ -2053,9 +1850,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("skips the changed check", reached, target)
             self.assertNotIn("changed check guards", answer["next"], target)
 
-    # The asking mode: every reached place is a decision to make.
-    @ASKING
-    async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
+    async def test_a_step_reaches_its_breaks_and_decisions_are_commits(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(
             self.service,
@@ -2070,27 +1865,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertIn("commit", answer)
-        # Its callers must change and have no decision yet.
-        reached = "\n".join(answer["newly_reached"])
-        self.assertIn("app.py:4 use [must change]: calls helper", reached)
-        self.assertGreater(answer["open_count"], 0)
-
-        with self.assertRaisesRegex(ValueError, "needs a reason"):
-            await plan_loop.edit_plan(
-                self.service, plan=plan, decide=["app.py"], verdict="not_affected"
-            )
-        # A place the step breaks is not marked not affected: the step
-        # says it changes, so the answer points at narrowing the step.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["app.py:4"],
-            verdict="not_affected",
-            reason="only reads the result",
-        )
-        self.assertIn("kept_open", answer, answer)
-        self.assertIn("step e1 forces 1", answer["kept_open"][0])
-        self.assertIn("narrow it", answer["kept_open"][1])
+        # Its callers must change: each is a suggested edit, in the plan.
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["place"] == "app.py:4"]
+        self.assertEqual(use[0]["auto"], "suggested", exported["places"])
         # A decision can be undone with a revert: a new commit, nothing erased.
         answer = await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py:4"], verdict="change"
@@ -2134,8 +1912,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rows, [{"name": "helper"}])
 
-    # The asking mode: every reached place is a decision to make.
-    @ASKING
     async def test_a_plan_is_read_back_from_the_graph_and_merged_by_a_person(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -2163,7 +1939,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         plan_session._sessions(self.service).clear()
         after = await plan_loop.export_plan(self.service, plan)
         self.assertEqual(before["places"], after["places"])
-        self.assertTrue(any(p["verdict"] == "open" for p in after["places"]))
 
         diff = await plan_loop.diff_plan(self.service, plan)
         self.assertEqual(len(diff["steps_added"]), 1)
@@ -2615,9 +2390,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             [s for s in report.get("stale", []) if "no longer reached" in s], report
         )
 
-    # The asking mode: every reached place is a decision to make.
-    @ASKING
-    @AS_TYPED
     async def test_impact_is_shown_not_cleared_and_shrinking_says_what_it_drops(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -2654,37 +2426,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Removing e1 takes", dropped[0])
         self.assertTrue(any("app.py:4 use" in d for d in dropped[1:]), dropped)
         self.assertIn("1 drop to re-test", dropped[0])
-        # Re-test places (helper's users, through the base.py step) are
-        # folded into impact groups, decided at once by the group's id; a
-        # note keeps them in the plan.
+        # What helper's users do with its changed behaviour is listed to
+        # check, grouped by the step that reaches them.
         check = await plan_loop.check_plan(self.service, plan)
-        lines = [r for r in check["open"] if "re-test place(s)" in r]
+        lines = [r for r in check["open"] if "app.py" in r]
         self.assertTrue(lines, check)
-        self.assertRegex(lines[0], r"^g[0-9a-f]{8}: ")
-        self.assertIn("app.py", lines[0])
-        self.assertIn("group(s) use changed code", check["next"])
-        report = await plan_loop.check_plan(
-            self.service, plan, report=True, parts=["open_groups"]
-        )
-        self.assertEqual(
-            [x.split(":", 1)[0] for x in report["open_groups"]],
-            [lines[0].split(":", 1)[0]],
-        )
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[lines[0].split(":", 1)[0]],
-            verdict="not_affected",
-            reason="reads only the result",
-        )
-        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertTrue(
-            any("reads only the result" in n for n in report["noted_not_affected"]),
-            report,
-        )
-        exported = await plan_loop.export_plan(self.service, plan)
-        text = plan_loop.places_text(exported)
-        self.assertIn("Areas noted not affected (1)", text)
+        self.assertRegex(lines[0], r"^s[0-9a-f]{8}: grouped: ")
 
     async def test_a_step_too_slow_to_read_is_refused_alone(self):
         plan, names = await self.open()
@@ -2864,183 +2611,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("email_server.py", reached, exported["places"])
         self.assertNotIn("other.py", reached)
 
-    @AS_TYPED
-    async def test_several_areas_are_noted_in_one_call_each_with_its_reason(self):
-        plan, names = await self.open()
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["helper"]}],
-        )
-        files = ["app.py", "tests/test_base.py"]
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[
-                {"place": files[0], "reason": "reads the result only"},
-                {"place": files[1], "reason": "a test; re-run it"},
-            ],
-            verdict="not_affected",
-        )
-        self.assertEqual(len(answer["commits"]), 2, answer)
-        self.assertIn("decided not affected", answer["says"])
-        exported = await plan_loop.export_plan(self.service, plan)
-        reasons = {
-            p["file"]: p.get("reason")
-            for p in exported["places"]
-            if p["verdict"] == "not_affected"
-        }
-        self.assertEqual(reasons.get(files[0]), "reads the result only", exported)
-        self.assertEqual(reasons.get(files[1]), "a test; re-run it", exported)
-
-    @AS_TYPED
-    async def test_one_reason_notes_several_areas_each_with_its_calls(self):
-        from unittest import mock
-
-        plan, names = await self.open()
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["helper"]}],
-        )
-        files = ["app.py", "tests/test_base.py"]
-        calls = "lib in 1 place(s): lib.call"
-        # Each place is taken as making the library calls the planned code
-        # makes, so each is noted on its own.
-        with mock.patch.object(plan_loop, "_shared_calls", return_value=calls):
-            answer = await plan_loop.edit_plan(
-                self.service,
-                plan=plan,
-                decide=[{"places": files, "reason": "reads the result only"}],
-                verdict="not_affected",
-            )
-        self.assertNotIn("not_noted", answer)
-        self.assertEqual(len(answer["commits"]), 2, answer)
-        exported = await plan_loop.export_plan(self.service, plan)
-        reasons = {
-            p["file"]: p.get("reason")
-            for p in exported["places"]
-            if p["verdict"] == "not_affected"
-        }
-        for f in files:
-            self.assertEqual(
-                reasons.get(f),
-                f"reads the result only (library calls here: {calls})",
-                exported,
-            )
-
-    # The asking mode: every reached place is a decision to make.
-    @ASKING
-    @AS_TYPED
-    async def test_an_area_note_leaves_code_whose_only_way_in_a_step_changes(self):
-        repo, snapshot, names = await self.write(
-            {
-                "lib.py": "def check(x):\n    return bool(x)\n",
-                "svc/h.py": "from lib import check\n\n"
-                "class Handler:\n    def run(self, x):\n        return check(x)\n",
-                "svc/g.py": "from lib import check\n\n"
-                "def other(x):\n    return check(x)\n\n"
-                "def entry(x):\n    return other(x)\n",
-                "reg.py": "from svc.h import Handler\n\n"
-                "def register():\n    return [Handler()]\n",
-                "main.py": "from reg import register\nfrom svc.g import entry\n\n"
-                "def start():\n    entry(1)\n    return register()\n",
-            }
-        )
-        opened = await plan_loop.edit_plan(
-            self.service, intent="Change check", repo_url=repo, snapshot_id=snapshot
-        )
-        plan = opened["plan"]
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[
-                {"op": "change_behaviour", "target": names["check"]},
-                {"op": "change_behaviour", "target": names["register"]},
-            ],
-        )
-        # Handler is used only by register, which a step changes: the note
-        # on svc leaves Handler.run open; other has a caller the plan keeps.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["svc"],
-            verdict="not_affected",
-            reason="they inherit the check",
-        )
-        kept = " ".join(answer.get("kept_open") or [])
-        self.assertIn("only way in", kept, answer)
-        self.assertIn("run", kept, answer)
-        self.assertNotIn("other", kept, answer)
-        exported = await plan_loop.export_plan(self.service, plan)
-        verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
-        self.assertEqual(verdicts.get("other"), "not_affected", exported)
-        self.assertNotEqual(verdicts.get("run"), "not_affected", exported)
-
-    @AS_TYPED
-    async def test_several_places_with_one_reason_leave_the_only_way_in_open(self):
-        repo, snapshot, names = await self.write(
-            {
-                "lib.py": "def check(x):\n    return bool(x)\n",
-                "svc/h.py": "from lib import check\n\n"
-                "class Handler:\n    def run(self, x):\n        return check(x)\n",
-                "svc/g.py": "from lib import check\n\n"
-                "def other(x):\n    return check(x)\n\n"
-                "def entry(x):\n    return other(x)\n",
-                "reg.py": "from svc.h import Handler\n\n"
-                "def register():\n    return [Handler()]\n",
-                "main.py": "from reg import register\nfrom svc.g import entry\n\n"
-                "def start():\n    entry(1)\n    return register()\n",
-            }
-        )
-        opened = await plan_loop.edit_plan(
-            self.service, intent="Change check", repo_url=repo, snapshot_id=snapshot
-        )
-        plan = opened["plan"]
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[
-                {"op": "change_behaviour", "target": names["check"]},
-                {"op": "change_behaviour", "target": names["register"]},
-            ],
-        )
-        # Exact places given together with one reason are still one bulk
-        # note: Handler.run, whose only way in a step changes, stays open.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[{"places": ["svc/h.py:5", "svc/g.py:4"], "reason": "inherit it"}],
-            verdict="not_affected",
-        )
-        kept = " ".join(answer.get("kept_open") or [])
-        self.assertIn("only way in", kept, answer)
-        self.assertIn("run", kept, answer)
-        exported = await plan_loop.export_plan(self.service, plan)
-        verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
-        self.assertEqual(verdicts.get("other"), "not_affected", exported)
-        self.assertNotEqual(verdicts.get("Handler.run"), "not_affected", exported)
-        # Even on its own it is not cleared: its fate is the step's, so it
-        # is decided covered by that step (or changed).
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[{"places": ["svc/h.py:5"], "reason": "reads only x"}],
-            verdict="not_affected",
-        )
-        self.assertIn("only way in", " ".join(answer.get("kept_open") or []))
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["svc/h.py:5"],
-            verdict="covered",
-            covered_by="e2",
-        )
-        exported = await plan_loop.export_plan(self.service, plan)
-        verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
-        self.assertEqual(verdicts.get("Handler.run"), "covered", exported)
-
-    @AS_TYPED
     async def test_plan_places_tag_the_declarations_a_step_names(self):
         repo, snapshot, names = await self.write(
             {
@@ -3081,56 +2651,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("helper [planned", line, line)
         self.assertNotIn("other [planned", line, line)
 
-    @AS_TYPED
-    async def test_an_area_note_leaves_code_that_gets_the_data_elsewhere(self):
-        repo, snapshot, names = await self.write(
-            {
-                "model.py": "class Item:\n    def __init__(self, owner):\n"
-                "        self.owner = owner\n",
-                "guard.py": "from model import Item\n\n"
-                "def allowed(item: Item, user) -> bool:\n"
-                "    return item.owner == user\n",
-                "store.py": "from model import Item\n\n"
-                "def load(i) -> Item:\n    return Item(i)\n\n"
-                "def log(item: Item) -> None:\n    print(item.owner)\n",
-                "api/a.py": "from guard import allowed\nfrom store import load\n\n"
-                "def show(i, user):\n    item = load(i)\n"
-                "    if allowed(item, user):\n        return item\n",
-                "api/b.py": "from guard import allowed\nfrom store import log\n\n"
-                "def ok(item, user):\n    log(item)\n"
-                "    return allowed(item, user)\n",
-            }
-        )
-        opened = await plan_loop.edit_plan(
-            self.service, intent="Change allowed", repo_url=repo, snapshot_id=snapshot
-        )
-        plan = opened["plan"]
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["allowed"]}],
-        )
-        # show also gets an Item from load, which no step changes; ok only
-        # passes on what allowed says (log takes an Item, it returns none).
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["api"],
-            verdict="not_affected",
-            reason="they only ask allowed",
-        )
-        kept = " ".join(answer.get("kept_open") or [])
-        self.assertIn("Item from load", kept, answer)
-        self.assertIn("show", kept, answer)
-        exported = await plan_loop.export_plan(self.service, plan)
-        verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
-        self.assertEqual(verdicts.get("ok"), "not_affected", exported)
-        self.assertNotEqual(verdicts.get("show"), "not_affected", exported)
-
-    # The asking mode: every reached place is a decision to make.
-    @ASKING
-    @AS_TYPED
-    @AGENT_ANSWER
     async def test_a_report_names_its_long_parts_and_lists_them_on_request(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -3146,9 +2666,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # answer.
         self.assertNotIn("plan_places", short)
         self.assertNotIn("changes", short)
-        self.assertIn("plan_places (", short["same_as_last_report"])
+        self.assertIn("plan_places (", short["more_parts"])
         self.assertIn("changes (", short["more_parts"])
-        self.assertIn('parts=["changes"]', short["more_parts"])
         self.assertEqual(short["summary"], full["summary"])
         again = await plan_loop.check_plan(
             self.service, plan, report=True, parts=["changes"]
@@ -3169,7 +2688,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("app.py", asked["open"])
         self.assertEqual(asked["parts_not_in_report"], ["nothing"])
 
-    @AS_TYPED
     async def test_a_report_asks_about_groups_reached_outside_the_plans_files(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -3206,13 +2724,19 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("group_questions", again)
         self.assertIn("`use` (4): passes the flag on", again["final_answer"])
 
-    @AS_TYPED
     async def test_the_engine_writes_the_answer_and_the_agent_changes_the_plan(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         out = await plan_loop.check_plan(self.service, plan, report=True)
         # Every report names the answer written from the plan, and gives
@@ -3235,23 +2759,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service, plan, report=True, parts=["plan_places"]
         )
         self.assertIn("plan_places", asked)
-
-    # The asking mode: every reached place is a decision to make.
-    @ASKING
-    @AS_TYPED
-    async def test_each_re_test_place_says_what_it_does_with_the_result(self):
-        plan, names = await self.open()
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["helper"]}],
-        )
-        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        lines = report["open"].splitlines()
-        line = next(x for x in lines if x.startswith("app.py"))
-        self.assertIn("use [re-test: returns the result as is]", line, lines)
-        tests = report["open_tests_and_generated"]
-        self.assertIn("test_helper [re-test: uses the result]", tests)
 
 
 class OneCallTests(unittest.TestCase):
@@ -3386,7 +2893,6 @@ class OneCallTests(unittest.TestCase):
             changes, {why: ["a.go, b.go"], "D reads the new field": ["c.go: D"]}
         )
 
-    @AGENT_ANSWER
     def test_a_report_lists_long_parts_when_asked(self):
         out = {
             "plan": "p",
@@ -3398,13 +2904,13 @@ class OneCallTests(unittest.TestCase):
             "contradicted": ["x"],
         }
         shown = plan_loop._report_parts(dict(out), False, None)
-        for key in ("plan", "summary", "plan_places", "contradicted"):
+        for key in ("plan", "summary", "contradicted"):
             self.assertEqual(shown[key], out[key])
-        self.assertNotIn("steps", shown)
-        self.assertNotIn("open", shown)
-        self.assertNotIn("changes", shown)
+        for key in ("steps", "open", "changes", "plan_places"):
+            self.assertNotIn(key, shown)
         self.assertIn(
-            "steps (2 line(s)), open (2 line(s)), changes (1 line(s))",
+            "steps (2 line(s)), open (2 line(s)), plan_places (3 line(s)), "
+            "changes (1 line(s))",
             shown["more_parts"],
         )
         asked = plan_loop._report_parts(dict(out), False, ["open"])
@@ -3412,30 +2918,29 @@ class OneCallTests(unittest.TestCase):
         self.assertIn("steps (2 line(s))", asked["more_parts"])
         self.assertEqual(plan_loop._report_parts(dict(out), True, None), out)
 
-    @AGENT_ANSWER
     def test_a_report_names_what_its_last_report_gave_unchanged(self):
         record = {}
-        out = {"plan": "p", "plan_places": "1 place\na.go: A", "next": "n"}
+        out = {"plan": "p", "group_questions": "1 place\na.go: A", "next": "n"}
         first = plan_loop._report_parts(dict(out), False, None, record)
-        self.assertEqual(first["plan_places"], out["plan_places"])
+        self.assertEqual(first["group_questions"], out["group_questions"])
         second = plan_loop._report_parts(dict(out), False, None, record)
-        self.assertNotIn("plan_places", second)
+        self.assertNotIn("group_questions", second)
         self.assertNotIn("next", second)
         self.assertEqual(second["plan"], "p")
-        self.assertIn("plan_places (2 line(s))", second["same_as_last_report"])
+        self.assertIn("group_questions (2 line(s))", second["same_as_last_report"])
         # A part that changed gives its count line and only its new lines:
         # the earlier ones are still in the conversation.
-        moved = dict(out, plan_places="2 places\na.go: A\nb.go: B")
+        moved = dict(out, group_questions="2 places\na.go: A\nb.go: B")
         third = plan_loop._report_parts(moved, False, None, record)
-        lines = third["plan_places"].split("\n")
+        lines = third["group_questions"].split("\n")
         self.assertEqual(lines[0], "2 places")
         self.assertIn("0 line(s) gone, 1 new", lines[1])
         self.assertEqual(lines[2:], ["b.go: B"])
         self.assertIn("next (1 line(s))", third["same_as_last_report"])
         # Mostly new: given whole.
-        other = dict(out, plan_places="1 place\nc.go: C")
+        other = dict(out, group_questions="1 place\nc.go: C")
         fourth = plan_loop._report_parts(other, False, None, record)
-        self.assertEqual(fourth["plan_places"], other["plan_places"])
+        self.assertEqual(fourth["group_questions"], other["group_questions"])
 
     def test_a_part_asked_for_again_gives_its_new_lines(self):
         record = {}
@@ -3839,7 +3344,6 @@ if __name__ == "__main__":
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
 )
-@NO_STATEMENTS
 class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
     """Decision documents: kept in the graph with the plan, stale when their
     code changes, exported as a design document."""
@@ -4106,7 +3610,6 @@ SHARED = {
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
 )
-@mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_EXACT": "on"})
 class StatementTests(unittest.IsolatedAsyncioTestCase):
     """A step says what exactly changes where code is shared, and the plan
     is green once every place its statements reach is decided."""

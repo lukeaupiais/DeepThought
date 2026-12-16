@@ -35,7 +35,6 @@ from datetime import datetime, timezone
 import functools
 import hashlib
 import json
-import os
 import re
 from uuid import uuid4
 
@@ -195,8 +194,7 @@ def _reached(plan):
                     "suggested"
                     # Generated code changes when it is regenerated from its
                     # source, never by hand: it is not an edit to suggest.
-                    if _suggesting()
-                    and site.get("evidence_type") == "resolved"
+                    if site.get("evidence_type") == "resolved"
                     and not site.get("generated")
                     else None
                 )
@@ -387,7 +385,7 @@ async def _refresh_stated(plan):
     again only when the statements, their steps or the snapshot change.
     Each row is one place, with the step, the statement and the link it is
     reached through (``via``)."""
-    if not _exact() or "session_id" not in plan:
+    if "session_id" not in plan:
         plan["stated"] = {"key": None, "rows": []}
         return
     session = ps._session(plan["service"], plan["session_id"])
@@ -695,10 +693,6 @@ async def _blind_spots(plan):
         "The graph proves who uses what the plan changes; it cannot prove "
         "that code which still fits does what you mean. That is why the "
         "places using a changed result are listed to check."
-        if _exact()
-        else "The graph proves who uses what the plan changes; it cannot "
-        "prove that code which still fits does what you mean. That is the "
-        "reason each kept place is decided by you."
     )
     return out
 
@@ -1459,38 +1453,26 @@ def _not_green(reached, decided):
     # Places that use a changed result are listed to check, whatever is
     # decided: no decision is owed on them (the graph cannot tell whether
     # the new meaning still fits, and no agent's word takes them out).
-    stated = [
-        r
-        for r in open_.values()
-        if r["kind"] == "stated" and not r["place"].test and not _exact()
-    ]
     must = [r for r in open_.values() if r["kind"] in _MUST and not r["place"].test]
     out = []
-    if stated:
-        groups = {r.get("group") for r in stated}
-        out.append(
-            f"{len(stated)} place(s) in {len(groups)} statement group(s) undecided"
-        )
     if must:
         out.append(f"{len(must)} must-change place(s) with no step or decision")
     return out
 
 
 def _open(reached, decided):
-    asks_retest = not _suggesting()
     return {
         a: r
         for a, r in reached.items()
         if not r["auto"]
         and a not in decided
-        and (asks_retest or r["kind"] != "retest" or r.get("only"))
+        and (r["kind"] != "retest" or r.get("only"))
     }
 
 
 def _unasked(reached, decided):
-    """Re-test places no one is asked about (see ``_suggesting``)."""
-    if not _suggesting():
-        return {}
+    """Re-test places no one is asked about: they use changed behaviour,
+    but nothing they rely on changes shape, so they are counted."""
     return {
         a: r
         for a, r in reached.items()
@@ -1551,36 +1533,6 @@ def _stale_line(anchor, d):
 _MUST = ("forced", "member")
 
 
-def _shaping():
-    """Whether a behaviour step must give the headers of the declarations it
-    changes that others use through their signature, so the engine decides
-    the step's kind. DEEPTHOUGHT_PLAN_SHAPE=off accepts such steps as they
-    are typed."""
-    return os.environ.get("DEEPTHOUGHT_PLAN_SHAPE", "on") != "off"
-
-
-def _exact():
-    """Statements (on unless ``DEEPTHOUGHT_PLAN_EXACT=off``): a behaviour
-    step on code other files use says what exactly changes there
-    (``plan_statements``), or it is asked instead of added; each statement
-    lists the places it reaches as must-decide groups, and the report's
-    final answer is given only once the plan is green (nothing a statement
-    reaches is left undecided)."""
-    return os.environ.get("DEEPTHOUGHT_PLAN_EXACT", "on") != "off"
-
-
-def _suggesting():
-    """Suggested edits (on unless ``DEEPTHOUGHT_PLAN_SUGGEST=off``): a place
-    a step provably breaks (a compiler- or indexer-resolved link into the
-    part the step changes) is a suggested edit, in the plan unless a
-    decision rejects it with a reason, as a refactoring tool writes the
-    follow-on edit at every reference. A re-test place (it uses changed
-    behaviour, but nothing it relies on changes shape) is counted, not
-    asked about, unless its only way in is code a step changes. Places a
-    step reaches by a weaker link stay open, to be looked at."""
-    return os.environ.get("DEEPTHOUGHT_PLAN_SUGGEST", "on") != "off"
-
-
 # Steps that take their target's code away: all it holds goes with it.
 _TAKES_AWAY = ("remove", "move", "replace")
 
@@ -1592,16 +1544,6 @@ def _adds_beside(state):
     the new code changes by a step of its own, whose users the graph
     reaches."""
     return state["edit"]["op"] == "add" and bool(state["root"].get("file_node"))
-
-
-_RETEST_KEPT = "\0retest"
-
-
-def _retest_kept():
-    """``DEEPTHOUGHT_PLAN_RETEST=keep``: a re-test place stays re-test until
-    it is decided by its own ``file:line``; a file or component decided not
-    affected as a whole leaves it re-test, and the report lists it."""
-    return os.environ.get("DEEPTHOUGHT_PLAN_RETEST") == "keep"
 
 
 _MUST_KEPT = "\0must"
@@ -2272,8 +2214,7 @@ _CHANGED = "\0changed"
 
 
 def _asked_by_file(reached, decided):
-    """The undecided places ``_questions`` asks about, by file, for files the
-    plan changes; under ``_CHANGED`` the names the plan changes per file."""
+    """The undecided places in files the plan changes, by file; under ``_CHANGED`` the names the plan changes per file."""
     changed, asked = {}, {}
     for a, r in reached.items():
         p = r["place"]
@@ -2291,30 +2232,6 @@ def _asked_by_file(reached, decided):
             asked.setdefault(p.file, []).append(r)
     out = {f: asked[f] for f in set(asked) & set(changed)}
     out[_CHANGED] = changed
-    return out
-
-
-def _questions(reached, decided):
-    """``file: the plan changes A, B; also reached here, undecided: ...``:
-    one question per file the plan changes, naming the other places the
-    change reaches there that nothing decided. The answer counts them as
-    changing until a decision says otherwise, so they are the places where
-    the agent's reading decides the answer: each is listed with the link
-    that ties it to the change and, where the graph holds it, the line that
-    uses it. Places the change forces, and places whose only way in is
-    changed code, are not asked: the plan already settles them."""
-    asked = _asked_by_file(reached, decided)
-    changed = asked.pop(_CHANGED)
-    out = []
-    for file in sorted(set(asked) & set(changed)):
-        names = ", ".join(sorted(set(changed[file]) - {file})[:6]) or "this file"
-        rows = sorted(
-            asked[file], key=lambda r: (r["place"].line or 0, r["place"].name)
-        )
-        out.append(
-            f"{file}: the plan changes {names}; also reached here, undecided: "
-            + "; ".join(_evidence(r) for r in rows)
-        )
     return out
 
 
@@ -2455,20 +2372,16 @@ def _summary(plan, reached, decided):
     suggested = sum(
         1 for a, r in reached.items() if r["auto"] == "suggested" and a not in decided
     )
-    # In the engine-answer mode a report asks about the undecided places in
-    # files the plan changes (``_questions``): they are asked, not counted.
-    asked_files = asked_places = asked_groups = 0
-    asked_rows = set()
-    if _engine_answer():
-        by_file = _asked_by_file(reached, decided)
-        by_file.pop(_CHANGED)
-        asked_files = len(by_file)
-        asked_rows = {id(r) for rows in by_file.values() for r in rows}
-        asked_places = len(asked_rows)
-        grouped = _group_question_rows(reached, decided)
-        asked_groups = len({r["group"] for r in grouped if r.get("group")}) + len(
-            {_area(r["place"]) for r in grouped if not r.get("group")}
-        )
+    # Undecided places in files the plan changes, and groups outside them.
+    by_file = _asked_by_file(reached, decided)
+    by_file.pop(_CHANGED)
+    asked_files = len(by_file)
+    asked_rows = {id(r) for rows in by_file.values() for r in rows}
+    asked_places = len(asked_rows)
+    grouped = _group_question_rows(reached, decided)
+    asked_groups = len({r["group"] for r in grouped if r.get("group")}) + len(
+        {_area(r["place"]) for r in grouped if not r.get("group")}
+    )
     unasked = sum(
         1 for r in _unasked(reached, decided).values() if id(r) not in asked_rows
     )
@@ -2493,11 +2406,10 @@ def _summary(plan, reached, decided):
         + f". Settled by the engine: {by_engine}; by your decisions: {by_agent}; "
         f"open: {len(open_)}."
     )
-    if _engine_answer():
-        text += (
-            f" Asked of you: {asked_places} place(s) in {asked_files} file(s) "
-            f"the plan changes, {asked_groups} group(s) outside them."
-        )
+    text += (
+        f" Asked of you: {asked_places} place(s) in {asked_files} file(s) "
+        f"the plan changes, {asked_groups} group(s) outside them."
+    )
     return {
         "steps": len(_steps(plan)),
         "reached": len(reached),
@@ -2975,7 +2887,7 @@ async def _shape_step(plan, c, edit, added, earlier):
     shape change. Returns ``steps`` (the steps the step became), ``lines``
     saying what was decided, or ``refused`` with what the step must say."""
     service, session_id = plan["service"], plan["session_id"]
-    if c["op"] != "modify" or not _shaping():
+    if c["op"] != "modify":
         return {"steps": [c]}
     if c.get("aspect") == "signature":
         whole = await _whole_types(plan, c)
@@ -3024,24 +2936,13 @@ async def _shape_step(plan, c, edit, added, earlier):
                 choice = shape.choice_for(c, d)
                 if choice not in shape.CHOICES:
                     asks.append(shape.break_ask(d, "the step says so"))
-                elif choice in ("optional", "default") and _exact():
+                elif choice in ("optional", "default"):
                     # Whether callers may leave the new parameters out is
                     # read from the header, never taken on the step's word.
                     asks.append(
                         f"{d['name']}: callers {choice} is read from the new "
                         "header: give it (signature), with the new parameters' "
                         "default, optional or variadic marks"
-                    )
-                elif (
-                    choice == "change"
-                    and d["user_files"] > 1
-                    and not c.get("reason")
-                    and not _exact()
-                ):
-                    asks.append(
-                        f"{d['name']}: changing all {d['users']} user(s) in "
-                        f"{d['user_files']} files needs reason: why optional, "
-                        "default or beside would not do"
                     )
                 elif choice == "beside":
                     asks.append(
@@ -3130,18 +3031,11 @@ async def _shape_step(plan, c, edit, added, earlier):
         if choice not in shape.CHOICES:
             asks.append(shape.break_ask(d, why))
         elif choice == "change":
-            if d["user_files"] > 1 and not c.get("reason") and not _exact():
-                asks.append(
-                    f"{d['name']}: changing all {d['users']} user(s) in "
-                    f"{d['user_files']} files needs reason: why optional, default "
-                    "or beside would not do"
-                )
-            else:
-                changed.append(d)
-                lines.append(
-                    f"{c['id']} {d['name']}: shape changes ({why}): its "
-                    f"{d['users']} user(s) are suggested edits"
-                )
+            changed.append(d)
+            lines.append(
+                f"{c['id']} {d['name']}: shape changes ({why}): its "
+                f"{d['users']} user(s) are suggested edits"
+            )
         elif choice == "beside":
             new_name = shape._name((shape._header(given) or ("",))[0])
             if verdict != "renamed" or not new_name:
@@ -3186,7 +3080,7 @@ async def _vague(plan, c, edit, shaped):
     behaviour step is added: the graph lists who sees a difference
     (``users`` in ``_refresh_stated``). Returns what the step was refused
     with, or None."""
-    if not _exact() or c.get("op") != "modify" or c.get("aspect") != "behaviour":
+    if c.get("op") != "modify" or c.get("aspect") != "behaviour":
         return None
     service, session_id = plan["service"], plan["session_id"]
     made = shaped.get("steps") or []
@@ -3733,7 +3627,7 @@ async def _edit_plan(
         }
         if opened.get("start"):
             out["start"] = {k: _retool(v) for k, v in opened["start"].items()}
-        if draft and not kinds and _exact():
+        if draft and not kinds:
             # The graph drafts the plan from what the intent is about: a
             # behaviour step on each target with the header it has today.
             # The agent changes the design on top of it; the draft is what
@@ -3862,7 +3756,7 @@ async def _edit_plan(
                 waiting.pop(str(edit["target"]), None)
         if refused:
             out["not_added"] = refused
-        if waiting and _exact():
+        if waiting:
             out["phase"] = _phase_refine(waiting)
         if added:
             ids = {c["id"] for c in added}
@@ -3878,7 +3772,7 @@ async def _edit_plan(
         current = _steps(record)
         waiting = record.setdefault("refused", {})
         withdrawn = [r for r in removed if r not in current and r in waiting]
-        if withdrawn and _exact() and record.get("draft"):
+        if withdrawn and record.get("draft"):
             left = [{"target": t} for t in waiting if t not in withdrawn]
             lost = _undrafted({"draft": record["draft"]}, list(current.values()) + left)
             if lost:
@@ -3895,7 +3789,7 @@ async def _edit_plan(
             out = {
                 "says": "Withdrew the refused step(s) on " + ", ".join(withdrawn) + ".",
             }
-            if waiting and _exact():
+            if waiting:
                 out["phase"] = _phase_refine(waiting)
             return out
         unknown = [r for r in removed if r not in current]
@@ -3934,7 +3828,7 @@ async def _edit_plan(
             out["dropped_from_plan"] = dropped
     elif kinds == ["decide"]:
         waiting = record.get("refused") or {}
-        if waiting and _exact():
+        if waiting:
             # One phase at a time: places are decided once the steps they
             # come from stand, so a decision is never made on a reach a
             # refused step would still change.
@@ -3945,7 +3839,7 @@ async def _edit_plan(
             }
         if verdict not in VERDICTS:
             raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
-        if verdict == "not_affected" and _exact():
+        if verdict == "not_affected":
             # What the change does not affect is the graph's to say: a place
             # leaves the plan only when the plan's design no longer reaches
             # it, never on the agent's word.
@@ -4014,20 +3908,10 @@ async def _edit_plan(
                 # (parts=[...], or a weaker op) or removing it does.
                 one = str(spec) in before or str(spec).rpartition(":")[2].isdigit()
                 for a in hit:
-                    if (
-                        one
-                        and before[a]["kind"] == "forced"
-                        and before[a]["auto"] == "suggested"
-                        and not _exact()
-                    ):
-                        # A suggested edit is rejected by its own place,
-                        # with a reason (a compatible signature change);
-                        # a note over its file or area never rejects it.
-                        # With statements on, a proven break is not the
-                        # agent's to wave off: a compatible header (callers
-                        # optional, a default) or a narrower step is.
-                        pass
-                    elif before[a]["kind"] in _MUST:
+                    # A proven break is not the agent's to wave off: a
+                    # compatible header (callers optional, a default) or a
+                    # narrower step is.
+                    if before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
                     elif before[a].get("only"):
                         # Code reached only through what a step changes
@@ -4038,8 +3922,6 @@ async def _edit_plan(
                         kept.setdefault(_ELSEWHERE_KEPT, set()).add(a)
                     elif not one and before[a]["kind"] == "exit":
                         kept.setdefault(_EXIT_KEPT, set()).add(a)
-                    elif not one and before[a]["kind"] == "retest" and _retest_kept():
-                        kept.setdefault(_RETEST_KEPT, set()).add(a)
             if kept:
                 hit = [a for a in hit if not any(a in v for v in kept.values())]
             if hit:
@@ -4153,20 +4035,6 @@ async def _edit_plan(
                 "Each reads the data the check guards without it and sends it "
                 "out. Decide each by its own file:line: a step where it needs "
                 "the check, or why it may skip it.",
-            ]
-        retest = kept.pop(_RETEST_KEPT, set())
-        if retest:
-            out.setdefault("kept_open", [])
-            out["kept_open"] += [
-                f"{len(retest)} re-test place(s) stay re-test: "
-                + ", ".join(
-                    f"{a} {before[a]['place'].name}" for a in sorted(retest)[:6]
-                )
-                + (" ..." if len(retest) > 6 else ""),
-                "A file or component decided not affected as a whole does not "
-                "settle re-test places. Decide one by its own file:line, with "
-                "what it reads that the change leaves alone, or leave it: the "
-                "report lists it as re-test.",
             ]
         if unknown:
             out["not_found"] = [
@@ -4466,7 +4334,6 @@ async def _check_plan(
                 for a, r in reached.items()
                 if r["auto"]
                 or decided.get(a, {}).get("verdict") in ("change", "covered")
-                or (_retest_kept() and r["kind"] == "retest" and a not in decided)
             )
         )
     if report:
@@ -4542,34 +4409,28 @@ async def _check_plan(
             )
         if checks:
             out["answer_check"] = " ".join(checks)
-        if report and not _engine_answer():
-            out["final_answer"] = final_answer(await export_plan(service, plan, branch))
-    if report and _engine_answer():
+    if report:
         # Places in the files the plan changes count as changing; with the
         # exact rules nothing can take them out, so nothing is asked.
-        questions = [] if _exact() else _questions(reached, decided)
-        if questions:
-            out["questions"] = questions
         group_questions = _group_questions(reached, decided)
         if group_questions:
             out["group_questions"] = group_questions
         out["final_answer"] = final_answer(await export_plan(service, plan, branch))
         if not open_rows and not contradicted and not uncovered:
             out["next"] = _ANSWER_NEXT
-        missing = _not_green(reached, decided) if _exact() else []
-        waiting = (record.get("refused") or {}) if _exact() else {}
+        missing = _not_green(reached, decided)
+        waiting = record.get("refused") or {}
         if waiting:
             # Refine phase: the only next move is the refused steps; no
             # place is asked about until every step stands.
             missing = [f"{len(waiting)} refused step(s) wait for an answer"] + missing
-            out.pop("questions", None)
             out.pop("group_questions", None)
-            questions = group_questions = None
+            group_questions = None
             out["phase"] = _phase_refine(waiting)
-        elif _exact():
+        else:
             out["phase"] = {"now": "green" if not missing else "decide"}
         out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
-        if not missing and _exact():
+        if not missing:
             try:
                 applied = await _mechanical(record)
             except Exception:  # noqa: BLE001 - a part of the report, never a failure
@@ -4593,8 +4454,6 @@ async def _check_plan(
                     "file:line), then ask for the report again."
                 )
             )
-        if questions and not contradicted:
-            out["next"] += _QUESTIONS_NEXT
         if group_questions and not contradicted:
             out["next"] += _GROUP_QUESTIONS_NEXT
     out = json.loads(json.dumps(out, default=str))
@@ -4605,24 +4464,6 @@ async def _check_plan(
 
 # Parts of a report always given in full: counts and pointers, and
 # plan_places, the list an answer is written from.
-def _engine_answer():
-    """The engine writes the final answer (on unless
-    ``DEEPTHOUGHT_PLAN_ANSWER=agent``): every report gives ``final_answer``,
-    written from the plan alone, and the agent gives it as it is. A wrong
-    or missing line is fixed in the plan (a step, or a decision with its
-    reason), never in the text, so the answer always says what the plan
-    holds."""
-    return os.environ.get("DEEPTHOUGHT_PLAN_ANSWER", "engine") != "agent"
-
-
-_QUESTIONS_NEXT = (
-    " Before you hand it in: questions lists, per file the plan changes, the "
-    "other places the change reaches there with no decision; final_answer "
-    "counts them as changing. Decide those you can tell from the line shown "
-    '(editPlan decide=[{"places": [file:line, ...], "verdict": "change" or '
-    '"not_affected", "reason": ...}]), a whole file at once when one reason '
-    "fits, then ask for the report again."
-)
 _GROUP_QUESTIONS_NEXT = (
     " group_questions lists, by impact group, the places the change also "
     "reaches outside the files the plan changes; final_answer leaves them "
@@ -4655,7 +4496,6 @@ _REPORT_ALWAYS = (
     "intent",
     "proposed_code",
     "next",
-    "plan_places",
 )
 
 # Parts a report names with their size and lists when asked for them: the
@@ -4675,13 +4515,9 @@ _REPORT_ON_REQUEST = (
     # after the run, never what the planner works from, so it is listed
     # only when asked for.
     "final_answer",
+    # The places the answer is written from.
+    "plan_places",
 )
-
-
-def _engine_on_request():
-    # With the engine writing the answer, the places it is written from are
-    # listed only when asked for.
-    return ("plan_places",) if _engine_answer() else ()
 
 
 def _report_lines(value):
@@ -4702,7 +4538,7 @@ def _report_lines(value):
 _REPORT_SMALL = ("plan", "summary", "intent", "proposed_code")
 # Parts every report gives that list places: once given, a later report
 # gives only their new lines.
-_REPORT_LISTED = ("plan_places", "questions", "group_questions")
+_REPORT_LISTED = ("plan_places", "group_questions")
 
 
 def _report_parts(out, full, parts, record=None):
@@ -4721,7 +4557,7 @@ def _report_parts(out, full, parts, record=None):
     shown, named, same = {}, [], []
     for key, value in out.items():
         digest = json.dumps(value, sort_keys=True)
-        if key == "final_answer" and _engine_answer() and key in asked:
+        if key == "final_answer" and key in asked:
             # The plan's answer is handed in from the plan itself, so the
             # agent reads it to check it, never to copy it: once given, a
             # later report gives only its lines new since then.
@@ -4739,7 +4575,7 @@ def _report_parts(out, full, parts, record=None):
             shown[key] = _since(value, lines, seen.get(key))
             given[key] = digest
             lines_given[key] = lines
-        elif key in _REPORT_ON_REQUEST + _engine_on_request():
+        elif key in _REPORT_ON_REQUEST:
             named.append(f"{key} ({len(_report_lines(value))} line(s))")
         elif key not in _REPORT_SMALL and last.get(key) == digest:
             same.append(f"{key} ({len(_report_lines(value))} line(s))")
@@ -4773,13 +4609,6 @@ def _report_parts(out, full, parts, record=None):
             + '. checkPlan(report=true, parts=["open"]) lists a part, '
             "full=true every part."
         )
-        if "changes" in out and "changes" not in asked and not _engine_answer():
-            shown["more_parts"] += (
-                ' Before writing the answer, ask for parts=["changes"]: the '
-                "places the plan changes with the reason each one changes "
-                "(a step's reason gives its files; plan_places names its "
-                "places with the step's id)."
-            )
     if unknown:
         shown["parts_not_in_report"] = unknown
     return shown
@@ -4888,7 +4717,7 @@ def _undrafted(plan, remaining):
 def _keeps_draft(plan, step_ids):
     """Removing the given steps would leave a drafted target unchanged:
     what the call says instead, else None."""
-    if not _exact() or not plan.get("draft"):
+    if not plan.get("draft"):
         return None
     current = _steps(plan)
     left = [s for i, s in current.items() if i not in set(step_ids)]
@@ -5339,11 +5168,7 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
     left = block(open_)
     if left:
         parts.append(
-            (
-                "## Uses what the change changes (check each at the line shown)\n"
-                if _exact()
-                else "## Reached by the change, no decision yet (counted as changing)\n"
-            )
+            ("## Uses what the change changes (check each at the line shown)\n")
             + "\n".join(left)
         )
     return "\n\n".join(parts) + "\n"

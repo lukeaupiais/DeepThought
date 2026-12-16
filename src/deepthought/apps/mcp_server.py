@@ -67,16 +67,7 @@ PLAN_IN_ROUNDS = (
     "you judge the wider impact covered.\n"
     "{report}"
 )
-# Step 5 when the agent writes the answer (DEEPTHOUGHT_PLAN_ANSWER=agent).
-REPORT_BY_AGENT = (
-    "5. Call checkPlan(report=true) once and report the plan: every line of "
-    "its plan_places, grouped by "
-    "component or step, then its overlay (the code the plan adds, removes "
-    "or changes), then the re-test places still open and the "
-    'noted_not_affected lines (checkPlan(report=true, parts=["overlay", '
-    '"open", "noted_not_affected"]) lists those).'
-)
-# Step 5 when the engine writes the answer from the plan (the default).
+# Step 5: the engine writes the answer from the plan.
 REPORT_BY_ENGINE = (
     '5. Call checkPlan(report=true, parts=["final_answer"]): final_answer '
     "is the plan's answer, written from the plan (other reports name it "
@@ -494,10 +485,7 @@ def create_server(instructions=None):
     @server.prompt(name="plan-a-change")
     def plan_a_change(change: str) -> str:
         """Plan a change in rounds: intent, impact, preparations, decisions."""
-        from ..planning import loop as plan_loop
-
-        report = REPORT_BY_ENGINE if plan_loop._engine_answer() else REPORT_BY_AGENT
-        return PLAN_IN_ROUNDS.format(change=change, report=report)
+        return PLAN_IN_ROUNDS.format(change=change, report=REPORT_BY_ENGINE)
 
     @server.tool()
     async def editPlan(
@@ -769,9 +757,7 @@ def create_server(instructions=None):
         ``open_tests_and_generated``, ``overlay``,
         ``noted_not_affected``, ``documents``) with their line counts
         in ``more_parts``: ``parts=["open", ...]`` lists those,
-        ``full=true`` every part; ask for ``changes`` before writing
-        the answer. Unless the server runs with
-        ``DEEPTHOUGHT_PLAN_ANSWER=agent``, every report names
+        ``full=true`` every part. Every report names
         ``final_answer`` (the answer written from the plan, to hand in
         as it is; ``parts=["final_answer"]`` gives it whole) and
         ``plan_places`` in ``more_parts``:
