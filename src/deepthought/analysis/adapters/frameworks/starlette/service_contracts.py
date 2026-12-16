@@ -436,7 +436,7 @@ def extract_starlette(tree, content, repository_id, file, definitions, found, pr
     return routes, unread
 
 
-def prepare(sources):
+def prepare(root, sources):
     """The Starlette route reader for a project, or None when no source
     imports Starlette: the Mounts and apps holding routes are read across
     files first, then each file that declares routes under their paths."""

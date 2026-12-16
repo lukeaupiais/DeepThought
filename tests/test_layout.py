@@ -66,7 +66,6 @@ PLUGINS_BEFORE_TEMPLATE = frozenset(
     frameworks/gorm
     frameworks/hapi
     frameworks/laravel
-    frameworks/nextjs
     frameworks/nitro
     frameworks/oapi_codegen
     frameworks/observability
@@ -398,11 +397,7 @@ KNOWN_EXCEPTIONS = {
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
         "deepthought.analysis.adapters.frameworks.sveltekit.routes",
-        "deepthought.analysis.adapters.frameworks.nextjs.routes",
-    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
-    (
-        "deepthought.analysis.tools.service_contracts.tool",
-        "deepthought.analysis.adapters.frameworks.nextjs.routes",
+        "deepthought.analysis.adapters.frameworks.nextjs.service_contracts",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
         "deepthought.analysis.tools.service_contracts.tool",

@@ -273,7 +273,7 @@ def extract_litestar(tree, content, repository_id, file, definitions, prefixes):
     return routes, unread
 
 
-def prepare(sources):
+def prepare(root, sources):
     """The Litestar route reader for a project, or None when no source
     imports Litestar: the routers and apps listing handlers are read
     across files first, then each file's handlers under their prefixes."""
