@@ -25,9 +25,7 @@ LEGACY_ROOT = frozenset(
     inheritance js_callgraph js_dependencies layer_checks layers lens_view
     library_env name_texts navigation plan_apply plan_check plan_docs
     plan_gate plan_layer plan_loop plan_overlay plan_review plan_session
-    plan_shape plan_statements plan_verify plan_view pyright_calls
-    python_ast_facts python_dependencies python_parameter_calls
-    python_protocols python_runtime python_value_calls query query_guide
+    plan_shape plan_statements plan_verify plan_view query query_guide
     result_text result_use scip scip_bases scip_calls scip_implements
     scip_imports scip_indexing scip_uses scope_view signature_types syntax
     system_view text_check ts_facts ts_implements ts_modules ts_receivers
@@ -64,7 +62,20 @@ ALLOWED = {
 # Imports that break a rule today, each with the reason it is allowed for
 # now: (importing module, imported module) -> reason. Remove an entry when
 # the import goes.
-KNOWN_EXCEPTIONS = {}
+KNOWN_EXCEPTIONS = {
+    (
+        "deepthought.analysis.adapters.frameworks.django.naming",
+        "deepthought.analysis.adapters.languages.python.dependencies",
+    ): "reads the declared Django release; goes once Python registers it",
+    (
+        "deepthought.analysis.adapters.languages.python.ast_facts",
+        "deepthought.analysis.adapters.frameworks.pytest.fixtures",
+    ): "one ast pass for every Python reader; goes once frameworks register",
+    (
+        "deepthought.analysis.adapters.languages.python.ast_facts",
+        "deepthought.analysis.adapters.frameworks.fastapi.dependencies",
+    ): "one ast pass for every Python reader; goes once frameworks register",
+}
 
 
 def module_name(path):

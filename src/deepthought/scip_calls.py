@@ -7,12 +7,12 @@ declaration whose name starts there. Call sites in files no index covers keep
 the parser's name-binding rules (``deepthought.calls``), which also run in
 shadow over covered files so that the two can be compared.
 
-Where scip-python 0.6.8 is known to be wrong (a name re-exported through a
-star import gets another name's symbol; a method named like a builtin is
-recorded as the builtin; same-named functions nested in different methods
-of one class share one symbol, so a call to one has several targets) or
-records no occurrence (code it treats as unreachable), the Python call is answered by pinned pyright's
-go-to-definition (``pyright_calls``), never by the parser.
+Where scip-python 0.6.8 is known to be wrong (a name re-exported through a star
+import gets another name's symbol; a method named like a builtin is recorded as
+the builtin; same-named functions nested in different methods of one class
+share one symbol, so a call to one has several targets) or records no
+occurrence (code it treats as unreachable), the Python call is answered by
+pinned pyright's go-to-definition (``pyright_calls``), never by the parser.
 """
 
 import ast
@@ -505,11 +505,11 @@ class ScipReferences:
         return tuple(sorted(found | self._installed(found)))
 
     def _installed(self, symbols):
-        """For a Protocol of the repository (or one of its methods) whose
-        one implementation outside ``tests`` is an installed class, as
-        ``deepthought.python_protocols`` records it: that class (or its
-        method of the same name), which is what a call through the Protocol
-        runs."""
+        """For a Protocol of the repository (or one of its methods) whose one
+        implementation outside ``tests`` is an installed class, as
+        ``deepthought.analysis.adapters.languages.python.protocols`` records
+        it: that class (or its method of the same name), which is what a call
+        through the Protocol runs."""
         if self._sole_installed is None:
             implemented, installed = defaultdict(set), {}
             for view in set(self.covering.values()):

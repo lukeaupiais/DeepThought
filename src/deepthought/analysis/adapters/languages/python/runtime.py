@@ -2,16 +2,17 @@
 
 Python's ``ast`` parses only the syntax of the interpreter it runs in: under
 Python 3.13 a module written for 3.14 (``except A, B:``) does not parse, and
-the rules that read ``ast`` (``deepthought.python_ast_facts``) would see
+the rules that read ``ast``
+(``deepthought.analysis.adapters.languages.python.ast_facts``) would see
 nothing in it. So the sources are read by the newest Python the repository
 declares, in ``.python-version`` files and the ``requires-python`` of
 ``pyproject.toml`` files. uv (a required dependency) finds that interpreter,
-installing a managed CPython when none is present. When the running
-interpreter is at least as new it reads them itself. When no declared
-interpreter can be obtained, the running one reads them and the reason is
-reported; files it cannot parse are reported by the caller. A request whose
-lowest admitted version is not newer than the running interpreter needs no
-other interpreter, since newer Pythons parse older syntax.
+installing a managed CPython when none is present. When the running interpreter
+is at least as new it reads them itself. When no declared interpreter can be
+obtained, the running one reads them and the reason is reported; files it
+cannot parse are reported by the caller. A request whose lowest admitted
+version is not newer than the running interpreter needs no other interpreter,
+since newer Pythons parse older syntax.
 """
 
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import python_ast_facts
+from . import ast_facts as python_ast_facts
 
 _SKIP = {".git", ".hg", ".svn", "node_modules", "__pycache__", "site-packages"}
 _RUNNING = "{}.{}.{}".format(*sys.version_info[:3])

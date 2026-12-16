@@ -23,7 +23,7 @@ Not read: a dependency given as an instance (``Security(auth)`` with
 ``auth = Auth()``), whose ``__call__`` runs; an alias of an alias, or one
 written inside another annotation (``Optional[SessionDep]``); and files
 ``ast`` cannot parse in the Python the repository declares
-(``deepthought.python_runtime``).
+(``deepthought.analysis.adapters.languages.python.runtime``).
 """
 
 import ast

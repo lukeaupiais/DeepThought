@@ -102,7 +102,7 @@ def _parse(name, text):
         if lower.endswith(".json"):
             return [json.loads(text)]
         if lower.endswith(".toml"):
-            from ..python_runtime import _toml_parser
+            from ..analysis.adapters.languages.python.runtime import _toml_parser
 
             toml = _toml_parser()
             return [] if toml is None else [toml.loads(text)]

@@ -296,7 +296,9 @@ class IndexersTest(unittest.TestCase):
             self.assertEqual(project["include"], [])
 
     def test_a_workspace_run_no_heap_holds_is_indexed_in_parts(self):
-        from deepthought import python_dependencies
+        from deepthought.analysis.adapters.languages.python import (
+            dependencies as python_dependencies,
+        )
 
         self.fake("scip-python")
         (self.root / "top.py").write_text("x = 1\n")

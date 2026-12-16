@@ -32,8 +32,9 @@ from ..engine import (
     map_in_workers,
 )
 from ..generated_files import generated_files
-from .. import js_callgraph, python_value_calls, scip_calls, ts_modules
-from ..pyright_calls import PyrightDefinitions
+from .. import js_callgraph, scip_calls, ts_modules
+from ..analysis.adapters.languages.python import value_calls as python_value_calls
+from ..analysis.adapters.languages.python.pyright_calls import PyrightDefinitions
 from ..signature_types import signature_types
 from ..scip_calls import ScipReferences, bind_calls
 from .. import scip_bases
@@ -42,8 +43,8 @@ from .. import go_types_implements
 from ..edge_coverage import edge_coverage
 from ..analysis.adapters.frameworks.fastapi.dependencies import dependency_uses
 from ..analysis.adapters.frameworks.pytest.fixtures import FixtureUse
-from ..python_ast_facts import ast_facts
-from ..python_runtime import read_ast_facts
+from ..analysis.adapters.languages.python.ast_facts import ast_facts
+from ..analysis.adapters.languages.python.runtime import read_ast_facts
 from .. import scip_uses
 from ..service_contracts import environment_reads
 from .components import environment_name
