@@ -133,3 +133,26 @@ def nitro_route(repository_id, file, found):
         path=path,
         framework="nitro",
     )
+
+
+def prepare(root, sources):
+    """The Nitro route reader for a repository, or None when no source is a
+    handler file of a Nuxt or Nitro project."""
+    projects = nitro_projects(
+        root,
+        [
+            coverage.file
+            for coverage, _, _ in sources
+            if "/api/" in coverage.file or "/routes/" in coverage.file
+        ],
+    )
+    if not projects:
+        return None
+
+    def read(tree, content, repository_id, file, definitions):
+        found = route_of(file, projects)
+        if found is None:
+            return [], []
+        return [nitro_route(repository_id, file, found)], []
+
+    return read
