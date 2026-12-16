@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from importlib import resources
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import re
 import shutil
 import subprocess
@@ -42,6 +42,7 @@ import tempfile
 
 from .data_contracts import PrismaModel
 from .common.cache import cache_directory
+from .common.npm import enclosing_directories, npm_view, read_json
 
 _PACKAGE = "@prisma/prisma-schema-wasm"
 _CLIENTS = ("prisma", "@prisma/client")
@@ -55,13 +56,6 @@ class SchemaRead:
     engines: dict = field(default_factory=dict)  # schema file -> engines version
 
 
-def _json(path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 _LOCKED = re.compile(r"@prisma/engines-version[@/](?:npm:)?(\d[0-9A-Za-z.+-]*)")
 
 
@@ -69,7 +63,7 @@ def _locked_build(directory):
     """The engines build a lockfile in ``directory`` pins: npm's hoisted
     entry, or the one build a pnpm or yarn lockfile names (their entries
     are keyed ``@prisma/engines-version@<build>``)."""
-    lock = _json(directory / "package-lock.json")
+    lock = read_json(directory / "package-lock.json")
     if isinstance(lock, dict):
         entry = (lock.get("packages") or {}).get("node_modules/@prisma/engines-version")
         if isinstance(entry, dict) and entry.get("version"):
@@ -85,35 +79,25 @@ def _locked_build(directory):
     return None
 
 
-def _directories(root, file):
-    root = Path(root)
-    directory = root / PurePosixPath(file).parent
-    while True:
-        yield directory
-        if directory == root or root not in directory.parents:
-            return
-        directory = directory.parent
-
-
 def project_version(root, file):
     """("engines", build) or ("prisma", version or range) for the Prisma
     the schema ``file`` (relative to ``root``) belongs to, or None. An
     installed or locked version anywhere up the tree comes before a range
     declared in a nearer package.json."""
-    for directory in _directories(root, file):
+    for directory in enclosing_directories(root, file):
         modules = directory / "node_modules"
-        engines = _json(modules / "@prisma" / "engines-version" / "package.json")
+        engines = read_json(modules / "@prisma" / "engines-version" / "package.json")
         if engines and engines.get("version"):
             return "engines", engines["version"]
         for name in _CLIENTS:
-            installed = _json(modules / name / "package.json")
+            installed = read_json(modules / name / "package.json")
             if installed and installed.get("version"):
                 return "prisma", installed["version"]
         locked = _locked_build(directory)
         if locked:
             return "engines", locked
-    for directory in _directories(root, file):
-        manifest = _json(directory / "package.json")
+    for directory in enclosing_directories(root, file):
+        manifest = read_json(directory / "package.json")
         if not isinstance(manifest, dict):
             continue
         for section in ("dependencies", "devDependencies"):
@@ -123,9 +107,9 @@ def project_version(root, file):
             for name in _CLIENTS:
                 if isinstance(declared.get(name), str):
                     return "prisma", declared[name]
-    for directory in _directories(root, file):
+    for directory in enclosing_directories(root, file):
         # Deno maps the npm packages in deno.json: "npm:prisma@7.10.0".
-        deno = _json(directory / "deno.json")
+        deno = read_json(directory / "deno.json")
         imports = deno.get("imports") if isinstance(deno, dict) else None
         if not isinstance(imports, dict):
             continue
@@ -136,28 +120,15 @@ def project_version(root, file):
     return None
 
 
-def _npm_view(npm, spec, *fields, environ):
-    completed = subprocess.run(
-        [npm, "view", spec, *fields, "--json"],
-        capture_output=True,
-        text=True,
-        timeout=_TIMEOUT,
-        env=environ,
-    )
-    if completed.returncode != 0 or not completed.stdout.strip():
-        raise RuntimeError(f"npm view {spec} failed: {completed.stderr.strip()[:300]}")
-    return json.loads(completed.stdout)
-
-
 def engines_build(npm, version, environ):
     """The prisma-schema-wasm build that Prisma ``version`` (a release or a
     range, resolved to its newest release) pins."""
-    releases = _npm_view(npm, f"prisma@{version}", "version", environ=environ)
+    releases = npm_view(npm, f"prisma@{version}", "version", environ=environ)
     release = releases[-1] if isinstance(releases, list) else releases
     # Prisma 5 and later list it in dependencies, Prisma 4 in devDependencies.
     for section in ("dependencies", "devDependencies"):
         try:
-            listed = _npm_view(
+            listed = npm_view(
                 npm, f"@prisma/engines@{release}", section, environ=environ
             )
         except RuntimeError:
@@ -176,11 +147,11 @@ def published_build(npm, build, environ):
     the oldest build published for the same major version, whose parser
     reads that version's schema language."""
     try:
-        _npm_view(npm, f"{_PACKAGE}@{build}", "version", environ=environ)
+        npm_view(npm, f"{_PACKAGE}@{build}", "version", environ=environ)
         return build
     except RuntimeError:
         pass
-    versions = _npm_view(npm, _PACKAGE, "versions", environ=environ)
+    versions = npm_view(npm, _PACKAGE, "versions", environ=environ)
     major = build.split(".", 1)[0]
     for version in versions if isinstance(versions, list) else [versions]:
         if isinstance(version, str) and version.split(".", 1)[0] == major:

@@ -20,14 +20,14 @@ def _view(npm, spec, *fields, environ):
 
 class PublishedBuildTests(unittest.TestCase):
     def test_the_pinned_build_when_published(self):
-        with mock.patch.object(prisma_schema, "_npm_view", _view):
+        with mock.patch.object(prisma_schema, "npm_view", _view):
             self.assertEqual(
                 prisma_schema.published_build("npm", "5.10.0-34.d", {}), "5.10.0-34.d"
             )
 
     def test_the_oldest_build_of_the_major_before_one_was_published(self):
         # Prisma 4.16 and earlier pin engines no wasm build was published for.
-        with mock.patch.object(prisma_schema, "_npm_view", _view):
+        with mock.patch.object(prisma_schema, "npm_view", _view):
             self.assertEqual(
                 prisma_schema.published_build("npm", "4.16.1-1.x", {}), "4.17.0-18.a"
             )

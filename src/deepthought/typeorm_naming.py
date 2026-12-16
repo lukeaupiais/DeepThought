@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .prisma_schema import _directories, _json, _npm_view
+from .common.npm import enclosing_directories, npm_view, read_json
 from .common.cache import cache_directory
 
 _TIMEOUT = 300
@@ -45,7 +45,7 @@ _LOCKED = (
 
 
 def _locked(directory):
-    lock = _json(directory / "package-lock.json")
+    lock = read_json(directory / "package-lock.json")
     if isinstance(lock, dict):
         entry = (lock.get("packages") or {}).get("node_modules/typeorm")
         if isinstance(entry, dict) and entry.get("version"):
@@ -67,15 +67,15 @@ def _locked(directory):
 def project_release(root, file):
     """("release", version) or ("range", spec) of the typeorm the entity
     ``file`` (relative to ``root``) belongs to, or None."""
-    for directory in _directories(root, file):
-        installed = _json(directory / "node_modules" / "typeorm" / "package.json")
+    for directory in enclosing_directories(root, file):
+        installed = read_json(directory / "node_modules" / "typeorm" / "package.json")
         if isinstance(installed, dict) and installed.get("version"):
             return "release", installed["version"]
         locked = _locked(directory)
         if locked:
             return "release", locked
-    for directory in _directories(root, file):
-        manifest = _json(directory / "package.json")
+    for directory in enclosing_directories(root, file):
+        manifest = read_json(directory / "package.json")
         if not isinstance(manifest, dict):
             continue
         for section in ("dependencies", "devDependencies", "peerDependencies"):
@@ -253,7 +253,7 @@ def project_strategy(root, scripts):
     (file,) = files
     typescript = None
     if not file.endswith((".js", ".cjs")):
-        for directory in _directories(root, file):
+        for directory in enclosing_directories(root, file):
             candidate = directory / "node_modules" / "typescript"
             if (candidate / "package.json").is_file():
                 typescript = str(candidate)
@@ -330,7 +330,7 @@ def _names(root, entities, environ=None, strategy=None):
                 if kind == "release":
                     resolved[found] = value
                 else:
-                    releases = _npm_view(
+                    releases = npm_view(
                         npm, f"typeorm@{value}", "version", environ=environ
                     )
                     resolved[found] = (

@@ -41,7 +41,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .prisma_schema import _directories, _json, _npm_view
+from .common.npm import enclosing_directories, npm_view, read_json
 from .common.cache import cache_directory
 
 PYRIGHT_RELEASE = "1.1.409"
@@ -255,7 +255,7 @@ def _relative(path, root):
 
 
 def _nearest(root, file, names):
-    for directory in _directories(root, file):
+    for directory in enclosing_directories(root, file):
         for name in names:
             if (directory / name).exists():
                 return directory
@@ -465,19 +465,19 @@ def _typescript_release(root, project):
     """(package directory or None, release or range or None)."""
     relative = _relative(project.parent, root)
     file = f"{relative}/tsconfig.json" if relative != "." else "tsconfig.json"
-    for directory in _directories(root, file):
+    for directory in enclosing_directories(root, file):
         installed = directory / "node_modules" / "typescript"
-        manifest = _json(installed / "package.json")
+        manifest = read_json(installed / "package.json")
         if isinstance(manifest, dict) and manifest.get("version"):
             return installed, manifest["version"]
-    for directory in _directories(root, file):
-        lock = _json(directory / "package-lock.json")
+    for directory in enclosing_directories(root, file):
+        lock = read_json(directory / "package-lock.json")
         if isinstance(lock, dict):
             entry = (lock.get("packages") or {}).get("node_modules/typescript")
             if isinstance(entry, dict) and entry.get("version"):
                 return None, entry["version"]
-    for directory in _directories(root, file):
-        manifest = _json(directory / "package.json")
+    for directory in enclosing_directories(root, file):
+        manifest = read_json(directory / "package.json")
         if not isinstance(manifest, dict):
             continue
         for section in ("devDependencies", "dependencies", "peerDependencies"):
@@ -535,7 +535,7 @@ def _npm_install(npm, name, release, environ):
 def _typescript_package(root, project, environ):
     configured = environ.get("DEEPTHOUGHT_TYPESCRIPT")
     if configured:
-        manifest = _json(Path(configured) / "package.json") or {}
+        manifest = read_json(Path(configured) / "package.json") or {}
         return Path(configured), manifest.get("version")
     installed, release = _typescript_release(root, project)
     if installed is not None:
@@ -548,7 +548,7 @@ def _typescript_package(root, project, environ):
     if npm is None:
         raise RuntimeError("npm is required to install the project's typescript")
     if not _RELEASE.fullmatch(release):
-        listed = _npm_view(npm, f"typescript@{release}", "version", environ=environ)
+        listed = npm_view(npm, f"typescript@{release}", "version", environ=environ)
         release = listed[-1] if isinstance(listed, list) else listed
     return _npm_install(npm, "typescript", release, environ), release
 
@@ -632,7 +632,7 @@ def _declared(root, directory, name):
     """The release or range of npm package ``name`` that the nearest
     package.json from ``directory`` up declares, or None."""
     for folder in (directory, *directory.parents):
-        manifest = _json(folder / "package.json")
+        manifest = read_json(folder / "package.json")
         if isinstance(manifest, dict):
             for section in ("devDependencies", "dependencies", "peerDependencies"):
                 declared = manifest.get(section)
@@ -681,7 +681,7 @@ def _install_extends(config, root, environ):
     for name, directory in sorted(missing.items()):
         spec = _declared(root, directory, name) or "latest"
         if not _RELEASE.fullmatch(spec):
-            listed = _npm_view(npm, f"{name}@{spec}", "version", environ=environ)
+            listed = npm_view(npm, f"{name}@{spec}", "version", environ=environ)
             spec = listed[-1] if isinstance(listed, list) else listed
         _link_package(directory, name, _npm_install(npm, name, spec, environ))
     return sorted(missing)
@@ -721,7 +721,7 @@ def _workspace_packages(top):
     for manifest in _manifests(top):
         if PurePosixPath(manifest).name != "package.json":
             continue
-        data = _json(Path(top) / manifest)
+        data = read_json(Path(top) / manifest)
         name = data.get("name") if isinstance(data, dict) else None
         directory = str(PurePosixPath(manifest).parent)
         if isinstance(name, str) and name and name not in found and directory != ".":
@@ -735,7 +735,7 @@ def _package_top(root, project):
     relative = _relative(project.parent, root)
     file = f"{relative}/tsconfig.json" if relative != "." else "tsconfig.json"
     top = None
-    for directory in _directories(root, file):
+    for directory in enclosing_directories(root, file):
         if (directory / "package.json").is_file():
             top = directory
     return top
@@ -744,7 +744,7 @@ def _package_top(root, project):
 def _has_node_modules(root, project):
     relative = _relative(project.parent, root)
     file = f"{relative}/tsconfig.json" if relative != "." else "tsconfig.json"
-    return any((d / "node_modules").exists() for d in _directories(root, file))
+    return any((d / "node_modules").exists() for d in enclosing_directories(root, file))
 
 
 def _install_command(top, environ):
