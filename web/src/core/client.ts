@@ -14,6 +14,7 @@ import type {
   PlanView,
   Repository,
   ServiceMap,
+  SourceText,
 } from './view';
 
 /** How the core asks for views. Every shell hands the core one of these. */
@@ -42,6 +43,8 @@ export interface GraphClient {
   /** ``groupBy``: the grouping the areas come from (owner, namespace, compose_profile, folder, links). */
   architecture(repo: string, snapshot: string, area?: string, plan?: string, groupBy?: string): Promise<ArchitectureView>;
   openAt(repo: string, snapshot: string, path: string, line: number, groupBy?: string): Promise<OpenAt>;
+  /** A file's text, read where the viewer was told the source is (`--source`); never cached. */
+  source(repo: string, snapshot: string, path: string, from?: number, to?: number): Promise<SourceText>;
 }
 
 function opening(at: Opening): Record<string, string> {
@@ -90,8 +93,8 @@ export class HttpGraphClient implements GraphClient {
       if (!ok) throw new Error((body as { error?: string })?.error ?? `request failed (${status})`);
       return body as T;
     })();
-    // Repositories and plans change on disk; a failed answer may work next time.
-    if (!/^\/api\/(repositories|plans?)$/.test(path) && !('plan' in query)) {
+    // Repositories, plans and source files change on disk; a failed answer may work next time.
+    if (!/^\/api\/(repositories|plans?|source)$/.test(path) && !('plan' in query)) {
       this.answers.set(url, asked);
       asked.catch(() => this.answers.delete(url));
       while (this.answers.size > 96) this.answers.delete(this.answers.keys().next().value as string);
@@ -105,6 +108,16 @@ export class HttpGraphClient implements GraphClient {
 
   serviceMap(repo: string, snapshot: string, plan?: string) {
     return this.get<ServiceMap>('/api/view/services', { repo, snapshot, ...(plan ? { plan } : {}) });
+  }
+
+  source(repo: string, snapshot: string, path: string, from?: number, to?: number) {
+    return this.get<SourceText>('/api/source', {
+      repo,
+      snapshot,
+      path,
+      ...(from ? { from: String(from) } : {}),
+      ...(to ? { to: String(to) } : {}),
+    });
   }
 
   lens(repo: string, snapshot: string, path: string, line: number) {

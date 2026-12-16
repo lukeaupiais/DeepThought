@@ -221,6 +221,9 @@ class FakeViews:
     async def locate(self, repo, snapshot, path, line=None):
         return {"located": [path, line]}
 
+    async def source(self, repo, snapshot, path, first=None, last=None):
+        return {"source": [path, first, last]}
+
     async def inside(
         self, repo, snapshot, component, path=None, symbol=None, line=None
     ):
@@ -299,6 +302,20 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["at"], ["c", "a/b.py", "x", "l"])
         self.assertEqual(
             self.request("GET /api/view/inside?repo=r&snapshot=s HTTP/1.1")[0], 400
+        )
+        status, _, body = self.request(
+            "GET /api/source?repo=r&snapshot=s&path=a.py&from=3&to=9 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["source"], ["a.py", 3, 9])
+        status, _, body = self.request(
+            "GET /api/source?repo=r&snapshot=s&path=a.py HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["source"], ["a.py", None, None])
+        self.assertEqual(
+            self.request("GET /api/source?repo=r&snapshot=s&path=a.py&from=0 HTTP/1.1")[
+                0
+            ],
+            400,
         )
         status, _, body = self.request(
             "GET /api/lens?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"

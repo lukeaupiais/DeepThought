@@ -28,6 +28,7 @@ from collections import OrderedDict
 
 from deepthought.query.service import GraphQueryService, _text
 from deepthought.storage.graph.encoding import decode_properties
+from .source_view import read_source
 
 VIEW_FORMAT = "deepthought.view/1"
 
@@ -233,9 +234,19 @@ class SystemViews:
     """Whole-snapshot reads for viewers, over the same driver the tools use."""
 
     def __init__(
-        self, driver, database="neo4j", *, timeout=30, plans=None, merging=False
+        self,
+        driver,
+        database="neo4j",
+        *,
+        timeout=30,
+        plans=None,
+        merging=False,
+        sources=None,
     ):
         self.driver = driver
+        # Where each repository's source is read from (``--source``); the
+        # key None is every repository's.
+        self.sources = dict(sources or {})
         # Whether a person at this viewer may merge a graph plan's draft
         # (``deepthought-graph view --allow-merge``). Off: every read only.
         self.merging = bool(merging)
@@ -862,6 +873,22 @@ class SystemViews:
             view["plan"] = summary
         _mark_tests(view, files)
         return view
+
+    async def source(self, repo_url, snapshot_id, path, first=None, last=None):
+        """The text of a file of the snapshot (``source_view.read_source``)."""
+        _text(path, "path")
+        found = await self._rows(
+            "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "WHERE f.path = $path OR f.file_path = $path "
+            "RETURN f.file_sha256 AS sha LIMIT 1",
+            repo_url,
+            snapshot_id,
+            path=path,
+        )
+        if not found:
+            raise ValueError(f"{path} is not a file of this snapshot")
+        root = self.sources.get(repo_url, self.sources.get(None))
+        return read_source(root, path, found[0]["sha"], first, last)
 
     async def locate(self, repo_url, snapshot_id, path, line=None):
         """Where a file, and the declaration at a line of it, sit in the
