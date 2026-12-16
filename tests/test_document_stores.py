@@ -8,7 +8,7 @@ from deepthought.document_stores import (
     go_calls,
     python_calls,
 )
-from deepthought.go_facts import GoCall
+from deepthought.analysis.adapters.languages.go.facts import GoCall
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_go"

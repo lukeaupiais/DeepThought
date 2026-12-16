@@ -1327,7 +1327,7 @@ def go_package_directories(root):
     """A function from a Go import path to the directory of this repository
     that holds that package (by the go.mod files under ``root``), or None
     when no module here declares it."""
-    from ..go_facts import module_path
+    from ..analysis.adapters.languages.go.facts import module_path
 
     modules = {}
     for go_mod in sorted(Path(root).rglob("go.mod")):

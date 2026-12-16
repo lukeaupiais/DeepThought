@@ -10,7 +10,7 @@ name whose signature is identical once each named type in it is tied to its
 package. An unexported method matches only within its package.
 
 An embedded ``error``, or an exported interface of the standard library
-(``io.Reader``; ``go_std_interfaces.json``, see tools/go_std_interfaces.go),
+(``io.Reader``; ``std_interfaces.json``, see tools/go_std_interfaces.go),
 adds its methods to the set; calls through those methods have no
 declaration in the analyzed files to pair. It never guesses: an interface
 is left out when an embedded element is no such interface and not one
@@ -34,9 +34,9 @@ import json
 import posixpath
 import re
 
-from .calls import name_bindings, package_peers
-from .imports import _go_modules, _within
-from .core.models import AnalysisResult
+from deepthought.calls import name_bindings, package_peers
+from deepthought.imports import _go_modules, _within
+from deepthought.core.models import AnalysisResult
 
 GO_INTERFACE_METHOD_SET = "tree-sitter.go-interface-method-set"
 
@@ -57,7 +57,7 @@ _ERROR = {"Error": "()(string)"}
 def _std_interfaces():
     """{import path: {interface: {method: signature}}} of the standard
     library, as tools/go_std_interfaces.go writes it."""
-    text = resources.files(__package__).joinpath("go_std_interfaces.json")
+    text = resources.files(__package__).joinpath("std_interfaces.json")
     return json.loads(text.read_text("utf-8"))["interfaces"]
 
 

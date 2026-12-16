@@ -361,7 +361,7 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(order, ["other", "alone", "alone end", "later"])
 
     def test_an_indexer_killed_beside_the_call_graph_runs_again_after_it(self):
-        from deepthought import go_callgraph
+        from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
 
         self.fake("scip-python")
         killed = Path(self.out) / "killed"

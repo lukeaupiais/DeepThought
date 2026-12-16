@@ -326,12 +326,11 @@ class ReadEarlyTests(unittest.TestCase):
 
 class GoEarlyTests(unittest.TestCase):
     def test_go_modules_are_checked_beside_the_indexers(self):
-        from deepthought import (
-            evaluation,
-            go_callgraph,
-            go_dependencies,
-            go_facts,
-            indexers,
+        from deepthought import evaluation, indexers
+        from deepthought.analysis.adapters.languages.go import (
+            callgraph as go_callgraph,
+            dependencies as go_dependencies,
+            facts as go_facts,
         )
 
         files = ["go.mod", "a.go", "sub/go.mod", "sub/b.go", "empty/go.mod", "x.ts"]

@@ -34,7 +34,10 @@ import time
 from .common.path_patterns import matches_any
 from .common import scratch as scratch_directories
 from .common.walk import is_go_vendor
-from .go_callgraph import early_call_graph_running, wait_early
+from .analysis.adapters.languages.go.callgraph import (
+    early_call_graph_running,
+    wait_early,
+)
 from .js_dependencies import pnpm_workspace
 from .core.models import Diagnostic, is_relative_file
 
@@ -217,7 +220,7 @@ def _scip_go(found, environ, install):
 
 
 def _scip_go_build(environ):
-    from .go_facts import build
+    from .analysis.adapters.languages.go.facts import build
 
     go = shutil.which("go", path=environ.get("PATH"))
     if go is None:
@@ -1739,7 +1742,7 @@ _KEPT_AFTER_INSTALL = {"scip-python"}
 # beside the workspace (``deepthought.js_dependencies`` and so on).
 _DEPENDENCY_STEPS = {
     "scip-typescript": ("deepthought.js_dependencies",),
-    "scip-go": ("deepthought.go_dependencies",),
+    "scip-go": ("deepthought.analysis.adapters.languages.go.dependencies",),
     "scip-python": ("deepthought.analysis.adapters.languages.python.dependencies",),
 }
 
@@ -2032,8 +2035,8 @@ def _prepared_python(root, directory, environ, timeout):
 
 def _prepared_go_modules(root, directory, environ, timeout):
     """What the workspace's Go modules require, downloaded once per
-    ``directory`` (see ``deepthought.go_dependencies``)."""
-    from .go_dependencies import download
+    ``directory`` (see ``deepthought.analysis.adapters.languages.go.dependencies``)."""
+    from .analysis.adapters.languages.go.dependencies import download
 
     record = directory / "go-modules.json"
     if record.is_file():

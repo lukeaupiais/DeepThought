@@ -19,9 +19,8 @@ LEGACY_ROOT = frozenset(
     component_dependencies components consistency contract_checks
     data_contracts data_view declared_areas deploy_facts deployments
     document_stores edge_coverage edit_check engine environment
-    field_store_facts field_view generated_files go_callgraph go_dependencies
-    go_facts go_generated go_interfaces go_types_implements grammar_gaps graph
-    graph_cli graph_map graph_mcp graph_queries impact_groups imports indexers
+    field_store_facts field_view generated_files grammar_gaps graph graph_cli
+    graph_map graph_mcp graph_queries impact_groups imports indexers
     inheritance js_callgraph js_dependencies layer_checks layers lens_view
     library_env name_texts navigation plan_apply plan_check plan_docs
     plan_gate plan_layer plan_loop plan_overlay plan_review plan_session
@@ -38,8 +37,8 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 # helper programs of root modules.
 LEGACY_ROOT_FOLDERS = frozenset(
     """
-    _scip analysis_tools bufcheck deployfacts genfiles gocallgraph gocheck
-    gofacts oasdiffcheck scipgo service_contracts tsfacts tsmodules
+    _scip analysis_tools bufcheck deployfacts genfiles gocheck oasdiffcheck
+    scipgo service_contracts tsfacts tsmodules
     """.split()
 )
 LAYERS = frozenset(
@@ -67,6 +66,10 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.django.naming",
         "deepthought.analysis.adapters.languages.python.dependencies",
     ): "reads the declared Django release; goes once Python registers it",
+    (
+        "deepthought.analysis.adapters.frameworks.gorm.naming",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "finds the Go toolchain; goes once Go registers it",
     (
         "deepthought.analysis.adapters.languages.python.ast_facts",
         "deepthought.analysis.adapters.frameworks.pytest.fixtures",

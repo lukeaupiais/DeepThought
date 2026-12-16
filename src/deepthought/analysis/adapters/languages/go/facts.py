@@ -43,9 +43,9 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from .common import scratch as scratch_directories
-from .component_dependencies import _go_directives
-from .common.cache import cache_directory
+from deepthought.common import scratch as scratch_directories
+from deepthought.component_dependencies import _go_directives
+from deepthought.common.cache import cache_directory
 
 PLACEHOLDER = "\x00"  # gofacts' stand-in for text the code does not fix
 
@@ -752,7 +752,7 @@ def module_environment(environment, directory):
     a vendored module (see ``common.walk.is_go_vendor``) builds from its
     vendor directory, which ``-mod=readonly`` would bypass for the module
     cache, where nothing is downloaded for it."""
-    from .common.walk import is_go_vendor
+    from deepthought.common.walk import is_go_vendor
 
     if not is_go_vendor(Path(directory) / "vendor"):
         return environment
@@ -835,11 +835,11 @@ def build(go, timeout=300, program="gofacts", package=None, directory=None):
     """(path of the ``program`` binary for this source and toolchain, built
     into the cache directory when missing; the toolchain's GOROOT).
     ``directory`` (a package resource directory, by default this package's
-    ``program`` folder) holds its main.go. With ``package``, the directory
+    ``native/<program>``) holds its main.go. With ``package``, the directory
     holds only a go.mod (and go.sum) pinning another module's command, and
     that package is built with the go.mod's versions."""
     if directory is None:
-        directory = resources.files(__package__).joinpath(program)
+        directory = resources.files(__package__).joinpath("native", program)
     source = b"" if package else directory.joinpath("main.go").read_bytes()
     # A program with its own go.mod pins its dependencies there (go.sum
     # holds their checksums); building it downloads them once into the
@@ -1050,7 +1050,7 @@ class _MemoryGate:
         self.running = 0
 
     def __enter__(self):
-        from .common.memory import available_memory
+        from deepthought.common.memory import available_memory
 
         with self.condition:
             while self.running:

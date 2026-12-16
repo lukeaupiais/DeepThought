@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from deepthought import go_facts
+from deepthought.analysis.adapters.languages.go import facts as go_facts
 from go_stubs import needs_go
 
 SOURCE = 'package {name}\n\nfunc Hello() string {{ return "{name}" }}\n'

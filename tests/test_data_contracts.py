@@ -20,7 +20,7 @@ from deepthought.analysis_tools import (
 )
 from deepthought.core.tools.evidence import get_rule
 from deepthought import indexers
-from deepthought.go_facts import GoFacts, GoMissing
+from deepthought.analysis.adapters.languages.go.facts import GoFacts, GoMissing
 from deepthought.data_contracts import (
     extract_sql_queries,
     statement_columns,
@@ -4571,7 +4571,10 @@ class GoSqlTests(unittest.TestCase):
     def test_missing_go_fails_loudly(self):
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch("deepthought.go_facts.toolchain", return_value=None),
+            mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.toolchain",
+                return_value=None,
+            ),
         ):
             write(directory, GO_SQL)
             with self.assertRaises(GoMissing):
@@ -4621,7 +4624,10 @@ class GoSqlTests(unittest.TestCase):
         }
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch("deepthought.go_facts.collect", side_effect=unchecked),
+            mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.collect",
+                side_effect=unchecked,
+            ),
         ):
             write(directory, files)
             output = asyncio.run(
@@ -4654,7 +4660,10 @@ class GoSqlTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch("deepthought.go_facts.collect", side_effect=unchecked),
+            mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.collect",
+                side_effect=unchecked,
+            ),
         ):
             write(directory, GO_SQL)
             output = asyncio.run(
@@ -4720,7 +4729,10 @@ class GoSqlTests(unittest.TestCase):
         files["other/schema.sql"] = "CREATE TABLE accounts (id int);\n"
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch("deepthought.go_facts.collect", side_effect=unchecked),
+            mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.collect",
+                side_effect=unchecked,
+            ),
         ):
             write(directory, files)
             output = asyncio.run(
@@ -5307,7 +5319,10 @@ func use() { _ = tagTable }
         def unchecked(root, files, modules):
             return GoFacts(uncovered=dict.fromkeys(files, "not_checked"))
 
-        with mock.patch("deepthought.go_facts.collect", side_effect=unchecked):
+        with mock.patch(
+            "deepthought.analysis.adapters.languages.go.facts.collect",
+            side_effect=unchecked,
+        ):
             output = self.analyze(GO_TYPED)
         self.assertEqual(
             go_edges(output),
@@ -5434,7 +5449,7 @@ def _module_proxy(directory, path, version, sources):
 
 class GoToolchainTests(unittest.TestCase):
     def test_wanted_toolchain(self):
-        from deepthought.go_facts import wanted_toolchain
+        from deepthought.analysis.adapters.languages.go.facts import wanted_toolchain
 
         for text, wanted in (
             ("module m\n\ngo 1.26.0\n", "go1.26.0"),
@@ -5446,7 +5461,7 @@ class GoToolchainTests(unittest.TestCase):
             self.assertEqual(wanted_toolchain(text), wanted)
 
     def test_module_cache_toolchain_only_when_newer_and_present(self):
-        from deepthought.go_facts import module_toolchain
+        from deepthought.analysis.adapters.languages.go.facts import module_toolchain
 
         with tempfile.TemporaryDirectory() as cache:
             info = {
@@ -5467,7 +5482,7 @@ class GoToolchainTests(unittest.TestCase):
             self.assertEqual(module_toolchain("go", info, older), "go")
 
     def test_declared_toolchain_older_or_newer_when_present(self):
-        from deepthought.go_facts import declared_toolchain
+        from deepthought.analysis.adapters.languages.go.facts import declared_toolchain
 
         with tempfile.TemporaryDirectory() as cache:
             info = {
@@ -5491,7 +5506,7 @@ class GoToolchainTests(unittest.TestCase):
             self.assertEqual(declared_toolchain("go", info, "module m\n"), "go")
 
     def test_installed_go_experiment_build_and_unreadable_version(self):
-        from deepthought.go_facts import (
+        from deepthought.analysis.adapters.languages.go.facts import (
             GoVersionUnreadable,
             installed_version,
             module_toolchain,
@@ -9225,7 +9240,10 @@ class TypedRepositoryAcrossLanguagesTests(unittest.TestCase):
                 directory, scratch, repository_id="r", languages=["typescript"]
             )
             self.assertFalse((Path(directory) / "db/node_modules").exists())
-            with mock.patch("deepthought.go_facts.collect", side_effect=unchecked):
+            with mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.collect",
+                side_effect=unchecked,
+            ):
                 output = asyncio.run(
                     DataContractTool(directory).analyze(
                         "r", languages=["typescript", "go"], scip_indexes=indexes

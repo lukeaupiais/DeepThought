@@ -22,7 +22,7 @@ from .._version import __version__
 from ..common.background import Background
 from .. import calls as call_rules
 from .. import imports as import_rules
-from .. import go_interfaces
+from ..analysis.adapters.languages.go import interfaces as go_interfaces
 from .. import grammar_gaps
 from .. import inheritance as base_rules
 from ..engine import (
@@ -39,7 +39,7 @@ from ..signature_types import signature_types
 from ..scip_calls import ScipReferences, bind_calls
 from .. import scip_bases
 from .. import scip_implements
-from .. import go_types_implements
+from ..analysis.adapters.languages.go import types_implements as go_types_implements
 from ..edge_coverage import edge_coverage
 from ..analysis.adapters.frameworks.fastapi.dependencies import dependency_uses
 from ..analysis.adapters.frameworks.pytest.fixtures import FixtureUse
@@ -49,7 +49,7 @@ from .. import scip_uses
 from ..service_contracts import environment_reads
 from .components import environment_name
 from .. import scip_imports
-from .. import go_callgraph
+from ..analysis.adapters.languages.go import callgraph as go_callgraph
 from ..syntax import (
     DEFAULT_LANGUAGES,
     LANGUAGES,

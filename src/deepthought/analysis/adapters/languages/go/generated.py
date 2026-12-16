@@ -53,7 +53,7 @@ import shutil
 import subprocess
 import sys
 
-from .common.walk import kept_directories
+from deepthought.common.walk import kept_directories
 
 # Known protoc plugins for Go: the command, the package ``go install``
 # builds it from, and the runtime module whose release names its version
@@ -141,7 +141,7 @@ def _protos(root):
 def _modules(root, packages):
     """{module path: repository-relative module directory} of the Go
     modules of ``packages`` (keys are module directories, "" the root)."""
-    from .go_facts import module_path
+    from .facts import module_path
 
     found = {}
     for module in packages:
@@ -157,7 +157,7 @@ def _modules(root, packages):
 
 def _requirements(text):
     """{module path: version} of a go.mod's require directives."""
-    from .go_facts import _go_directives
+    from .facts import _go_directives
 
     found = {}
     for verb, tokens in _go_directives(text):
@@ -285,8 +285,12 @@ def default_plugins(requirements, services):
 
 def _install_plugin(plugin, environ=None):
     """The path of ``plugin`` built into the engine's cache."""
-    from .go_facts import module_cache
-    from .common.tool_provisioning import ToolInstallFailed, _install, tools_directory
+    from .facts import module_cache
+    from deepthought.common.tool_provisioning import (
+        ToolInstallFailed,
+        _install,
+        tools_directory,
+    )
 
     environ = dict(os.environ if environ is None else environ)
     install = plugin.package
@@ -417,7 +421,7 @@ def _protoc(root, paths, includes, well_known, plugins, binaries, output):
 def generate(root, packages, scratch, environ=None):
     """``Generated`` for the Go modules of ``packages`` ({module directory:
     package directories}), generated files kept under ``scratch``."""
-    from .service_contracts import protoc
+    from deepthought.service_contracts import protoc
 
     root = Path(root).resolve()
     result = Generated()

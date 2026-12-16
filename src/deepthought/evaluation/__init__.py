@@ -364,7 +364,10 @@ def _check_go_early(scenario, workspace):
     in the module cache (downloaded in that thread first). Returns the
     thread, to join before a tool runs; a failure is left for the tool that
     asks to meet."""
-    from deepthought import go_callgraph, go_facts
+    from deepthought.analysis.adapters.languages.go import (
+        callgraph as go_callgraph,
+        facts as go_facts,
+    )
 
     files = tuple(scenario["source"]["files"])
     go_files = [name for name in files if name.endswith(".go")]
@@ -396,7 +399,7 @@ def _check_go_early(scenario, workspace):
         # not hold them yet, the call graph and the type checker would load
         # none of the packages that import them, and keep those failures.
         # The indexers' own download then finds them in the cache.
-        from deepthought.go_dependencies import download
+        from deepthought.analysis.adapters.languages.go.dependencies import download
         from deepthought.indexers import go_modules
 
         with tempfile.TemporaryDirectory(prefix="deepthought-go-early-") as scratch:

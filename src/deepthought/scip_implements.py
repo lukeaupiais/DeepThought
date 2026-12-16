@@ -11,15 +11,16 @@ DISPATCHES_TO the method a call through it can run. An interface or method
 declared outside the repository (``io.Reader``, ``error``) has no
 declaration to link to.
 
-The method-set rule of ``deepthought.go_interfaces`` stands where scip-go
+The method-set rule of
+``deepthought.analysis.adapters.languages.go.interfaces`` stands where scip-go
 records nothing it could: for types of files no scip-go index covers, for
-interfaces declared inside a function (scip-go takes only package-level
-types), for a type and an interface indexed by separate scip-go runs (the
-pass over directories ``./...`` skips, such as testdata), and, for scip-go 0.2.7, where the type and the interface are in
-different packages and either package has in-package tests: scip-go then
-reads that package's declarations from its test variant, whose named types
-are not the ones the other package's signatures name, and records no
-implementation (see ``method_set_stands``).
+interfaces declared inside a function (scip-go takes only package-level types),
+for a type and an interface indexed by separate scip-go runs (the pass over
+directories ``./...`` skips, such as testdata), and, for scip-go 0.2.7, where
+the type and the interface are in different packages and either package has
+in-package tests: scip-go then reads that package's declarations from its test
+variant, whose named types are not the ones the other package's signatures
+name, and records no implementation (see ``method_set_stands``).
 """
 
 from dataclasses import dataclass, field

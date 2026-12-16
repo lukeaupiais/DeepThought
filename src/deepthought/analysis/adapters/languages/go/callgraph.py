@@ -5,7 +5,7 @@ value holds at that point. Variable type analysis (``golang.org/x/tools/go/
 callgraph/vta``) answers that from the program's SSA form: for each such
 call site, the functions and methods that may reach it. Those edges replace
 matching method sets by name (``go_interfaces``) wherever a call is
-involved. ``gocallgraph/main.go`` runs it, with rapid type analysis to drop
+involved. ``native/gocallgraph/main.go`` runs it, with rapid type analysis to drop
 edges of code the program never reaches, at the pinned ``golang.org/x/tools``
 (``GO_CALLGRAPH_VERSION``, its go.mod). It is required where Go is analyzed:
 when it is not installed, the engine builds it into its cache, and a tool it
@@ -35,8 +35,8 @@ import signal
 import subprocess
 import sys
 
-from .common.path_patterns import matches_any
-from .go_facts import (
+from deepthought.common.path_patterns import matches_any
+from .facts import (
     _environment,
     _go_directives,
     _info,
@@ -45,8 +45,8 @@ from .go_facts import (
     directory_digest as _directory_digest,
     file_digest as _file_digest,
 )
-from .common.cache import cache_directory
-from .common.memory import (
+from deepthought.common.cache import cache_directory
+from deepthought.common.memory import (
     available_memory,
     resident_bytes,
     swap_free,
@@ -137,7 +137,7 @@ def locate_go_callgraph(environ=None, go="go"):
     than the ``go`` it runs with (``_reads_toolchain``), else gocallgraph
     built into the cache, which downloads its pinned modules once. Raises
     ``GoCallgraphUnavailable`` when none can be had."""
-    from .go_facts import build
+    from .facts import build
 
     environ = os.environ if environ is None else environ
     configured = environ.get(GO_CALLGRAPH_ENVIRONMENT_VARIABLE)
@@ -161,7 +161,9 @@ def locate_go_callgraph(environ=None, go="go"):
             found = build(
                 toolchain,
                 program="gocallgraph",
-                directory=resources.files(__package__).joinpath("gocallgraph"),
+                directory=resources.files(__package__).joinpath(
+                    "native", "gocallgraph"
+                ),
             )[0]
         except (OSError, subprocess.SubprocessError) as error:
             detail = getattr(error, "stderr", None) or error
@@ -233,8 +235,8 @@ def joined_modules(root, modules, go, scratch):
     module is checked against a published release of its sibling, which
     lacks what the sibling's code beside it declares. A vendored module
     builds from its vendor directory and is left as it is."""
-    from .common.walk import is_go_vendor
-    from .go_facts import download, held_modules, module_files, module_path
+    from deepthought.common.walk import is_go_vendor
+    from .facts import download, held_modules, module_files, module_path
 
     root = Path(root)
     texts = {}
@@ -310,9 +312,9 @@ def _module_settings(environment, root, module, modfiles, go=None):
 def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=None):
     """``_dynamic_calls`` over the repository's modules joined
     (``joined_modules``)."""
-    from .common import scratch as scratch_directories
+    from deepthought.common import scratch as scratch_directories
 
-    from . import go_generated
+    from . import generated as go_generated
 
     with scratch_directories.temporary_directory("deepthought-gowork-") as scratch:
         modfiles = joined_modules(root, sorted(packages), go, scratch)
@@ -1151,7 +1153,7 @@ def workspace_packages(root, include=("*",), exclude=()):
     each go.mod's directory a module, each directory of .go files outside
     ``testdata`` a package of the innermost module above it."""
 
-    from .common.walk import kept_directories
+    from deepthought.common.walk import kept_directories
 
     root = Path(root)
     modules, directories = [], set()
@@ -1203,7 +1205,7 @@ def start_early(root, include=("*",), exclude=(), scratch=None):
         [
             sys.executable,
             "-m",
-            "deepthought.go_callgraph",
+            "deepthought.analysis.adapters.languages.go.callgraph",
             str(root),
             output,
             str(binary),

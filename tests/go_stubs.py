@@ -12,7 +12,7 @@ PATH carries it (#323, #344).
 
 import unittest
 
-from deepthought import go_facts
+from deepthought.analysis.adapters.languages.go import facts as go_facts
 
 needs_go = unittest.skipUnless(
     go_facts.toolchain(), "the Go toolchain is not installed"

@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from deepthought import go_generated
-from deepthought.go_generated import Plugin
+from deepthought.analysis.adapters.languages.go import generated as go_generated
+from deepthought.analysis.adapters.languages.go.generated import Plugin
 
 
 REQUIRES = {

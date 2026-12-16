@@ -19,8 +19,8 @@ matched by file, line and name.
 
 from dataclasses import dataclass
 
-from . import go_facts
-from .imports import _go_modules
+from . import facts as go_facts
+from deepthought.imports import _go_modules
 
 GO_TYPES_IMPLEMENTATION = "gofacts.go-types-implementation"
 

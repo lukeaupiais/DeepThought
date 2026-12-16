@@ -32,7 +32,7 @@ import shutil
 import subprocess
 import tempfile
 
-from deepthought.go_facts import toolchain
+from deepthought.analysis.adapters.languages.go.facts import toolchain
 from deepthought.common.cache import cache_directory
 
 

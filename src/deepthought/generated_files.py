@@ -25,7 +25,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .go_facts import build
+from .analysis.adapters.languages.go.facts import build
 
 GENERATED_BY_LINGUIST = "linguist"
 # Third-party code the repository carries (.yarn/releases/yarn-4.13.0.cjs):

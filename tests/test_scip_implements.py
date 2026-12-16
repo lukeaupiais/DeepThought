@@ -10,8 +10,12 @@ import unittest
 from pathlib import Path
 
 from deepthought import indexers
-from deepthought.go_interfaces import GO_INTERFACE_METHOD_SET
-from deepthought.go_types_implements import GO_TYPES_IMPLEMENTATION
+from deepthought.analysis.adapters.languages.go.interfaces import (
+    GO_INTERFACE_METHOD_SET,
+)
+from deepthought.analysis.adapters.languages.go.types_implements import (
+    GO_TYPES_IMPLEMENTATION,
+)
 from deepthought.scip_implements import (
     SCIP_GO_IMPLEMENTATION,
     SCIP_PYTHON_IMPLEMENTATION,

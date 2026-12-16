@@ -3841,7 +3841,7 @@ loses none. An interface declared outside the repository (`io.Reader`,
 
 gofacts, which type-checks every module of the repository from source,
 asks the compiler's own question for every pair it can see
-(`gofacts.go-types-implementation`, `resolved`, `deepthought.go_types_implements`):
+(`gofacts.go-types-implementation`, `resolved`, `deepthought.analysis.adapters.languages.go.types_implements`):
 for each named type and each interface with methods that the module's
 packages, and the packages they import, declare in the repository,
 `types.Implements` on the type or a pointer to it. Each interface method
@@ -3881,7 +3881,7 @@ other packages it implements. On grpc-go scip-go adds 363 implementations
 and 243 dispatches, and on sqlc 1 implementation, with none lost. The type
 checker's pairs cover that case, promoted methods included.
 
-Elsewhere `deepthought.go_interfaces` compares method sets
+Elsewhere `deepthought.analysis.adapters.languages.go.interfaces` compares method sets
 (`tree-sitter.go-interface-method-set`, `name_matched`). Each Go function,
 method and interface method records `Definition.signature`, its parameter and
 result types without names (`(string,[]byte)(error)`, `...T` for a variadic
@@ -3897,7 +3897,7 @@ its own module when, for every method of the interface, it declares exactly one
 method of that name with the same signature; an unexported method matches only
 in the interface's package. The interface's methods are its own and those of
 what it embeds: an interface of the same module, `error`, or an exported
-standard library interface listed in `src/deepthought/go_std_interfaces.json`
+standard library interface listed in `src/deepthought/analysis/adapters/languages/go/std_interfaces.json`
 (`go list std | grep -v -e internal -e vendor | go run
 tools/go_std_interfaces.go`, written from go/types). The type IMPLEMENTS the
 interface, and each interface method DISPATCHES_TO the type's method, so
@@ -3907,7 +3907,7 @@ implementation (see "Impact").
 Each call through an interface method or a function value also gets the
 targets the Go toolchain itself computes: the pinned `golang.org/x/tools`
 call graph (`callgraph@v0.53.0 -algo=vta -test`, run per package offline from
-the module cache, `deepthought.go_callgraph`; `gocallgraph/main.go` runs its
+the module cache, `deepthought.analysis.adapters.languages.go.callgraph`; `gocallgraph/main.go` runs its
 analyses in one process) gives, for each dynamic call
 site, the functions and methods that variable type analysis says may run
 there. Each becomes a CALLS edge from the caller with rule `go.call-vta`,
@@ -3918,7 +3918,7 @@ the callee's position. Calls of function values (handlers, callbacks) are
 linked this way only. The tool is required where the analyzed files include a
 `go.mod`. `$DEEPTHOUGHT_GO_CALLGRAPH` names it, else
 `deepthought-gocallgraph` on PATH (`go install .` in
-`src/deepthought/gocallgraph`, as offline hosts need) if built from that
+`src/deepthought/analysis/adapters/languages/go/native/gocallgraph`, as offline hosts need) if built from that
 module with x/tools v0.53.0 (`go version -m`), else the engine builds it into
 its cache (see "Pinned tools" under JavaScript); a binary it cannot have, or
 one not built from that source and version, fails the run. (x/tools v0.31.0, pinned before, panicked building Go 1.27's standard library into SSA, so every package failed there; v0.53.0 builds it and gives the same edges on Gitpod.) Each
@@ -5652,11 +5652,11 @@ scip-go loads each package with `go/packages`, which reads a required module
 from the module cache. A missing module failed a whole module under 0.1.26; 0.2.7
 indexes it but attributes its symbols wrongly. Before
 scip-go runs, each Go module of the workspace has the go command download
-what it needs to build and test its packages (`deepthought.go_dependencies`):
+what it needs to build and test its packages (`deepthought.analysis.adapters.languages.go.dependencies`):
 `go mod download -json` from the module's directory, into the engine's own
 module cache, with `GOWORK=off` and `-modcacherw`. That cache
 (`$DEEPTHOUGHT_GO_MODCACHE`, else `go/mod` in the engine's cache directory;
-`deepthought.go_facts.module_cache`) is the one every go command the engine
+`deepthought.analysis.adapters.languages.go.facts.module_cache`) is the one every go command the engine
 runs reads and fills: the downloads for scip-go, gofacts and the call graph
 are one set, kept between runs. Each run used to fill a module cache of its
 own in a scratch directory for scip-go (4.2 GB on Gitpod) besides the
@@ -10443,7 +10443,7 @@ local alias of `Rebind` (`r := db.Rebind`), which is not followed. The tool
 also reads the statements that span lines.
 
 **Go facts from the type checker.** Go SQL calls and GORM table names are read from the Go type checker first.
-`src/deepthought/gofacts/main.go` type-checks every package of each Go
+`src/deepthought/analysis/adapters/languages/go/native/gofacts/main.go` type-checks every package of each Go
 module from source with the standard library's `go/types`, and prints the
 method calls (the package declaring each method, the packages of its
 result types, the string value of its first arguments) and the `TableName`
