@@ -18,6 +18,7 @@ from deepthought.analysis.adapters.languages.go.callgraph import (
     DynamicCall,
     GoCallgraphUnavailable,
     bind_dynamic_calls,
+    literal_calls,
     dynamic_calls,
     locate_go_callgraph,
 )
@@ -619,6 +620,51 @@ class BindTests(unittest.TestCase):
         )
 
 
+LITERALS = """package main
+
+func update(id int, fn func(int) int) int {
+	return fn(id)
+}
+
+func handle() int {
+	return update(1, func(v int) int {
+		return v + 1
+	})
+}
+"""
+
+
+class LiteralTests(unittest.TestCase):
+    def test_a_call_running_a_function_literal_names_the_code_holding_it(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(root, {"main.go": LITERALS})
+        result = analyze_repository(root, repository_id="r", languages=("go",))
+        lines = LITERALS.splitlines()
+        fn_column = lines[3].index("fn(")
+        literal_column = lines[7].index("func(v")
+        calls = [
+            # fn(id) runs the literal handle passes (named handle$1).
+            DynamicCall(
+                "main.go", 4, fn_column + 2, "main.go", 8, literal_column, "handle$1"
+            ),
+            # A named callee is not a literal.
+            DynamicCall("main.go", 4, fn_column + 2, "main.go", 7, 5, "handle"),
+            # A literal outside every declaration holds nothing.
+            DynamicCall("main.go", 4, fn_column + 2, "main.go", 1, 0, "init$1"),
+        ]
+        found = literal_calls(result, calls)
+        sites = {s.id: s for s in result.call_sites}
+        names = {d.id: d.symbol for d in result.definitions}
+        self.assertEqual(
+            {
+                sites[s].callee: [(names[d], first, last) for d, first, last in held]
+                for s, held in found.items()
+            },
+            {"fn": [("handle", 8, 0)]},
+        )
+
+
 @unittest.skipUnless(GO_READY and _pinned(), "Provision the pinned Go call graph")
 class CallgraphToolTests(unittest.TestCase):
     def setUp(self):
@@ -1110,3 +1156,77 @@ class CallgraphWorkersTest(unittest.TestCase):
         for bad in ("0", "-1", "two"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, variable):
                 workers({variable: bad})
+
+
+# A generic decorator wrapping two handlers: one declaration of
+# logged[C].Handle runs as two instantiations, and each reaches only the
+# handler of its own command type.
+GENERIC_DECORATOR = """package main
+
+type Handler[C any] interface{ Handle(c C) error }
+
+type logged[C any] struct{ base Handler[C] }
+
+func (d logged[C]) Handle(c C) error { return d.base.Handle(c) }
+
+type Cancel struct{}
+type Book struct{}
+
+type cancelHandler struct{}
+
+func (cancelHandler) Handle(Cancel) error { return nil }
+
+type bookHandler struct{}
+
+func (bookHandler) Handle(Book) error { return nil }
+
+func main() {
+	var cancel Handler[Cancel] = logged[Cancel]{base: cancelHandler{}}
+	var book Handler[Book] = logged[Book]{base: bookHandler{}}
+	_ = cancel.Handle(Cancel{})
+	_ = book.Handle(Book{})
+}
+"""
+
+
+@unittest.skipUnless(GO_READY and _pinned(), "Install the pinned callgraph")
+class InstantiationTests(unittest.TestCase):
+    def test_each_instantiation_reaches_only_its_own_handler(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/gen\n\ngo 1.21\n",
+                "main.go": GENERIC_DECORATOR,
+            },
+        )
+        calls, failures = dynamic_calls(root, {"": ["."]}, _pinned())
+        self.assertEqual(failures, {})
+        self.assertEqual(
+            sorted(
+                (c.line, c.callee_line, c.caller_args, c.callee_args) for c in calls
+            ),
+            [
+                (7, 14, "example.com/gen.Cancel", ""),
+                (7, 18, "example.com/gen.Book", ""),
+                (23, 7, "", "example.com/gen.Cancel"),
+                (24, 7, "", "example.com/gen.Book"),
+            ],
+        )
+        result = analyze_repository(root, repository_id="r", languages=("go",))
+        instances = go_callgraph.dynamic_call_instances(result, calls)
+        sites = {s.id: s for s in result.call_sites}
+        names = {d.id: d.symbol for d in result.definitions}
+        self.assertEqual(
+            {
+                (sites[site].line, names[target]): pairs
+                for (site, target), pairs in instances.items()
+            },
+            {
+                (7, "bookHandler.Handle"): ["example.com/gen.Book|"],
+                (7, "cancelHandler.Handle"): ["example.com/gen.Cancel|"],
+                (23, "logged.Handle"): ["|example.com/gen.Cancel"],
+                (24, "logged.Handle"): ["|example.com/gen.Book"],
+            },
+        )

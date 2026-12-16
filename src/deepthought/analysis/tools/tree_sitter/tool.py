@@ -1265,16 +1265,28 @@ CALL_RULES.update(
 
 
 def _go_dynamic_calls(result, root):
-    """{"targets": {call site id: declaration ids}, "failures": {package
+    """{"targets": {call site id: declaration ids}, "instances": {(site,
+    declaration): "caller|callee" type argument pairs}, "literals": {call
+    site id: ids of the declarations holding the function literals it runs},
+    "failures": {package
     directory: error}} from the pinned Go call graph tool, for the Go
     modules of the analyzed files; none without Go modules. The tool is
     required where there are any."""
     packages = go_callgraph.analyzed_packages(result)
     if not packages:
-        return {"targets": {}, "failures": {}, "without_tests": {}, "packages": 0}
+        return {
+            "targets": {},
+            "instances": {},
+            "literals": {},
+            "failures": {},
+            "without_tests": {},
+            "packages": 0,
+        }
     calls, failures, without_tests = go_callgraph.analyzed_calls(result, root, packages)
     return {
         "targets": go_callgraph.bind_dynamic_calls(result, calls),
+        "instances": go_callgraph.dynamic_call_instances(result, calls),
+        "literals": go_callgraph.literal_calls(result, calls),
         "failures": failures,
         "without_tests": without_tests,
         "packages": sum(len(p) for p in packages.values()),
@@ -1338,14 +1350,15 @@ class _EarlyPointsTo:
 
 
 def _points_to_calls(result, root, linked, early=None):
-    """{"targets": {call site id: declaration ids}, "error": None or why
-    Jelly gave nothing}: the pinned Jelly call graph of the analyzed
+    """{"targets": {call site id: declaration ids}, "literals": {call site
+    id: ids of the declarations holding the function literals it runs},
+    "error": None or why Jelly gave nothing}: the pinned Jelly call graph of the analyzed
     JavaScript and TypeScript files, for the calls not in ``linked``. The
     tool is required where there are any. ``early``: an _EarlyPointsTo
     already running for them."""
     files = js_callgraph.analyzed_scripts(result)
     if not files:
-        return {"targets": {}, "error": None}
+        return {"targets": {}, "literals": {}, "error": None}
     found = None if early is None else early.outcome(files)
     if found is None:
         binary = js_callgraph.locate_jelly()
@@ -1354,12 +1367,33 @@ def _points_to_calls(result, root, linked, early=None):
         except _EarlyPointsTo._JELLY_ERRORS as error:
             found = ("error", str(error))
     if found[0] == "error":
-        return {"targets": {}, "error": found[1]}
+        return {"targets": {}, "literals": {}, "error": found[1]}
     calls = found[1]
     return {
         "targets": js_callgraph.bind_points_to_calls(result, calls, root, linked),
+        "literals": js_callgraph.literal_points_to_calls(result, calls, root, linked),
         "error": None,
     }
+
+
+def _literal_facts(unlinked_calls, literals, qualified):
+    """Record on each unlinked call that a call graph shows running function
+    literals where they are written: ``literal_in`` names each literal's
+    holding declaration and ``literal_lines`` ("first-last", the same
+    order) the lines it spans there."""
+    for site_id, held in literals.items():
+        node = unlinked_calls.get(site_id)
+        if node is None:
+            continue
+        pairs = set(
+            zip(
+                node.properties.get("literal_in", ()),
+                node.properties.get("literal_lines", ()),
+            )
+        ) | {(qualified[h], f"{first}-{last}") for h, first, last in held}
+        pairs = sorted(pairs)
+        node.properties["literal_in"] = [p[0] for p in pairs]
+        node.properties["literal_lines"] = [p[1] for p in pairs]
 
 
 def _call_name(callee):
@@ -1383,6 +1417,7 @@ def _evidence(rule):
 FLOW_KEYS = (
     "result_use",
     "decides",
+    "stops_with",
     "forwards",
     "runs_in",
     "caught",
@@ -1404,6 +1439,8 @@ def _flow(site):
         found["result_use"] = site.result_use
     if site.decides is not None:
         found["decides"] = site.decides
+    if site.stops_with is not None:
+        found["stops_with"] = site.stops_with
     if site.forwards:
         found["forwards"] = list(site.forwards)
     if site.runs_in:
@@ -2036,6 +2073,7 @@ class TreeSitterTool(AnalysisTool):
         sites = {site.id: site for site in result.call_sites}
         call_counts, resolver_counts = {}, {}
         binding = _bind(result, scip_indexes, self.repo_path)
+        unlinked_calls = {}
         for resolution in binding.resolutions:
             producer = binding.producers.get(resolution.call_id)
             key = resolution.status + (
@@ -2066,39 +2104,42 @@ class TreeSitterTool(AnalysisTool):
                 # can be counted together.
                 call_name = f"{repo_url}::{site.file}::call::{site.id}"
                 nodes.append(
-                    NodeData(
-                        ["UnresolvedCall"],
-                        {
-                            "qualified_name": call_name,
-                            "repo_url": repo_url,
-                            "call_id": site.id,
-                            "callee": site.callee,
-                            "name": _call_name(site.callee),
-                            "call_kind": site.kind,
-                            "file_path": site.file,
-                            "line": at_line,
-                            "column": at_column,
-                            "end_line": site.end_line,
-                            "end_column": site.end_column,
-                            "status": resolution.status,
-                            # Which resolver left it unlinked, and why.
-                            "resolver": binding.resolver(resolution.call_id),
-                            **_produced(producer),
-                            **(
-                                {"reason": resolution.reason}
-                                if resolution.reason
-                                else {}
-                            ),
-                            **(
-                                {
-                                    "candidates": [
-                                        qualified[c] for c in resolution.candidates
-                                    ]
-                                }
-                                if resolution.candidates
-                                else {}
-                            ),
-                        },
+                    unlinked_calls.setdefault(
+                        site.id,
+                        NodeData(
+                            ["UnresolvedCall"],
+                            {
+                                "qualified_name": call_name,
+                                "repo_url": repo_url,
+                                "call_id": site.id,
+                                "callee": site.callee,
+                                "name": _call_name(site.callee),
+                                "call_kind": site.kind,
+                                "file_path": site.file,
+                                "line": at_line,
+                                "column": at_column,
+                                "end_line": site.end_line,
+                                "end_column": site.end_column,
+                                "status": resolution.status,
+                                # Which resolver left it unlinked, and why.
+                                "resolver": binding.resolver(resolution.call_id),
+                                **_produced(producer),
+                                **(
+                                    {"reason": resolution.reason}
+                                    if resolution.reason
+                                    else {}
+                                ),
+                                **(
+                                    {
+                                        "candidates": [
+                                            qualified[c] for c in resolution.candidates
+                                        ]
+                                    }
+                                    if resolution.candidates
+                                    else {}
+                                ),
+                            },
+                        ),
                     )
                 )
                 relationships.append(
@@ -2123,6 +2164,14 @@ class TreeSitterTool(AnalysisTool):
                             **(
                                 {"result_use": site.result_use}
                                 if site.result_use
+                                else {}
+                            ),
+                            # A branch on what a library call answered is
+                            # a check of the caller's, linked or not.
+                            **({"decides": site.decides} if site.decides else {}),
+                            **(
+                                {"stops_with": site.stops_with}
+                                if site.stops_with
                                 else {}
                             ),
                             **_evidence(UNLINKED_CALL_RULE),
@@ -2306,6 +2355,8 @@ class TreeSitterTool(AnalysisTool):
                         "sites": use.sites,
                         **({"lines": list(use.lines)} if use.sites > 1 else {}),
                         **({"returned": True} if use.returned else {}),
+                        **({"decides": use.decides} if use.decides else {}),
+                        **({"stops_with": use.stops_with} if use.stops_with else {}),
                         **_produced(use.producer),
                         **_evidence(USE_RULES[use.kind]),
                     },
@@ -2621,6 +2672,10 @@ class TreeSitterTool(AnalysisTool):
                 )
             )
         go_dynamic = _go_dynamic_calls(result, self.repo_path)
+        # A call that runs a function literal runs code of the declaration
+        # the literal is written in; a flow through that declaration holds
+        # it, so the call is no blind spot there.
+        _literal_facts(unlinked_calls, go_dynamic["literals"], qualified)
         for site_id, targets in go_dynamic["targets"].items():
             site = sites[site_id]
             source = (
@@ -2645,6 +2700,15 @@ class TreeSitterTool(AnalysisTool):
                             "line": site.line,
                             "column": site.column,
                             "dispatch": "vta",
+                            **(
+                                {"instances": instances}
+                                if (
+                                    instances := go_dynamic["instances"].get(
+                                        (site_id, target)
+                                    )
+                                )
+                                else {}
+                            ),
                             "producer": go_callgraph.GO_CALLGRAPH_TOOL,
                             **_evidence(GO_CALL_VTA_RULE),
                         },
@@ -2728,6 +2792,7 @@ class TreeSitterTool(AnalysisTool):
                 if r.status == "linked" or r.reason in js_callgraph.DECIDED_REASONS
             },
         )
+        _literal_facts(unlinked_calls, points_to["literals"], qualified)
         for site_id, targets in points_to["targets"].items():
             site = sites[site_id]
             source = (

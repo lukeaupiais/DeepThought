@@ -16,7 +16,6 @@ def _row(file, name, kind, auto=None, test=False):
 REACHED = {
     "a": _row("svc/api.go", "API.getThing", "retest"),
     "b": _row("svc/api.go", "API.listThings", "retest"),
-    "c": _row("svc/api.go", "API.health", "retest"),
     "d": _row("svc/store.go", "Store.Get", "exit"),
     "e": _row("svc/caller.go", "useIt", "forced"),
     "f": _row("svc/step.go", "Helper", "step", auto="step"),
@@ -26,7 +25,6 @@ REACHED = {
 DECIDED = {
     "a": {"verdict": "covered"},
     "d": {"verdict": "change"},
-    "c": {"verdict": "not_affected"},
 }
 
 
@@ -38,8 +36,8 @@ class AnswerOmitsTests(unittest.TestCase):
         # store.go's way out is decided change; caller.go is a must change
         # nobody decided: both left out of the answer.
         self.assertEqual(changes, ["svc/caller.go: useIt", "svc/store.go: Get"])
-        # api.go is named: its open listThings needs a decision; health is
-        # decided not affected; other.go is not named.
+        # api.go is named: its open listThings needs a decision; other.go
+        # is not named.
         self.assertEqual(undecided, ["svc/api.go: listThings"])
 
     def test_a_complete_answer_leaves_nothing_out(self):
@@ -92,7 +90,6 @@ EXPORT = {
             "getThing checks first",
         ),
         _place("svc/api.go", "API.listThings", "retest", "open"),
-        _place("svc/api.go", "API.health", "retest", "not_affected", True),
         # Decided covered: a step handles it, so no change of its own.
         _place(
             "svc/api.go",
@@ -110,11 +107,6 @@ EXPORT = {
         # Decided covered by that step: named with it too.
         dict(
             _place("svc/hook3.go", "Hook3.Run", "retest", "covered", True),
-            only=["e1"],
-        ),
-        # The same tag on a place a note cleared stays out.
-        dict(
-            _place("svc/hook2.go", "Hook2.Run", "retest", "not_affected", True),
             only=["e1"],
         ),
         _place("svc/caller.go", "useIt", "forced", "open"),
@@ -155,13 +147,8 @@ class AnswerDecisionsTests(unittest.TestCase):
 class FinalAnswerTests(unittest.TestCase):
     def test_the_answer_is_written_from_the_plan(self):
         out = plan_loop.final_answer(EXPORT)
-        # The second section lists what the change reaches without a step;
-        # its heading depends on whether the exact rules are on.
-        head = (
-            "## Uses what the change changes"
-            if plan_loop._exact()
-            else "## Reached by the change"
-        )
+        # The second section lists what the change reaches without a step.
+        head = "## Uses what the change changes"
         changes, _, left = out.partition(head)
         self.assertIn("`svc/check.go`: `Check` (1): Check tightens", changes)
         self.assertIn(
@@ -169,8 +156,8 @@ class FinalAnswerTests(unittest.TestCase):
         )
         self.assertIn("`svc/caller.go`: `useIt` (1): the change forces it", left)
         # Open in a file the plan changes counts as changing; open in a file
-        # it does not change, held code nobody named, places decided covered
-        # or not affected, and test code are left out.
+        # it does not change, held code nobody named, places decided
+        # covered, and test code are left out.
         self.assertIn("`svc/api.go`: `API.listThings` (1)", left)
         self.assertIn(
             "`svc/hook.go`: `Hook.Run` (1): only code e1 changes uses it: "
@@ -185,10 +172,8 @@ class FinalAnswerTests(unittest.TestCase):
         for gone in (
             "Far",
             "helperInside",
-            "health",
             "stillWorks",
             "TestCheck",
-            "Hook2",
         ):
             self.assertNotIn(gone, out)
 

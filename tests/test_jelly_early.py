@@ -22,13 +22,18 @@ class EarlyPointsToTests(unittest.TestCase):
                 "bind_points_to_calls",
                 lambda r, calls, root, linked: calls,
             ),
+            patch.object(
+                js_callgraph,
+                "literal_points_to_calls",
+                lambda r, calls, root, linked: {},
+            ),
         ):
             early = tree_sitter._EarlyPointsTo(None, "/r")
             self.assertEqual(early.outcome(["a.ts"]), ("calls", ["edge"]))
             self.assertIsNone(early.outcome(["b.ts"]))
             self.assertEqual(
                 tree_sitter._points_to_calls(None, "/r", set(), early=early),
-                {"targets": ["edge"], "error": None},
+                {"targets": ["edge"], "literals": {}, "error": None},
             )
         self.assertEqual(runs, [("a.ts",)])
 
@@ -44,11 +49,11 @@ class EarlyPointsToTests(unittest.TestCase):
             early = tree_sitter._EarlyPointsTo(None, "/r")
             self.assertEqual(
                 tree_sitter._points_to_calls(None, "/r", set(), early=early),
-                {"targets": {}, "error": "heap"},
+                {"targets": {}, "literals": {}, "error": "heap"},
             )
             self.assertEqual(
                 tree_sitter._points_to_calls(None, "/r", set()),
-                {"targets": {}, "error": "heap"},
+                {"targets": {}, "literals": {}, "error": "heap"},
             )
 
     def test_a_missing_tool_is_met_by_the_late_run(self):

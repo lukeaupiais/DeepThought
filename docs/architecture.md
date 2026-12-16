@@ -55,8 +55,10 @@ framework or a tool.
 facts?". Each tool is a mechanism that works across languages: `scip` reads
 compiler indexes, `tree_sitter` parses syntax, `components` reads manifests
 and deployment files, `data_contracts` reads tables and SQL, and
-`service_contracts` reads HTTP, gRPC and queues. A tool says nothing about
-any particular language or framework.
+`service_contracts` reads HTTP, gRPC and queues. `refactor` is the one
+tool that writes rather than reads: it carries out the mechanical edits of a
+settled plan through the refactoring tool each language contributes. A tool
+says nothing about any particular language or framework.
 
 **Language plugins** (`analysis/adapters/languages/<language>/`) answer
 "what does this language bring?". When one loads, it contributes to the

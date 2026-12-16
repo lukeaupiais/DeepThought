@@ -45,7 +45,7 @@ CROWDED_FOLDERS = {
     "analysis/tools/service_contracts": 47,
     "common": 12,
     "planning": 17,
-    "tests": 374,
+    "tests": 367,
 }
 UNCOUNTED = frozenset({"__init__", "__main__", "contributions", "plugin", "tool"})
 

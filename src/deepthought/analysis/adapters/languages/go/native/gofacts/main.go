@@ -5279,6 +5279,33 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			}
 		}
 	}
+	// The text a call of the module's own function or method passes to each
+	// of its parameters, where the value is known (constants, locals, +
+	// joins): a helper that runs the SQL it is given (fetch(ctx, query))
+	// runs the text of every call. Variadic parameters are left out.
+	textParams := func(call *ast.CallExpr, fn *types.Func, sig *types.Signature) {
+		ref := functionRef(fn)
+		if ref == "" || call.Ellipsis.IsValid() {
+			return
+		}
+		out := fact{Kind: "text_param", Callee: ref, Self: reference(call)}
+		out.File, out.Line, out.Column = where(call.Pos())
+		known := false
+		for i, arg := range call.Args {
+			if i >= sig.Params().Len() || (sig.Variadic() && i == sig.Params().Len()-1) {
+				break
+			}
+			a := argument{Ref: objectRef(sig.Params().At(i))}
+			if val := stringValue(arg, info, flows); val.known && a.Ref != "" {
+				a.Texts = val.texts
+				known = true
+			}
+			out.Arguments = append(out.Arguments, a)
+		}
+		if known {
+			emit(out)
+		}
+	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
@@ -5289,7 +5316,11 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			return true
 		}
 		sig, ok := fn.Type().(*types.Signature)
-		if !ok || sig.Recv() != nil || !(routeShaped(sig) || holdsLibraryValue(sig, where) || mentionsAPIPackage(sig)) {
+		if !ok {
+			return true
+		}
+		textParams(call, fn, sig)
+		if sig.Recv() != nil || !(routeShaped(sig) || holdsLibraryValue(sig, where) || mentionsAPIPackage(sig)) {
 			return true
 		}
 		ref := functionRef(fn)

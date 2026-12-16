@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool, descriptor_name
 from deepthought.core.tools.base import ToolCapability
 from deepthought.analysis.engine.tools import load_tools
 from deepthought.analysis.tools.scip.ingest import ingest_scip
@@ -280,3 +280,25 @@ class ScipToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DescriptorNameTests(unittest.TestCase):
+    """The name shown for a symbol an indexer gave no display name."""
+
+    def test_names_read_from_the_last_descriptor(self):
+        cases = {
+            "scip-typescript npm web 1.0.0 src/`page.ts`/": "page.ts",
+            "scip-python python workspace 0 `worker.reprice`/__init__:": "worker.reprice",
+            "scip-typescript npm web 1.0.0 src/`api.ts`/fetchItem().(id)": "id",
+            "scip-go gomod example.com/x v1 `example.com/x`/Store#Load().": "Load",
+            "scip-java maven a  b 1 x/A#[T]": "T",
+            "scip-typescript npm pkg 1.0 `a``b`/": "a`b",
+        }
+        for symbol, name in cases.items():
+            with self.subTest(symbol=symbol):
+                self.assertEqual(descriptor_name(symbol), name)
+
+    def test_local_and_malformed_symbols_have_none(self):
+        for symbol in ("local 3", "", "scip-go gomod", "x y z w ?bad"):
+            with self.subTest(symbol=symbol):
+                self.assertIsNone(descriptor_name(symbol))

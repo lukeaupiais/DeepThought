@@ -129,9 +129,33 @@ def parser():
         help="Earlier tree-sitter analysis; unchanged files need no parsing",
     )
     index.add_argument(
+        "--max-artifact-bytes",
+        type=int,
+        default=50_000_000,
+        help="Largest --previous-artifact read (default 50000000)",
+    )
+    index.add_argument(
         "--write-artifact",
         type=Path,
         help="Write this tree-sitter analysis here, for the next --previous-artifact",
+    )
+    index.add_argument(
+        "--changed-only",
+        action="store_true",
+        help="Where a kept SCIP index differs from the workspace in a few "
+        "source files, index just those again (a quick picture after a save; "
+        "the snapshot is linked to no commit)",
+    )
+    index.add_argument(
+        "--record-keys",
+        type=Path,
+        help="Keep what identifies each record written here, so a later run "
+        "with --replace-snapshot writes only the records that changed",
+    )
+    index.add_argument(
+        "--replace-snapshot",
+        help="Change this snapshot (written with --record-keys, needed by "
+        "nothing else) into the new one in place; it is gone afterwards",
     )
     facts = commands.add_parser(
         "add-call-facts",
@@ -387,10 +411,60 @@ def parser():
         help="Directory of plan files (*.json, as check-plan reads) to draw on the map",
     )
     view.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        metavar="[REPO=]DIR",
+        help="Where a repository's source is read for the code pane (repeatable; a bare DIR is every repository's)",
+    )
+    view.add_argument(
+        "--workspaces",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="Let a page that frames the viewer open any workspace under this "
+        "folder (repeatable): it is shown as its repository, indexed the "
+        "first time, and its source is read for the code pane",
+    )
+    view.add_argument(
+        "--live",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Watch this workspace: index it again on every save and compare "
+        "it with its HEAD commit (needs --repository-id; its source is read "
+        "for the code pane too)",
+    )
+    view.add_argument(
+        "--repository-id",
+        default=None,
+        help="The repository id --live indexes the workspace as",
+    )
+    view.add_argument(
         "--allow-merge",
         action="store_true",
         help="Let the person at the viewer merge a graph plan's draft (writes plan nodes)",
     )
+    flows = commands.add_parser(
+        "flows",
+        help="Each flow (what a route, RPC or message starts) and what it "
+        "reads, checks, writes, sends and answers",
+    )
+    flows.add_argument("--repository-id", required=True)
+    flows.add_argument("--snapshot", required=True)
+    flows.add_argument(
+        "--flow",
+        help="Only flows whose contract, starting declaration or file "
+        "contains this text",
+    )
+    flows.add_argument("--format", choices=("text", "json"), default="text")
+    flow_changes = commands.add_parser(
+        "flow-changes",
+        help="What a plan layer does to the flows: each flow it reaches, "
+        "marked proven, blind, look here, added or removed",
+    )
+    flow_changes.add_argument("--layer", required=True)
+    flow_changes.add_argument("--format", choices=("text", "json"), default="text")
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -559,6 +633,10 @@ def index_scip(args, directory):
         # Before the indexers: the Go call graph needs only the packages,
         # and runs best while this process is small.
         start_early(args.workspace, args.include or ("*",), args.exclude or ())
+    if getattr(args, "changed_only", False):
+        from ..analysis.tools.scip.indexers import CHANGED_ONLY_VARIABLE
+
+        os.environ[CHANGED_ONLY_VARIABLE] = "1"
     try:
         report, indexes = index_for_analysis(
             args.workspace,
@@ -575,6 +653,43 @@ def index_scip(args, directory):
     if report is not None:
         _report_coverage(report)
     return report, indexes
+
+
+def write_record_keys(path, snapshot_id, kept):
+    """Keep the record keys of the snapshot just written (``--record-keys``)."""
+    if "keys" not in kept:
+        path.unlink(missing_ok=True)
+        return
+    nodes, edges = kept["keys"]
+    staged = path.with_name(path.name + ".tmp")
+    staged.write_text(
+        json.dumps(
+            {
+                "snapshot_id": snapshot_id,
+                "content_hash": kept["content_hash"],
+                "nodes": {name: key.hex() for name, key in nodes.items()},
+                "edges": edges,
+            }
+        )
+    )
+    staged.replace(path)
+
+
+def read_record_keys(path, snapshot_id):
+    """The kept record keys of ``snapshot_id`` (``GraphWriter.replace``'s
+    ``previous``), or None when the file keeps another snapshot's or none."""
+    try:
+        kept = json.loads(path.read_text())
+        if kept.get("snapshot_id") != snapshot_id:
+            return None
+        return {
+            "snapshot_id": snapshot_id,
+            "content_hash": kept["content_hash"],
+            "nodes": {name: bytes.fromhex(key) for name, key in kept["nodes"].items()},
+            "edges": kept["edges"],
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def _report_coverage(report):
@@ -683,13 +798,28 @@ async def _execute(args, scip_report, scip_indexes):
                 from ..core.models import AnalysisResult
 
                 earlier = AnalysisResult.from_json(
-                    _read_artifact(args.previous_artifact, 50_000_000).decode("utf-8")
+                    _read_artifact(
+                        args.previous_artifact, args.max_artifact_bytes
+                    ).decode("utf-8")
                 )
             analysis = reuse = None
             if args.scip_index is not None and "scip" not in names:
                 raise ValueError("--scip-index belongs to the scip tool")
             if args.max_files is not None and "data-contracts" not in names:
                 raise ValueError("--max-files belongs to the data-contracts tool")
+            if args.replace_snapshot is not None and args.record_keys is None:
+                raise ValueError("--replace-snapshot needs --record-keys")
+            replace = (
+                read_record_keys(args.record_keys, args.replace_snapshot)
+                if args.replace_snapshot is not None
+                else None
+            )
+            kept = {}
+
+            def keep_keys(payload, fingerprint):
+                from ..storage.graph.writer import record_keys
+
+                kept["keys"], kept["content_hash"] = record_keys(payload), fingerprint
 
             def make_tool(name):
                 tool = tool_registry.get_tool(
@@ -830,6 +960,8 @@ async def _execute(args, scip_report, scip_indexes):
                     # A revision read from the source names the source, not
                     # the facts: a changed engine publishes beside it.
                     distinct_on_conflict=args.snapshot is None,
+                    on_prepared=keep_keys if args.record_keys is not None else None,
+                    replace=replace,
                 )
             if not result.success:
                 raise ValueError(
@@ -841,8 +973,15 @@ async def _execute(args, scip_report, scip_indexes):
                 for node in output.nodes
                 if "File" in node.labels and "path" in node.properties
             }
+            partial = any(
+                run.get("changed_only") for run in (scip_report or {"runs": []})["runs"]
+            )
             link = (
-                commit_link(args.workspace, files, commit_before)
+                # Facts from an index made partly of an earlier one are not
+                # the commit's: such a snapshot stays unlinked.
+                CommitLink(commit_before, False, "changed_files_indexed_alone")
+                if partial
+                else commit_link(args.workspace, files, commit_before)
                 if files
                 else CommitLink(commit_before, False, "no_analyzed_files")
             )
@@ -852,7 +991,14 @@ async def _execute(args, scip_report, scip_indexes):
                 )
             if args.write_artifact is not None:
                 args.write_artifact.write_text(analysis.to_json() + "\n")
+            if args.record_keys is not None:
+                write_record_keys(args.record_keys, result.snapshot_id, kept)
             report = {**asdict(result), "source_revision": link.to_dict()}
+            if replace is not None:
+                # Whether the earlier snapshot was changed into this one.
+                report["replaced"] = (
+                    replace["snapshot_id"] if result.stats.nodes_updated else None
+                )
             if failed_tools:
                 report["failed_tools"] = failed_tools
             if earlier is not None:
@@ -1041,6 +1187,24 @@ async def _execute(args, scip_report, scip_indexes):
                 workspace=args.workspace,
                 max_items=args.max_items,
             )
+        if args.command == "flows":
+            found = await service.get_flows(
+                args.repository_id, snapshot_id=args.snapshot, subject=args.flow
+            )
+            if args.format == "json":
+                return found
+            from ..query.shape.cards import cards_text
+
+            return {"flows": cards_text(found)}
+        if args.command == "flow-changes":
+            from ..planning.layer_checks import flow_changes
+
+            found = await flow_changes(service, args.layer)
+            if args.format == "json":
+                return found
+            from ..query.shape.cards import changes_text
+
+            return {"flow_changes": changes_text(found)}
         if args.command == "blast-radius":
             return await service.get_blast_radius(
                 args.subject,
@@ -1217,8 +1381,9 @@ async def _execute(args, scip_report, scip_indexes):
 
 
 async def _serve_view(args, driver, database):
-    from .viewer.system_view import SystemViews
+    from .viewer.maps.system import SystemViews
     from .viewer.server import APP_DIR, serve
+    from .viewer.source import source_roots
 
     def ready(url):
         print(f"DeepThought viewer at {url} (Ctrl+C stops it)", file=sys.stderr)
@@ -1227,17 +1392,41 @@ async def _serve_view(args, driver, database):
 
             webbrowser.open(url)
 
+    sources = source_roots(args.source)
+    live = None
+    if args.live is not None:
+        from .viewer.changes.live import for_store
+
+        if not args.repository_id:
+            raise ValueError("--live needs --repository-id")
+        live = for_store(driver, database, args.live, args.repository_id)
+        sources.setdefault(args.repository_id, live.workspace)
+    views = SystemViews(
+        driver,
+        database=database,
+        plans=args.plans,
+        merging=args.allow_merge,
+        sources=sources,
+    )
+    views.live = live
+    workspaces = None
+    if args.workspaces:
+        from .viewer.changes.workspaces import Workspaces
+
+        async def indexed():
+            return [r["repo_url"] for r in await views.repositories()]
+
+        workspaces = Workspaces(
+            args.workspaces, repositories=indexed, sources=views.sources
+        )
     try:
         await serve(
-            SystemViews(
-                driver,
-                database=database,
-                plans=args.plans,
-                merging=args.allow_merge,
-            ),
+            views,
             port=args.port,
             app_dir=args.app or APP_DIR,
             ready=ready,
+            live=live,
+            workspaces=workspaces,
         )
     except asyncio.CancelledError:
         pass

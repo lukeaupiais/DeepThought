@@ -60,6 +60,10 @@ class TsFacts:
     # function returns, by its written return type, else the types its
     # return statements cast their value to.
     returns: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a function: ((file, name, line,
+    # column), ...)}}: the repository's declarations of the named types its
+    # parameters' written types name.
+    takes: dict = field(default_factory=dict)
     # {file: {(start byte, end byte) of a call: ((file, name, line, column),
     # ...)}}: the repository's declarations of the named types a call's
     # type arguments name (``get<Order>(url)``).
@@ -198,6 +202,12 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None):
         elif "typed_call" in item:
             facts.typed_calls.setdefault(item["file"], {})[
                 (item["typed_call"]["start"], item["typed_call"]["end"])
+            ] = tuple(
+                (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
+            )
+        elif "takes" in item:
+            facts.takes.setdefault(item["file"], {})[
+                (item["takes"]["start"], item["takes"]["end"])
             ] = tuple(
                 (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
             )

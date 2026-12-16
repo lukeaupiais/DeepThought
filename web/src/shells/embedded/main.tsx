@@ -3,7 +3,7 @@ import ELK from 'elkjs/lib/elk-api';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Home, HttpGraphClient, type HostBridge } from '../../core';
+import { Home, HttpGraphClient, OpenWorkspace, type HostBridge } from '../../core';
 
 /**
  * The embedded shell: the viewer in a frame of another app, such as an
@@ -19,12 +19,15 @@ import { Home, HttpGraphClient, type HostBridge } from '../../core';
  * `?host=ORIGIN` names the framing page's origin. Messages go only to it and
  * are taken only from it; without it the viewer shows paths and follows
  * nothing. `?repo=` picks the system when several are indexed.
+ * `?workspace=DIR` names the host's open folder instead: the viewer shows
+ * the repository it is, indexing it the first time (`view --workspaces`).
  */
 type Cursor = { path: string; line: number };
 
 const params = new URLSearchParams(window.location.search);
 const host = params.get('host');
 const framed = Boolean(host) && window.parent !== window;
+const workspace = params.get('workspace');
 
 const memory = new Map<string, string>();
 const bridge: HostBridge = {
@@ -69,7 +72,14 @@ function Embedded() {
     window.parent.postMessage({ type: 'deepthought.ready' }, host!);
     return () => window.removeEventListener('message', listen);
   }, []);
-  return <Home client={client} bridge={bridge} elk={elk} cursor={framed ? cursor : undefined} />;
+  const home = (repo?: string) => <Home client={client} bridge={bridge} elk={elk} cursor={framed ? cursor : undefined} repo={repo} />;
+  return workspace ? (
+    <OpenWorkspace client={client} path={workspace}>
+      {(repo) => home(repo)}
+    </OpenWorkspace>
+  ) : (
+    home()
+  );
 }
 
 createRoot(document.getElementById('root')!).render(

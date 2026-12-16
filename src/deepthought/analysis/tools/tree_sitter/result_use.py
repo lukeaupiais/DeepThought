@@ -383,7 +383,37 @@ def _go_failure_last(signature):
     return failure, len(results) > (1 if failure else 0)
 
 
-def value_flow(path, source_code, start_line, lines, names, callee_signature=None):
+# Member access in each grammar: the node kind, and the fields holding the
+# value read from and the member read.
+_MEMBERS = {
+    "attribute": ("object", "attribute"),
+    "member_expression": ("object", "property"),
+    "selector_expression": ("operand", "field"),
+}
+
+
+def _other_member(read, part):
+    """Whether ``read`` (a name holding a call's answer) only reads one
+    member of it, named by none of the dotted segments of ``part``, without
+    calling it: such a read cannot see a change confined to ``part``."""
+    up = read.parent
+    fields = _MEMBERS.get(up.type) if up is not None else None
+    if fields is None:
+        return False
+    held, member = (up.child_by_field_name(f) for f in fields)
+    if held is None or member is None or held.id != read.id:
+        return False
+    if member.text.decode() in str(part).split("."):
+        return False
+    call = up.parent
+    # A method called on the answer works on all of it.
+    function = call.child_by_field_name("function") if call is not None else None
+    return not (_is_call(call) and function is not None and function.id == up.id)
+
+
+def value_flow(
+    path, source_code, start_line, lines, names, callee_signature=None, part=None
+):
     """How the calls to any of ``names`` on ``lines`` reach their caller,
     per channel, followed through the names the caller keeps them in:
     ``{"answer": ..., "failure": ...}``, each ``none`` (never read there),
@@ -394,7 +424,10 @@ def value_flow(path, source_code, start_line, lines, names, callee_signature=Non
     ``error`` it returns last (``callee_signature`` says which results are
     there). ``None`` when the language has no grammar or no such call is
     found. Several calls: the strongest reach per channel wins. ``direct``
-    is true when every such call is itself the value returned."""
+    is true when every such call is itself the value returned. With
+    ``part`` naming the one member of the answer that changes, a read of
+    another member of the held answer is not a read (``members`` is then
+    true when such reads were set aside)."""
     if not source_code or start_line is None or not lines or not names:
         return None
     tree, content = _tree(path, source_code)
@@ -426,16 +459,21 @@ def value_flow(path, source_code, start_line, lines, names, callee_signature=Non
                 callee = node.child_by_field_name("function") if node else None
                 if callee is None or not (callee.start_byte <= start < callee.end_byte):
                     continue
-                got = _channels(node, content, go, failure_last, answers)
+                got = _channels(node, content, go, failure_last, answers, part)
                 got["answers"] = answers
                 got.setdefault("direct", False)
+                got.setdefault("members", False)
                 if out is None:
                     out = got
                 else:
                     out = {
                         k: max(out[k], got[k], key=rank.__getitem__)
                         for k in ("answer", "failure")
-                    } | {"answers": answers, "direct": out["direct"] and got["direct"]}
+                    } | {
+                        "answers": answers,
+                        "direct": out["direct"] and got["direct"],
+                        "members": out["members"] or got["members"],
+                    }
     return out
 
 
@@ -452,7 +490,7 @@ def _nested(call):
     return functions > 1
 
 
-def _channels(call, content, go, failure_last, answers):
+def _channels(call, content, go, failure_last, answers, part=None):
     failure = (READ if _in_try(call) else HANDED) if not go else NONE
     if _nested(call):
         # A function written inside the declaration hands what it returns
@@ -492,6 +530,9 @@ def _channels(call, content, go, failure_last, answers):
             reach[channel] = READ
             continue
         for read in reads:
+            if part and channel == "answer" and _other_member(read, part):
+                reach["members"] = True
+                continue
             if _returned(read) or (
                 channel == "failure" and _passes_failure(read, held, content)
             ):
@@ -868,44 +909,60 @@ _BODIES = _FUNCTIONS | {"method_declaration", "function_item", "method"}
 _LEAVES = frozenset({"return_statement", "raise_statement", "throw_statement"})
 
 
-def _leaves(block, content):
-    """Whether ``block`` (a branch) leaves its declaration: it returns,
-    raises, throws or panics, outside any function written inside it."""
+def _exit(block, content):
+    """The first statement (in the order it is written) by which ``block``
+    (a branch) leaves its declaration: a return, raise or throw, or a
+    panic, outside any function written inside it; None if it does not."""
     stack = [block]
     while stack:
         node = stack.pop()
         if node is not block and node.type in _BODIES:
             continue
         if node.type in _LEAVES or _stops(node, content):
-            return True
-        stack.extend(node.named_children)
-    return False
+            return node
+        stack.extend(reversed(node.named_children))
+    return None
 
 
-def _branch_leaves(node, content):
-    """Whether a branch that ``node`` (in a condition) decides leaves the
-    declaration; an assertion always does."""
+def _leaves(block, content):
+    """Whether ``block`` (a branch) leaves its declaration (``_exit``)."""
+    return _exit(block, content) is not None
+
+
+def _branch_exit(node, content):
+    """The statement a branch that ``node`` (in a condition) decides leaves
+    the declaration by (``_exit``), the first one written; an assertion is
+    its own. None when no branch leaves."""
     child, parent = node, node.parent
     while parent is not None:
         if parent.type in _CONDITION_OWNERS:
-            return True
+            return parent
         if parent.child_by_field_name("condition") == child:
-            return any(
-                branch is not None and _leaves(branch, content)
+            branches = [
+                branch
                 for branch in (
                     parent.child_by_field_name("consequence"),
                     parent.child_by_field_name("alternative"),
                     parent.child_by_field_name("body"),
                 )
-                if branch is not child
-            ) or any(
-                c.type in ("else_clause", "elif_clause") and _leaves(c, content)
+                if branch is not None and branch is not child
+            ] + [
+                c
                 for c in parent.named_children
-            )
+                if c.type in ("else_clause", "elif_clause")
+            ]
+            exits = [e for e in (_exit(b, content) for b in branches) if e is not None]
+            return min(exits, key=lambda e: e.start_byte) if exits else None
         if parent.type not in _TESTS_THROUGH:
-            return False
+            return None
         child, parent = parent, parent.parent
-    return False
+    return None
+
+
+def _branch_leaves(node, content):
+    """Whether a branch that ``node`` (in a condition) decides leaves the
+    declaration; an assertion always does."""
+    return _branch_exit(node, content) is not None
 
 
 def _within_condition(node):
@@ -954,10 +1011,18 @@ def decides(call, content, go=False, cache=None):
     "answer", "answer:stops", "failure", "failure:stops", or None when no
     branch tests its value. ``cache`` (a dict) keeps each declaration's
     conditions between calls of one file."""
-    found = []  # (tests a failure, leaves)
+    return tested(call, content, go, cache)[0]
+
+
+def tested(call, content, go=False, cache=None):
+    """(``decides``, ``stops_with``) of the node ``call``: how a branch
+    tests its value (``decides``), and the statement the first branch
+    that stops on it leaves by, as written (``raise HTTPException(404)``,
+    ``return nil, ErrNotFound``), or None."""
+    found = []  # (tests a failure, the statement a branch leaves by)
     held_in = _within_condition(call)
     if held_in is not None:
-        found.append((_nothing_test(call, content), _branch_leaves(held_in, content)))
+        found.append((_nothing_test(call, content), _branch_exit(held_in, content)))
     up = call.parent
     while up is not None and up.type in _TESTS_THROUGH | {"expression_list"}:
         up = up.parent
@@ -992,17 +1057,48 @@ def decides(call, content, go=False, cache=None):
                     found.append(
                         (
                             failure,
-                            leaves
-                            and condition is not None
-                            and _branch_leaves(condition, content),
+                            _branch_exit(condition, content)
+                            if leaves and condition is not None
+                            else None,
                         )
                     )
     if not found:
-        return None
-    answers = [stops for failure, stops in found if not failure]
-    kind, stops = (
-        ("answer", any(answers))
-        if answers
-        else ("failure", any(stops for _, stops in found))
+        return None, None
+    answers = [stop for failure, stop in found if not failure]
+    exits = [stop for stop in (answers or [s for _, s in found]) if stop is not None]
+    kind = "answer" if answers else "failure"
+    if not exits:
+        return kind, None
+    first = min(exits, key=lambda e: e.start_byte)
+    return kind + ":stops", _stop_text(first, content)
+
+
+# A stop's text is cut to this many characters.
+STOP_TEXT = 120
+
+
+def _stop_text(node, content):
+    """What a stop answers, as written: the statement, and when it returns
+    nothing (a bare ``return``, ``return None``) the statement just before
+    it in its block too, which is where such code writes its answer
+    (``httperr.BadRequest(w, r); return``, ``res.status(404).send();
+    return``)."""
+    text = _statement_text(node, content)
+    values = [v for v in node.named_children if v.type != "comment"]
+    if node.type in _RETURNS and all(
+        content[v.start_byte : v.end_byte] in _NOTHING for v in values
+    ):
+        before = node.prev_named_sibling
+        while before is not None and before.type == "comment":
+            before = before.prev_named_sibling
+        if before is not None:
+            return _statement_text(before, content).rstrip(";") + "; " + text
+    return text
+
+
+def _statement_text(node, content):
+    """A statement as written, on one line, cut to ``STOP_TEXT``."""
+    text = " ".join(
+        content[node.start_byte : node.end_byte].decode(errors="replace").split()
     )
-    return kind + (":stops" if stops else "")
+    return text if len(text) <= STOP_TEXT else text[: STOP_TEXT - 1] + "…"

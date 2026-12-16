@@ -202,13 +202,7 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
                 "--callgraph-json",
                 str(output),
                 "--ignore-dependencies",
-                # Only calls whose callee value the analysis finds: no edges
-                # for callbacks assumed of unanalyzed or native code, for
-                # getters and setters, or for module loading.
-                "--no-callgraph-external",
-                "--no-callgraph-native",
-                "--no-callgraph-implicit",
-                "--no-callgraph-require",
+                *_CALLGRAPH_OPTIONS,
                 "--no-tty",
                 "--no-print-progress",
                 "--timeout",
@@ -235,6 +229,22 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
         if "Time limit reached" in log:
             raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
         graph = json.loads(output.read_text("utf-8"))
+    return _edges(graph)
+
+
+# The call graph options both runs use: only calls whose callee value the
+# analysis finds, no edges for callbacks assumed of unanalyzed or native
+# code, for getters and setters, or for module loading.
+_CALLGRAPH_OPTIONS = (
+    "--no-callgraph-external",
+    "--no-callgraph-native",
+    "--no-callgraph-implicit",
+    "--no-callgraph-require",
+)
+
+
+def _edges(graph):
+    """The sorted ``PointsToCall`` edges of a ``--callgraph-json`` graph."""
     names = graph["files"]
     calls, functions = graph["calls"], graph["functions"]
     edges = []
@@ -297,6 +307,64 @@ def bind_points_to_calls(result, calls, root, linked=frozenset()):
     return {site: tuple(sorted(ids)) for site, ids in sorted(targets.items())}
 
 
+def literal_points_to_calls(result, calls, root, linked=frozenset()):
+    """{call site id: sorted (declaration id, first line, last line)} for
+    the edges ``bind_points_to_calls`` drops because no declaration is the
+    callee: a function literal (an anonymous callback or arrow function).
+    Each names the innermost parsed function or method holding the literal,
+    whose code the literal's is part of, and the lines the literal spans; a
+    literal outside every declaration (a module's top level) gives none."""
+    from deepthought.analysis.tools.scip.calls import _Lines, _to_utf8
+
+    lines = _Lines(Path(root).resolve())
+
+    def utf8(file, line, column):
+        return _to_utf8(lines.get(file, line), column, "utf-16")
+
+    sites = {}
+    for site in result.call_sites:
+        if site.id in linked or not site.file.endswith(_SUFFIXES):
+            continue
+        sites[(site.file, site.line, site.column, site.end_line, site.end_column)] = (
+            site.id
+        )
+    ends, by_file = set(), defaultdict(list)
+    for d in result.definitions:
+        if d.kind in {"Function", "Method"}:
+            ends.add((d.file, d.end_line, d.end_column))
+            by_file[d.file].append(d)
+    found = defaultdict(set)
+    for call in calls:
+        site = sites.get(
+            (
+                call.file,
+                call.line,
+                utf8(call.file, call.line, call.column),
+                call.end_line,
+                utf8(call.file, call.end_line, call.end_column),
+            )
+        )
+        if site is None:
+            continue
+        end = utf8(call.callee_file, call.callee_end_line, call.callee_end_column)
+        if (call.callee_file, call.callee_end_line, end) in ends:
+            continue
+        start = (
+            call.callee_line,
+            utf8(call.callee_file, call.callee_line, call.callee_column),
+        )
+        holding = [
+            d
+            for d in by_file.get(call.callee_file, ())
+            if (d.line, d.column) <= start
+            and (call.callee_end_line, end) <= (d.end_line, d.end_column)
+        ]
+        if holding:
+            inner = max(holding, key=lambda d: (d.line, d.column))
+            found[site].add((inner.id, call.callee_line, call.callee_end_line))
+    return {site: tuple(sorted(held)) for site, held in sorted(found.items())}
+
+
 @dataclass(frozen=True)
 class PatternMatch:
     """A call an access-path pattern matches, in 1-based lines and 0-based
@@ -316,7 +384,9 @@ _MATCH = re.compile(
 )
 
 
-def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_TIMEOUT):
+def pattern_matches(
+    root, files, binary, patterns, environ=None, timeout=JELLY_TIMEOUT, calls=None
+):
     """The calls among ``files`` (workspace-relative) that Jelly's API usage
     patterns ``patterns`` ({id: access-path pattern}, Jelly's pattern
     language: ``call <kafkajs>.Kafka().producer().send``) match. A pattern
@@ -324,11 +394,19 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
     call matches wherever the value it is made on flows from: a client made
     in one module and used in another, returned by a helper or awaited.
     Installed packages are not analyzed (as for ``points_to_calls``): the
-    package's own code is not needed to follow values out of it."""
+    package's own code is not needed to follow values out of it. Given a
+    list as ``calls``, the same run also adds to it the call edges
+    ``points_to_calls`` gives."""
     if not files or not patterns:
         return []
     root = Path(root).resolve()
     with tempfile.TemporaryDirectory() as scratch:
+        output = Path(scratch) / "callgraph.json"
+        graph = (
+            ("--callgraph-json", str(output), *_CALLGRAPH_OPTIONS)
+            if calls is not None
+            else ()
+        )
         given = Path(scratch) / "patterns.json"
         given.write_text(
             json.dumps([{"id": i, "pattern": p} for i, p in sorted(patterns.items())]),
@@ -339,6 +417,7 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
                 str(binary),
                 "--patterns",
                 str(given),
+                *graph,
                 "--ignore-dependencies",
                 "--no-tty",
                 "--no-print-progress",
@@ -361,6 +440,8 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
             if (Path(scratch) / "jelly.log").is_file()
             else ""
         )
+        if calls is not None and not completed.returncode and output.is_file():
+            calls.extend(_edges(json.loads(output.read_text("utf-8"))))
     if completed.returncode:
         raise RuntimeError(_failure(completed, log))
     if "Time limit reached" in log:

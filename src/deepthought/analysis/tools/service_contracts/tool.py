@@ -53,6 +53,7 @@ from .contributions import (
     message_readers,
     indexed_route_readers,
     project_route_readers,
+    wire_names,
 )
 from . import grpc as grpc_contracts
 from . import jsonrpc as jsonrpc_contracts
@@ -119,6 +120,7 @@ from deepthought.analysis.adapters.frameworks.temporal import queues as temporal
 from .redis_pubsub import REDIS_PACKAGES
 from . import nats as nats_subjects
 from . import python_payloads
+from .payloads import wire_fields
 from ..scip.calls import ScipReferences
 from .gateways import (
     caddy_routes,
@@ -148,6 +150,7 @@ from .messaging import (
     JS_CLIENT_PATTERNS,
     MessageEndpoint,
     MessageUnread,
+    PayloadKeys,
     extract_messaging,
     go_broker_file,
     stomp_prefixes,
@@ -462,6 +465,38 @@ CLIENT_REPLY_RULES = {
         )
     ),
 }
+
+# What a client sends as the body of a request: CARRIES edges from the
+# route marked ``side: client`` and ``direction: request``, beside the
+# types its handler reads, so the body's fields reach both sides' types.
+CLIENT_BODY_RULES = {
+    "script-sent": register_rule(
+        EvidenceRule(
+            "service-contracts.client-body-sent",
+            "pattern_matched",
+            "The innermost JavaScript or TypeScript function holding a "
+            "request with a body (POST, PUT or PATCH) linked to the route "
+            "serializes a value (JSON.stringify) whose type the TypeScript "
+            "compiler resolves to this declaration of the repository. That "
+            "the serialized value is the body is assumed.",
+        )
+    ),
+    "script-parameter": register_rule(
+        EvidenceRule(
+            "service-contracts.client-body-parameter",
+            "pattern_matched",
+            "The innermost JavaScript or TypeScript function holding a "
+            "request with a body (POST, PUT or PATCH) linked to the route "
+            "serializes nothing itself and takes a parameter whose written "
+            "type names this declaration of the repository (through type "
+            "arguments, arrays and unions); the TypeScript compiler resolves "
+            "the name. That the function sends what it is given as the body "
+            "is assumed.",
+        )
+    ),
+}
+# The HTTP methods whose requests carry a body the server reads.
+_BODY_METHODS = {"POST", "PUT", "PATCH"}
 
 # A field of a carried type carries its own type: the edge from the same
 # route or destination is marked with the fields followed (``via``).
@@ -3478,6 +3513,7 @@ NON_SITE_RULES = frozenset(
     | {rule.rule_id for rule in PYTHON_PAYLOAD_RULES.values()}
     | {rule.rule_id for rules in SENT_PAYLOAD_RULES.values() for rule in rules.values()}
     | {rule.rule_id for rule in CLIENT_REPLY_RULES.values()}
+    | {rule.rule_id for rule in CLIENT_BODY_RULES.values()}
     | {_GO_KAFKA_VALUE_RULE.rule_id}
     | {rule.rule_id for rule in FIELD_TYPE_RULES.values()}
 )
@@ -5134,12 +5170,13 @@ def _go_dynamic_callers(root, result):
     of "(")]} of the calls through interfaces and function values the
     pinned call graph analyses find reaching it (``go_callgraph``), over
     the analyzed Go packages; a tool it cannot have is an error."""
-    callers = defaultdict(list)
+    callers = defaultdict(set)
+    # One site of generic code calls once per instantiation: one caller.
     for call in go_callgraph.analyzed_calls(result, root)[0]:
-        callers[(call.callee_file, call.callee_line, call.callee_column)].append(
+        callers[(call.callee_file, call.callee_line, call.callee_column)].add(
             (call.file, call.line, call.lparen)
         )
-    return dict(callers)
+    return {callee: sorted(sites) for callee, sites in callers.items()}
 
 
 _FIBER_PACKAGES = ("github.com/gofiber/fiber/v2", "github.com/gofiber/fiber/v3")
@@ -5190,13 +5227,19 @@ def _carry_field_types(
     symbol_node,
     repo_url,
     relationships,
+    members_of=None,
 ):
     """Add a CARRIES edge from each route or destination to the types the
     fields of the types it carries hold, transitively (breadth first, so
     the shortest chain of fields is the one recorded, up to _FIELD_DEPTH
     fields deep); a type it already carries is not added again, which also
     cuts cycles. Library types have no declaration in the repository and
-    are not followed. Returns (edges added, field types not resolved)."""
+    are not followed. ``members_of(definition, sending)`` gives the fields
+    of a type that travel in a document and whether its reader folds case
+    (``WIRE_NAMES``), or None: each edge, the roots' too, is marked with
+    where in the document its type sits and the names its fields travel
+    under (wire_fields). Returns (edges added, field types not resolved,
+    edges marked)."""
     go_by_name = defaultdict(list)
     for struct in go_structs:
         go_by_name[(struct.file, struct.name)].append(struct)
@@ -5231,6 +5274,7 @@ def _carry_field_types(
                             field.line,
                             [i for i in ids if i is not None],
                             int(field.interface),
+                            field.embedded,
                         )
                     )
         elif definition.file.endswith((".py", ".pyi")):
@@ -5249,6 +5293,7 @@ def _carry_field_types(
                             line,
                             [c.id for c in classes],
                             unresolved,
+                            field is None,
                         )
                     )
         else:
@@ -5265,23 +5310,68 @@ def _carry_field_types(
                             at,
                             [i for i in ids if i is not None],
                             unresolved,
+                            field is None,
                         )
                     )
         memo[definition.id] = (found, language)
         return memo[definition.id]
 
+    marked = 0
+
+    def mark(properties, definition, direction, side, path):
+        """Mark a CARRIES edge with the fields its type sends under each
+        name; returns those fields, or None."""
+        nonlocal marked
+        if members_of is None or definition is None:
+            return None
+        sending = (direction == "response") == (side is None)
+        found = members_of(definition, sending, bases_of)
+        if found is None:
+            return None
+        members, fold_case = found
+        properties.update(
+            wire_fields.edge_properties(definition.file, members, path, fold_case)
+        )
+        marked += 1
+        return members
+
+    def bases_of(definition):
+        """The repository's declarations a type extends, as its fields read
+        them (members named None)."""
+        return [
+            definitions[i]
+            for field, _, _, ids, _, _ in fields_of(definition)[0]
+            if field is None
+            for i in ids
+            if i in definitions
+        ]
+
+    def wire_hop(members, field, line, embedded):
+        """(name, flattened) the field followed travels under in its
+        holder; None when it is not sent or not known."""
+        if members is None:
+            return None
+        for member, at, name in members:
+            if at != line:
+                continue
+            if member == field or (member is None and embedded):
+                return name, name is None
+        # A base class or interface: its fields are the holder's own.
+        return (None, True) if field is None else None
+
     added, unresolved_total = 0, 0
     counted = set()
-    for labels, name, direction, root_id, key, side in roots:
-        queue = [(root_id, ())]
+    for labels, name, direction, root_id, key, side, properties in roots:
+        root_members = mark(properties, definitions.get(root_id), direction, side, ())
+        queue = [(root_id, (), (), root_members)]
         while queue:
-            current, via = queue.pop(0)
+            current, via, wire_via, holder = queue.pop(0)
             definition = definitions.get(current)
             if definition is None or len(via) >= _FIELD_DEPTH:
                 continue
             fields, language = fields_of(definition)
             owner = definition.symbol.rsplit(".", 1)[-1]
-            for field, file, line, ids, unresolved in fields:
+            for field, file, line, ids, unresolved, embedded in fields:
                 if unresolved and (current, field, line) not in counted:
                     counted.add((current, field, line))
                     unresolved_total += unresolved
@@ -5299,7 +5389,34 @@ def _carry_field_types(
                         continue
                     edges.add(edge)
                     path = (*via, hop)
-                    queue.append((target_id, path))
+                    travels = (
+                        None
+                        if wire_via is None
+                        else wire_hop(holder, field, line, embedded)
+                    )
+                    wire_path = (
+                        None
+                        if travels is None
+                        else wire_via
+                        if travels[1]
+                        else (*wire_via, travels[0])
+                    )
+                    properties = {
+                        "direction": direction,
+                        **({"body_key": key} if key else {}),
+                        "via_field": hop,
+                        "via": list(path),
+                        **({"side": side} if side else {}),
+                        "file_path": file,
+                        "line": line,
+                        **_evidence(FIELD_TYPE_RULES[language]),
+                    }
+                    members = (
+                        None
+                        if wire_path is None
+                        else mark(properties, target, direction, side, wire_path)
+                    )
+                    queue.append((target_id, path, wire_path, members))
                     target_labels, target_name = symbol_node(target_id)
                     added += 1
                     relationships.append(
@@ -5309,19 +5426,10 @@ def _carry_field_types(
                             {"qualified_name": name, "repo_url": repo_url},
                             target_labels,
                             {"qualified_name": target_name, "repo_url": repo_url},
-                            {
-                                "direction": direction,
-                                **({"body_key": key} if key else {}),
-                                "via_field": hop,
-                                "via": list(path),
-                                **({"side": side} if side else {}),
-                                "file_path": file,
-                                "line": line,
-                                **_evidence(FIELD_TYPE_RULES[language]),
-                            },
+                            properties,
                         )
                     )
-    return added, unresolved_total
+    return added, unresolved_total, marked
 
 
 _SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -5456,6 +5564,72 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                     (route_name, request, found, CLIENT_REPLY_RULES["go-decode"])
                 )
     return {"links": links, "unresolved": unresolved}
+
+
+def _client_body_types(linked, trees, scripts, declaration):
+    """{"links": [(route name, request, type id, rule)]}: the types a
+    JavaScript or TypeScript client sends as the body of each linked
+    request with a body (POST, PUT, PATCH): the values the innermost
+    function holding it serializes, else the types its parameters are
+    written with. A request made by a shared helper whose callers give it
+    the URL (``argument_from``) is read in each caller's function, never
+    in the helper, whose parameters are the request's options."""
+    links = []
+    if scripts is None:
+        return {"links": links}
+    for request, route_name in linked:
+        if (request.method or "").upper() not in _BODY_METHODS:
+            continue
+        sites = (
+            [(request.file, request.line, request.column)]
+            if not request.argument_from
+            else [
+                (file, int(line), None)
+                for file, _, line in (a.rpartition(":") for a in request.argument_from)
+                if line.isdigit()
+            ]
+        )
+        for file, line, column in sites:
+            if not file.endswith(_SCRIPT_SUFFIXES):
+                continue
+            tree, content = trees.get(file, (None, None))
+            if tree is None:
+                continue
+            if column is None:
+                # A caller's line: read at its end, inside the call.
+                text = (
+                    content.split(b"\n")[line - 1]
+                    if line <= content.count(b"\n") + 1
+                    else b""
+                )
+                column = max(len(text.rstrip()) - 1, 0)
+            function = _innermost(tree, line, column, _FUNCTION_NODES["script"])
+            if function is None:
+                continue
+            start, end = function.start_byte, function.end_byte
+            found, rule = [], "script-sent"
+            for (first, last), types in scripts.compiler.types.get(file, {}).items():
+                if start <= first and last <= end:
+                    found += [
+                        declaration(type_file, type_name, type_line)
+                        for type_file, type_name, type_line, _ in types
+                    ]
+            if not any(found):
+                rule = "script-parameter"
+                found = [
+                    declaration(type_file, type_name, type_line)
+                    for (first, last), types in scripts.compiler.takes.get(
+                        file, {}
+                    ).items()
+                    if last == end
+                    for type_file, type_name, type_line, _ in types
+                ]
+            links += [
+                (route_name, request, i, CLIENT_BODY_RULES[rule])
+                for i in dict.fromkeys(found)
+                if i is not None
+            ]
+    return {"links": links}
 
 
 def _declaration_node(tree, definition):
@@ -5869,38 +6043,41 @@ def _go_packages(definitions):
 
 def _library_calls(root, result, sources):
     """({file: {call span: (client, kind)}} of the JavaScript and TypeScript
-    calls messaging.JS_CLIENT_PATTERNS match, an error text or None). Jelly
-    runs over the analyzed scripts only when one names a library the
-    patterns start from; a failed run leaves the clients to the per-file
+    calls messaging.JS_CLIENT_PATTERNS match, an error text or None, and the
+    call edges the same run finds). Jelly runs over the analyzed scripts
+    only when one names a library the patterns start from or whose objects
+    script_queues reads; a failed run leaves the clients to the per-file
     readers and is reported."""
     libraries = {
         pattern.split("<", 1)[1].split(">", 1)[0].encode()
         for pattern, _ in JS_CLIENT_PATTERNS.values()
-    }
+    } | script_queues.PACKAGES
     if not any(
         coverage.language in ("javascript", "typescript")
         and any(name in content for name in libraries)
         for coverage, content, _ in sources
     ):
-        return {}, None
+        return {}, None, []
     files = js_callgraph.analyzed_scripts(result)
+    edges = []
     try:
         matches = js_callgraph.pattern_matches(
             root,
             files,
             js_callgraph.locate_jelly(),
             {i: pattern for i, (pattern, _) in JS_CLIENT_PATTERNS.items()},
+            calls=edges,
         )
     except (js_callgraph.JellyUnavailable, RuntimeError, OSError) as error:
-        return {}, str(error).splitlines()[0][:300] if str(error) else "failed"
+        return {}, str(error).splitlines()[0][:300] if str(error) else "failed", []
     except subprocess.TimeoutExpired:
-        return {}, "timed out"
+        return {}, "timed out", []
     found = defaultdict(dict)
     for m in matches:
         found[m.file][(m.line - 1, m.column, m.end_line - 1, m.end_column)] = (
             JS_CLIENT_PATTERNS[m.pattern][1]
         )
-    return dict(found), None
+    return dict(found), None, edges
 
 
 def _evidence(rule):
@@ -6945,7 +7122,7 @@ class ServiceContractTool(AnalysisTool):
             return compiled or resolve_script_module(file, specifier, script_files)
 
         ts_rest = TsRest(script_files, indexed, resolve_script)
-        library_calls, library_failure = library_calls_early.result()
+        library_calls, library_failure, script_edges = library_calls_early.result()
         if scripts is not None:
             self._compiler_stack.enter_context(
                 compiler_values(
@@ -7117,6 +7294,9 @@ class ServiceContractTool(AnalysisTool):
             if indexed is not None
             else None
         )
+
+        if indexed_queues is not None:
+            indexed_queues.origins.add_calls(script_edges)
 
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
@@ -7399,6 +7579,7 @@ class ServiceContractTool(AnalysisTool):
                     if scripts is not None and coverage.file in scripts.sources
                     else None,
                     calls_of=script_calls_of(coverage.file),
+                    origins=indexed_queues.origins,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -8515,7 +8696,18 @@ class ServiceContractTool(AnalysisTool):
             if (name, definition_id, direction, key, side) in carried_edges:
                 return
             carried_edges.add((name, definition_id, direction, key, side))
-            carried_roots.append((labels, name, direction, definition_id, key, side))
+            properties = {
+                "direction": direction,
+                **({"body_key": key} if key else {}),
+                **({"via": list(via)} if via else {}),
+                **({"side": side} if side else {}),
+                "file_path": file,
+                "line": line,
+                **_evidence(rule),
+            }
+            carried_roots.append(
+                (labels, name, direction, definition_id, key, side, properties)
+            )
             target_labels, target = symbol_node(definition_id)
             carried += 1
             relationships.append(
@@ -8525,15 +8717,7 @@ class ServiceContractTool(AnalysisTool):
                     {"qualified_name": name, "repo_url": repo_url},
                     target_labels,
                     {"qualified_name": target, "repo_url": repo_url},
-                    {
-                        "direction": direction,
-                        **({"body_key": key} if key else {}),
-                        **({"via": list(via)} if via else {}),
-                        **({"side": side} if side else {}),
-                        "file_path": file,
-                        "line": line,
-                        **_evidence(rule),
-                    },
+                    properties,
                 )
             )
 
@@ -8770,6 +8954,26 @@ class ServiceContractTool(AnalysisTool):
                 side="client",
             )
         payload_unresolved += client_replies_found["unresolved"]
+        for route_name, request, found, rule in _client_body_types(
+            [
+                (by_id[r.request_id], route_names[r.route_id])
+                for r in resolutions
+                if r.status == "linked"
+            ],
+            trees,
+            scripts,
+            declaration,
+        )["links"]:
+            carry(
+                ["HttpRoute", "Contract"],
+                route_name,
+                request.file,
+                request.line,
+                "request",
+                found,
+                rule,
+                side="client",
+            )
         counts = {}
         undisclosed = {}
         for resolution in resolutions:
@@ -9823,6 +10027,7 @@ class ServiceContractTool(AnalysisTool):
         nodes.extend(keys[k] for k in sorted(keys))
         topics = {}
         topics_on = set()
+        payload_keys = PayloadKeys(self.repo_path)
         for endpoint in endpoints:
             name = (
                 f"{repo_url}::{endpoint.broker}::message-destination::"
@@ -9909,6 +10114,18 @@ class ServiceContractTool(AnalysisTool):
                         {
                             "endpoint_id": endpoint.id,
                             "client": endpoint.client,
+                            # The keys of the literal the message is built
+                            # from, where the publishing call builds one.
+                            **(
+                                {"payload_keys": keys}
+                                if endpoint.role == "publish"
+                                and (
+                                    keys := payload_keys(
+                                        endpoint.file, endpoint.line, endpoint.column
+                                    )
+                                )
+                                else {}
+                            ),
                             # Sent by the caller giving a helper the value: the
                             # line of that call, the helper and its own line.
                             **(
@@ -10007,7 +10224,37 @@ class ServiceContractTool(AnalysisTool):
                     )
                 )
         nodes.extend(stores[k] for k in sorted(stores))
-        field_carried, field_unresolved = _carry_field_types(
+        readers = wire_names()
+        parsed = {c.file: (c.language, content, tree) for c, content, tree in sources}
+
+        def members_of(definition, sending, bases_of):
+            language, content, tree = parsed.get(definition.file, (None, None, None))
+
+            def place(d, seen):
+                """(tree, content, line, bases) of a declaration."""
+                _, content, tree = parsed[d.file]
+                return (
+                    tree,
+                    content,
+                    d.line,
+                    lambda: [
+                        place(b, (*seen, b.id))
+                        for b in bases_of(d)
+                        if b.file in parsed and b.id not in seen
+                    ],
+                )
+
+            return wire_fields.members_for(
+                readers,
+                language,
+                tree,
+                content,
+                definition.line,
+                sending,
+                place(definition, (definition.id,))[3] if tree is not None else None,
+            )
+
+        field_carried, field_unresolved, wire_marked = _carry_field_types(
             carried_roots,
             carried_edges,
             definitions,
@@ -10025,6 +10272,7 @@ class ServiceContractTool(AnalysisTool):
             symbol_node,
             repo_url,
             relationships,
+            members_of,
         )
         unread_counts = {}
         for item in unread:
@@ -10206,6 +10454,7 @@ class ServiceContractTool(AnalysisTool):
                 "payload_types": carried,
                 "payload_types_unresolved": payload_unresolved,
                 "payload_field_types": field_carried,
+                "payload_types_wire_marked": wire_marked,
                 "payload_field_types_unresolved": field_unresolved,
                 "message_endpoints": len(endpoints),
                 **(

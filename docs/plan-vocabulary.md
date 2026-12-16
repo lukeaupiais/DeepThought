@@ -10,7 +10,7 @@ screen or an answer needs a word that is not here, add it here first.
 | --- | --- | --- |
 | Red `#c62828` | needs a person's attention | open, missing, unplanned, contradicted, stale |
 | Indigo `#3949ab` | the plan changes it | planned, must change, change, add, remove, modify, link, unlink |
-| Grey | settled, nothing to do | covered, not affected, done |
+| Grey | settled, nothing to do | covered, done |
 
 No other colour carries plan meaning.
 
@@ -29,7 +29,6 @@ No other colour carries plan meaning.
 | open | ● | red | the plan reaches it and nothing is decided yet |
 | change | ✎ | indigo | it needs its own work |
 | covered | ✓ | grey | a step already handles it |
-| not affected | – | grey | the plan reaches it but nothing changes there |
 
 ## Proposed code
 
@@ -58,9 +57,22 @@ the words are just `changed`. and names the code it is most about; tapping the n
 faded (wide screens) or left out (phones).
 
 Decisions still to make (`open`) are not drawn on boxes: the plan's note says
-how many are left (`12 to decide`). Covered and not affected places are not
+how many are left (`12 to decide`). Covered places are not
 drawn either. These colours belong to pictures only; tool answers keep the
 words below.
+
+## What a plan does to a flow
+
+A flow is one entry and the steps it runs. When a plan has a layer, each flow
+it reaches gets one mark (`query/shape/compare.py`):
+
+| Word | Colour | Means |
+| --- | --- | --- |
+| proven | indigo | what it reads, checks, writes, sends or answers changes; the lines added and removed are listed |
+| added | indigo | the flow exists only with the plan |
+| removed | indigo | the flow exists only without the plan |
+| look here | red | same steps, but it runs changed code, reads data a changed flow writes, or handles a route or message whose sender the plan changes |
+| blind | red | same steps, runs changed code, and holds calls the graph could not link |
 
 ## After the code exists
 

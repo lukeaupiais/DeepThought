@@ -228,7 +228,29 @@ export interface PlanView {
     added_files?: string[];
     unanalyzed_files?: string[];
   } | null;
+  /** On the live picture: the base the working copy's edits were reviewed against. */
+  reviewed_against?: { ref: string; commit: string; snapshot_id: string };
+  /** A graph plan on the live picture: the working copy checked against it on every save. */
+  conformance?: PlanConformance;
   places: PlanPlace[];
+}
+
+/** A graph plan checked against newer code: each step done or missing, what no step proposes, and each decided place. */
+export interface PlanConformance {
+  before: string;
+  after: string;
+  summary: string;
+  changes: { step: string; change: string; status: string; detail: string }[];
+  unplanned_added: string[];
+  unplanned_removed: string[];
+  decisions: {
+    done: number;
+    kept: number;
+    missed: { place: string; name: string | null; verdict: string; code: string }[];
+    contradicted: { place: string; name: string | null; verdict: string; code: string }[];
+    open_changed: { place: string; name: string | null; verdict: string; code: string }[];
+    unplanned_changed: string[];
+  };
 }
 
 export interface ServiceMap {
@@ -741,4 +763,234 @@ export interface OpenAt {
   /** For a line touching a contract: the contract. */
   contract?: string;
   lens?: { path: string; line: number } | null;
+}
+
+/** A file's text for the code pane (`GET /api/source`). */
+export interface SourceText {
+  path: string;
+  /** The 1-based line of `lines[0]`. */
+  first: number;
+  lines: string[];
+  /** Lines in the whole file. */
+  total: number;
+  /** The file on disk is no longer the one indexed: the picture is older than the code. */
+  changed: boolean;
+  available: boolean;
+  /** Why the text is not available. */
+  reason?: string;
+}
+
+/** One link leaving a line of code (`GET /api/source/links`). */
+export interface SourceLink {
+  line: number;
+  /** The stored relationship: REQUESTS, HANDLES, READS, CALLS, ... */
+  relation: string;
+  id: string;
+  name: string;
+  kind: string | null;
+  /** A contract (a route, table, topic) rather than a declaration. */
+  contract: boolean;
+  /** Where a declaration it calls is. */
+  file?: string | null;
+  target_line?: number | null;
+}
+
+export interface SourceLinks {
+  path: string;
+  links: SourceLink[];
+}
+
+/** One thing found by the go-to-anything box (``/api/search``). */
+export interface SearchResult {
+  group: 'service' | 'contract' | 'file' | 'code';
+  /** A component or contract id, a file path, or a declaration id. */
+  id: string;
+  name: string;
+  /** The component, contract or declaration kind. */
+  kind: string | null;
+  /** Where it is; for a contract, the first line of code that uses it. */
+  file?: string | null;
+  line?: number | null;
+  /** How many declarations use it (files carry none). */
+  uses: number | null;
+}
+
+export interface SearchView {
+  text: string;
+  results: SearchResult[];
+}
+
+/** A plan colour (docs/plan-vocabulary.md): needs you, the plan changes it, settled. */
+export type PlanTone = 'red' | 'indigo' | 'grey';
+
+/** One step of a flow (`GET /api/view/flows`). */
+export interface FlowStep {
+  kind: 'reads' | 'writes' | 'checks' | 'requests' | 'sends' | 'setting' | 'takes' | 'answers' | 'planned';
+  target: string | null;
+  /** Columns read or written; for a check, what it tests (`fails`, `answer`, `value`, `missing`). */
+  detail?: string | null;
+  /** A check that stops the flow when it holds. */
+  stops?: boolean;
+  /** The statement it stops by, as written (`raise HTTPException(status_code=404)`). */
+  stops_with?: string | null;
+  file: string | null;
+  line: number | null;
+  /** The declaration the step is in. */
+  within: string | null;
+  /** The code that handles what a request or message step sends, and its part. */
+  to?: { id: string; name: string | null; file: string | null; line: number | null; component: { id: string; name: string; kind: string | null } | null };
+  plan?: PlanTone;
+  /** A planned step: why the plan adds it. */
+  reason?: string | null;
+}
+
+/** What one entry of a component does, step by step. */
+export interface Flow {
+  id: string;
+  name: string;
+  file: string;
+  line: number;
+  /** The routes, methods and messages it handles; none: no known trigger. */
+  triggers: { relation: 'HANDLES' | 'CONSUMES'; id: string; name: string; line: number | null }[];
+  steps: FlowStep[];
+  left_out: number;
+  signature: string[];
+  /** Calls the graph could not follow (libraries, dynamic calls). */
+  unresolved: number;
+  code: number;
+  plan?: PlanTone;
+  plan_counts?: Record<PlanTone, number>;
+  /** What the plan's layer does to the flow's behaviour (docs/plan-vocabulary.md). */
+  change?: FlowChange;
+}
+
+export interface FlowChange {
+  mark: 'proven' | 'added' | 'removed' | 'blind' | 'look here';
+  /** Signature lines the plan adds and removes (proven). */
+  added?: string[];
+  removed?: string[];
+  /** The whole signature of a flow only one side has (added, removed). */
+  signature?: string[];
+  /** The changed declarations the flow runs. */
+  changed_code?: string[];
+  /** Data it reads that a changed flow writes (look here). */
+  reads_changed_data?: string[];
+  /** The route or message it handles, whose sender the plan changes (look here). */
+  trigger_changed?: string;
+  /** Calls nothing linked in the flow (blind). */
+  blind?: number;
+}
+
+export interface FlowsView {
+  format: string;
+  repo_url: string;
+  snapshot_id: string;
+  component: { id: string; name: string | null };
+  flows: Flow[];
+  left_out: number;
+  /** With a plan: how many flows take each colour. */
+  plan?: Record<PlanTone, number>;
+}
+
+/** One stop of a journey: a place in the code and the hop that brought the value there. */
+export interface JourneyStop {
+  number: number;
+  /** writes, holds, reads, answers, receives, uses, ... */
+  verb: string;
+  /** The drawn part the place is in, if any. */
+  part: { id: string; name: string; kind: string | null } | null;
+  code: { id: string; name: string | null; kind: string | null } | null;
+  file: string | null;
+  line: number | null;
+  /** The relationship that reached the place. */
+  how: string | null;
+  evidence_type: string | null;
+  /** The contract the value crossed to get here (a route, a topic). */
+  across: { id: string; name: string | null; kind: string | null } | null;
+  /** The fields a row read here copies the value into (Item.Price). */
+  fills?: { name: string; file: string | null; line: number | null }[];
+}
+
+/** The journey of one field, column or contract (`GET /api/view/journey`). */
+export interface JourneyView {
+  format: string;
+  level: 'journey';
+  repo_url: string;
+  snapshot_id: string;
+  subject: { id: string; name: string | null; kind: string | null; file: string | null; line: number | null };
+  /** The main line, in order. */
+  stops: JourneyStop[];
+  /** Other branches of the walk, each beside the stop it leaves from (`before`: it leads into that stop). */
+  branches: { at: number; before: boolean; stops: JourneyStop[] }[];
+  /** The parts the main line passes through, in order. */
+  parts: { id: string; name: string; kind: string | null }[];
+  left_out: number;
+  complete: boolean;
+}
+
+/** One box's change since the base a picture is compared with (`/api/view/changes`). */
+export interface ChangeMark {
+  /** `changed`, `added`, `removed`, or `inside`: the box holds changed code. */
+  change: string;
+  /** A few words: the changed names, or "new file". */
+  words: string;
+  files: number;
+  declarations: number;
+}
+
+/** A link between two parts (a service-map line) that differs from the base. */
+export interface LineChange {
+  /** The service-map line id: the same in every snapshot that draws it. */
+  id: string;
+  from: string;
+  to: string;
+  kind: string;
+  reads_as: string;
+  /** `added`, `removed`, or `changed` (the contracts it carries differ). */
+  change: string;
+  /** A few words: "new: uses · GET /items", "+POST /orders · −PUT /orders". */
+  words: string;
+}
+
+/** What changed from a base snapshot to the one in view, keyed by box id. */
+export interface ChangesView {
+  repo_url: string;
+  snapshot_id: string;
+  base_snapshot_id: string;
+  summary: { files: number; declarations: number; lines?: number };
+  files: { path: string; change: string }[];
+  marks: Record<string, ChangeMark>;
+  /** Links between parts that were added, removed or changed. */
+  lines?: LineChange[];
+  /** Parts the base has and the snapshot in view no longer has. */
+  removed_parts?: { id: string; name: string }[];
+}
+
+/** A watched workspace (`deepthought-graph view --live`), as `/api/live` reports it. */
+export interface LiveStatus {
+  repo_url: string;
+  workspace: string;
+  /** starting | indexing | ready | failed */
+  state: string;
+  error: string | null;
+  /** The snapshot the last save was indexed into. */
+  snapshot_id: string | null;
+  version: number;
+  indexed_at: string | null;
+  seconds: number | null;
+  /** The files the last re-index was for. */
+  saved: string[];
+  /** What the picture is compared with: HEAD, a branch or a commit. */
+  base: { ref: string; commit: string | null; snapshot_id: string | null; state: string; error: string | null };
+  changed_files: string[];
+  changed_count: number;
+}
+
+/** A host's workspace folder in the viewer (``/api/workspace``). */
+export interface WorkspaceState {
+  /** The repository it is shown as. */
+  repo: string;
+  /** In the graph, being indexed for the first time, or failed to index. */
+  state: 'ready' | 'indexing' | 'failed';
+  error: string | null;
 }

@@ -12,6 +12,7 @@ import fileMainGo from '../../../assets/viewer/file-main-go.png';
 import lensHandler from '../../../assets/viewer/lens-handler.png';
 import lensTable from '../../../assets/viewer/lens-table.png';
 import lensFetch from '../../../assets/viewer/lens-fetch.png';
+import journeyItems from '../../../assets/viewer/journey-items.png';
 
 Below a service the viewer draws files, then the declarations inside a file,
 then the code under your cursor. The screenshots are from the
@@ -138,6 +139,39 @@ export async function fetchItem(id: string): Promise<Item> {
 <Fragment slot="caption">
 A `fetch` in the front end opens the path the request takes: from `web` to
 the `catalog` route that serves it, and on to the database behind it.
+</Fragment>
+
+</CodeBeside>
+
+## Follow a value
+
+**Follow it**, on a table, column, topic or field, tells where its value
+goes as one card per stop, in the order the value reaches each place: the
+code that writes it, where it is kept, the code that reads it, the route it
+is answered on and the client that gets it. Each card holds the line of
+code, and the arrow keys step through the stops. Other branches of the same
+walk fold below the line. A table's stop is the database service that holds
+it, and a stop that reads a row names the fields it copies the value into
+(`into Item.Price`).
+
+<CodeBeside narrow image={journeyItems} alt="Follow it on the items table: worker writes it in reprice.py line 12, the db service holds it, catalog reads it in main.go line 24 into Item.ID, Item.Name and Item.Price and answers in main.go line 32, then across GET /items/{id} web receives it in api.ts line 8 and uses it in page.ts line 4.">
+
+```python title="worker/reprice.py"
+conn.execute("UPDATE items SET price = %s WHERE id = %s", (price, item_id))
+```
+
+```go title="catalog/main.go"
+it, err := srv.store.Load(r.PathValue("id"))
+```
+
+```ts title="web/src/page.ts"
+const item: Item = await fetchItem(id);
+```
+
+<Fragment slot="caption">
+The stops come from the same walk as the impact view: nothing is matched by
+name. Seen from a field declared in code, such as `Item.Price`, the journey
+starts where the field is declared.
 </Fragment>
 
 </CodeBeside>

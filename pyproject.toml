@@ -11,7 +11,12 @@ requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE", "licenses/*"]
 # SCIP indexes are the primary source of symbol facts, so reading them is not optional.
-dependencies = ["pglast==8.9", "protobuf==7.35.1", "sqlglot==30.35.0"]
+dependencies = [
+  "pglast==8.9",
+  "protobuf==7.35.1",
+  "pydantic==2.14.4",
+  "sqlglot==30.35.0",
+]
 
 [project.optional-dependencies]
 # The Rust extension decodes query results several times faster (it has no
@@ -28,6 +33,8 @@ python = [
   "tree-sitter==0.25.2",
   "tree-sitter-python==0.25.0",
   "uv==0.11.32",
+  "rope==1.16.0",
+  "black==26.12.0",
   "tomli==2.2.1; python_version < '3.11'",
 ]
 typescript = ["tree-sitter==0.25.2", "tree-sitter-typescript==0.23.2"]
@@ -49,6 +56,8 @@ languages = [
   "tree-sitter==0.25.2",
   "tree-sitter-python==0.25.0",
   "uv==0.11.32",
+  "rope==1.16.0",
+  "black==26.12.0",
   "tree-sitter-typescript==0.23.2",
   "tree-sitter-javascript==0.25.0",
   "tree-sitter-go==0.25.0",

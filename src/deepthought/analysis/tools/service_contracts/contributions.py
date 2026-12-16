@@ -44,6 +44,24 @@ generated function that sends it (``file``, ``line``, ``function``), its
 ``reason`` for each one not read. Each operation becomes a request sent
 by ``client``, in place of the requests that the ``replaces`` clients
 make in the same generated file.
+
+``WIRE_NAMES``: a ``WireNames`` for the documents the plugin's languages
+serialize their types to. ``members(tree, content, line, sending)``,
+given a parsed source file and the line naming a type declared in it,
+returns ``[(member, line, name)]``: each field of the type that travels
+in the document, the line declaring it and the name it travels under.
+``sending`` tells whether the type is written or read. A member whose
+fields the serializer flattens into the holder (an embedded type, or the
+body entry of a map of replies by status code) is listed with name None,
+member None for an embedded type; a field never sent is left out.
+``fold_case``: the serializer matches names case-insensitively when it
+reads a document. A framework plugin that renames fields gives
+``rename(tree, content, line, members, sending, bases)`` instead of
+``members`` (``bases()``: ``(tree, content, line, bases)`` of each
+declaration of the repository the type extends, as the index resolves
+them): it returns the members the language plugin read, with the names
+the framework's serializer gives them (leaving out one whose name it
+cannot tell); renames apply in the order the plugins loaded.
 """
 
 from dataclasses import dataclass
@@ -56,6 +74,7 @@ FILE_ROUTE_READERS = "service_contracts.file_route_readers"
 PROJECT_ROUTE_READERS = "service_contracts.project_route_readers"
 MESSAGE_READERS = "service_contracts.message_readers"
 GENERATED_CLIENTS = "service_contracts.generated_clients"
+WIRE_NAMES = "service_contracts.wire_names"
 
 
 @dataclass(frozen=True)
@@ -63,6 +82,13 @@ class GeneratedClients:
     read: Callable
     client: str
     replaces: frozenset[str]
+
+
+@dataclass(frozen=True)
+class WireNames:
+    members: Callable | None = None
+    fold_case: bool = False
+    rename: Callable | None = None
 
 
 def _readers(point):
@@ -98,3 +124,7 @@ def client_generators():
         (c.plugin, plugin_registry.plugins[c.plugin].languages, c.value)
         for c in contributions
     )
+
+
+def wire_names():
+    return _readers(WIRE_NAMES)

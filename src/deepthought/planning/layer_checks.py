@@ -3,9 +3,8 @@ without changing their other side, and architecture rules its new links
 break.
 
 Every check reads what ``layers.layer_diff`` returns: the nodes the layer
-adds, changes or deletes (``role``), the links it adds or deletes, its
-decisions with the fingerprints their code had when they were set, and the
-places it cleared (checked, not affected).
+adds, changes or deletes (``role``), the links it adds or deletes, and
+its decisions with the fingerprints their code had when they were set.
 
 Nothing here depends on a language, framework or repository: decisions use
 the code fingerprint every declaration carries, contracts are the graph's
@@ -19,10 +18,6 @@ from . import arch_rules, layers
 
 # Code -> contract links: one side serves the contract, the other uses it.
 CONTRACT_LINKS = ("HANDLES", "REQUESTS", "PUBLISHES", "CONSUMES")
-
-
-def _cleared(diff):
-    return set(diff.get("clears") or ())
 
 
 def _touched(diff):
@@ -159,7 +154,7 @@ async def contract_changes(service, layer_id, diff=None):
     if not why:
         return []
     info = await layers.layer(service, layer_id)
-    covered = _touched(diff) | _cleared(diff)
+    covered = _touched(diff)
     rows = await _contract_users(
         service,
         info,
@@ -206,12 +201,39 @@ def proposed_links(diff):
 
 
 async def rule_breaks(service, layer_id, diff=None, *, rules=None):
-    """``arch_rules.check_links`` on the links the layer adds, minus those
-    from places the layer cleared."""
+    """``arch_rules.check_links`` on the links the layer adds."""
     diff = diff or await layers.layer_diff(service, layer_id)
     info = await layers.layer(service, layer_id)
     found = await arch_rules.check_links(
         service, info["repo_url"], info["base"], proposed_links(diff), rules
     )
-    allowed = _cleared(diff)
-    return [v for v in found if v.get("step") not in allowed]
+    return found
+
+
+async def flow_changes(service, layer_id, **options):
+    """What the layer does to the system's flows: each flow it reaches,
+    marked proven, blind, look here, added or removed
+    (``query.shape.compare``), read from the layer's checkout and the
+    snapshot it sits on."""
+    from ..query.shape.compare import flow_changes as compare_flows
+    from ..query.shape.walk import Reader, snapshot_reader
+
+    info = await layers.layer(service, layer_id)
+    params = await layers.visibility(service, layer_id)
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction()
+        try:
+            found = await compare_flows(
+                snapshot_reader(tx, info["repo_url"], info["base"]),
+                Reader(tx, params),
+                params["__dt_touched"],
+                params["__dt_visible"],
+                **options,
+            )
+        finally:
+            await tx.rollback()
+    return {"layer": layer_id, "snapshot": info["base"], **found}

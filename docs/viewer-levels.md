@@ -76,6 +76,24 @@ contract's generated types are left out. Boxes that hold only test files
 not drawn, and the code level counts the tests that call a declaration
 instead of drawing them.
 
+**Flows** (`/api/view/flows`): under the service picture, what the part
+does, one flow per entry. An entry handles a route or method, consumes a
+message, or is code nothing in the graph calls (drawn dashed: no known
+trigger). Each flow opens into its steps in the order the code runs them:
+the tables and columns it reads and writes, the calls whose answer or
+failure it checks (and whether it stops there), what it requests and
+sends, the settings it reads, and what its route takes and answers. Every
+step is a link the graph already holds, so the rule is the same for every
+language. A tap on a step opens its code; a request or message step
+leads on (`→ catalog`) to the code that answers it in the other part. The count of calls the graph
+could not follow is said under the steps, so a blind spot is named, not
+hidden. With a plan drawn, a flow and its steps take the plan's colour:
+red needs you, indigo the plan changes it, grey settled; code the plan
+adds is a dashed indigo step where it goes. A plan with a layer also
+marks what it does to each flow's behaviour (proven, added, removed,
+look here, blind; see `docs/plan-vocabulary.md`) and lists the
+signature lines it removes (−) and adds (+) above the steps.
+
 **Follow this request** (`/api/lens/path`): from a declaration, the
 requests it sends, the messages it publishes and the stores it writes,
 itself or through code it calls in its own component, in call order. A
@@ -147,7 +165,7 @@ serves, calls, reads and writes (from the lines of the picture), and Open.
 
 ## The drawn architecture
 
-`architecture_view.py` builds the system and area levels from the service
+`maps/architecture.py` builds the system and area levels from the service
 map and the contract roles of the code inside each component:
 
 1. **Runnable boxes.** A deploy unit that deploys one package is drawn as

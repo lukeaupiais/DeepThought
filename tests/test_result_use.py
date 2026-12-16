@@ -243,6 +243,40 @@ class ValueFlowTests(unittest.TestCase):
         got = ru.value_flow(path, code, 1, [line], {"helper"}, signature)
         return got and (got["answer"], got["failure"])
 
+    def test_reads_of_other_members_of_the_answer_do_not_see_a_changed_one(self):
+        # The same caller in each focus language: it keeps the answer in a
+        # name and reads one member. Changing "total" leaves it alone;
+        # changing "items" reaches it.
+        callers = {
+            "m.py": "def a():\n    r = helper()\n    return len(r.items)\n",
+            "m.js": "function a() {\n  const r = helper();\n  return r.items.length;\n}\n",
+            "m.ts": "function a(): number {\n  const r = helper();\n  return r.items.length;\n}\n",
+            "m.go": "func a() int {\n\tr := helper()\n\treturn len(r.Items)\n}\n",
+        }
+        for path, code in callers.items():
+            items = "Items" if path.endswith(".go") else "items"
+            got = ru.value_flow(path, code, 1, [2], {"helper"}, None, part="total")
+            self.assertEqual(got["answer"], "none", path)
+            self.assertTrue(got["members"], path)
+            got = ru.value_flow(path, code, 1, [2], {"helper"}, None, part=items)
+            self.assertEqual(got["answer"], "read", path)
+            # A dotted path names its first member too.
+            got = ru.value_flow(
+                path, code, 1, [2], {"helper"}, None, part=f"{items}.total"
+            )
+            self.assertEqual(got["answer"], "read", path)
+
+    def test_the_whole_answer_or_a_method_on_it_is_still_a_read(self):
+        cases = {
+            # Handed on whole, compared, or a method called on it.
+            "m.py": "def a():\n    r = helper()\n    send(r)\n    r.save()\n",
+            "m.ts": "function a() {\n  const r = helper();\n  r.save();\n}\n",
+            "m.js": "function a() {\n  const r = helper();\n  if (r) { go(); }\n}\n",
+        }
+        for path, code in cases.items():
+            got = ru.value_flow(path, code, 1, [2], {"helper"}, None, part="total")
+            self.assertEqual(got["answer"], "read", path)
+
     def test_go_answer_and_failure_handed_back_through_names(self):
         code = (
             "func a() (int, error) {\n"
@@ -360,7 +394,7 @@ class ChangedChannelTests(unittest.TestCase):
         self.assertEqual(ch(["range"], True, True), {"answer"})
         self.assertEqual(ch(["input"], False, True), {"answer"})
         # A changed check changes both: a refusal can be an answer too.
-        self.assertEqual(ch(["check"], False, True), {"answer", "failure"})
+        self.assertEqual(ch(["failure"], False, True), {"answer", "failure"})
         # A call that answers nothing but its failure changes there.
         self.assertEqual(ch(["range"], True, False), {"failure"})
         # Every other user: as with nothing said.

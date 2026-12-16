@@ -12,9 +12,16 @@ that says none of them is asked "what exactly?" instead of being added.
 - ``range``: what it returns or answers now means something else or covers
   more or less (results capped, a new case possible). Reaches the clients
   of the contracts it serves or reaches within two calls, else its callers.
-- ``check``: a check it makes is added, removed or moved. Reaches the code
-  that reads what it writes (fields, columns, configuration), the clients
-  of the contracts it serves, else its callers.
+- ``failure``: how it fails, what it refuses, or a check it makes is
+  added, removed or moved. Reaches the code that reads what it writes
+  (fields, columns, tables, configuration), the clients of the contracts it
+  serves, else its callers.
+- ``effects``: what it writes, sends or deletes changes. Reaches the code
+  that reads what it writes and the clients of the contracts it serves or
+  publishes within two calls, else its callers.
+- ``order``: when it runs, or what runs before it, changes. Reaches its
+  callers, the code that reads what it writes and the clients of its
+  contracts.
 - ``input``: it needs more from what it is given. Reaches its callers, and
   theirs through callers that only pass the value on, three calls deep.
 
@@ -26,16 +33,30 @@ own.
 - ``every``: the same change applies to every user of one shared
   declaration (``of``). Reaches every other user of it.
 
+Two keys narrow a grouped statement to what the rule names, so the graph
+can prove the rest unaffected:
+- ``answer`` (``range``): the one member of the answer that changes, as a
+  dotted path from the answer (``total``, ``page.total``). A caller that
+  reads only other members of what it gets back, without calling them,
+  cannot see the change (``result_use.value_flow``).
+- ``data`` (``failure``, ``effects``, ``order``): the data whose writing
+  changes (a field, column, table or configuration key the code writes).
+  Readers of the other data the code writes cannot see the change.
+
+Shape and failure are exact: each place either reads the changed part or
+handles the failure, or does not. The others change meaning, which only
+the code's intent decides: their places come grouped (``TIERS``).
+
 There is no "nothing changes" statement: whether a user sees a difference
 is the graph's to answer, not the step's. Every behaviour step on shared
 code reaches every user of what it changes in other files (``users``),
 and the clients of the contracts it serves, as places to decide; the
 statements above add the places further away that the change travels to.
 
-The places a statement reaches are not changes: each needs a decision (a
-step, or not affected with a reason), group by group. The plan is green
-when no step is vague where code is shared and every place a statement
-reaches is decided.
+The places a statement reaches are not changes: they are listed to check,
+group by group, and decided change where code there changes. The plan is
+green when no step is vague where code is shared and every place a step
+forces has a step.
 
 Every rule reads only link types (CALLS with its ``value_from``,
 HANDLES/PUBLISHES, REQUESTS/CONSUMES, READS_*/WRITES_*, CONTAINS) and the
@@ -46,11 +67,56 @@ from __future__ import annotations
 
 import re
 
-KINDS = ("shape", "range", "check", "input", "every")
+# What a step can state changes, as one precise rule each:
+# - shape: a field, parameter or member is added, removed or retyped;
+# - range: what it returns or holds covers more or less (a cap, can now be
+#   empty or missing);
+# - failure: it fails, refuses or checks differently (a new error, a new
+#   refusal, a stricter or looser check);
+# - effects: it now writes, sends or deletes something it did not, or no
+#   longer does;
+# - order: when it runs or what runs before it changes (sync to async,
+#   moved before or after another write, a retry);
+# - input: it needs more from what it is given;
+# - every: the change applies to every user of a shared declaration.
+KINDS = ("shape", "range", "failure", "effects", "order", "input", "every")
 # Statements that reach places of their own. ``users`` and ``seam`` are
 # the engine's own: every behaviour step on shared code makes ``users``,
 # and every step makes ``seam``, whatever else the step says.
-REACHING = ("users", "seam", "range", "check", "input", "every")
+REACHING = (
+    "users",
+    "seam",
+    "range",
+    "failure",
+    "effects",
+    "order",
+    "input",
+    "every",
+)
+
+# How exactly the graph can sort the places a kind reaches. ``exact``: the
+# rule names what breaks (a removed field, a new failure), so each place
+# either reads it or handles it, or does not, at a line. ``grouped``: the
+# rule names a change of meaning (a wider answer, a new write, a new order)
+# that only the code's intent decides, so the places come in groups by how
+# they use the changed thing, each with the tests that cover it.
+TIERS = {
+    "shape": "exact",
+    "failure": "exact",
+    "users": "grouped",
+    "seam": "grouped",
+    "range": "grouped",
+    "effects": "grouped",
+    "order": "grouped",
+    "input": "grouped",
+    "every": "grouped",
+}
+
+
+def tier(kind):
+    """``exact`` or ``grouped`` for a statement kind (see ``TIERS``)."""
+    return TIERS.get(kind, "grouped")
+
 
 FUNCTION_KINDS = ("Function", "Method", "Constructor", "StaticMethod")
 
@@ -126,14 +192,63 @@ _CALLERS = (
     "elementId(x) AS callee, " + _NODE
 )
 
+# Code that reads what the code writes: a field, a column, a table or a
+# configuration key.
 _READERS = (
     "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
-    "MATCH (x)-[:WRITES_FIELD|WRITES_COLUMN|SETS_CONFIG]->(v) "
-    "MATCH (d)-[k:READS_FIELD|READS_COLUMN|READS_CONFIG]->(v) "
+    "MATCH (x)-[:WRITES_FIELD|WRITES_COLUMN|WRITES|SETS_CONFIG]->(v) "
+    "MATCH (d)-[k:READS_FIELD|READS_COLUMN|READS|READS_CONFIG]->(v) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "AND NOT elementId(d) IN $ids "
-    "RETURN DISTINCT v.name AS via, k.line AS line, " + _NODE
+    "RETURN DISTINCT v.name AS via, k.line AS line, true AS data, " + _NODE
 )
+
+
+def names_data(part, name):
+    """Whether a change to the data ``part`` can show in a read of the data
+    ``name`` (a field, column, table or configuration key): the same name,
+    one is the other's last dotted segments (``pool`` and ``DataBase.pool``),
+    or one holds the other (a read of ``order`` sees a change to
+    ``order.total``, and a read of ``order.total`` one to ``order``)."""
+    if not part or not name:
+        return False
+    a, b = str(part), str(name)
+    return (
+        a == b
+        or b.endswith("." + a)
+        or a.endswith("." + b)
+        or b.startswith(a + ".")
+        or a.startswith(b + ".")
+    )
+
+
+def _split_data(rows, part):
+    """Rows reached through data, split by ``part`` (a statement's
+    ``data``: one name or a list): when it names at least one thing the
+    code writes, the readers of the other things it writes cannot see the
+    stated change and come back as cleared (their ``proven`` says why);
+    otherwise every row stays."""
+    parts = [p for p in (part if isinstance(part, (list, tuple)) else [part]) if p]
+    data = [r for r in rows if r.get("data")]
+
+    def named(r):
+        return any(names_data(p, r["via"]) for p in parts)
+
+    if not parts or not any(named(r) for r in data):
+        return rows, []
+    kept = [r for r in rows if not r.get("data") or named(r)]
+    said = ", ".join(str(p) for p in parts)
+    cleared = [
+        {
+            **r,
+            "proven": f"reads {r['via']}; the step says only what it does to "
+            f"{said} changes",
+        }
+        for r in data
+        if not named(r)
+    ]
+    return kept, cleared
+
 
 _USERS_OF = (
     "UNWIND $of AS id MATCH (t) WHERE elementId(t) = id "
@@ -253,7 +368,7 @@ def record_question(names):
         "signature (every member, the new and changed ones included), and the "
         "engine lists the code that copies or builds it. Where the members "
         "stay but what one accepts changes (a check on it, a wider type), "
-        "say check or range instead; a record nothing changes in needs no "
+        "say failure or range instead; a record nothing changes in needs no "
         "step."
     )
 
@@ -268,9 +383,12 @@ async def _rows(tx, query, **params):
     return [r.data() async for r in result]
 
 
-async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
+async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id, cleared=None):
     """The places one statement reaches from the declarations ``ids``
-    (element ids), each ``{"id", "file", "line", "name", "via"}``."""
+    (element ids), each ``{"id", "file", "line", "name", "via"}``. With
+    ``data`` naming data the code writes, a ``failure``, ``effects`` or
+    ``order`` statement says only what it does to that data changes: the
+    readers of the other data it writes go to ``cleared`` instead."""
     scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
     kind = statement["kind"]
     ids = sorted(ids)
@@ -304,10 +422,18 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
                 break
         return out
     rows = await _rows(tx, _CLIENTS, ids=ids, **scope)
-    if kind == "check":
-        rows += await _rows(tx, _READERS, ids=ids, **scope)
-    if not rows:
-        rows = await _rows(tx, _CALLERS, ids=ids, **scope)
+    if kind in ("failure", "effects", "order"):
+        rows, outside = _split_data(
+            rows + await _rows(tx, _READERS, ids=ids, **scope),
+            statement.get("data"),
+        )
+        if cleared is not None:
+            cleared += outside
+    if kind == "order" or not rows:
+        # What runs before or after the code is decided by its callers;
+        # with no contract or data between, a changed answer or failure
+        # reaches them too.
+        rows += await _rows(tx, _CALLERS, ids=ids, **scope)
     return rows
 
 

@@ -1699,6 +1699,28 @@ class GraphQueryService:
             self, subject, repo_url, snapshot_id=snapshot_id, **options
         )
 
+    async def get_flows(self, repo_url, *, snapshot_id, subject=None, timeout=120):
+        """Every flow of a snapshot and its signature: what each route, RPC
+        or message (or effect-holding code nothing triggers) reads, checks,
+        writes, sends and answers (``shape.flows.flow_cards``). ``subject``
+        keeps the flows whose contract, starting declaration or file
+        contains it; the joins between flows are computed over all of
+        them."""
+        from .shape.flows import flow_cards, select, snapshot_reader
+
+        async with self.driver.session(
+            database=self.database,
+            default_access_mode="READ",
+            notifications_min_severity="OFF",
+        ) as session:
+            tx = await session.begin_transaction(timeout=timeout)
+            try:
+                await self._marker(tx, repo_url, snapshot_id)
+                found = await flow_cards(snapshot_reader(tx, repo_url, snapshot_id))
+            finally:
+                await tx.rollback()
+        return select(found, subject)
+
     async def check_plan(self, plan, repo_url, *, snapshot_id, **options):
         """What a proposed plan of typed edits misses: the places that must
         change with its breaking edits that no edit covers, its first

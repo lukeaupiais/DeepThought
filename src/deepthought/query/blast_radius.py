@@ -757,6 +757,7 @@ async def _blast_radius(
     view="places",
     failure=None,
     guard=None,
+    trace=None,
 ):
     """What depends on ``subject``, transitively, grouped by entry point.
 
@@ -803,6 +804,11 @@ async def _blast_radius(
     anywhere guards everything it calls. A guarded answer's ``goes_out``
     says where the data goes once read (``_goes_out``): the ways the code
     holding it hands it out, whether the check is on the way or not.
+
+    ``trace`` (a dict) gets the walk itself: ``nodes`` (each reached node
+    by its element id), ``parent`` (each node's first hop back towards the
+    subject: the node, the edge type, its line and evidence), ``root`` and
+    ``seeds``, for a caller that draws the walk rather than the answer.
     """
     if view not in ("places", "entry_points", "groups"):
         raise ValueError("view must be places, entry_points or groups")
@@ -861,7 +867,7 @@ async def _blast_radius(
                     exclude_tests,
                     failure,
                 )
-            trace = {}
+            trace = {} if trace is None else trace
             answer = await _walk(
                 tx,
                 subject,
