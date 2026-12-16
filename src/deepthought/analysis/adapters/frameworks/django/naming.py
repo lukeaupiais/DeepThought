@@ -1,6 +1,6 @@
 """Django's column names for model fields, from Django's own code.
 
-``djangonames/names.py`` builds each field with Django's own field class and
+``native/names.py`` builds each field with Django's own field class and
 asks it ``get_attname_column()``: ``db_column`` when given, else the field's
 attname (``author_id`` for a ``ForeignKey`` named ``author``). Django is the
 release the project declares (``python_dependencies.declared``: a lockfile
@@ -23,8 +23,8 @@ import subprocess
 import sys
 import tempfile
 
-from .common.cache import cache_directory
-from .python_dependencies import declared
+from deepthought.common.cache import cache_directory
+from deepthought.python_dependencies import declared
 
 _TIMEOUT = 300
 _DJANGO = re.compile(r"^django(\[[^\]]*\])?\s*([<>=!~;].*)?$", re.I)
@@ -107,7 +107,7 @@ def column_names(root, requests, environ=None):
         target = install(requirement, environ)
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         return {}, str(error)
-    script = resources.files(__package__).joinpath("djangonames/names.py")
+    script = resources.files(__package__).joinpath("native/names.py")
     with resources.as_file(script) as path:
         try:
             completed = subprocess.run(
