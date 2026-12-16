@@ -162,9 +162,6 @@ _SEAM = (
     "<-[k:WRITES_FIELD|WRITES_COLUMN|WRITES|SETS_CONFIG]-(d) "
     "RETURN d, v, k, 'writes the same data' AS seam "
     "UNION "
-    "MATCH (x)-[:READS|READS_COLUMN]->(v)<-[k:READS|READS_COLUMN]-(d) "
-    "RETURN d, v, k, 'reads the same table' AS seam "
-    "UNION "
     "MATCH (v)-[:DISPATCHES_TO]->(x) MATCH (v)-[k:DISPATCHES_TO]->(d) "
     "RETURN d, v, k, 'implements the same interface member' AS seam "
     "UNION "
@@ -180,8 +177,22 @@ _SEAM = (
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "AND NOT elementId(d) IN $ids AND d.file_path IS NOT NULL "
     "AND d.kind IS NOT NULL "
-    "RETURN DISTINCT v.name AS via, k.line AS line, seam, " + _NODE
+    # A thing many share is a hub, not a seam: what it shares says nothing
+    # about this change (see SEAM_SHARERS).
+    "WITH v, seam, collect(DISTINCT {d: d, line: k.line}) AS peers "
+    "WHERE size(peers) <= $most "
+    "UNWIND peers AS p WITH p.d AS d, p.line AS line, v, seam "
+    "RETURN DISTINCT v.name AS via, line, seam, " + _NODE
 )
+
+# The most code one shared thing (data, an interface member, a contract)
+# may have besides the step's own for it to mark a seam. Replayed on 32
+# commits of three untuned projects (TypeScript, Go, Python), code reached
+# through things shared by at most 10 held 67 of the 69 places the
+# developers also changed (14%); past 10, 2 of 31. On a large TypeScript
+# project, things shared by more than 10 brought 4,500 places, none of
+# them needed.
+SEAM_SHARERS = 10
 
 # Code in other files that uses what the step changes: calls it, takes it
 # as a value, or reads or writes it. Type-only mentions are left out: a
@@ -266,7 +277,7 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
     if not ids or kind not in REACHING:
         return []
     if kind == "seam":
-        return await _rows(tx, _SEAM, ids=ids, **scope)
+        return await _rows(tx, _SEAM, ids=ids, most=SEAM_SHARERS, **scope)
     if kind == "users":
         rows = await _rows(tx, _OTHER_USERS, ids=ids, **scope)
         return rows + await _rows(tx, _CLIENTS, ids=ids, **scope)

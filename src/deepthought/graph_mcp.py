@@ -826,10 +826,10 @@ def create_server(instructions=None):
             a drafted step is reworded (``replaces``) on the same code or
             code inside or around it, never removed or withdrawn. Every
             step also reaches the code on the same seam as what it changes:
-            other code writing the same data or reading the same table,
-            the interface member it implements and its other
-            implementations, and the code serving the same contract or the
-            contract it calls.
+            other code writing the same data, the interface member it
+            implements and its other implementations, and the code serving
+            the same contract or the contract it calls. Something shared by
+            more than ten others is a hub, not a seam, and reaches nothing.
             Then, per call:
 
             - a step: what the code should become, as general moves on any
