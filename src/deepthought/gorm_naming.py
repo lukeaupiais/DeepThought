@@ -32,7 +32,8 @@ import shutil
 import subprocess
 import tempfile
 
-from .go_facts import _cache_directory, toolchain
+from .go_facts import toolchain
+from .common.cache import cache_directory
 
 
 def _first_line(text, fallback):
@@ -93,7 +94,7 @@ def build(go, module_directory, timeout=600):
             + targets
         )
     ).hexdigest()[:16]
-    binary = _cache_directory() / f"gormnames-{key}"
+    binary = cache_directory() / f"gormnames-{key}"
     if binary.is_file():
         return binary, None
     binary.parent.mkdir(parents=True, exist_ok=True)

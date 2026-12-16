@@ -619,7 +619,7 @@ def _environment_slot(requirements, env):
         pip_version = version("pip")
     except Exception:
         return None
-    from .go_facts import _cache_directory
+    from .common.cache import cache_directory
 
     name = sha256(
         json.dumps(
@@ -637,7 +637,7 @@ def _environment_slot(requirements, env):
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    return _cache_directory() / "python-environments" / name
+    return cache_directory() / "python-environments" / name
 
 
 def _restore_environment(slot, site, outcome):

@@ -1727,7 +1727,7 @@ def _dependency_steps(spec):
 def _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name):
     if spec.name not in _KEPT_INDEXERS:
         return None
-    from .go_facts import _cache_directory
+    from .common.cache import cache_directory
 
     name = _digest(
         {
@@ -1741,7 +1741,7 @@ def _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name)
             "dependency_steps": _dependency_steps(spec),
         }
     )
-    return _cache_directory() / "scip-indexes" / name
+    return cache_directory() / "scip-indexes" / name
 
 
 def _toolchain(spec, base, environ, platform):

@@ -29,7 +29,8 @@ import shutil
 import subprocess
 import tempfile
 
-from .prisma_schema import _cache_directory, _directories, _json, _npm_view
+from .prisma_schema import _directories, _json, _npm_view
+from .common.cache import cache_directory
 
 _TIMEOUT = 300
 _RELEASE = r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*"
@@ -89,7 +90,7 @@ def install(npm, release, environ):
     missing."""
     if not re.fullmatch(r"[0-9A-Za-z.+-]+", release):
         raise RuntimeError(f"not a typeorm release: {release!r}")
-    target = _cache_directory(environ) / "typeorm" / release
+    target = cache_directory(environ) / "typeorm" / release
     package = target / "node_modules" / "typeorm"
     if (package / "package.json").is_file():
         return package
