@@ -263,3 +263,50 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None):
                 item["value"]
             )
     return facts
+
+
+def literal_members(root, files, *, timeout=1800):
+    """[(file, line, character, end, (declaring file, alias, alias line,
+    alias character, member name), whether it is the declaration)] of the names in ``files`` (relative
+    paths of ``root``) that the checker resolves to a member of an object
+    type literal an alias writes inside an intersection or union, and of
+    those members' declarations (``literalMembers`` in
+    native/tsfacts/main.js). Lines are 0-based and characters UTF-16, as
+    SCIP counts them."""
+    files = sorted(files)
+    if not files:
+        return []
+    script = resources.files(__package__).joinpath("native/tsfacts/main.js")
+    with resources.as_file(script) as path:
+        run = subprocess.run(
+            [node(), str(path), str(typescript()), str(Path(root).resolve())],
+            input="\n".join(files) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True,
+            env={**os.environ, "TSFACTS_MODE": "literal-members"},
+        )
+    found = []
+    for line in run.stdout.splitlines():
+        item = json.loads(line)
+        member = item.get("member")
+        if member is None:
+            continue
+        found.append(
+            (
+                item["file"],
+                member["line"],
+                member["character"],
+                member["end"],
+                (
+                    member["file"],
+                    member["alias"],
+                    member["aliasLine"],
+                    member["aliasCharacter"],
+                    member["name"],
+                ),
+                member["declares"],
+            )
+        )
+    return found
