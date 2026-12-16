@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { GraphClient } from './client';
-import type { ChangeMark, ChangesView, LiveStatus } from './view';
+import type { ChangeMark, ChangesView, LiveStatus, PlanView } from './view';
 
 /**
  * The live picture (`deepthought-graph view --live`): the viewer follows each
@@ -246,4 +246,58 @@ export function ChangeRing({ box, width, height, rx = 6 }: { box: Parameters<typ
 /** The snapshot a picture's data was loaded for, so a re-index refreshes it in place. */
 export function useLiveSnapshot(): string | null {
   return useContext(LiveContext).snapshot;
+}
+
+/** Plain words for a planned edit's state in a review. */
+const STATES: Record<string, { sign: string; words: string; tone: string }> = {
+  done: { sign: '✓', words: 'done', tone: 'ok' },
+  not_done: { sign: '!', words: 'missing', tone: 'bad' },
+};
+
+/**
+ * The code checked against the plan (mockup "Code vs plan"): each planned
+ * edit done or missing, then what the code changes that no edit names. On
+ * the live picture this is checked again on every save, against the edits
+ * since the base.
+ */
+export function PlanCheck({ view }: { view: PlanView }) {
+  const review = view.review;
+  if (!review) return null;
+  const notes = new Map(view.report.edits.map((e) => [e.id, e.note ?? e.resolved?.name ?? null]));
+  const against = view.reviewed_against;
+  const unplanned = review.done_not_planned.count;
+  const unchanged = review.users_left_unchanged.count;
+  return (
+    <section className="dt-plan-check" aria-label="Code vs plan">
+      <h4>
+        Code vs plan
+        <span className="dt-muted">
+          {against
+            ? ` · your edits since ${against.ref === 'HEAD' ? 'the last commit' : against.ref} (${against.commit.slice(0, 7)}), checked on every save`
+            : ' · the change beside the plan'}
+        </span>
+      </h4>
+      <ul>
+        {review.edits.map((e) => {
+          const state = STATES[e.status] ?? { sign: '?', words: e.status.replace(/_/g, ' '), tone: 'warn' };
+          return (
+            <li key={e.id} className={`is-${state.tone}`}>
+              <b>
+                {state.sign} {state.words}
+              </b>{' '}
+              {notes.get(e.id) ?? e.target} <span className="dt-muted">{e.target}</span>
+            </li>
+          );
+        })}
+        <li className={unplanned ? 'is-warn' : 'is-quiet'}>
+          <b>? unplanned</b> {unplanned ? `${unplanned} change${unplanned === 1 ? '' : 's'} no edit names` : 'none'}
+        </li>
+        {unchanged > 0 && (
+          <li className="is-bad">
+            <b>! left as it was</b> {unchanged} user{unchanged === 1 ? '' : 's'} of changed code
+          </li>
+        )}
+      </ul>
+    </section>
+  );
 }

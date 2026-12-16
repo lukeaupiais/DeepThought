@@ -6,7 +6,7 @@ import { Drawn } from './Drawn';
 import { headline, splitNotes, Focused, Skeleton } from './Focused';
 import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
-import { useLiveSnapshot } from './Live';
+import { PlanCheck, useLiveSnapshot } from './Live';
 import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
 import type { Jump } from './Search';
@@ -647,6 +647,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
         </label>
       )}
       {plan && planError && <p className="dt-error dt-small">{planError}</p>}
+      {plan && planView?.review && <PlanCheck view={planView} />}
       {wide ? (
         <div className="dt-wide">
           <div className="dt-wide-main" ref={mainRef}>
