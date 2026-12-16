@@ -1,0 +1,143 @@
+---
+title: From a file down to a line
+description: The viewer's file view and code lens, beside the Go, TypeScript and SQL they were drawn from.
+tableOfContents: false
+sidebar:
+  order: 2
+---
+
+import '../../../styles/design-document.css';
+import { CodeBeside } from '../../../components/viewer';
+import fileMainGo from '../../../assets/viewer/file-main-go.png';
+import lensHandler from '../../../assets/viewer/lens-handler.png';
+import lensTable from '../../../assets/viewer/lens-table.png';
+import lensFetch from '../../../assets/viewer/lens-fetch.png';
+
+Below a service the viewer draws files, then the declarations inside a file,
+then the code under your cursor. The screenshots are from the
+[example system](/viewer/overview/#the-example-system).
+
+## A file
+
+A file is drawn as its top-level declarations. Lines say how they use each
+other: one calls another, or uses its types, or reads a table.
+
+<CodeBeside image={fileMainGo} alt="main.go drawn as six declarations: main and server above sqlStore; sqlStore uses types of Item and Store and reads the items table.">
+
+```go title="catalog/main.go"
+type Item struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Price int    `json:"price"`
+}
+
+type Store interface {
+	Load(id string) (Item, error)
+}
+
+type sqlStore struct{ db *sql.DB }
+
+func (s sqlStore) Load(id string) (Item, error) { … }
+
+type server struct{ store Store }
+
+func (srv server) getItem(w http.ResponseWriter, r *http.Request) {
+	it, err := srv.store.Load(r.PathValue("id"))
+	…
+}
+
+func main() { … }
+```
+
+<Fragment slot="caption">
+`sqlStore` is in focus: `server` calls it, `main` builds it, and it uses the
+types `Item` and `Store` and reads the `items` table. Tap any box to put it in
+the middle.
+</Fragment>
+
+</CodeBeside>
+
+## The code under the cursor
+
+The lens follows your editor's cursor. It shows the function you are in,
+what calls it and what it calls, and, more importantly, **what breaks if it
+stops working**: every entry point that reaches it, wherever it lives.
+
+<CodeBeside narrow image={lensHandler} alt="The lens on server.getItem: main above it, sqlStore.Load and Store.Load below. If this stops working, 3 entry points break: GET /items/{id}, main, and showItem in src/page.ts.">
+
+```go title="catalog/main.go" {2}
+func (srv server) getItem(w http.ResponseWriter, r *http.Request) {
+	it, err := srv.store.Load(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	json.NewEncoder(w).Encode(it)
+}
+```
+
+```ts title="web/src/page.ts"
+export async function showItem(id: string): Promise<string> {
+  const item: Item = await fetchItem(id);
+  return `${item.name}: ${item.price}`;
+}
+```
+
+<Fragment slot="caption">
+With the cursor in `getItem`, three entry points depend on it: the route it
+handles, the program's `main`, and `showItem` in the TypeScript front end,
+which reaches it only over HTTP. No import connects the two; the route does.
+</Fragment>
+
+</CodeBeside>
+
+## A line that touches data
+
+On a line that reads or writes data, or sends a request, the lens opens on
+that contract instead and shows everyone on the other side of it.
+
+<CodeBeside narrow image={lensTable} alt="The lens on main.go line 24: the items table, used in 3 components. catalog reads it, schema.sql declares it, worker writes it.">
+
+```go title="catalog/main.go" {3}
+func (s sqlStore) Load(id string) (Item, error) {
+	var it Item
+	err := s.db.QueryRow("SELECT id, name, price FROM items WHERE id = $1", id).
+		Scan(&it.ID, &it.Name, &it.Price)
+	return it, err
+}
+```
+
+```python title="worker/reprice.py"
+conn.execute("UPDATE items SET price = %s WHERE id = %s", (price, item_id))
+```
+
+```sql title="db/schema.sql"
+CREATE TABLE items (
+  id text PRIMARY KEY,
+  name text NOT NULL,
+  price integer NOT NULL
+);
+```
+
+<Fragment slot="caption">
+The `SELECT` names the `items` table: the lens shows that `schema.sql`
+declares it, `catalog` reads it (yours, marked) and `worker` writes it.
+</Fragment>
+
+</CodeBeside>
+
+<CodeBeside narrow image={lensFetch} alt="The lens on web/src/api.ts line 8: opened because this line requests GET /items/{id}. web, you are here, calls catalog through GET /items/{id}; catalog reaches db through POSTGRES :5432.">
+
+```ts title="web/src/api.ts" {2}
+export async function fetchItem(id: string): Promise<Item> {
+  const res = await fetch(`/items/${id}`);
+  return (await res.json()) as Item;
+}
+```
+
+<Fragment slot="caption">
+A `fetch` in the front end opens the path the request takes: from `web` to
+the `catalog` route that serves it, and on to the database behind it.
+</Fragment>
+
+</CodeBeside>
