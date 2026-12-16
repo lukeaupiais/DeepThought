@@ -5,10 +5,13 @@ template: splash
 hero:
   tagline: Turn source repositories into a graph of code and system links that people and AI agents can query, check and plan changes against.
   actions:
-    - text: Get started
-      link: /getting-started/overview/
+    - text: Why DeepThought
+      link: /vision/problem/
       icon: right-arrow
       variant: primary
+    - text: Get started
+      link: /getting-started/overview/
+      variant: secondary
     - text: View on GitHub
       link: https://github.com/lukeaupiais/DeepThought
       icon: github
@@ -27,8 +30,9 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 		services: HTTP, RPC, queues, shared databases and deploy configuration.
 	</Card>
 	<Card title="Plans you can check" icon="list-format">
-		Change plans are checked against the graph, so missing places show up
-		before the code is written.
+		Change plans are made on the graph and approved as a picture before the
+		code is written, then the finished change is checked against them. See
+		[the principles](/vision/principles/).
 	</Card>
 	<Card title="Built for agents" icon="rocket">
 		An MCP server exposes the graph to coding agents with a small set of
