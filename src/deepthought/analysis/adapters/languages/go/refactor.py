@@ -128,9 +128,13 @@ def edit(root, request):
             return Outcome(False, f"gopls: {run.stderr.strip()}")
         return Outcome(True)
     if request.op == REMOVE_PARAMETER:
-        where = _parameter_line(root, request.file, request.line, short, request.parameter.name)
+        where = _parameter_line(
+            root, request.file, request.line, short, request.parameter.name
+        )
         if where is None:
-            return Outcome(False, f"{request.name} has no parameter {request.parameter.name}")
+            return Outcome(
+                False, f"{request.name} has no parameter {request.parameter.name}"
+            )
         kind = "-kind=refactor.rewrite.removeUnusedParam"
         offered = _gopls(root, "codeaction", kind, where)
         if offered.returncode != 0 or not offered.stdout.strip():
