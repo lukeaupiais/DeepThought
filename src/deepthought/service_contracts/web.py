@@ -1492,6 +1492,73 @@ def _websocket_client(node, modules, content):
     return _WEBSOCKET_CLIENTS.get(written, (None,))[0]
 
 
+# A browser page load: assigning a URL to the page's location (or its
+# href), or location.assign/replace(url) and window.open(url), makes the
+# browser GET that URL, as a link followed does. Only the browser's own
+# globals count: a root name the file imports or binds is something else.
+_NAVIGATION_HOLDERS = frozenset(
+    f"{root}{tail}"
+    for root in ("location", "window.location", "document.location")
+    for tail in ("", ".href")
+)
+_NAVIGATION_CALLS = frozenset(
+    {"window.open"}
+    | {
+        f"{root}.{verb}"
+        for root in ("location", "window.location", "document.location")
+        for verb in ("assign", "replace")
+    }
+)
+
+
+def _browser_global(node, modules, folder, content):
+    """Whether the leftmost name of member expression ``node`` is a
+    browser global: not imported, and bound nowhere in the file's scope."""
+    while node is not None and node.type == "member_expression":
+        node = node.child_by_field_name("object")
+    if node is None or node.type != "identifier":
+        return False
+    return (
+        text(node, content) not in modules
+        and folder.binding(node) is None
+        and folder.parameter(node) is None
+    )
+
+
+def _navigation_url(node, modules, folder, content):
+    """The URL node a page load ``node`` goes to (``location.href = u``,
+    ``window.open(u)``, ``location.assign(u)``), or None."""
+    if node.type == "assignment_expression":
+        target = node.child_by_field_name("left")
+        if (
+            target is not None
+            and text(target, content) in _NAVIGATION_HOLDERS
+            and _browser_global(target, modules, folder, content)
+        ):
+            return node.child_by_field_name("right")
+        return None
+    if node.type != "call_expression":
+        return None
+    function = node.child_by_field_name("function")
+    if (
+        function is None
+        or function.type != "member_expression"
+        or text(function, content) not in _NAVIGATION_CALLS
+        or not _browser_global(function, modules, folder, content)
+    ):
+        return None
+    arguments = node.child_by_field_name("arguments")
+    positional = [
+        c
+        for c in (arguments.named_children if arguments is not None else ())
+        if c.type != "comment"
+    ]
+    # window.open("") opens a blank page and loads nothing.
+    if not positional or text(positional[0], content) in ('""', "''", "``"):
+        return None
+    return positional[0]
+
+
 _ANGULAR_HTTP = "@angular/common/http"
 _ANGULAR_VERBS = ("get", "post", "put", "delete", "patch", "head", "options")
 _ANGULAR_RESOURCES = ("", "text", "blob", "arrayBuffer")
@@ -2856,8 +2923,14 @@ def extract_javascript(context, nest=None, axios_imports=None):
         (an OpenapiFetchBase) ``owner`` names: a name bound once to
         ``axios.create(...)`` or ``createClient(...)`` or imported as one
         (``axios_imports``),
-        or ``this.NAME`` given exactly one value in its class, that call;
+        or ``this.NAME`` given exactly one value in its class, that call,
+        or the ``axios.create(...)`` call itself (``axios.create().get(u)``);
         else None."""
+        bare = owner
+        while bare is not None and bare.type in _TS_WRAPPERS and bare.named_children:
+            bare = bare.named_children[0]
+        if bare is not None and bare.type == "call_expression":
+            return axios_base(bare, modules, context.folder, content)
         if owner.type == "identifier":
             found = context.folder.binding(owner)
             if found is not None:
@@ -3137,6 +3210,15 @@ def extract_javascript(context, nest=None, axios_imports=None):
     stomp = stomp_names(root, content, modules) if b"tomp" in content else {}
     for node in _walk(root):
         _stomp_handshake(context, node, modules, stomp)
+        if node.type in ("assignment_expression", "call_expression"):
+            page = _navigation_url(node, modules, context.folder, content)
+            if page is not None:
+                context.request_folded(
+                    node,
+                    lambda f, u=page: ("GET", _browser_url(f.evaluate(u))),
+                    "navigation",
+                )
+                continue
         if node.type == "new_expression":
             socket = _websocket_client(node, modules, content)
             arguments = node.child_by_field_name("arguments")
@@ -3237,6 +3319,10 @@ def extract_javascript(context, nest=None, axios_imports=None):
             ):
                 continue
             module = modules.get(owner)
+            if module == "axios" and verb == "request" and positional:
+                # axios.request(config): the module's own instance.
+                instance_config(node, "", positional[0])
+                continue
             if (
                 module in ("axios", "request", "superagent")
                 and _client_verb(module, verb)
