@@ -442,7 +442,7 @@ class UnbuiltSiblingPackageTest(unittest.TestCase):
 
 
 def _pinned_yarn():
-    from deepthought import tool_provisioning
+    from deepthought.common import tool_provisioning
 
     found = shutil.which("yarn")
     return bool(found) and tool_provisioning._version(found, os.environ) == (

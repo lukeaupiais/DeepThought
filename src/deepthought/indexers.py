@@ -1184,7 +1184,7 @@ def run_indexer(
         if "--yarn-workspaces" in argv:
             # scip-typescript runs `yarn workspaces info`: the pinned Yarn,
             # which the engine installs itself when it is not on PATH.
-            from .tool_provisioning import ToolInstallFailed, locate_yarn
+            from .common.tool_provisioning import ToolInstallFailed, locate_yarn
 
             try:
                 yarn = locate_yarn(env)

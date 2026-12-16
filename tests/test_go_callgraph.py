@@ -814,7 +814,7 @@ class CallgraphToolTests(unittest.TestCase):
         )
 
     def test_a_forked_process_reads_the_early_result_after_the_starter(self):
-        from deepthought.tool_processes import fork_analysis
+        from deepthought.common.tool_processes import fork_analysis
 
         go_callgraph.start_early(self.root)
         self.addCleanup(go_callgraph._EARLY.clear)

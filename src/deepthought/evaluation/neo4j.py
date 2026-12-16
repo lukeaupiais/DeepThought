@@ -72,7 +72,7 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
     def start_others():
         import gc
 
-        from ..tool_processes import (
+        from ..common.tool_processes import (
             affordable_children,
             fork_analysis,
             tool_processes,

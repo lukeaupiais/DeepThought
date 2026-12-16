@@ -138,7 +138,8 @@ class KeptToolOutputTests(unittest.TestCase):
 
     @NEEDS_MONITORING
     def test_the_output_is_kept_by_a_child_or_here_when_memory_is_short(self):
-        from deepthought import evaluation, tool_processes
+        from deepthought import evaluation
+        from deepthought.common import tool_processes
 
         for room in (1, 0):
             with self.subTest(room=room):

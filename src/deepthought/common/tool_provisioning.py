@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .common.cache import cache_directory
+from .cache import cache_directory
 
 INSTALL_TIMEOUT = 900
 _VERSION = re.compile(r"v?[0-9A-Za-z.+-]+")

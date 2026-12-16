@@ -735,7 +735,7 @@ async def _execute(args, scip_report, scip_indexes):
                 finally:
                     await tool.cleanup()
 
-            from .tool_processes import (
+            from .common.tool_processes import (
                 affordable_children,
                 fork_analysis,
                 tool_processes,

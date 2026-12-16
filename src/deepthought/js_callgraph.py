@@ -139,7 +139,7 @@ def locate_jelly(environ=None):
     at the pinned version (as ``jelly --version`` reports), else the pinned
     version that the engine installs into its cache. Raises
     ``JellyUnavailable`` when none can be had."""
-    from .tool_provisioning import ToolInstallFailed, npm_package
+    from .common.tool_provisioning import ToolInstallFailed, npm_package
 
     environ = os.environ if environ is None else environ
     configured = environ.get(JELLY_ENVIRONMENT_VARIABLE)

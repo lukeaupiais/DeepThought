@@ -83,7 +83,7 @@ def locate_package(package_name, pinned, variable, files, unavailable, environ):
     beside node at that version, else that version installed into the
     engine's cache. Raises ``unavailable`` (reading ``files`` needs it) when
     none can be had."""
-    from .tool_provisioning import ToolInstallFailed, npm_package
+    from .common.tool_provisioning import ToolInstallFailed, npm_package
 
     tool = f"{package_name}@{pinned}"
     environ = os.environ if environ is None else environ

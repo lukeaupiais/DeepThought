@@ -5,8 +5,8 @@ import signal
 import unittest
 from unittest import mock
 
-from deepthought import tool_processes
-from deepthought.tool_processes import (
+from deepthought.common import tool_processes
+from deepthought.common.tool_processes import (
     ToolProcessError,
     affordable_children,
     fork_analysis,

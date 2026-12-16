@@ -3472,7 +3472,7 @@ gain an edge, each to one class.
 The engine installs the pinned tools it runs when they are not configured or
 installed at the pinned version: `@vue/compiler-sfc` 3.5.45, `svelte`
 5.58.0 and `@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`
-into `<cache>/tools` (`src/deepthought/tool_provisioning.py`); the Go
+into `<cache>/tools` (`src/deepthought/common/tool_provisioning.py`); the Go
 programs it runs (gofacts, genfiles, gocallgraph) are built from their
 source into the cache with `go build`, downloading their pinned modules once. The cache is `$DEEPTHOUGHT_CACHE`,
 else `$XDG_CACHE_HOME/deepthought`, else `~/.cache/deepthought`. An install
