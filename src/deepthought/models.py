@@ -548,6 +548,17 @@ class CallSite:
     # from (``res.json(x)``, ``json.NewEncoder(w).Encode(x)``). None when
     # the receiver takes none, or the call has no receiver.
     receiver_from: tuple[str, ...] | None = None
+    # Python, JavaScript, TypeScript and Go calls: what the call gives, from
+    # the syntax: ``"i"`` for the argument at position ``i`` (from 0),
+    # ``"name="`` for a keyword argument, ``"*"`` for a spread or splat
+    # (what it gives is not known), and for an argument that is an object,
+    # dict or struct literal (or a local bound once to one, with the fields
+    # assigned on it before the call) ``"i.key"`` for each key it gives,
+    # nested literals' keys too (``"0.query.limit"``), ``"i.*"`` for a
+    # spread inside it. Tells the calls that give a parameter or a request
+    # field from those that leave it out. None when the call has no
+    # arguments.
+    passes: tuple[str, ...] | None = None
     # What the handler does with the failure (``_catch_handling``):
     # ``rethrows as X``, ``returns nothing (silent)``, ``falls back to v``,
     # ``calls log.Printf and carries on`` and the like. None where not caught.
@@ -1084,6 +1095,8 @@ class AnalysisResult:
                 del item["value_from"]
             if item["receiver_from"] is None:
                 del item["receiver_from"]
+            if item.get("passes", 0) is None:
+                del item["passes"]
             if item["catch_handling"] is None:
                 del item["catch_handling"]
             if item["type_qualified"] is None:
@@ -1233,6 +1246,11 @@ class AnalysisResult:
                         **(
                             {"receiver_from": tuple(item["receiver_from"])}
                             if isinstance(item.get("receiver_from"), list)
+                            else {}
+                        ),
+                        **(
+                            {"passes": tuple(item["passes"])}
+                            if isinstance(item.get("passes"), list)
                             else {}
                         ),
                         **(
