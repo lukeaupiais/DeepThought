@@ -627,8 +627,12 @@ async def _blind_spots(plan):
         ]
     out["meaning"] = (
         "The graph proves who uses what the plan changes; it cannot prove "
-        "that code which still fits does what you mean. That is the reason "
-        "each kept place is decided by you."
+        "that code which still fits does what you mean. That is why the "
+        "places using a changed result are listed to check."
+        if _exact()
+        else "The graph proves who uses what the plan changes; it cannot "
+        "prove that code which still fits does what you mean. That is the "
+        "reason each kept place is decided by you."
     )
     return out
 
