@@ -194,7 +194,7 @@ def prepare_neo4j(
     )
     output = outputs[0]
     if additional_tools:
-        from ..storage.graph.write_coordinator import _combine, WriteCoordinatorConfig
+        from ..analysis.engine.write_coordinator import _combine, WriteCoordinatorConfig
 
         for extra in extras:
             if extra["provenance"]["source"] != prepared["provenance"]["source"]:
@@ -237,11 +237,8 @@ def prepare_neo4j(
     snapshot = output.metadata.custom_metrics.get("snapshot_id")
 
     async def store_and_verify():
-        from ..storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from ..analysis.engine.write_coordinator import WriteCoordinator
+        from ..storage.graph import Neo4jConnectionManager, setup_schema
 
         from ..storage.graph.writer import record_keys
 

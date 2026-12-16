@@ -37,7 +37,7 @@ from deepthought.analysis.tools.data_contracts.tables import (
     statement_tables,
 )
 from deepthought.analysis.tools.service_contracts.spring import _text_block
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )
@@ -7645,11 +7645,8 @@ class GraphCase(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         from deepthought.graph_queries import GraphQueryService
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

@@ -20,7 +20,7 @@ from deepthought.analysis.tools.service_contracts.resolve import (
     HTTP_PATH,
     HTTP_SERVICE_PATH,
 )
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )

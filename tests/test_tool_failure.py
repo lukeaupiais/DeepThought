@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from deepthought.graph_map import render
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )

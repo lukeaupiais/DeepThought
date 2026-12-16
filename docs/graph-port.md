@@ -13,7 +13,7 @@ is retained in NOTICE and licenses/deepthought-original-MIT.txt.
 |---|---|---|
 | libs/storage/.../graph/connection.py | deepthought.storage.graph.connection | Neo4j driver lifecycle |
 | libs/storage/.../graph/writer.py | deepthought.storage.graph.writer | Tool-independent node/relationship batching and write statistics |
-| libs/analysis/.../engine/write_coordinator.py | deepthought.storage.graph.write_coordinator | Repository management and ordered primary/supplemental tool contributions |
+| libs/analysis/.../engine/write_coordinator.py | deepthought.analysis.engine.write_coordinator | Repository management and ordered primary/supplemental tool contributions |
 | libs/storage/.../graph/schema.py | deepthought.storage.graph.schema | Constraints, indexes and code_search fulltext index |
 | libs/analysis/.../engine/data_access/graph_repository.py | deepthought.graph_queries | Calls/callers, imports/exports, hierarchy, paths, statistics and symbol lookup |
 | libs/core/.../context/context_service.py | deepthought.graph_queries | File/line context, neighbouring relationships, fulltext search and file navigation |

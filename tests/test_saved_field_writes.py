@@ -5,7 +5,9 @@ still reach a write of the table, and left out where it is only sent on
 from types import SimpleNamespace
 import unittest
 
-from deepthought.analysis_tools.saved_field_writes import saved_field_writes
+from deepthought.analysis.engine.post_processing.saved_field_writes import (
+    saved_field_writes,
+)
 
 TABLE = "r::db::clients"
 COLUMN = TABLE + "::column::token"

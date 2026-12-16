@@ -6,11 +6,8 @@ from uuid import uuid4
 
 from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
 from deepthought.graph_queries import GraphQueryService
-from deepthought.storage.graph import (
-    Neo4jConnectionManager,
-    WriteCoordinator,
-    setup_schema,
-)
+from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 import test_scip_tool as fixtures
 
 

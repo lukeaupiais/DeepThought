@@ -656,7 +656,7 @@ async def _execute(args, scip_report, scip_indexes):
         if args.command == "index":
             from dataclasses import asdict
             from .analysis_tools import tool_registry
-            from .storage.graph.write_coordinator import WriteCoordinator
+            from .analysis.engine.write_coordinator import WriteCoordinator
 
             from .storage.graph.schema import setup_schema
 
@@ -870,7 +870,7 @@ async def _execute(args, scip_report, scip_indexes):
                 }
             return report
         if args.command == "add-call-facts":
-            from .call_facts import add_call_facts
+            from .analysis.engine.post_processing.call_facts import add_call_facts
 
             return await add_call_facts(
                 driver,
@@ -880,7 +880,9 @@ async def _execute(args, scip_report, scip_indexes):
                 database=config["database"],
             )
         if args.command == "add-field-stores":
-            from .field_store_facts import add_field_stores
+            from .analysis.engine.post_processing.field_store_facts import (
+                add_field_stores,
+            )
 
             return await add_field_stores(
                 driver,
@@ -890,7 +892,7 @@ async def _execute(args, scip_report, scip_indexes):
                 database=config["database"],
             )
         if args.command == "add-channel-sends":
-            from .channel_sends import add_channel_sends
+            from .analysis.engine.post_processing.channel_sends import add_channel_sends
 
             return await add_channel_sends(
                 driver,
@@ -900,7 +902,7 @@ async def _execute(args, scip_report, scip_indexes):
                 database=config["database"],
             )
         if args.command == "add-wire-values":
-            from .wire_values import add_wire_values
+            from .analysis.engine.post_processing.wire_values import add_wire_values
 
             return await add_wire_values(
                 driver,

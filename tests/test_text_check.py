@@ -237,7 +237,8 @@ class TextCheckIntegrationTests(unittest.TestCase):
 
     async def exercise(self):
         from neo4j import AsyncGraphDatabase
-        from deepthought.storage.graph import WriteCoordinator, setup_schema
+        from deepthought.storage.graph import setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

@@ -14,15 +14,14 @@ PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deepthought"
 # Modules at the package root that have not moved into their layer yet.
 LEGACY_ROOT = frozenset(
     """
-    answer_format arch_rules architecture_view blast_radius call_facts
-    channel_sends checkout_cypher cli code_trace consistency contract_checks
-    data_view edge_coverage edit_check engine field_store_facts field_view
-    generated_files grammar_gaps graph graph_cli graph_map graph_mcp
-    graph_queries impact_groups layer_checks layers lens_view navigation
-    plan_apply plan_check plan_docs plan_gate plan_layer plan_loop
-    plan_overlay plan_review plan_session plan_shape plan_statements
+    answer_format arch_rules architecture_view blast_radius checkout_cypher
+    cli code_trace consistency contract_checks data_view edge_coverage
+    edit_check engine field_view generated_files grammar_gaps graph graph_cli
+    graph_map graph_mcp graph_queries impact_groups layer_checks layers
+    lens_view navigation plan_apply plan_check plan_docs plan_gate plan_layer
+    plan_loop plan_overlay plan_review plan_session plan_shape plan_statements
     plan_verify plan_view query query_guide result_text scope_view system_view
-    view_server wire_values
+    view_server
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
@@ -111,10 +110,6 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.components.deployments",
         "deepthought.analysis.adapters.languages.go.facts",
     ): "language and framework parts of the components tool; move into plugins with registration",
-    (
-        "deepthought.storage.graph.write_coordinator",
-        "deepthought.analysis.tools.components.tool",
-    ): "the write coordinator belongs to the analysis engine and moves there",
     (
         "deepthought.analysis.tools.tree_sitter.calls",
         "deepthought.analysis.adapters.languages.typescript.modules",

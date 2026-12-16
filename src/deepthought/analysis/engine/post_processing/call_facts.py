@@ -18,8 +18,8 @@ nodes, new links, or links resolved differently.
 from hashlib import sha256
 from pathlib import Path
 
-from .analysis.tools.tree_sitter.tool import FLOW_KEYS, _flow
-from .storage.graph.encoding import encode_properties
+from deepthought.analysis.tools.tree_sitter.tool import FLOW_KEYS, _flow
+from deepthought.storage.graph.encoding import encode_properties
 
 # Languages whose calls carry these facts (``syntax.extract_call_sites``).
 LANGUAGES = ("go", "javascript", "python", "typescript")
@@ -82,7 +82,7 @@ def _encoded(site):
 def read_facts(workspace, repository_id, files):
     """``{file: {call_id: encoded facts}}`` for the ``files`` (``{path:
     language}``) under ``workspace``, read as ``index`` reads them."""
-    from .engine import analyze_repository
+    from deepthought.engine import analyze_repository
 
     languages = tuple(sorted(set(files.values()) & set(LANGUAGES)))
     if not languages:
@@ -111,7 +111,7 @@ async def add_call_facts(
     the stored snapshot, from its source in ``workspace``. Returns counts:
     files read, files left as they were (bytes differ or missing), links
     written and links in the read files that no call matched."""
-    from ._version import __version__
+    from deepthought._version import __version__
 
     workspace = Path(workspace).resolve(strict=True)
     params = {"repo": repository_id, "snapshot": snapshot_id}

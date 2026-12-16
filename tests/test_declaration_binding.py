@@ -8,7 +8,7 @@ import unittest
 from uuid import uuid4
 
 from deepthought.core.tools.contracts import NodeData
-from deepthought.analysis_tools.declaration_binding import (
+from deepthought.analysis.engine.post_processing.declaration_binding import (
     BINDING_RULE,
     bind_declarations,
 )
@@ -111,7 +111,7 @@ class BindingRuleTests(unittest.TestCase):
 class CombinedBindingTests(unittest.TestCase):
     def combine(self):
         from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
-        from deepthought.storage.graph.write_coordinator import (
+        from deepthought.analysis.engine.write_coordinator import (
             WriteCoordinatorConfig,
             _combine,
         )
@@ -166,11 +166,8 @@ class CombinedBindingTests(unittest.TestCase):
 class BoundContextTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from deepthought.graph_queries import GraphQueryService
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
         from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
 
         self.manager = Neo4jConnectionManager(

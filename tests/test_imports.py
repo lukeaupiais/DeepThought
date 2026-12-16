@@ -529,11 +529,8 @@ class ImportDifferentialTests(unittest.TestCase):
 )
 class ImportNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.repo = "https://github.com/deepthought-integration/" + uuid4().hex
         self.manager = Neo4jConnectionManager(

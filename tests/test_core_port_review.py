@@ -17,7 +17,7 @@ from deepthought.analysis_tools import (
     ToolExecutionMetadata,
     TreeSitterTool,
 )
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinator,
     WriteCoordinatorConfig,
     _combine,

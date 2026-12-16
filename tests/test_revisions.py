@@ -250,7 +250,8 @@ class CommitLinkedSnapshotTests(unittest.TestCase):
         self.assertEqual(self.snapshots("--commit", "0" * 40)["status"], "not_found")
 
     def test_link_commit_requires_a_complete_snapshot_and_a_full_commit(self):
-        from deepthought.storage.graph import Neo4jConnectionManager, WriteCoordinator
+        from deepthought.storage.graph import Neo4jConnectionManager
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         async def check():
             manager = Neo4jConnectionManager(

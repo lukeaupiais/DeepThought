@@ -44,7 +44,7 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import re
 
-from .analysis.tools.tree_sitter.syntax import make_parser, parse_source
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser, parse_source
 
 PROTOCOL = "wire-value"
 RULE_ID = "wire_values.same-key-and-text"
@@ -989,7 +989,7 @@ async def add_wire_values(
 ):
     """Write ``wire-value`` destinations and their PUBLISHES/CONSUMES links
     for the stored snapshot, from its source in ``workspace``."""
-    from ._version import __version__
+    from deepthought._version import __version__
 
     workspace = Path(workspace).resolve(strict=True)
     params = {"repo": repository_id, "snapshot": snapshot_id}

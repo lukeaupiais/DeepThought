@@ -11,7 +11,7 @@ from deepthought.core.tools.evidence import get_rule
 from deepthought.analysis.tools.service_contracts.folding import Folder
 from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )

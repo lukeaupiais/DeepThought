@@ -16,7 +16,7 @@ report.
 from hashlib import sha256
 from pathlib import Path
 
-from .analysis.tools.tree_sitter.syntax import make_parser, parse_source
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser, parse_source
 
 _FILES = """
 MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot, language: 'go'})
@@ -82,7 +82,7 @@ async def add_channel_sends(
 ):
     """Write ``WRITES_FIELD`` for the Go channel sends of the stored
     snapshot, from its source in ``workspace``. Returns counts."""
-    from ._version import __version__
+    from deepthought._version import __version__
 
     workspace = Path(workspace).resolve(strict=True)
     params = {"repo": repository_id, "snapshot": snapshot_id}

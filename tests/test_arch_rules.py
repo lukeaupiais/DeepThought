@@ -12,7 +12,7 @@ from test_plan_check import READY
 from deepthought import arch_rules, plan_loop
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.analysis.tools.data_contracts.tool import DataContractTool
-from deepthought.storage.graph import WriteCoordinator
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 RULES = """
 rules:

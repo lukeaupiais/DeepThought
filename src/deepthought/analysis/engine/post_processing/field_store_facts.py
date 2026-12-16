@@ -14,7 +14,7 @@ is added or removed. Files whose bytes differ from the snapshot's
 from hashlib import sha256
 from pathlib import Path
 
-from .analysis.tools.tree_sitter.syntax import (
+from deepthought.analysis.tools.tree_sitter.syntax import (
     declaration_sources,
     make_parser,
     parse_source,
@@ -86,7 +86,7 @@ async def add_field_stores(
     from its source in ``workspace``. Returns counts: files read, files left
     as they were (bytes differ or missing), declarations seen and
     declarations given the property."""
-    from ._version import __version__
+    from deepthought._version import __version__
 
     workspace = Path(workspace).resolve(strict=True)
     params = {"repo": repository_id, "snapshot": snapshot_id}

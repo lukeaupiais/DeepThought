@@ -11,16 +11,29 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, field
 import json
 
-from ...analysis_tools.declaration_binding import bind_declarations
+from deepthought.analysis.engine.post_processing.declaration_binding import (
+    bind_declarations,
+)
 from deepthought.analysis.tools.components.tool import (
     bind_components,
     bind_contract_users,
     bind_table_owners,
     bind_shared_settings,
 )
-from ...analysis_tools.saved_field_writes import saved_field_writes
-from ...core.tools.contracts import NodeData, StandardizedOutput, ToolExecutionMetadata
-from .writer import BatchConfig, GraphWriter, WriteStats, _collector_paused
+from deepthought.analysis.engine.post_processing.saved_field_writes import (
+    saved_field_writes,
+)
+from deepthought.core.tools.contracts import (
+    NodeData,
+    StandardizedOutput,
+    ToolExecutionMetadata,
+)
+from deepthought.storage.graph.writer import (
+    BatchConfig,
+    GraphWriter,
+    WriteStats,
+    _collector_paused,
+)
 
 
 @dataclass
@@ -436,7 +449,7 @@ class WriteCoordinator:
         fingerprint: the same content analyzed at several commits is one snapshot
         linked to each. Callers decide eligibility (see deepthought.core.revisions).
         """
-        from ...core.revisions import is_commit
+        from deepthought.core.revisions import is_commit
 
         if not is_commit(commit):
             raise ValueError("commit must be a full lowercase hex Git object name")
