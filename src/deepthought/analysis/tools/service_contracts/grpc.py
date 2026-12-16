@@ -1631,7 +1631,7 @@ def collect(
         if language in ("javascript", "typescript")
     }
     if scripts and index.full:
-        from .connect_clients import (
+        from deepthought.analysis.adapters.frameworks.connect.clients import (
             Scripts,
             extract as connect_calls,
             nest_handlers,

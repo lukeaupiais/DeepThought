@@ -276,7 +276,7 @@ def _syntax_values(file, node, indexed, files, depth):
                             depth + 1,
                         )
         outer = outer.parent
-    from .connect_clients import imports
+    from deepthought.analysis.adapters.frameworks.connect.clients import imports
 
     found = imports(tree.root_node, content).get(name.decode("utf-8", "replace"))
     if found is None or found[1] in (None, "default"):
