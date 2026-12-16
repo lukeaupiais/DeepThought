@@ -778,6 +778,26 @@ export interface SourceLinks {
   links: SourceLink[];
 }
 
+/** One thing found by the go-to-anything box (``/api/search``). */
+export interface SearchResult {
+  group: 'service' | 'contract' | 'file' | 'code';
+  /** A component or contract id, a file path, or a declaration id. */
+  id: string;
+  name: string;
+  /** The component, contract or declaration kind. */
+  kind: string | null;
+  /** Where it is; for a contract, the first line of code that uses it. */
+  file?: string | null;
+  line?: number | null;
+  /** How many declarations use it (files carry none). */
+  uses: number | null;
+}
+
+export interface SearchView {
+  text: string;
+  results: SearchResult[];
+}
+
 /** A plan colour (docs/plan-vocabulary.md): needs you, the plan changes it, settled. */
 export type PlanTone = 'red' | 'indigo' | 'grey';
 

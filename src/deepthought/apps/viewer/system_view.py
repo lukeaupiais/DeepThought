@@ -1008,6 +1008,100 @@ class SystemViews:
         )
         return {"path": path, "links": links}
 
+    async def search(self, repo_url, snapshot_id, text, limit=40):
+        """Everything in a snapshot whose name holds ``text``, for the
+        go-to-anything box: services, contracts (routes, topics, tables,
+        columns, settings: any contract kind), files and declarations.
+        ``{"text", "results": [{"kind", "group", "name", "id", ...}]}``.
+        Each result says how many declarations use it and carries what
+        opens it: a component, a file and line, or a contract with the
+        first line of code that uses it (its picture is drawn from there).
+        Results come in that order of kinds; within a kind, exact names come
+        first, then names starting with the text, then the rest."""
+        _text(text, "text")
+        needle = text.strip().lower()
+        if not needle:
+            return {"text": text, "results": []}
+        each = max(limit, 10)
+        scope = "{repo_url:$repo_url,snapshot_id:$snapshot_id}"
+        services = await self._rows(
+            f"MATCH (c:Component {scope}) "
+            "WHERE toLower(c.name) CONTAINS $needle "
+            f"OPTIONAL MATCH (f:File {scope})-[:PART_OF]->(c) "
+            "RETURN c.qualified_name AS id, c.name AS name, c.kind AS kind, "
+            "count(f) AS uses ORDER BY size(c.name) LIMIT $each",
+            repo_url,
+            snapshot_id,
+            needle=needle,
+            each=each,
+        )
+        contracts = await self._rows(
+            f"MATCH (k:Contract {scope}) "
+            "WITH k, coalesce(k.display_name, k.name) AS name "
+            "WHERE toLower(name) CONTAINS $needle "
+            "OPTIONAL MATCH (s:Symbol)-[r]-(k) "
+            "WITH k, name, count(DISTINCT s) AS uses, "
+            "collect(CASE WHEN r.line IS NOT NULL AND s.file_path "
+            "IS NOT NULL THEN [s.file_path, r.line] END) AS places "
+            "RETURN k.qualified_name AS id, name, "
+            "[l IN labels(k) WHERE NOT l IN ['Contract', $internal]][0] AS kind, "
+            "uses, places ORDER BY size(name) LIMIT $each",
+            repo_url,
+            snapshot_id,
+            needle=needle,
+            each=each,
+            internal=_internal_label(),
+        )
+        files = await self._rows(
+            f"MATCH (f:File {scope}) "
+            "WITH f, coalesce(f.file_path, f.path) AS path "
+            "WHERE toLower(path) CONTAINS $needle "
+            "RETURN path AS id, path AS name, path AS file "
+            "ORDER BY size(path) LIMIT $each",
+            repo_url,
+            snapshot_id,
+            needle=needle,
+            each=each,
+        )
+        symbols = await self._rows(
+            f"MATCH (s:Symbol {scope}) "
+            "WITH s, coalesce(s.display_name, s.name) AS name "
+            "WHERE s.file_path IS NOT NULL AND s.start_line IS NOT NULL "
+            "AND toLower(name) CONTAINS $needle "
+            f"OPTIONAL MATCH (u:Symbol {scope})-[r]->(s) "
+            "WHERE type(r) IN $relations "
+            "RETURN s.qualified_name AS id, name, s.kind AS kind, "
+            "s.file_path AS file, s.start_line AS line, "
+            "count(DISTINCT u) AS uses ORDER BY size(name) LIMIT $each",
+            repo_url,
+            snapshot_id,
+            needle=needle,
+            each=each,
+            relations=list(_flow_relations()),
+        )
+        results = (
+            [row | {"group": "service"} for row in services]
+            + [_first_place(row) | {"group": "contract"} for row in contracts]
+            + [row | {"group": "file", "kind": "file", "uses": None} for row in files]
+            + [row | {"group": "code"} for row in _one_per_place(symbols)]
+        )
+        order = {"service": 0, "contract": 1, "file": 2, "code": 3}
+
+        def rank(row):
+            name = (row["name"] or "").lower()
+            last = name.rsplit("/", 1)[-1]
+            closeness = (
+                0
+                if needle in (name, last)
+                else 1
+                if name.startswith(needle) or last.startswith(needle)
+                else 2
+            )
+            return (order[row["group"]], closeness, len(name), name)
+
+        results.sort(key=rank)
+        return {"text": text, "results": results[:limit]}
+
     async def locate(self, repo_url, snapshot_id, path, line=None):
         """Where a file, and the declaration at a line of it, sit in the
         inside view: the component it is drawn in, the file, and the
@@ -2061,6 +2155,35 @@ def _mark_tests(view, files):
             continue
         held = [f for f in files if f == target or f.startswith(target + "/")]
         box["test"] = bool(held) and all("test" in source_roles(f) for f in held)
+
+
+def _first_place(row):
+    """A contract result with the first line of code that uses it."""
+    places = sorted(tuple(p) for p in row.pop("places", None) or [])
+    file, line = places[0] if places else (None, None)
+    return row | {"file": file, "line": line}
+
+
+def _one_per_place(symbols):
+    """One result per declaration: the indexers can each store a symbol for
+    the same name at the same place. Keeps the one with the most uses, then
+    the one with a declared kind. Module symbols are left to the file."""
+    best = {}
+    for row in symbols:
+        if row["kind"] in ("File", "Module"):
+            continue
+        key = (row["name"], row["file"], row["line"])
+        held = best.get(key)
+        score = (row["uses"] or 0, row["kind"] not in (None, "Symbol"))
+        if held is None or score > held[0]:
+            best[key] = (score, row)
+    return [row for _, row in best.values()]
+
+
+def _flow_relations():
+    from .lens_view import FLOW_RELATIONS
+
+    return FLOW_RELATIONS
 
 
 def _internal_label():

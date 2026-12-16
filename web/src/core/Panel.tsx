@@ -8,6 +8,7 @@ import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroup
 import { MARKS } from './marks';
 import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
+import type { Jump } from './Search';
 import { Flows } from './Flows';
 import { JourneyOf } from './Journey';
 import type { OverlayEntry } from './view';
@@ -79,6 +80,8 @@ export interface PanelProps {
   elk: ELK;
   repo: string;
   snapshot: string;
+  /** A place to move to, picked outside the panel (the search box); a new `at` moves again. */
+  jump?: (Jump & { at: number }) | null;
   /** Told the code in view whenever the panel shows a line of code. */
   onCode?(at: { path: string; line: number }): void;
   /** Where the editor's cursor is, if the host follows one. */
@@ -329,8 +332,9 @@ function viewNames(view: ArchitectureView): [string, string][] {
 type Middle = { from: Spot; to: Spot | null; name: string; detail?: string; details?: Details };
 type OnMiddle = (to: Spot | null, name: string, extra?: { detail?: string; details?: Details }) => void;
 
-export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide, onCode }: PanelProps) {
+export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide, onCode, jump }: PanelProps) {
   const [spot, setSpot] = useState<Spot | null>(start ?? null);
+  const jumpTo = useRef<((to: Jump) => void) | null>(null);
   // The grouping the areas come from, as the person picked it for this repository.
   const [groupBy, setGroupBy] = useState<string | undefined>(() => loadGroupBy(repo));
   const onGroupBy = (by: string | undefined) => {
@@ -494,6 +498,11 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     if (el) el.scrollLeft = el.scrollWidth;
   }, [trailKey]);
 
+  // Move where the search box sent us (jumpTo is set below, once the spot is known).
+  useEffect(() => {
+    if (jump) jumpTo.current?.(jump);
+  }, [jump?.at]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (error && !spot) return <div className="dt-panel"><p className="dt-error dt-small">{error}</p></div>;
   if (!spot) return <div className="dt-panel"><p className="dt-muted dt-small">Put the cursor in a file of the indexed repository.</p></div>;
 
@@ -529,6 +538,12 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
         go(s ? { ...s, level: 'code', lens: at, reason: undefined } : there, p.name ?? undefined);
       })
       .catch(() => go(there, p.name ?? undefined));
+  };
+  jumpTo.current = (to: Jump) => {
+    if (to.to === 'code') openPlace({ file: to.path, line: to.line, name: to.name });
+    else if (to.to === 'service')
+      go({ ...spot, level: 'service', component: to.component, drawn: to.component, area: undefined, toward: null, folder: undefined, file: undefined, lens: null, contract: undefined, field: undefined, reason: undefined }, to.name);
+    else go({ ...spot, level: 'data', contract: to.contract, lens: { path: to.path, line: to.line }, file: to.path, folder: dirname(to.path) }, to.name);
   };
   const level = (
     <>

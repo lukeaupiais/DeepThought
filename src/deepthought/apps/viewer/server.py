@@ -33,6 +33,8 @@ endpoints over ``SystemViews``:
   ``source_view``), and whether it still matches what was indexed;
 - ``GET /api/source/links?repo=&snapshot=&path=``: what each line of that
   file links to (contracts and calls), for chips beside the code;
+- ``GET /api/search?repo=&snapshot=&text=``: services, contracts, files and
+  declarations whose name holds the text, for the go-to-anything box;
 - ``GET /api/view/journey?repo=&snapshot=&subject=``: the journey of one
   field, column or contract: the code that writes it, where it is kept, and
   each hop its value takes from there, one stop per place in the code;
@@ -255,6 +257,15 @@ class ViewServer:
                         _required(query, "snapshot"),
                         _required(query, "path"),
                         int(line),
+                    ),
+                )
+            if path == "/api/search":
+                return _json(
+                    200,
+                    await self.views.search(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "text"),
                     ),
                 )
             if path == "/api/source/links":
