@@ -1555,8 +1555,8 @@ function declaredTypes(checker, file, offset, out) {
       (node.typeArguments || []).forEach((t) => named(t, depth + 1, found));
     }
   }
-  // The type parameter of a function, method or arrow function that a
-  // written type name stands for, or null.
+  // The type parameter of a function, method, arrow function or class that
+  // a written type name stands for, or null.
   function typeParameterOf(name) {
     const symbol = checker.getSymbolAtLocation(name);
     const declaration = ((symbol && symbol.declarations) || []).find((d) =>
@@ -1564,12 +1564,70 @@ function declaredTypes(checker, file, offset, out) {
     );
     if (!declaration || !declaration.parent) return null;
     const holder = declaration.parent;
-    const functionLike =
+    const held =
       ts.isFunctionDeclaration(holder) ||
       ts.isMethodDeclaration(holder) ||
       ts.isArrowFunction(holder) ||
-      ts.isFunctionExpression(holder);
-    return functionLike && holder.typeParameters ? declaration : null;
+      ts.isFunctionExpression(holder) ||
+      ts.isClassDeclaration(holder) ||
+      ts.isClassExpression(holder);
+    return held && holder.typeParameters ? declaration : null;
+  }
+  // The repository's declarations a checker type names: each member of a
+  // union, else its own declaration, else those of its type arguments
+  // (an array's elements, a Promise's value).
+  function typeDeclared(type, depth, found) {
+    if (!type || depth > MAX_DEPTH) return;
+    if (type.isUnion() || type.isIntersection()) {
+      type.types.forEach((t) => typeDeclared(t, depth + 1, found));
+      return;
+    }
+    if (declared(type.aliasSymbol || type.getSymbol(), found)) return;
+    if (type.flags & ts.TypeFlags.Object && type.objectFlags & ts.ObjectFlags.Reference) {
+      checker.getTypeArguments(type).forEach((a) => typeDeclared(a, depth + 1, found));
+    }
+  }
+  // What a class gives the type parameters of the generic class it
+  // extends, as the checker instantiates them (defaults filled in):
+  // {class: {file, start, end}, args: [{types: [declarations]} or
+  // {parameter: index of the class's own type parameter}, ...]}, or null.
+  function classBase(node) {
+    const clause = (node.heritageClauses || []).find(
+      (c) => c.token === ts.SyntaxKind.ExtendsKeyword,
+    );
+    const written = clause && clause.types[0];
+    if (!written) return null;
+    const base = checker.getTypeAtLocation(written);
+    const target = base && (base.target || base);
+    const declaration = ((target && target.symbol && target.symbol.declarations) || []).find(
+      (d) => ts.isClassDeclaration(d) || ts.isClassExpression(d),
+    );
+    if (!declaration || !declaration.typeParameters) return null;
+    const source = declaration.getSourceFile();
+    const where = relative(source.fileName);
+    if (where.startsWith("..") || where.split("/").includes("node_modules")) return null;
+    if (!(base.objectFlags & ts.ObjectFlags.Reference)) return null;
+    const own = (node.typeParameters || []).map((p) => checker.getSymbolAtLocation(p.name));
+    const bytes = byteOffsets(source.text, source.fileName);
+    return {
+      class: { file: where, start: bytes(declaration.getStart(source)), end: bytes(declaration.end) },
+      args: checker
+        .getTypeArguments(base)
+        .slice(0, declaration.typeParameters.length)
+        .map((argument) => {
+          if (argument.flags & ts.TypeFlags.TypeParameter) {
+            const index = own.indexOf(argument.symbol);
+            return index >= 0 ? { parameter: index } : { types: [] };
+          }
+          const found = [];
+          try {
+            typeDeclared(argument, 0, found);
+          } catch (error) {
+            // Read as naming nothing.
+          }
+          return { types: found };
+        }),
+    };
   }
   // The repository's declarations of a symbol's class, interface, type
   // alias or enum, as named() records them.
@@ -1884,6 +1942,21 @@ function declaredTypes(checker, file, offset, out) {
         });
       }
     }
+    if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.heritageClauses) {
+      let base = null;
+      try {
+        base = classBase(node);
+      } catch (error) {
+        base = null;
+      }
+      if (base) {
+        emit({
+          file: out,
+          class_base: { start: offset(node.getStart(file)), end: offset(node.end) },
+          base,
+        });
+      }
+    }
     if (
       (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
       node.typeArguments &&
@@ -1927,23 +2000,33 @@ function declaredTypes(checker, file, offset, out) {
           args,
         });
       }
-      const first = node.typeArguments[0];
-      const parameter =
-        ts.isTypeReferenceNode(first) && !first.typeArguments
-          ? typeParameterOf(first.typeName)
+      // The type arguments that are type parameters of a function or class
+      // around the call (`axios.get<T>(url)` inside `get<T>(url)`), by
+      // position: what each caller, or each subclass, gives at that
+      // parameter is the type the call is made with.
+      const parameters = node.typeArguments.map((argument) => {
+        const parameter =
+          ts.isTypeReferenceNode(argument) && !argument.typeArguments
+            ? typeParameterOf(argument.typeName)
+            : null;
+        return parameter
+          ? {
+              holder: {
+                start: offset(parameter.parent.getStart(file)),
+                end: offset(parameter.parent.end),
+              },
+              index: parameter.parent.typeParameters.indexOf(parameter),
+            }
           : null;
-      if (parameter) {
+      });
+      if (parameters.some((parameter) => parameter)) {
         emit({
           file: out,
-          type_parameter_call: {
+          type_parameter_args: {
             start: offset(node.getStart(file)),
             end: offset(node.end),
           },
-          function: {
-            start: offset(parameter.parent.getStart(file)),
-            end: offset(parameter.parent.end),
-          },
-          index: parameter.parent.typeParameters.indexOf(parameter),
+          parameters,
         });
       }
     }
