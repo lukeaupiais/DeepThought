@@ -33,6 +33,7 @@ from ..data_contracts.tables import (
     resolve_script_module,
 )
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
+from deepthought.analysis.engine.reuse.file_facts import keep_file_facts
 from deepthought.analysis.engine import grammar_gaps
 from deepthought.analysis.engine.orchestrator import (
     analyze_repository,
@@ -6540,9 +6541,13 @@ class ServiceContractTool(AnalysisTool):
         # The TypeScript compiler's values serve the folders of this run.
         with contextlib.ExitStack() as stack:
             self._compiler_stack = stack
-            return await self._analyze(
-                repo_url, languages, file_patterns, skip_patterns, scip_indexes
-            )
+            try:
+                return await self._analyze(
+                    repo_url, languages, file_patterns, skip_patterns, scip_indexes
+                )
+            finally:
+                # The per-file facts read serve the next run (a save).
+                keep_file_facts()
 
     async def _analyze(
         self, repo_url, languages, file_patterns, skip_patterns, scip_indexes=()

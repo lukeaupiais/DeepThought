@@ -25,6 +25,7 @@ from deepthought._version import __version__
 from deepthought.analysis.adapters.languages.go import facts as gofacts
 from . import document_stores
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
+from deepthought.analysis.engine.reuse.file_facts import keep_file_facts
 from deepthought.analysis.engine import grammar_gaps
 from deepthought.analysis.adapters.frameworks.gorm.naming import (
     NOT_SELECTED as GORM_NOT_SELECTED,
@@ -1953,6 +1954,17 @@ class DataContractTool(AnalysisTool):
         workspace's file paths) and its receipt digest, as the tree-sitter
         tool takes them: SQLAlchemy model names in the files they cover link
         to the class the index resolves them to."""
+        try:
+            return await self._analyze(
+                repo_url, languages, file_patterns, skip_patterns, scip_indexes
+            )
+        finally:
+            # The per-file facts read serve the next run (a save).
+            keep_file_facts()
+
+    async def _analyze(
+        self, repo_url, languages, file_patterns, skip_patterns, scip_indexes
+    ):
         started = time.monotonic()
         selected = tuple(
             sorted(

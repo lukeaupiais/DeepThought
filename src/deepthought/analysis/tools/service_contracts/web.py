@@ -16,6 +16,7 @@ scip-python index resolves the receiver name to; URLs are folded by
 from collections import defaultdict
 import re
 
+from deepthought.analysis.engine.reuse.file_facts import file_fact
 from deepthought.core.definition_files import in_file
 from ..tree_sitter.syntax import decorated_members, identifier
 from .folding import (
@@ -485,6 +486,7 @@ def _express_path(path):
 # -- Python -----------------------------------------------------------------
 
 
+@file_fact
 def _python_imports(root, content):
     """local name -> dotted origin, for import and from-import statements."""
     names = {}
