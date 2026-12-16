@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"
@@ -78,6 +79,7 @@ FILES = {
 }
 
 
+@needs_typescript
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class HandedMethodTests(unittest.TestCase):
     def test_helper_calls_read_as_the_handed_method(self):
