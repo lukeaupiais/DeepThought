@@ -30,9 +30,16 @@ names the same topic.
 
 import re
 
-from .folding import PLACEHOLDER, Folder
-from .python_jobs import _arguments, _at, _named, _text, _walk, file_module
-from .python_jobs import function_name
+from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
+from deepthought.analysis.tools.service_contracts.python_jobs import (
+    _arguments,
+    _at,
+    _named,
+    _text,
+    _walk,
+    file_module,
+)
+from deepthought.analysis.tools.service_contracts.python_jobs import function_name
 
 # Faust's App methods (the class or its abstract type) by name.
 _APP_METHOD = re.compile(r"`faust(?:\.[\w.]+)?`/(?:App|AppT)#(\w+)\(\)\.$")
@@ -256,7 +263,10 @@ def endpoints(file, tree, content, indexed, declared, repository_id, definitions
     """(MessageEndpoints, MessageUnreads) of one Python file: a consume site
     at each agent it declares (and a publish site for each of its sinks),
     and a publish site at each send to a topic or an agent."""
-    from .messaging import MessageUnread, _Sites
+    from deepthought.analysis.tools.service_contracts.messaging import (
+        MessageUnread,
+        _Sites,
+    )
 
     sites = _Sites(tree, content, repository_id, file, definitions)
     folder = Folder("python", tree.root_node, content)
