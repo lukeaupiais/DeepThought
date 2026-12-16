@@ -12,8 +12,9 @@ RENAME = "rename"
 ADD_PARAMETER = "add_parameter"
 REMOVE_PARAMETER = "remove_parameter"
 MOVE = "move"
+REGENERATE = "regenerate"
 
-OPERATIONS = frozenset({RENAME, ADD_PARAMETER, REMOVE_PARAMETER, MOVE})
+OPERATIONS = frozenset({RENAME, ADD_PARAMETER, REMOVE_PARAMETER, MOVE, REGENERATE})
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,10 @@ class EditRequest:
     ``remove_parameter``: ``parameter`` (only its ``name`` is read).
     ``move``: ``destination``, a file path relative to the root; a
     declaration (``name`` given) moves into that file, a whole file
-    (``name`` None) moves to that path."""
+    (``name`` None) moves to that path. ``regenerate``: ``file`` is a
+    contract (a .proto, an OpenAPI or GraphQL schema, SQL); every code
+    generator the repository configures to read it runs again, so both
+    ends of the contract follow its edited text."""
 
     op: str
     file: str
@@ -61,6 +65,7 @@ class EditRequest:
             ADD_PARAMETER: ("parameter", "name"),
             REMOVE_PARAMETER: ("parameter", "name"),
             MOVE: ("destination",),
+            REGENERATE: (),
         }[self.op]
         missing = [f for f in needs if not getattr(self, f)]
         if missing:
