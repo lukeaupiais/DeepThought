@@ -220,3 +220,90 @@ class EnvironmentPrefixTests(unittest.TestCase):
             asyncio.run(tool.analyze("r"))
         _, routes, _, _, _ = tool.last_facts
         self.assertEqual([r.path for r in routes], ["/items/{id}"])
+
+
+LOOPED = {
+    # Routers mounted in a loop over a package's modules: through a helper
+    # returning them (pkgutil.iter_modules + importlib), and inline.
+    "svc/app/__init__.py": "",
+    "svc/app/load.py": """
+import importlib
+import pkgutil
+
+
+def load_submodules(parent):
+    found = []
+    for _, name, _ in pkgutil.iter_modules(parent.__path__):
+        found.append(importlib.import_module(f"{parent.__name__}.{name}"))
+    return found
+""",
+    "svc/app/main.py": """
+import importlib
+import pkgutil
+from fastapi import APIRouter, FastAPI
+from app import endpoints, admin
+from app.load import load_submodules
+
+app = FastAPI()
+api = APIRouter()
+modules = load_submodules(endpoints)
+for module in modules:
+    api.include_router(module.router)
+app.include_router(api, prefix="/api/v1")
+
+for _, name, _ in pkgutil.iter_modules(admin.__path__):
+    loaded = importlib.import_module(f"app.admin.{name}")
+    app.include_router(loaded.router, prefix="/admin")
+""",
+    "svc/app/endpoints/__init__.py": "",
+    "svc/app/endpoints/account.py": """
+from fastapi import APIRouter
+
+router = APIRouter(prefix="/account")
+
+@router.get("/{id}")
+def account(id):
+    pass
+""",
+    "svc/app/endpoints/drink.py": """
+from fastapi import APIRouter
+
+router = APIRouter(prefix="/drink")
+
+@router.post("/")
+def drink():
+    pass
+""",
+    "svc/app/admin/__init__.py": "",
+    "svc/app/admin/users.py": """
+from fastapi import APIRouter
+
+router = APIRouter()
+
+@router.get("/users")
+def users():
+    pass
+""",
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter-python is not installed")
+class LoopedModuleMountTests(unittest.TestCase):
+    def test_each_listed_module_mounts_its_router(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in LOOPED.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+        _, routes, _, _, _ = tool.last_facts
+        self.assertEqual(
+            sorted((" ".join(r.methods), r.path) for r in routes),
+            [
+                ("GET", "/admin/users"),
+                ("GET", "/api/v1/account/{id}"),
+                ("POST", "/api/v1/drink"),
+            ],
+        )
