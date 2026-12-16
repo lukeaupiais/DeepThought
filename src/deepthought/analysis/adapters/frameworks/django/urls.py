@@ -36,11 +36,15 @@ except ImportError:  # pragma: no cover
     import sre_constants as _sre_constants
     import sre_parse as _sre_parse
 
-from ..tree_sitter.syntax import identifier
-from .drf_routers import DrfRouters
-from .folding import Folder, name_at, text
-from .http import ANY_METHOD, PLACEHOLDER, join_paths
-from .model import HttpRoute, Unread
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.drf_routers import DrfRouters
+from deepthought.analysis.tools.service_contracts.folding import Folder, name_at, text
+from deepthought.analysis.tools.service_contracts.http import (
+    ANY_METHOD,
+    PLACEHOLDER,
+    join_paths,
+)
+from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 _DJANGO = re.compile(
     r"^scip-python python [Dd]jango \S+ `django\.(?:urls\.conf|conf\.urls)`/"
