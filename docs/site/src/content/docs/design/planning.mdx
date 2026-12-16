@@ -46,6 +46,9 @@ import {
 	FlexibilityCheck,
 	StatementsToSteps,
 	UntunedEvidence,
+	PictureLevels,
+	SignatureDiff,
+	PictureVersusChange,
 } from '../../../components/design/planning';
 
 *Canonical design document · version 10 · 15 December 2026 · describes DeepThought main at commit 749f881*
@@ -75,6 +78,7 @@ A plan starts from an intent of any size. Steps say what changes, the graph show
 		{"href": "#what-the-graph-and-the-planner-each-make", "label": "Who makes what"},
 		{"href": "#the-agent-chooses-the-graph-follows-through", "label": "Part 3: graph decides"},
 		{"href": "#where-the-change-starts", "label": "Where it starts"},
+		{"href": "#a-plan-is-a-change-to-the-picture", "label": "Part 4: picture"},
 		{"href": "#document-history", "label": "History"},
 	]}
 />
@@ -310,10 +314,29 @@ Places the graph cannot prove safe do not block green: they count in the answer 
 2. **Green is only as good as the links**: a client with no link cannot be reached; a green plan lists the unplaced calls and partly linked languages for its own code.
 3. **Strictness costs precision**: about one in twelve places listed to check is one the developer edited; the list is the price of having no way to dismiss a place.
 
+**Part 4 · A plan is a change to the picture**
+
+## A plan is a change to the picture
+
+Direction agreed on 16 December 2026, not yet built. A plan is shown, and approved, at the level a developer judges: which parts, contracts, data and flows change, and how. The function-level plan stays underneath for the engine.
+
+<PictureLevels>**A plan as a change to the picture.** Each element gets one mark per plan. Edits roll up: a part, contract or flow takes the strongest mark of what it holds, with counts. Decisions placed at a level roll down into the statements that already drive the plan (shape, range, check, input).</PictureLevels>
+
+<SignatureDiff>**Marks are a set difference, not a judgement.** The engine compares signatures on the base and on the plan layer. Proven is exact for everything the graph links; look here fences a possible change of meaning to named places; blind is shown, never hidden as unchanged.</SignatureDiff>
+
+**Approving the picture.** The person approves the picture with its marks visible. A look stays on the picture until a step covers it or the graph proves the place unaffected; a reason never clears it, as in Part 3. A reviewer reads top down, stops where everything is proven, and drills down only into looks and blind spots, which the graph has already fenced to named places.
+
+<PictureVersusChange>**After the code.** The real change is indexed as a layer and its picture compared with the approved one. The same verdicts the plan check gives places (done, missing, unplanned, left) are given to flows and contracts, so duplication, forgotten steps and broken decisions show at the level the developer approved.</PictureVersusChange>
+
+1. **Looks can flood**: a change to a shared helper marks every flow through it. Looks are grouped by the shared step (Part 2 seams), so the helper is judged once.
+2. **Entries depend on framework readers**: an entry no plugin reads has no flow; its part is shown blind, never as unchanged.
+3. **Meaning stays human**: the picture proves a flow has the same shape, not that it still does the right thing.
+
 ## Document history
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 12 | 16 Dec 2026 | Part 4 added, marked as direction and not yet built: a plan is a change to the picture. Marks (proven, look here, blind) as a difference of flow signatures, roll-up and roll-down, approving the picture, the written change compared with it at flow level, risks. |
 | 11 | 16 Dec 2026 | Written as the system is, without planned or built markers. Part 3: the graph drafts the plan from the intent's target and reaches the code on the same seam; no verdict or reason takes a place out; places the graph cannot prove safe count in the answer and do not block green; every plan records its moves. Engine flow redrawn; have-vs-build becomes who makes what; build order removed; measured state brought to the latest runs; design-freedom check extended to a third untuned repository. |
 | 10 | 15 Dec 2026 | Part 3 rewritten: the agent makes design choices, the graph decides the consequences. "Nothing changes" removed; every behaviour step reaches every user of the changed code, sorted by what each does with the result; proven breaks cannot be waved away; records give their members. Design-freedom check on 25 untuned commits (4 rules loosened); green lists what the graph cannot see; first measured runs with statements. |
 | 9 | 15 Dec 2026 | Part 3 added: refine until the graph gives a green check. Five statements at seams, statement groups to decide, the green check, the four enforcement levers, offline evidence and risks. Build state: built, being measured. |
