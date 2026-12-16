@@ -76,6 +76,26 @@ func create(c *gin.Context) {
 }
 """
 
+GIN_MAP_HANDLERS = """package main
+
+import (
+\t"github.com/gin-gonic/gin"
+
+\t"example.com/shop/api"
+)
+
+func create(c *gin.Context) {
+\tvar in api.CreateOrder
+\tvar extra any
+\torders := []*api.Order{{ID: in.Item}}
+\tc.JSON(200, gin.H{
+\t\t"code": 0,
+\t\t"data": orders,
+\t\t"meta": gin.H{"request": &in, "extra": extra},
+\t})
+}
+"""
+
 GIN = """package main
 
 import "github.com/gin-gonic/gin"
@@ -110,6 +130,18 @@ class GoPayloadTypeTests(unittest.TestCase):
             for n in output.nodes
             if "HttpRoute" in n.labels
         }
+        carried = sorted(
+            (r for r in output.relationships if r.type == "CARRIES"),
+            key=lambda r: (
+                r.source_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"].split("::")[2],
+                r.properties["direction"],
+                r.properties["rule_id"],
+                r.properties["evidence_type"],
+                r.source_match["qualified_name"],
+            ),
+        )
+        self.document_paths = [r.properties.get("document_path", []) for r in carried]
         return sorted(
             (
                 r.source_match["qualified_name"].split("::")[1],
@@ -168,6 +200,30 @@ class GoPayloadTypeTests(unittest.TestCase):
             [f[1:3] for f in found],
             [("CreateOrder", "request"), ("Order", "response")],
         )
+
+    def test_a_map_literal_reply_carries_each_value_under_its_key(self):
+        # gin.H is a map literal keyed by strings: each value's type sits
+        # under its key path; a value held as any is not known.
+        found = self.carried(
+            {
+                **go_stub_files(),
+                "svc/go.mod": go_mod("example.com/shop", "github.com/gin-gonic/gin"),
+                "svc/api/types.go": TYPES,
+                "svc/main.go": GIN,
+                "svc/handlers.go": GIN_MAP_HANDLERS,
+            }
+        )
+        self.assertEqual(
+            sorted(
+                (f[1].rsplit(".", 1)[-1], f[2], tuple(p))
+                for f, p in zip(found, self.document_paths, strict=True)
+            ),
+            [
+                ("CreateOrder", "response", ("meta", "request")),
+                ("Order", "response", ("data",)),
+            ],
+        )
+        self.assertEqual(self.unresolved, 1)
 
     def test_fiber_v3_binds_the_body_and_writes_json(self):
         # A body bound into an any (raw) is not known: unresolved.
