@@ -19,7 +19,7 @@ import time
 from copy import deepcopy
 
 from .._version import __version__
-from ..background import Background
+from ..common.background import Background
 from .. import calls as call_rules
 from .. import imports as import_rules
 from .. import go_interfaces
@@ -1500,7 +1500,7 @@ class TreeSitterTool(AnalysisTool):
         import shutil
 
         from ..indexers import index_for_analysis
-        from ..scratch import make_directory, remove_abandoned
+        from ..common.scratch import make_directory, remove_abandoned
 
         remove_abandoned()
         directory = make_directory("deepthought-scip-")

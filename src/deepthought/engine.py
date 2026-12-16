@@ -14,9 +14,9 @@ from threading import Event
 
 from dataclasses import dataclass
 
-from .path_patterns import matches_any
+from .common.path_patterns import matches_any
 from .components import kept_directories
-from .repo_files import LINK_OUTSIDE, LinkOutsideRepository, open_repository_file
+from .common.repo_files import LINK_OUTSIDE, LinkOutsideRepository, open_repository_file
 from .models import (
     AnalysisResult,
     CallSite,

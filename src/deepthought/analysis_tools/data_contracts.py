@@ -7395,7 +7395,7 @@ def _receiver_facts(root, wanted, checked_calls, after=None):
     whose paths are the workspace's."""
     from ..indexers import INSTALL_TIMEOUT_FLOOR_SECONDS, install_timeout
     from ..js_dependencies import prepare
-    from ..scratch import temporary_directory
+    from ..common.scratch import temporary_directory
 
     if not wanted:
         return [], "none"

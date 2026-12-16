@@ -28,7 +28,7 @@ components, tables, configuration keys) and links are its edges.
 
 from __future__ import annotations
 
-from . import call_budget
+from .common import call_budget
 from .blast_radius import _seeds
 from .plan_check import _is_place
 
