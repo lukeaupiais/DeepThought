@@ -42,6 +42,10 @@ endpoints over ``SystemViews``:
   against a snapshot. ``plan=`` on a view draws that plan's places on it.
 - ``GET /api/plan/history?repo=&plan=graph:PLAN_ID``: a graph plan's commits
   and what its draft changes from what a person last merged.
+- ``GET /api/view/changes?repo=&snapshot=&base=``: what changed from the
+  snapshot ``base`` to ``snapshot`` (``change_view``): files, declarations,
+  and a mark for every box id a view draws (component, folder, file,
+  declaration);
 - ``GET /api/live``: with ``--live DIR``, the live picture's state (see
   ``live.py``): the snapshot each save was indexed into, the base it is
   compared with and the files changed since; ``{"live": null}`` otherwise.
@@ -147,6 +151,15 @@ class ViewServer:
         try:
             if path == "/api/repositories":
                 return _json(200, {"repositories": await self._repositories()})
+            if path == "/api/view/changes":
+                return _json(
+                    200,
+                    await self.views.changes(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "base"),
+                    ),
+                )
             if path == "/api/live":
                 return _json(200, {"live": self.live.status() if self.live else None})
             if path == "/api/live/compare":
