@@ -2609,6 +2609,44 @@ def _projects_extending(indexed_root, config):
     return found
 
 
+def stand_in_configs(root):
+    """{workspace-relative path: configuration} for each configuration a
+    tsconfig/jsconfig of the workspace ``extends`` by a relative path that
+    is missing (outside node_modules): one a framework generates by running
+    its own config file (``_missing_generated_configs``), with the path
+    aliases the extending projects' imports show
+    (``_inferred_import_aliases``), else empty. Other readers of the
+    workspace's programs use them as the indexer's copy does."""
+    root = Path(root).resolve()
+    found = {}
+    for pattern in ("tsconfig*.json", "jsconfig*.json"):
+        for path in sorted(root.rglob(pattern)):
+            relative_parts = path.relative_to(root).parts
+            if "node_modules" in relative_parts:
+                continue
+            for extends in _extends_of(path):
+                if not extends.startswith("."):
+                    continue
+                named = (path.parent / extends).resolve()
+                if named.exists() or Path(f"{named}.json").exists():
+                    continue
+                if not named.is_relative_to(root):
+                    continue
+                if named.suffix != ".json":
+                    named = Path(f"{named}.json")
+                relative = named.relative_to(root).as_posix()
+                if relative in found or "node_modules" in Path(relative).parts:
+                    continue
+                aliases = {}
+                for project in _projects_extending(root, relative):
+                    for key, value in _inferred_import_aliases(project, root).items():
+                        aliases.setdefault(key, value)
+                found[relative] = (
+                    {"compilerOptions": {"paths": aliases}} if aliases else {}
+                )
+    return found
+
+
 def _alias_record(indexed_root):
     return Path(indexed_root).parent / "inferred-import-aliases.json"
 
