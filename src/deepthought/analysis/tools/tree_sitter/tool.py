@@ -1350,14 +1350,15 @@ class _EarlyPointsTo:
 
 
 def _points_to_calls(result, root, linked, early=None):
-    """{"targets": {call site id: declaration ids}, "error": None or why
-    Jelly gave nothing}: the pinned Jelly call graph of the analyzed
+    """{"targets": {call site id: declaration ids}, "literals": {call site
+    id: ids of the declarations holding the function literals it runs},
+    "error": None or why Jelly gave nothing}: the pinned Jelly call graph of the analyzed
     JavaScript and TypeScript files, for the calls not in ``linked``. The
     tool is required where there are any. ``early``: an _EarlyPointsTo
     already running for them."""
     files = js_callgraph.analyzed_scripts(result)
     if not files:
-        return {"targets": {}, "error": None}
+        return {"targets": {}, "literals": {}, "error": None}
     found = None if early is None else early.outcome(files)
     if found is None:
         binary = js_callgraph.locate_jelly()
@@ -1366,10 +1367,11 @@ def _points_to_calls(result, root, linked, early=None):
         except _EarlyPointsTo._JELLY_ERRORS as error:
             found = ("error", str(error))
     if found[0] == "error":
-        return {"targets": {}, "error": found[1]}
+        return {"targets": {}, "literals": {}, "error": found[1]}
     calls = found[1]
     return {
         "targets": js_callgraph.bind_points_to_calls(result, calls, root, linked),
+        "literals": js_callgraph.literal_points_to_calls(result, calls, root, linked),
         "error": None,
     }
 
@@ -2774,6 +2776,12 @@ class TreeSitterTool(AnalysisTool):
                 if r.status == "linked" or r.reason in js_callgraph.DECIDED_REASONS
             },
         )
+        for site_id, holders in points_to["literals"].items():
+            if site_id in unlinked_calls:
+                unlinked_calls[site_id].properties["literal_in"] = sorted(
+                    set(unlinked_calls[site_id].properties.get("literal_in", ()))
+                    | {qualified[h] for h in holders}
+                )
         for site_id, targets in points_to["targets"].items():
             site = sites[site_id]
             source = (

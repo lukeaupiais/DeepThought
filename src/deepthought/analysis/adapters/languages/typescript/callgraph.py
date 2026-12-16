@@ -307,6 +307,63 @@ def bind_points_to_calls(result, calls, root, linked=frozenset()):
     return {site: tuple(sorted(ids)) for site, ids in sorted(targets.items())}
 
 
+def literal_points_to_calls(result, calls, root, linked=frozenset()):
+    """{call site id: sorted declaration ids} for the edges
+    ``bind_points_to_calls`` drops because no declaration is the callee: a
+    function literal (an anonymous callback or arrow function). Each names
+    the innermost parsed function or method holding the literal, whose code
+    the literal's is part of; a literal outside every declaration (a
+    module's top level) gives none."""
+    from deepthought.analysis.tools.scip.calls import _Lines, _to_utf8
+
+    lines = _Lines(Path(root).resolve())
+
+    def utf8(file, line, column):
+        return _to_utf8(lines.get(file, line), column, "utf-16")
+
+    sites = {}
+    for site in result.call_sites:
+        if site.id in linked or not site.file.endswith(_SUFFIXES):
+            continue
+        sites[(site.file, site.line, site.column, site.end_line, site.end_column)] = (
+            site.id
+        )
+    ends, by_file = set(), defaultdict(list)
+    for d in result.definitions:
+        if d.kind in {"Function", "Method"}:
+            ends.add((d.file, d.end_line, d.end_column))
+            by_file[d.file].append(d)
+    found = defaultdict(set)
+    for call in calls:
+        site = sites.get(
+            (
+                call.file,
+                call.line,
+                utf8(call.file, call.line, call.column),
+                call.end_line,
+                utf8(call.file, call.end_line, call.end_column),
+            )
+        )
+        if site is None:
+            continue
+        end = utf8(call.callee_file, call.callee_end_line, call.callee_end_column)
+        if (call.callee_file, call.callee_end_line, end) in ends:
+            continue
+        start = (
+            call.callee_line,
+            utf8(call.callee_file, call.callee_line, call.callee_column),
+        )
+        holding = [
+            d
+            for d in by_file.get(call.callee_file, ())
+            if (d.line, d.column) <= start
+            and (call.callee_end_line, end) <= (d.end_line, d.end_column)
+        ]
+        if holding:
+            found[site].add(max(holding, key=lambda d: (d.line, d.column)).id)
+    return {site: tuple(sorted(ids)) for site, ids in sorted(found.items())}
+
+
 @dataclass(frozen=True)
 class PatternMatch:
     """A call an access-path pattern matches, in 1-based lines and 0-based
