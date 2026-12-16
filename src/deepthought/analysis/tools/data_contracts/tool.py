@@ -84,6 +84,9 @@ from .tables import (
     statement_outputs,
     statement_row,
     script_row_types,
+    python_row_classes,
+    python_class_fields,
+    PSYCOPG_CLASS_ROW_SYMBOL,
     script_type_fields,
     statement_tables,
     app_config_label,
@@ -1056,6 +1059,21 @@ SCRIPT_ROW_TYPE_RULE = register_rule(
         "the statement: the driver gives each row a property per output, "
         "named as the database names it (the alias, else the column). "
         "sqlglot's optimizer gives the outputs and the column each passes on "
+        "unchanged; a computed value maps no column.",
+    )
+)
+PYTHON_ROW_CLASS_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.psycopg-class-row",
+        "resolved",
+        "A Python call linked by python-sql runs on a cursor made with, or "
+        "given, row_factory=class_row(C) earlier in the same function, a "
+        "scip-python index resolves class_row to psycopg.rows.class_row and "
+        "C to a class of the repository, and one of C's annotated "
+        "class-level names is named as an output of the statement: psycopg "
+        "builds each row as C(**row), a keyword argument per output named "
+        "as the database names it (the alias, else the column). sqlglot's "
+        "optimizer gives the outputs and the column each passes on "
         "unchanged; a computed value maps no column.",
     )
 )
@@ -3772,6 +3790,52 @@ class DataContractTool(AnalysisTool):
         script_tree_of = {file: tree for file, _, tree in script_trees}
         row_types = {}
 
+        def row_of(item):
+            """The row ``item``'s statement returns (statement_row), counted."""
+            schema = {
+                name: table_columns[table(item.file, name)]
+                for name in item.statement.reads + item.statement.writes
+                if table(item.file, name) in table_columns
+            }
+            row = statement_row(item.statement, schema) if schema else None
+            scan_counts["named_calls"] += 1
+            if row is None:
+                scan_counts["named_row_unknown"] += 1
+            return row
+
+        def named_fields(item, row, site, fields, rule):
+            """MAPS_COLUMN edges from the type declared at ``site`` (file,
+            line) to the columns ``row`` passes on, for each of its
+            ``fields`` (name, line) named as an output."""
+            holder = next(
+                (
+                    d.id
+                    for d in result.definitions
+                    if d.file == site[0] and d.line == site[1] and "." not in d.symbol
+                ),
+                None,
+            )
+            if not fields or holder is None:
+                return
+            by_name = dict(fields)
+            for name, column_at in row:
+                if column_at is None or name not in by_name:
+                    continue
+                scan_counts["named_fields"] += 1
+                link(
+                    "MAPS_COLUMN",
+                    symbol(holder),
+                    f"{table(item.file, column_at[0])}::column::{column_at[1]}",
+                    rule,
+                    {
+                        "line": by_name[name],
+                        "field": name,
+                        "scan_file": item.file,
+                        "scan_line": item.line,
+                    },
+                    labels=("DbColumn", "Contract"),
+                )
+
         def typed_rows(item):
             """MAPS_COLUMN edges from the type a JavaScript or TypeScript
             driver call types its rows with (script_row_types, resolved by
@@ -3784,17 +3848,8 @@ class DataContractTool(AnalysisTool):
             if item.file not in row_types:
                 row_types[item.file] = script_row_types(tree)
             named = row_types[item.file].get((item.line, item.column))
-            if not named:
-                return
-            schema = {
-                name: table_columns[table(item.file, name)]
-                for name in item.statement.reads + item.statement.writes
-                if table(item.file, name) in table_columns
-            }
-            row = statement_row(item.statement, schema) if schema else None
-            scan_counts["script_calls"] += 1
+            row = row_of(item) if named else None
             if row is None:
-                scan_counts["script_row_unknown"] += 1
                 return
             for line, column in named:
                 for site_file, site_line, site_column in (
@@ -3806,36 +3861,47 @@ class DataContractTool(AnalysisTool):
                         if site_tree is not None
                         else None
                     )
-                    holder = next(
-                        (
-                            d.id
-                            for d in result.definitions
-                            if d.file == site_file
-                            and d.line == site_line
-                            and "." not in d.symbol
-                        ),
-                        None,
+                    named_fields(
+                        item, row, (site_file, site_line), fields, SCRIPT_ROW_TYPE_RULE
                     )
-                    if not fields or holder is None:
-                        continue
-                    by_name = dict(fields)
-                    for name, column_at in row:
-                        if column_at is None or name not in by_name:
-                            continue
-                        scan_counts["script_fields"] += 1
-                        link(
-                            "MAPS_COLUMN",
-                            symbol(holder),
-                            f"{table(item.file, column_at[0])}::column::{column_at[1]}",
-                            SCRIPT_ROW_TYPE_RULE,
-                            {
-                                "line": by_name[name],
-                                "field": name,
-                                "scan_file": item.file,
-                                "scan_line": item.line,
-                            },
-                            labels=("DbColumn", "Contract"),
-                        )
+
+        python_tree_of = {file: tree for file, _, tree in python_trees}
+        row_classes = {}
+
+        def classed_rows(item):
+            """MAPS_COLUMN edges from the class a psycopg cursor builds its
+            rows with (class_row, python_row_classes) to the columns the
+            statement run on it returns, by name: class_row calls the class
+            with each output as a keyword argument."""
+            tree = python_tree_of.get(item.file)
+            if tree is None:
+                return
+            if item.file not in row_classes:
+                row_classes[item.file] = python_row_classes(tree)
+            made = row_classes[item.file].get((item.line, item.column))
+            if made is None:
+                return
+            factory, named = made
+            if not any(
+                PSYCOPG_CLASS_ROW_SYMBOL.fullmatch(s)
+                for s in references.symbols(item.file, *factory) or ()
+            ):
+                return
+            row = row_of(item)
+            if row is None:
+                return
+            for site_file, site_line, site_column in (
+                references.definition_sites(item.file, *named) or ()
+            ):
+                site_tree = python_tree_of.get(site_file)
+                fields = (
+                    python_class_fields(site_tree, site_line, site_column)
+                    if site_tree is not None
+                    else None
+                )
+                named_fields(
+                    item, row, (site_file, site_line), fields, PYTHON_ROW_CLASS_RULE
+                )
 
         for item in uses:
             if item.how == "sql-text":
@@ -3874,6 +3940,8 @@ class DataContractTool(AnalysisTool):
                 scanned_fields(item)
             elif item.how in ("script-sql", "typeorm-sql"):
                 typed_rows(item)
+            elif item.how == "python-sql":
+                classed_rows(item)
             for kind, names in (
                 ("READS", item.statement.reads),
                 ("WRITES", item.statement.writes),
