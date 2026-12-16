@@ -19,9 +19,9 @@ belongs to the file.
 import re
 from pathlib import PurePosixPath
 
-from ..tree_sitter.syntax import identifier
-from .http import ANY_METHOD, HTTP_METHODS
-from .model import HttpRoute
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.http import ANY_METHOD, HTTP_METHODS
+from deepthought.analysis.tools.service_contracts.model import HttpRoute
 
 _SUFFIXES = (".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".tsx", ".jsx")
 _NUXT_CONFIGS = (

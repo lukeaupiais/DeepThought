@@ -8,7 +8,10 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.nitro import nitro_projects, route_of
+from deepthought.analysis.adapters.frameworks.nitro.routes import (
+    nitro_projects,
+    route_of,
+)
 
 from typescript_ready import needs_typescript
 
