@@ -7,7 +7,7 @@ import os
 import unittest
 from uuid import uuid4
 
-from deepthought import blast_radius as B
+from deepthought.query import blast_radius as B
 
 _SETUP = """
 CREATE (o:Symbol:Struct {repo_url: $repo, snapshot_id: 's1', qualified_name: 'App', name: 'App'})
