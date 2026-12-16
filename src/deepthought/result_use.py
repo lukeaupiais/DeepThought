@@ -145,6 +145,363 @@ def result_use(path, source_code, start_line, lines, names):
     return None
 
 
+# What a caller does with a call's answer and its failure, followed through
+# the names it keeps them in (``value_flow``).
+
+# Declarations of names: the side that names them.
+_BINDS = {
+    "assignment": "left",
+    "assignment_statement": "left",
+    "short_var_declaration": "left",
+    "assignment_expression": "left",
+    "variable_declarator": "name",
+    "var_spec": "name",
+}
+# A name read where it is written: a JS ``{ x }`` object member.
+_NAMES = frozenset({"identifier", "shorthand_property_identifier"})
+# Values that are the same whatever a call answered.
+_CONSTANTS = frozenset(
+    {
+        "nil",
+        "null",
+        "none",
+        "true",
+        "false",
+        "undefined",
+        "integer",
+        "float",
+        "number",
+        "int_literal",
+        "float_literal",
+        "interpreted_string_literal",
+        "raw_string_literal",
+        "string",
+        "string_literal",
+        "template_string",
+    }
+)
+
+
+def _bound(call):
+    """The node holding the call's value as a whole statement goes (the
+    call climbed through wrappers that keep it as it is), and the
+    declaration or assignment it is bound in, or None."""
+    node = call
+    while node.parent is not None and (
+        node.parent.type in _KEEPS
+        or (
+            node.parent.type == "expression_list" and node.parent.named_child_count == 1
+        )
+    ):
+        node = node.parent
+    parent = node.parent
+    if parent is None:
+        return node, None
+    field = _BINDS.get(parent.type)
+    if field is None:
+        return node, None
+    value = parent.child_by_field_name("right") or parent.child_by_field_name("value")
+    if value is None:
+        return node, None
+    if value.id != node.id and not (
+        value.type == "expression_list"
+        and value.named_child_count == 1
+        and value.named_children[0].id == node.id
+    ):
+        return node, None
+    return node, parent
+
+
+def _targets(binding, content):
+    """The names a binding gives the call's value, in order (``_`` kept as
+    None), or None when a target is not a plain name (a field, an index, a
+    pattern): the value is stored somewhere else then."""
+    field = _BINDS[binding.type]
+    left = binding.child_by_field_name(field)
+    if left is None:
+        return None
+    items = (
+        list(left.named_children)
+        if left.type in ("expression_list", "pattern_list")
+        else [left]
+    )
+    out = []
+    for item in items:
+        if item.type not in _NAMES:
+            return None
+        text = content[item.start_byte : item.end_byte]
+        out.append(None if text == b"_" else text)
+    return out
+
+
+def _reads(body, name, after):
+    """Every read of ``name`` in ``body`` after byte ``after``; None when
+    the name is given a new value there (followed no further)."""
+    found = []
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if (
+            node.start_byte >= after
+            and node.type in _NAMES
+            and node.end_byte - node.start_byte == len(name)
+            and node.text == name
+        ):
+            up = node.parent
+            field = _BINDS.get(up.type) if up is not None else None
+            side = up.child_by_field_name(field) if field else None
+            if side is not None and side.start_byte <= node.start_byte < side.end_byte:
+                return None
+            found.append(node)
+        stack.extend(node.children)
+    return found
+
+
+def _returned(node):
+    """Whether ``node`` is a value its declaration returns as it is."""
+    while node.parent is not None and node.parent.type in _KEEPS:
+        node = node.parent
+    parent = node.parent
+    if parent is not None and parent.type == "expression_list":
+        parent = parent.parent
+    return parent is not None and parent.type in _RETURNS
+
+
+def _only_returns(block, names, must=None):
+    """Whether ``block`` (a branch) does nothing but return values that are
+    constants or the ``names`` as they are: it hands back what it was
+    given, the same whatever the call answered."""
+    statements = [c for c in block.named_children if c.type != "comment"]
+    while len(statements) == 1 and statements[0].type == "statement_list":
+        statements = [c for c in statements[0].named_children if c.type != "comment"]
+    if block.type in _RETURNS:
+        statements = [block]
+    if len(statements) != 1 or statements[0].type not in _RETURNS:
+        return False
+    values = statements[0].named_children
+    while len(values) == 1 and values[0].type == "expression_list":
+        values = values[0].named_children
+    given = False
+    for value in values:
+        while value.type in _KEEPS and value.named_child_count == 1:
+            value = value.named_children[0]
+        if value.type in _NAMES and value.text in names:
+            given = given or value.text == must
+            continue
+        if value.type in _CONSTANTS:
+            continue
+        return False
+    return given or must is None
+
+
+def _passes_failure(read, names, content):
+    """Whether a read of a failure is only a test against nothing whose
+    branch hands the failure back as it is (``if err != nil { return
+    err }``)."""
+    if not _nothing_test(read, content):
+        return False
+    test = read.parent
+    while test.parent is not None and test.parent.type == "parenthesized_expression":
+        test = test.parent
+    owner = test.parent
+    if owner is None or owner.child_by_field_name("condition") != test:
+        return False
+    consequence = owner.child_by_field_name("consequence")
+    if consequence is None or owner.child_by_field_name("alternative") is not None:
+        return False
+    return _only_returns(consequence, names, must=read.text)
+
+
+# How far a call's answer and its failure reach in the caller, per channel
+# (``value_flow``): never read there, only handed back as they are, or read.
+NONE = "none"
+HANDED = "handed"
+READ = "read"
+
+_TRIES = frozenset({"try_statement"})
+
+
+def _in_try(call):
+    """Whether ``call`` runs in the body of a try statement of its own
+    declaration (not its handlers): a failure it throws is caught there."""
+    child, parent = call, call.parent
+    while parent is not None and parent.type not in _BODIES:
+        if parent.type in _TRIES:
+            body = parent.child_by_field_name("body")
+            return body is not None and body.id == child.id
+        child, parent = parent, parent.parent
+    return False
+
+
+def _group_end(text, i):
+    """The index just past the bracketed group that opens at ``text[i]``."""
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] in "([":
+            depth += 1
+        elif text[j] in ")]":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(text)
+
+
+def _go_results(signature):
+    """The result types a Go header lists (``func (r T) F(a A) (X, error)``
+    -> ``["X", "error"]``), or None when it is not a Go function header."""
+    text = (signature or "").strip()
+    if not text.startswith("func"):
+        return None
+    i = len("func")
+    while i < len(text) and text[i] == " ":
+        i += 1
+    if i < len(text) and text[i] == "(":
+        i = _group_end(text, i)
+    while i < len(text) and text[i] not in "([":
+        i += 1
+    if i < len(text) and text[i] == "[":
+        i = _group_end(text, i)
+    if i >= len(text) or text[i] != "(":
+        return None
+    rest = text[_group_end(text, i) :].strip().rstrip("{").strip()
+    if not rest:
+        return []
+    if rest.startswith("("):
+        rest = rest[1 : _group_end(rest, 0) - 1]
+        return [p.split()[-1] for p in rest.split(",") if p.strip()]
+    return [rest]
+
+
+def _go_failure_last(signature):
+    """Whether a Go header's results end with ``error``, and whether it has
+    results besides it: ``(True, False)`` for ``func f() error``. Unknown
+    headers: no failure result, an answer."""
+    results = _go_results(signature)
+    if results is None:
+        return False, True
+    failure = bool(results) and results[-1] == "error"
+    return failure, len(results) > (1 if failure else 0)
+
+
+def value_flow(path, source_code, start_line, lines, names, callee_signature=None):
+    """How the calls to any of ``names`` on ``lines`` reach their caller,
+    per channel, followed through the names the caller keeps them in:
+    ``{"answer": ..., "failure": ...}``, each ``none`` (never read there),
+    ``handed`` (only handed back to the caller's own callers as it is) or
+    ``read`` (compared, branched on, stored, sent, changed). The answer is
+    what the call returns; the failure is what it throws (read when the
+    call runs inside a try, else handed on as it propagates) or, in Go, the
+    ``error`` it returns last (``callee_signature`` says which results are
+    there). ``None`` when the language has no grammar or no such call is
+    found. Several calls: the strongest reach per channel wins. ``direct``
+    is true when every such call is itself the value returned."""
+    if not source_code or start_line is None or not lines or not names:
+        return None
+    tree, content = _tree(path, source_code)
+    if tree is None:
+        return None
+    go = path.endswith(".go")
+    failure_last, answers = _go_failure_last(callee_signature) if go else (False, True)
+    offsets = [0]
+    for text in content.split(b"\n"):
+        offsets.append(offsets[-1] + len(text) + 1)
+    rank = {NONE: 0, HANDED: 1, READ: 2}
+    out = None
+    for line in lines:
+        row = line - start_line
+        if row < 0 or row >= len(offsets) - 1:
+            continue
+        text = content[offsets[row] : offsets[row + 1]]
+        for name in _called_as(names):
+            word = name.encode()
+            for m in re.finditer(
+                rb"(?<![\w$])" + re.escape(word) + rb"(?![\w$])", text
+            ):
+                start = offsets[row] + m.start()
+                node = tree.root_node.descendant_for_byte_range(
+                    start, start + len(word)
+                )
+                while node is not None and not _is_call(node):
+                    node = node.parent
+                callee = node.child_by_field_name("function") if node else None
+                if callee is None or not (callee.start_byte <= start < callee.end_byte):
+                    continue
+                got = _channels(node, content, go, failure_last, answers)
+                got["answers"] = answers
+                got.setdefault("direct", False)
+                if out is None:
+                    out = got
+                else:
+                    out = {
+                        k: max(out[k], got[k], key=rank.__getitem__)
+                        for k in ("answer", "failure")
+                    } | {"answers": answers, "direct": out["direct"] and got["direct"]}
+    return out
+
+
+def _nested(call):
+    """Whether ``call`` runs in a function written inside the declaration's
+    own (a callback, a closure): what it returns there goes to whoever
+    calls that function, not to the declaration's callers."""
+    functions = 0
+    node = call.parent
+    while node is not None:
+        if node.type in _BODIES:
+            functions += 1
+        node = node.parent
+    return functions > 1
+
+
+def _channels(call, content, go, failure_last, answers):
+    failure = (READ if _in_try(call) else HANDED) if not go else NONE
+    if _nested(call):
+        # A function written inside the declaration hands what it returns
+        # to its own caller, which the graph does not follow from here.
+        return {
+            "answer": READ if _use(call, content) != IGNORES else NONE,
+            "failure": READ,
+        }
+    plain = _use(call, content)
+    if plain == IGNORES:
+        return {"answer": NONE, "failure": failure}
+    if plain == RETURNS:
+        return {
+            "answer": HANDED,
+            "failure": HANDED if go and failure_last else failure,
+            "direct": True,
+        }
+    _, binding = _bound(call)
+    targets = _targets(binding, content) if binding is not None else None
+    body = _body_of(call)
+    if not targets or body is None:
+        return {"answer": READ, "failure": READ if go and failure_last else failure}
+    held = {t for t in targets if t is not None}
+    if go and failure_last:
+        failure_name = targets[-1] if len(targets) > 1 or not answers else None
+        if failure_name is None and len(targets) == 1 and not answers:
+            failure_name = targets[0]
+    else:
+        failure_name = None
+    reach = {"answer": NONE, "failure": NONE if go else failure}
+    for target in targets:
+        if target is None:
+            continue
+        reads = _reads(body, target, binding.end_byte)
+        channel = "failure" if target == failure_name else "answer"
+        if reads is None:
+            reach[channel] = READ
+            continue
+        for read in reads:
+            if _returned(read) or (
+                channel == "failure" and _passes_failure(read, held, content)
+            ):
+                if reach[channel] == NONE:
+                    reach[channel] = HANDED
+                continue
+            reach[channel] = READ
+    return reach
+
+
 # What makes a declaration a check: it can stop the code that calls it, or
 # that code decides on its answer. Read from the syntax tree, the same in
 # every grammar: the node kinds below are the statements that end a call

@@ -52,7 +52,7 @@ from . import plan_shape as shape
 from . import plan_statements as st
 from . import plan_session as ps
 from . import result_use as result_use_mod
-from .result_use import result_use
+from .result_use import result_use, value_flow
 
 VERDICTS = ("change", "covered", "not_affected")
 BRANCHES = ("draft", "main")
@@ -396,7 +396,15 @@ async def _refresh_stated(plan):
     cached = plan.get("stated") or {}
     if cached.get("key") == key:
         return
-    rows = []
+    rows, proven = [], []
+    # What each step says changes besides who uses it: the users the value
+    # flow proves see none of that are left out (``_sorted_users``).
+    stated = {}
+    for c in _changes(plan):
+        try:
+            stated[c["id"]] = [x["kind"] for x in st.parse(c.get("exactly"))]
+        except ValueError:
+            continue
     service, repo, snap = plan["service"], plan["repo_url"], plan["snapshot_id"]
     for ident, x, ids in wanted:
         try:
@@ -418,8 +426,20 @@ async def _refresh_stated(plan):
                 database=service.database, default_access_mode="READ"
             ) as s:
                 found = await st.reached(s, x, ids, of_ids, repo, snap)
-            if x["kind"] == "users":
-                found = await _sorted_users(plan, found, ids)
+            if x["kind"] in ("users", "range", "check"):
+                # Who uses the changed code, and the callers a changed
+                # answer or check reaches, are sorted by what each does
+                # with the call; ``input`` callers must give more whatever
+                # they do with its answer.
+                cleared = []
+                found = await _sorted_users(
+                    plan,
+                    found,
+                    ids,
+                    said=stated.get(ident, ()) if x["kind"] == "users" else [x["kind"]],
+                    proven=cleared,
+                )
+                proven += [{**r, "step": ident, "statement": x} for r in cleared]
         except Exception:  # noqa: BLE001 - a statement's reach, never a failure
             continue
         for r in found:
@@ -443,7 +463,7 @@ async def _refresh_stated(plan):
             if given:
                 r["gives"] = f"{given} {str(x['part']).rsplit('.', 1)[-1]}"
             rows.append({**r, "step": ident, "statement": x})
-    plan["stated"] = {"key": key, "rows": rows}
+    plan["stated"] = {"key": key, "rows": rows, "proven": proven}
 
 
 _NODE_SOURCE = """
@@ -659,20 +679,77 @@ _USE_WORDS = {
     result_use_mod.USES: "acts on the result",
     result_use_mod.RETURNS: "hands the result on",
 }
+_FAILURE_WORDS = "acts on whether it failed"
 
 
-async def _sorted_users(plan, rows, ids):
+def _changed_channels(said, go, answers):
+    """What of a call a behaviour step changes, by its statements: what the
+    call answers (``range``, ``input``, ``shape``), or that and whether it
+    fails (``check``). With none, or ``every``, what it returns: the answer
+    and, in Go, the failure it returns beside it (a thrown failure is a
+    ``check``'s to name). A call with no answer (a Go function returning
+    only ``error``) changes in its failure whatever is said."""
+    said = set(said or ())
+    if not said or said - {"range", "input", "shape", "check"}:
+        out = {"answer"} | ({"failure"} if go else set())
+    else:
+        out = set()
+        if said & {"range", "input", "shape"}:
+            out.add("answer")
+        if "check" in said:
+            # A refusal can be an answer too (a false, a nothing, an error
+            # value, Go's zero value beside a failure): a changed check
+            # changes both.
+            out |= {"answer", "failure"}
+    if not answers and "answer" in out:
+        out = (out - {"answer"}) | {"failure"}
+    return out
+
+
+def _proof(changed, flow):
+    """Why a user that reads none of what changes sees no difference."""
+    parts = []
+    if "answer" in changed:
+        parts.append("never reads what the call answers")
+    if "failure" in changed:
+        parts.append("never reads whether it fails")
+    said = " and ".join(parts) or "reads nothing the step changes"
+    rest = [
+        c
+        for c in ("answer", "failure")
+        if c not in changed and flow.get(c) == result_use_mod.READ
+    ]
+    if rest:
+        said += (
+            f"; it reads only {'the answer' if rest == ['answer'] else 'whether it fails'}"
+            ", which the step's statements leave as it is"
+        )
+    return said
+
+
+async def _sorted_users(plan, rows, ids, said=(), proven=None):
     """Sort the users a behaviour step reaches by what each does with the
-    changed call, read from its own syntax (``result_use``): a caller that
-    ignores the result cannot see a different answer and is left out (a
-    changed side effect reaches the readers of what it writes instead); a
-    caller that only returns it hands the change on, so its own callers are
-    reached in its place, as many calls up as ``input`` follows; a caller
-    that acts on it, and every user that is not a plain call, stays to
-    decide. Each kept row says what it does (``use``)."""
+    changed call, read from its own syntax and followed through the names
+    it keeps the call's answer and failure in (``result_use.value_flow``),
+    on the channels the step changes (``_changed_channels`` of its
+    statements ``said``): a caller that reads none of them cannot see a
+    difference and is left out (a changed side effect reaches the readers
+    of what it writes instead); a caller that only hands them back as they
+    are passes the change on, so its own callers are reached in its place,
+    as many calls up as ``input`` follows; a caller that reads one, and
+    every user that is not a plain call, stays to decide. Each kept row
+    says what it does (``use``); each user left out goes to ``proven`` with
+    the reason (``proven``)."""
     service = plan["service"]
     scope = {"repo_url": plan["repo_url"], "snapshot_id": plan["snapshot_id"]}
     out, seen = [], set(ids)
+    # The headers of the changed code, by name: which results a call to it
+    # gives (a Go failure beside the answer).
+    headers = {
+        h["name"]: h["signature"]
+        for h in await _read(service, _HEADERS, ids=sorted(ids))
+        if h["name"]
+    }
     frontier = list(rows)
     for depth in range(st._INPUT_DEPTH + 1):
         calls = sorted({r["id"] for r in frontier if r.get("link") == "CALLS"})
@@ -684,16 +761,45 @@ async def _sorted_users(plan, rows, ids):
             if key in seen or r["id"] in seen:
                 continue
             seen.add(key)
-            use = None
+            r.setdefault("callee_signature", headers.get(r.get("via")))
+            flow = None
             if r.get("link") == "CALLS" and r.get("line") and r.get("via"):
                 source, start = code.get(r["id"], (None, None))
-                use = result_use(r["file"], source, start, [r["line"]], [r["via"]])
-            if use == result_use_mod.IGNORES:
+                flow = value_flow(
+                    r["file"],
+                    source,
+                    start,
+                    [r["line"]],
+                    [r["via"]],
+                    r.get("callee_signature"),
+                )
+            if flow is None:
+                out.append({**r, "use": None})
                 continue
-            if use == result_use_mod.RETURNS and depth < st._INPUT_DEPTH:
-                onward[r["id"]] = r
-                continue
-            out.append({**r, "use": _USE_WORDS.get(use)})
+            changed = _changed_channels(
+                said, str(r["file"]).endswith(".go"), flow.get("answers", True)
+            )
+            reach = {flow[c] for c in changed}
+            if result_use_mod.READ in reach:
+                answer = "answer" in changed and flow["answer"] == result_use_mod.READ
+                out.append(
+                    {
+                        **r,
+                        "use": _USE_WORDS[result_use_mod.USES]
+                        if answer
+                        else _FAILURE_WORDS,
+                    }
+                )
+            elif result_use_mod.HANDED in reach:
+                # A call returned as it is passes the change to the
+                # callers, reached in its place; one handed back through a
+                # name or a tested failure stays, saying so.
+                if flow.get("direct") and depth < st._INPUT_DEPTH:
+                    onward[r["id"]] = r
+                else:
+                    out.append({**r, "use": _USE_WORDS[result_use_mod.RETURNS]})
+            elif proven is not None:
+                proven.append({**r, "proven": _proof(changed, flow)})
         if not onward:
             break
         seen |= set(onward)
@@ -701,7 +807,7 @@ async def _sorted_users(plan, rows, ids):
             database=service.database, default_access_mode="READ"
         ) as s:
             frontier = await st._rows(s, st._CALLERS, ids=sorted(onward), **scope)
-        # Code that hands the answer on and that nothing calls is where it
+        # Code that hands the change on and that nothing calls is where it
         # leaves: it stays to decide.
         called = {r.get("callee") for r in frontier}
         out += [
@@ -711,6 +817,11 @@ async def _sorted_users(plan, rows, ids):
         ]
     return out
 
+
+_HEADERS = """
+UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
+RETURN n.name AS name, n.signature AS signature
+"""
 
 _SOURCES = """
 UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
