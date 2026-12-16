@@ -33,3 +33,6 @@ export { default as ToolRules } from './ToolRules.astro';
 export { default as FlexibilityCheck } from './FlexibilityCheck.astro';
 export { default as StatementsToSteps } from './StatementsToSteps.astro';
 export { default as UntunedEvidence } from './UntunedEvidence.astro';
+export { default as PictureLevels } from './PictureLevels.astro';
+export { default as SignatureDiff } from './SignatureDiff.astro';
+export { default as PictureVersusChange } from './PictureVersusChange.astro';
