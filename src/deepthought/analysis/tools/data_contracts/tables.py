@@ -1483,6 +1483,99 @@ def statement_columns(statement, schema):
     return tuple(dict.fromkeys(state.uses)), complete
 
 
+def statement_outputs(statement, schema):
+    """The columns of the row a statement returns, in order: for each
+    output of its outermost SELECT (or RETURNING list), the (table key,
+    column) it passes on unchanged, through aliases and derived tables,
+    or None for a computed value. ``schema`` is as statement_columns', so
+    a ``*`` expands to the known columns. None for a statement sqlglot did
+    not read, that returns no row, or whose paths (``alternatives``)
+    return different rows."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+    from sqlglot.optimizer.qualify import qualify
+    from sqlglot.optimizer.scope import build_scope
+    from sqlglot.schema import MappingSchema
+
+    if statement is not None and statement.alternatives:
+        found = {statement_outputs(s, schema) for s in statement.alternatives}
+        return found.pop() if len(found) == 1 else None
+    if statement is None or statement.reader != "sqlglot" or not statement.text:
+        return None
+    try:
+        trees = [
+            t
+            for t in sqlglot.parse(statement.text, read=statement.dialect)
+            if t is not None
+        ]
+        if len(trees) != 1:
+            return None
+        mapping = MappingSchema(
+            {t: {c: "UNKNOWN" for c in columns} for t, columns in schema.items()},
+            dialect=statement.dialect,
+            normalize=False,
+        )
+        tree = qualify(
+            trees[0].copy(),
+            schema=mapping,
+            dialect=statement.dialect,
+            validate_qualify_columns=False,
+            quote_identifiers=False,
+            identify=False,
+        )
+    except (SqlglotError, ValueError, KeyError, RecursionError):
+        return None
+
+    def key(table):
+        return table_key(table.name) if table.name else None
+
+    if isinstance(tree, (exp.Insert, exp.Update, exp.Delete)):
+        returning = tree.args.get("returning")
+        target = tree.this.this if isinstance(tree.this, exp.Schema) else tree.this
+        if returning is None or not isinstance(target, exp.Table):
+            return None
+        names = {target.name, target.alias_or_name}
+        outputs = []
+        for item in returning.expressions:
+            item = item.unalias()
+            if isinstance(item, exp.Star):
+                outputs += [(key(target), c) for c in schema.get(key(target), ())]
+            elif isinstance(item, exp.Column) and (
+                not item.table or item.table in names
+            ):
+                outputs.append((key(target), column_key(item)))
+            else:
+                outputs.append(None)
+        return tuple(outputs) if all(o is None or o[1] for o in outputs) else None
+    if not isinstance(tree, exp.Select):
+        return None
+    try:
+        scope = build_scope(tree)
+    except (SqlglotError, ValueError, KeyError, RecursionError):
+        return None
+    if scope is None:
+        return None
+
+    def output(scope, item):
+        item = item.unalias()
+        if not isinstance(item, exp.Column) or not item.table:
+            return None
+        source = scope.sources.get(item.table)
+        if isinstance(source, exp.Table):
+            table = key(source)
+            return (table, column_key(item)) if table in schema else None
+        inner = getattr(source, "expression", None)
+        if not isinstance(inner, exp.Select):
+            return None
+        named = [p for p in inner.expressions if p.alias_or_name == item.name]
+        return output(source, named[0]) if len(named) == 1 else None
+
+    if any(isinstance(p.unalias(), exp.Star) for p in tree.expressions):
+        return None  # a * qualify could not expand: a table's columns unknown
+    return tuple(output(scope, p) for p in tree.expressions)
+
+
 class _Columns:
     """Column uses of statements, gathered by statement_columns."""
 
@@ -6449,6 +6542,69 @@ def go_sql_from_facts(calls, definitions):
             )
         )
     return uses
+
+
+def go_row_scans(calls):
+    """{(file, line, column) of a Go SQL call (as go_sql_from_facts places
+    it): (line, destinations) of each Scan of the row or rows it returns},
+    the destinations being the references (GoRef) of the arguments in
+    order, None where an argument is not a variable or field. Scan is the
+    method database/sql's Row and Rows, pgx's Row and Rows and sqlx's Row
+    and Rows document for copying a row's columns, in the order the query
+    returns them, into the values its arguments point to. A Scan is tied
+    to its query by the type checker's references: called on the query
+    call itself, or on a variable a SQL call of GO_SQL_METHODS is assigned
+    to, the last such assignment written above it in the same file. A
+    query run on a prepared statement stands for the Prepare call."""
+    sql = [
+        call
+        for call in calls
+        if call.method in GO_SQL_METHODS
+        and (_sql_package(call.declared) or any(map(_sql_package, call.results)))
+    ]
+    by_call, assigned = {}, defaultdict(list)
+    for call in sql:
+        place = (call.file, call.line, call.column)
+        if call.reference is not None:
+            by_call[call.reference] = place
+        if call.assigned is not None and call.assigned[0] == "o":
+            assigned[call.assigned].append(place)
+
+    def query(ref, file, line):
+        """The SQL call whose result ``ref`` is at ``line`` of ``file``."""
+        if ref in by_call:
+            return by_call[ref]
+        above = [p for p in assigned.get(ref, ()) if p[0] == file and p[1] <= line]
+        return max(above, default=None)
+
+    # A query run on a prepared statement (Prepare's result) runs the SQL
+    # Prepare was given: its rows are that statement's.
+    prepared = {}
+    for call in sql:
+        source = query(call.operand, call.file, call.line)
+        if source is not None:
+            prepared[(call.file, call.line, call.column)] = source
+
+    def statement(place):
+        seen = {place}
+        while place in prepared and prepared[place] not in seen:
+            place = prepared[place]
+            seen.add(place)
+        return place
+
+    scans = defaultdict(list)
+    for call in calls:
+        if call.method != "Scan" or not _sql_package(call.declared) or not call.refs:
+            continue
+        place = query(call.operand, call.file, call.line)
+        if place is not None:
+            scans[statement(place)].append(
+                (
+                    call.name_line or call.line,
+                    tuple(r if r and r[0] == "o" else None for r in call.refs),
+                )
+            )
+    return dict(scans)
 
 
 # SQL query builders whose methods name the table a statement reads or

@@ -81,6 +81,7 @@ from .tables import (
     drizzle_helper_name,
     drizzle_spread_columns,
     statement_columns,
+    statement_outputs,
     statement_tables,
     app_config_label,
     alembic_order,
@@ -96,6 +97,7 @@ from .tables import (
     replay_tables,
     extract_entity_manager,
     extract_go_sql,
+    go_row_scans,
     go_sql_from_facts,
     go_query_builder_from_facts,
     GORM_MODULES,
@@ -1021,6 +1023,21 @@ SQLC_MODEL_RULE = register_rule(
         "of each column (the config's rename map first, then letters and "
         "digits only, compared without case). Neither the struct's nor the "
         "table's name is compared; a struct two tables fit gets no link.",
+    )
+)
+GO_ROW_SCAN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.go-row-scan",
+        "resolved",
+        "The Go type checker (go/types) resolves a Scan of database/sql, pgx "
+        "or sqlx (Row or Rows) called on the result of a query call linked "
+        "by go-sql-types (the call itself, or the one variable it is "
+        "assigned to), and its argument to this struct's field: Scan copies "
+        "the row's columns, in the order the query returns them, into the "
+        "values its arguments point to. sqlglot's optimizer gives that order "
+        "(SELECT list or RETURNING, aliases and derived tables followed, * "
+        "expanded from the table's known columns); a computed value maps no "
+        "column, and a Scan whose argument count differs maps nothing.",
     )
 )
 GORM_COLUMN_RULE = register_rule(
@@ -3472,6 +3489,7 @@ class DataContractTool(AnalysisTool):
             ],
         )
         typed = {(c.file, c.line, c.column) for c in facts.calls}
+        row_scans = go_row_scans(facts.calls)
         go_names = [
             GoTableName(
                 item.file,
@@ -3662,6 +3680,71 @@ class DataContractTool(AnalysisTool):
                 )
             return complete
 
+        go_tree_of = {file: tree for file, _, tree in go_trees}
+
+        def struct_field(ref):
+            """(struct definition id, field name) of the Go field declared
+            at a gofacts reference, or None (a variable, or a field of an
+            anonymous struct)."""
+            tree = go_tree_of.get(ref[1]) if ref is not None else None
+            if tree is None:
+                return None
+            point = (ref[2] - 1, ref[3])
+            node = tree.root_node.named_descendant_for_point_range(point, point)
+            if node is None or node.type != "field_identifier":
+                return None
+            parents = [node.parent]
+            while len(parents) < 4 and parents[-1] is not None:
+                parents.append(parents[-1].parent)
+            if None in parents or [p.type for p in parents] != [
+                "field_declaration",
+                "field_declaration_list",
+                "struct_type",
+                "type_spec",
+            ]:
+                return None
+            holder = type_at(ref[1], ref[2])
+            name = parents[3].child_by_field_name("name")
+            if holder is None or name is None:
+                return None
+            if definitions[holder].symbol != name.text.decode("utf-8", "replace"):
+                return None
+            return holder, node.text.decode("utf-8", "replace")
+
+        scan_counts = Counter()
+
+        def scanned_fields(item):
+            """MAPS_COLUMN edges from the struct whose fields a Scan of a Go
+            query's rows fills to the columns the query returns there, by
+            position (go_row_scans, statement_outputs)."""
+            scans = row_scans.get((item.file, item.line, item.column), ())
+            if not scans:
+                return
+            schema = {
+                name: table_columns[table(item.file, name)]
+                for name in item.statement.reads + item.statement.writes
+                if table(item.file, name) in table_columns
+            }
+            outputs = statement_outputs(item.statement, schema) if schema else None
+            for line, destinations in scans:
+                scan_counts["scans"] += 1
+                if outputs is None or len(outputs) != len(destinations):
+                    scan_counts["row_unknown"] += 1
+                    continue
+                for output, ref in zip(outputs, destinations):
+                    field = struct_field(ref)
+                    if output is None or field is None:
+                        continue
+                    scan_counts["fields"] += 1
+                    link(
+                        "MAPS_COLUMN",
+                        symbol(field[0]),
+                        f"{table(item.file, output[0])}::column::{output[1]}",
+                        GO_ROW_SCAN_RULE,
+                        {"line": ref[2], "field": field[1], "scan_line": line},
+                        labels=("DbColumn", "Contract"),
+                    )
+
         for item in uses:
             if item.how == "sql-text":
                 source = code(item.file, item.owner_id)
@@ -3695,6 +3778,8 @@ class DataContractTool(AnalysisTool):
                     item.file, item.statement, source, SQL_RULES[item.how], place
                 )
             )
+            if item.how == "go-sql-types":
+                scanned_fields(item)
             for kind, names in (
                 ("READS", item.statement.reads),
                 ("WRITES", item.statement.writes),
@@ -6765,6 +6850,7 @@ class DataContractTool(AnalysisTool):
                     "sqlalchemy_columns": dict(sa_columns_counts),
                     "gorm_columns": dict(gorm_columns_counts),
                     "sql_text": sql_counts,
+                    "go_row_scans": dict(scan_counts),
                     "sql_text_anywhere": text_counts,
                     "sql_columns": dict(column_counts),
                     "mybatis_mapper_statements": mybatis_counts,
