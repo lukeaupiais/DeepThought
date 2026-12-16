@@ -1,0 +1,36 @@
+# Refactor
+
+Writes the mechanical part of a settled change: renames, parameters added
+or removed, declarations and files moved. The tool itself is
+language-free. It hands each request to the refactoring tool that a
+language plugin contributes (rope for Python, gopls and the Go type
+checker for Go, the TypeScript language service for TypeScript and
+JavaScript), and returns everything they changed as one unified diff.
+
+It adds nothing to the graph, so it has no `tool.py`: the planner calls
+`run.run(root, requests)` when a plan is settled.
+
+| Module | Does |
+| --- | --- |
+| `model.py` | `EditRequest` (op, declaration, arguments), `Outcome`, `Result` |
+| `contributions.py` | The `RefactorEngine` interface and its registry |
+| `run.py` | Runs requests in a workspace and records them as one patch |
+
+## Contribution points
+
+| Point | Interface | Contributed by |
+| --- | --- | --- |
+| `refactor.engines` | `RefactorEngine(tool, suffixes, operations, edit, available)` | language plugins |
+
+`edit(root, request)` performs one request in the workspace with the
+language's own tool and returns an `Outcome`. A request an engine cannot
+perform safely is declined with the reason (for example a parameter added
+without a value for existing callers to pass), never guessed.
+
+## Known limits
+
+- The patch is recorded from snapshots of the workspace, so files the
+  workspace ignores (installed packages, build output) never appear in it.
+- An engine sees what its tool sees: code the tool cannot type-check
+  (missing dependencies, generated code not written yet) may keep a stale
+  reference, which the engine reports in its outcome's notes.
