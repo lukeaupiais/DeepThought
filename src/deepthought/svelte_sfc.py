@@ -16,15 +16,14 @@ missing or different version raises ``SvelteUnavailable``.
 
 from pathlib import Path
 
-from .vue_sfc import locate_package, read_components, script_source
+from .analysis.tools.tree_sitter.embedded_scripts import read_components
+from .common.npm import locate_package
 
 SVELTE_VERSION = "5.58.0"
 SVELTE_TOOL = f"svelte@{SVELTE_VERSION}"
 ENVIRONMENT_VARIABLE = "DEEPTHOUGHT_SVELTE"
 SUFFIX = ".svelte"
 _HELPER = Path(__file__).with_name("sveltesfc") / "blocks.js"
-
-__all__ = ["script_source"]
 
 
 class SvelteUnavailable(RuntimeError):
