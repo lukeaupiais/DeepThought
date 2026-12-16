@@ -711,7 +711,14 @@ SA_GENERIC_RULE = register_rule(
         "into the field that object's methods call (bound_by value). The "
         "attribute, the parameter, the bases, the model and each name on the "
         "way resolved through a SCIP index; a method the index cannot type "
-        "is looked up on the class the value flow found.",
+        "is looked up on the class the value flow found. An instance of the "
+        "held model written to (session.add, delete or merge, an attribute "
+        "set on it, setattr, or a method setting its own attributes) is a "
+        "WRITES wherever it came from: made from the model, fetched by a "
+        "query of it, returned by a method of the class doing either (its "
+        "returns or a return type of M), a parameter typed M, or a loop over "
+        "these; a method the index cannot type on such an instance is looked "
+        "up on M's bound and the classes extending it.",
     )
 )
 
