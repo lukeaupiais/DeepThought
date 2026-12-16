@@ -75,7 +75,7 @@ from deepthought.analysis.adapters.frameworks.fastify.plugins import FastifyPlug
 from .script_proxies import ProxyRoutes
 from .static_folders import origins as static_origins
 from .static_folders import static_folders
-from .ts_rest import TsRest
+from deepthought.analysis.adapters.frameworks.ts_rest.contracts import TsRest
 from .deployed import Deployments, command_line, deployed_units, locust_host
 from .folding import (
     Folder,
