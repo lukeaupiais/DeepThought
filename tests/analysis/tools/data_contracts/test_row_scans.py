@@ -167,3 +167,71 @@ class HelperSqlTests(unittest.TestCase):
         self.assertEqual(use.statement.reads, ("items",))
         self.assertEqual(len(use.statement.alternatives), 2)
         self.assertEqual(statement_outputs(use.statement, SCHEMA), (("items", "id"),))
+
+
+def typescript(text):
+    from tree_sitter import Language, Parser
+    import tree_sitter_typescript
+
+    source = text.encode()
+    parser = Parser(Language(tree_sitter_typescript.language_typescript()))
+    return source, parser.parse(source)
+
+
+class ScriptRowTypeTests(unittest.TestCase):
+    def test_row_types_of_generic_driver_calls(self):
+        from deepthought.analysis.tools.data_contracts.tables import (
+            extract_script_sql,
+            script_row_types,
+        )
+
+        source, tree = typescript(
+            'import { Pool } from "pg";\n'
+            "const pool = new Pool();\n"
+            "async function f() {\n"
+            '  const a = await pool.query<Item>("SELECT id FROM items");\n'
+            '  const b = await pool.query<(Row & Packet)[]>("SELECT id FROM items");\n'
+            '  const c = await pool.query<Array<Item>>("SELECT id FROM items");\n'
+            '  return pool.query("SELECT id FROM items");\n'
+            "}\n"
+        )
+        self.assertEqual(
+            script_row_types(tree),
+            {
+                (4, 12): ((4, 29),),
+                (5, 12): ((5, 30), (5, 36)),
+                (6, 12): ((6, 35),),
+            },
+        )
+        # An awaited generic call is a driver call too.
+        self.assertEqual(
+            [u.line for u in extract_script_sql(tree, source, "a.ts", [])],
+            [4, 5, 6, 7],
+        )
+
+    def test_fields_of_interfaces_aliases_and_classes(self):
+        from deepthought.analysis.tools.data_contracts.tables import (
+            script_type_fields,
+        )
+
+        _, tree = typescript(
+            "interface Item {\n  id: string;\n  'unit price': number;\n  load(): void;\n}\n"
+            "type Total = { id: string; total: number };\n"
+            "class Row {\n  id = '';\n  count(): number { return 1; }\n}\n"
+        )
+        self.assertEqual(
+            script_type_fields(tree, 1, 10), [("id", 2), ("unit price", 3)]
+        )
+        self.assertEqual(script_type_fields(tree, 6, 5), [("id", 6), ("total", 6)])
+        self.assertEqual(script_type_fields(tree, 7, 6), [("id", 8)])
+        self.assertIsNone(script_type_fields(tree, 2, 2))
+
+    def test_statement_row_names_its_outputs(self):
+        from deepthought.analysis.tools.data_contracts.tables import statement_row
+
+        self.assertEqual(
+            statement_row(
+                read("SELECT id, price AS cost, 1 AS one FROM items"), SCHEMA
+            ),
+            (("id", ("items", "id")), ("cost", ("items", "price")), ("one", None)),
+        )
