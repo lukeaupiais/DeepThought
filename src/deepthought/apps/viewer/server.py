@@ -31,6 +31,9 @@ endpoints over ``SystemViews``:
   ``source_view``), and whether it still matches what was indexed;
 - ``GET /api/source/links?repo=&snapshot=&path=``: what each line of that
   file links to (contracts and calls), for chips beside the code;
+- ``GET /api/view/journey?repo=&snapshot=&subject=``: the journey of one
+  field, column or contract: the code that writes it, where it is kept, and
+  each hop its value takes from there, one stop per place in the code;
 - ``GET /api/plans[?repo=]`` and ``GET /api/plan?repo=&snapshot=&plan=``:
   the plans in the directory given with ``--plans`` (with ``repo``, also the
   plans kept in the graph for it, named ``graph:PLAN_ID``), and one checked
@@ -162,6 +165,15 @@ class ViewServer:
                         _required(query, "field"),
                         line=query.get("line") or None,
                         **_plan(query),
+                    ),
+                )
+            if path == "/api/view/journey":
+                return _json(
+                    200,
+                    await self.views.journey(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "subject"),
                     ),
                 )
             if path == "/api/plans":
