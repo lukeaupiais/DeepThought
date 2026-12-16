@@ -28,7 +28,7 @@ deploy unit as the package it deploys and carries the unit's groups with
 it, and a graph query can follow ``GROUPS`` then ``DEPLOYS``.
 
 Choosing which grouping to draw, and grouping by runtime links when nothing
-is declared, is the viewer's (``architecture_view``): a stored area is a
+is declared, is the viewer's (``maps.architecture``): a stored area is a
 declared fact, never a guess.
 """
 

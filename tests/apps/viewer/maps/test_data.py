@@ -1,14 +1,9 @@
 import os
-import sys
 import tempfile
 import unittest
-from pathlib import Path
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from deepthought.apps.viewer.data_view import assemble_data_map
+from deepthought.apps.viewer.maps.data import assemble_data_map
 
 try:
     import neo4j  # noqa: F401
@@ -101,7 +96,7 @@ class DataMapTests(unittest.TestCase):
 
 class FoldTests(unittest.TestCase):
     def test_many_unshared_contracts_of_one_component_fold_into_one_box(self):
-        from deepthought.apps.viewer.data_view import FOLD_OVER
+        from deepthought.apps.viewer.maps.data import FOLD_OVER
 
         tables = [(f"t{i}", "Table") for i in range(FOLD_OVER + 2)]
         links = [link("WRITES", "orders/w.go", t) for t in tables]
@@ -132,10 +127,11 @@ class FoldTests(unittest.TestCase):
 )
 class StoredDataMapTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
-        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
-        from deepthought.apps.viewer.system_view import SystemViews
         from test_components import contract_outputs
+
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
+        from deepthought.apps.viewer.maps.system import SystemViews
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

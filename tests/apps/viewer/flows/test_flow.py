@@ -1,6 +1,6 @@
-"""Flows of one component, step by step (apps/viewer/flow_view.py)."""
+"""Flows of one component, step by step (apps/viewer/flows/flow.py)."""
 
-from deepthought.apps.viewer.flow_view import assemble_flows, signature_of
+from deepthought.apps.viewer.flows.flow import assemble_flows, signature_of
 
 ROUTE = {"relation": "HANDLES", "id": "route", "name": "GET /items/{id}", "line": 44}
 
@@ -233,7 +233,7 @@ def test_a_plan_colours_steps_and_flows_and_draws_added_code():
 
 
 def test_new_code_from_a_plan_layer_goes_at_the_line_its_step_names():
-    from deepthought.apps.viewer.system_view import _place_new_code
+    from deepthought.apps.viewer.maps.system import _place_new_code
 
     planned = [
         {"role": "added", "name": "price check", "file": "catalog/main.go"},

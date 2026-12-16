@@ -1,14 +1,9 @@
 import os
-import sys
 import tempfile
 import unittest
-from pathlib import Path
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from deepthought.apps.viewer.lens_view import LENS_ROWS, assemble_lens, path_legs
+from deepthought.apps.viewer.flows.lens import LENS_ROWS, assemble_lens, path_legs
 
 try:
     import neo4j  # noqa: F401
@@ -218,10 +213,11 @@ class RequestPathLegTests(unittest.TestCase):
 )
 class StoredLensTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
-        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
-        from deepthought.apps.viewer.system_view import SystemViews
         from test_components import contract_outputs
+
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
+        from deepthought.apps.viewer.maps.system import SystemViews
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

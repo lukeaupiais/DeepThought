@@ -16,7 +16,7 @@ library: stops and words come from the relationship types the extractors
 recorded.
 """
 
-from .system_view import VIEW_FORMAT
+from ..maps.system import VIEW_FORMAT
 
 # The words for the hop that brought the value to a stop.
 REACHED = {

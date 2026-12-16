@@ -20,8 +20,8 @@ it. Nothing here knows a language, framework or ORM: it reads the graph's
 own relationship types, as the extractors recorded them.
 """
 
-from .scope_view import home_component
-from .system_view import VIEW_FORMAT, line_id, strongest
+from .scope import home_component
+from .system import VIEW_FORMAT, line_id, strongest
 
 # A datum's relationship to the place it is carried to.
 HOPS = {

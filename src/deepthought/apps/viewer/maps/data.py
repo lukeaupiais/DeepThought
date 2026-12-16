@@ -19,8 +19,8 @@ names are the graph's own relationship types, nothing here is specific to a
 language, framework or datastore.
 """
 
-from .scope_view import home_component
-from .system_view import VIEW_FORMAT, line_id, strongest
+from .scope import home_component
+from .system import VIEW_FORMAT, line_id, strongest
 
 # Relationship -> (kind of line, whether data flows into the contract).
 ROLES = {

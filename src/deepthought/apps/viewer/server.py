@@ -30,7 +30,7 @@ endpoints over ``SystemViews``:
   behind one of its lines;
 - ``GET /api/source?repo=&snapshot=&path=[&from=&to=]``: the text of a
   file of the snapshot, read from the ``--source`` directory (see
-  ``source_view``), and whether it still matches what was indexed;
+  ``source``), and whether it still matches what was indexed;
 - ``GET /api/source/links?repo=&snapshot=&path=``: what each line of that
   file links to (contracts and calls), for chips beside the code;
 - ``GET /api/search?repo=&snapshot=&text=``: services, contracts, files and
@@ -45,11 +45,11 @@ endpoints over ``SystemViews``:
 - ``GET /api/plan/history?repo=&plan=graph:PLAN_ID``: a graph plan's commits
   and what its draft changes from what a person last merged.
 - ``GET /api/view/changes?repo=&snapshot=&base=``: what changed from the
-  snapshot ``base`` to ``snapshot`` (``change_view``): files, declarations,
+  snapshot ``base`` to ``snapshot`` (``changes.diff``): files, declarations,
   and a mark for every box id a view draws (component, folder, file,
   declaration);
 - ``GET /api/live``: with ``--live DIR``, the live picture's state (see
-  ``live.py``): the snapshot each save was indexed into, the base it is
+  ``changes/live.py``): the snapshot each save was indexed into, the base it is
   compared with and the files changed since; ``{"live": null}`` otherwise.
   ``GET /api/live/compare?ref=`` makes a branch, tag or commit of that
   workspace the base (indexing it once, in the background);
@@ -88,7 +88,7 @@ _MISSING_APP = (
 class ViewServer:
     def __init__(self, views, *, app_dir=APP_DIR, live=None):
         self.views = views
-        # The watched workspace (``live.LiveWorkspace``), with ``--live``.
+        # The watched workspace (``changes.live.LiveWorkspace``), with ``--live``.
         self.live = live
         self.app_dir = Path(app_dir).resolve()
 

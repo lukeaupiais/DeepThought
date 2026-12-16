@@ -28,7 +28,7 @@ from collections import OrderedDict
 
 from deepthought.query.service import GraphQueryService, _text
 from deepthought.storage.graph.encoding import decode_properties
-from .source_view import read_source
+from ..source import read_source
 
 VIEW_FORMAT = "deepthought.view/1"
 
@@ -252,7 +252,7 @@ class SystemViews:
         self.merging = bool(merging)
         self.database = _text(database, "database")
         self.timeout = timeout
-        # The directory plans are read from (``plan_view``), if one was given.
+        # The directory plans are read from (``changes.plan``), if one was given.
         self.plans_dir = plans
         self._checked = {}
         # A graph plan's proposed code, as places and lines, per plan.
@@ -270,14 +270,14 @@ class SystemViews:
 
     def plans(self):
         """The plans the viewer can draw."""
-        from .plan_view import plan_files
+        from ..changes.plan import plan_files
 
         return plan_files(self.plans_dir)
 
     async def graph_plans(self, repo_url):
         """The plans kept in the graph for this repository (``plan_loop``),
         newest first. Read only."""
-        from .plan_view import graph_plan_entry
+        from ..changes.plan import graph_plan_entry
 
         _text(repo_url, "repo_url")
         from deepthought.planning import layer as plan_layer
@@ -291,7 +291,7 @@ class SystemViews:
         return self._plan_service
 
     async def _graph_plan_in(self, repo_url, name):
-        from .plan_view import graph_plan_id
+        from ..changes.plan import graph_plan_id
 
         _text(repo_url, "repo_url")
         plan_id = graph_plan_id(name)
@@ -339,7 +339,7 @@ class SystemViews:
         plan's steps are replayed in memory once per head commit; nothing is
         written."""
         from deepthought.planning import loop as plan_loop
-        from .plan_view import (
+        from ..changes.plan import (
             PLANNED_ROLES,
             graph_plan_places,
             graph_plan_summary,
@@ -433,7 +433,7 @@ class SystemViews:
         code, the file or folder it goes in (the first file under a folder,
         or the file declaring a name). A link's resolved end gets its part
         the same way."""
-        from .scope_view import home_component
+        from .scope import home_component
 
         overlay = [dict(e) for e in overlay]
         wanted = {
@@ -493,7 +493,7 @@ class SystemViews:
     async def _name_parts(self, repo_url, snapshot_id, places):
         """Each place's part of the system (its file's component), by name,
         so a plan can be read part by part."""
-        from .scope_view import home_component
+        from .scope import home_component
 
         homes = await self._homes(
             repo_url, snapshot_id, {p["file"] for p in places if p["file"]}
@@ -510,7 +510,7 @@ class SystemViews:
         and the places it names. With a diff beside the plan, also the
         review of that change against the plan. Kept until a file changes.
         A ``graph:PLAN_ID`` name reads a plan kept in the graph instead."""
-        from .plan_view import (
+        from ..changes.plan import (
             PLAN_PLACES,
             graph_plan_id,
             plan_places,
@@ -573,7 +573,7 @@ class SystemViews:
         }
 
     async def _plan_marks(self, repo_url, snapshot_id, name):
-        from .plan_view import graph_plan_id, plan_summary
+        from ..changes.plan import graph_plan_id, plan_summary
 
         await self.plan(repo_url, snapshot_id, name)
         report, review, places = next(
@@ -583,7 +583,7 @@ class SystemViews:
         )
         if graph_plan_id(name) is not None:
             planned, lines = self._planned.get((repo_url, snapshot_id, name), ([], []))
-            from .plan_view import one_change_each
+            from ..changes.plan import one_change_each
 
             if report.get("from_layer"):
                 # The layer holds the places decided to change: draw them
@@ -652,11 +652,16 @@ class SystemViews:
         view = await self._service_map(repo_url, snapshot_id)
         if plan is None:
             return view
-        from .scope_view import home_component
+        from .scope import home_component
 
         summary, places, lines = await self._plan_marks(repo_url, snapshot_id, plan)
         homes = await self._homes(repo_url, snapshot_id, _plan_files(places, lines))
-        from .plan_view import new_part_id, plan_decisions, plan_notes, planned_boxes
+        from ..changes.plan import (
+            new_part_id,
+            plan_decisions,
+            plan_notes,
+            planned_boxes,
+        )
 
         marks, placed = {}, []
         for place in places:
@@ -766,7 +771,7 @@ class SystemViews:
         line=None,
         plan=None,
     ):
-        """The inside view of one component (see ``scope_view``); with
+        """The inside view of one component (see ``maps.scope``); with
         ``line``, the stored links behind that line of it."""
         if plan is not None:
             # A plan file can change between reads, so its marks are not kept.
@@ -785,8 +790,8 @@ class SystemViews:
         return copy.deepcopy(self._inside_views[key])
 
     async def _inside(self, repo_url, snapshot_id, component, path, symbol, line, plan):
-        from .architecture_view import contract_ends
-        from .scope_view import CODE_LINKS, assemble_inside
+        from .architecture import contract_ends
+        from .scope import CODE_LINKS, assemble_inside
 
         _text(component, "component")
         found = await self._rows(
@@ -878,9 +883,9 @@ class SystemViews:
         return view
 
     async def flows(self, repo_url, snapshot_id, component, plan=None):
-        """The flows of one component, step by step (``flow_view``); with
+        """The flows of one component, step by step (``flows.flow``); with
         ``plan``, each step and flow in the plan's colour."""
-        from .flow_view import ANSWERED_BY, FLOWS_QUERY, assemble_flows
+        from ..flows.flow import ANSWERED_BY, FLOWS_QUERY, assemble_flows
 
         _text(component, "component")
         found = await self._rows(
@@ -924,7 +929,7 @@ class SystemViews:
         homes = await self._homes(
             repo_url, snapshot_id, {a["file"] for a in answers if a.get("file")}
         )
-        from .lens_view import _component
+        from ..flows.lens import _component
 
         for answer in answers:
             answer["component"] = _component(homes, answer.get("file"))
@@ -932,9 +937,9 @@ class SystemViews:
 
     async def changes(self, repo_url, snapshot_id, base_snapshot_id):
         """What changed from ``base_snapshot_id`` to ``snapshot_id``
-        (``change_view``), as marks keyed by the ids views give boxes.
+        (``changes.diff``), as marks keyed by the ids views give boxes.
         Kept: two snapshots never change."""
-        from .change_view import read_changes
+        from ..changes.diff import read_changes
 
         _text(base_snapshot_id, "base_snapshot_id")
         key = (repo_url, snapshot_id, base_snapshot_id)
@@ -947,7 +952,7 @@ class SystemViews:
         return self._changes[key]
 
     async def source(self, repo_url, snapshot_id, path, first=None, last=None):
-        """The text of a file of the snapshot (``source_view.read_source``)."""
+        """The text of a file of the snapshot (``source.read_source``)."""
         _text(path, "path")
         found = await self._rows(
             "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
@@ -969,7 +974,7 @@ class SystemViews:
         published) names the contract and its kind; a call names the
         declaration it reaches, with its file and line. Column-level links
         are left to the Lens: the table already has a chip on that line."""
-        from .lens_view import FLOW_RELATIONS
+        from ..flows.lens import FLOW_RELATIONS
 
         _text(path, "path")
         contracts = await self._rows(
@@ -1106,7 +1111,7 @@ class SystemViews:
         """Where a file, and the declaration at a line of it, sit in the
         inside view: the component it is drawn in, the file, and the
         top-level declaration holding the line (the box to select)."""
-        from .scope_view import home_component
+        from .scope import home_component
 
         _text(path, "path")
         rows = await self._rows(
@@ -1307,8 +1312,8 @@ class SystemViews:
     async def _architecture_inputs(self, repo_url, snapshot_id):
         """The service map and each component's contract roles, read once
         per snapshot (a stored snapshot never changes)."""
-        from .architecture_view import ROLE_TYPES
-        from .scope_view import home_component
+        from .architecture import ROLE_TYPES
+        from .scope import home_component
 
         key = (repo_url, snapshot_id)
         kept = getattr(self, "_architecture", None)
@@ -1343,10 +1348,10 @@ class SystemViews:
     async def architecture(
         self, repo_url, snapshot_id, area=None, plan=None, group_by=None
     ):
-        """The drawn architecture (see ``architecture_view``): the system's
+        """The drawn architecture (see ``maps.architecture``): the system's
         areas, or the boxes of one area. With ``plan``, the places it names
         counted by role on the drawn box each falls in."""
-        from .architecture_view import assemble_architecture
+        from .architecture import assemble_architecture
 
         service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
         view = assemble_architecture(
@@ -1354,7 +1359,7 @@ class SystemViews:
         )
         if plan is None:
             return view
-        from .scope_view import home_component
+        from .scope import home_component
 
         summary, places, lines = await self._plan_marks(repo_url, snapshot_id, plan)
         homes = await self._homes(repo_url, snapshot_id, _plan_files(places, lines))
@@ -1362,7 +1367,12 @@ class SystemViews:
         for box in view["boxes"]:
             for member in box.get("members") or [box["id"]]:
                 drawn_of.setdefault(member, box["id"])
-        from .plan_view import new_part_id, plan_decisions, plan_notes, planned_boxes
+        from ..changes.plan import (
+            new_part_id,
+            plan_decisions,
+            plan_notes,
+            planned_boxes,
+        )
 
         marks, placed = {}, []
         for place in places:
@@ -1387,9 +1397,9 @@ class SystemViews:
 
     async def open_at(self, repo_url, snapshot_id, path, line, group_by=None):
         """The view the code at ``path:line`` opens (see
-        ``architecture_view.choose_opening``)."""
-        from .architecture_view import area_of, choose_opening, library_ids, toward_box
-        from .scope_view import home_component
+        ``maps.architecture.choose_opening``)."""
+        from .architecture import area_of, choose_opening, library_ids, toward_box
+        from .scope import home_component
 
         _text(path, "path")
         if type(line) is not int or line < 1:
@@ -1469,10 +1479,10 @@ class SystemViews:
         return {"format": VIEW_FORMAT, "level_for": f"{path}:{line}", **answer}
 
     async def lens(self, repo_url, snapshot_id, path, line):
-        """The Lens for the code at ``path:line`` (see ``lens_view``):
+        """The Lens for the code at ``path:line`` (see ``flows.lens``):
         flow and coupling. Its impact is a separate, slower read
         (``lens_impact``)."""
-        from .lens_view import FLOW_RELATIONS, assemble_lens
+        from ..flows.lens import FLOW_RELATIONS, assemble_lens
 
         here = await self._lens_here(repo_url, snapshot_id, path, line)
         scope = (
@@ -1575,7 +1585,7 @@ class SystemViews:
         """What depends on the declaration at ``path:line``, up to the entry
         points that run it: ``blast_radius`` cut to what the Lens shows."""
         from deepthought.query.blast_radius import blast_radius
-        from .lens_view import lens_impact
+        from ..flows.lens import lens_impact
 
         here = await self._lens_here(repo_url, snapshot_id, path, line)
         key = (repo_url, snapshot_id, here["id"])
@@ -1600,10 +1610,10 @@ class SystemViews:
 
     async def request_path(self, repo_url, snapshot_id, path, line):
         """The request path from the declaration at ``path:line`` (see
-        ``lens_view.assemble_request_path``): what it requests, publishes
+        ``flows.lens.assemble_request_path``): what it requests, publishes
         and writes, itself or through code it calls in its own component,
         followed into the code that answers each request, depth first."""
-        from .lens_view import (
+        from ..flows.lens import (
             PATH_ANSWERED_BY,
             PATH_CALL_DEPTH,
             PATH_ENDS,
@@ -1613,7 +1623,7 @@ class SystemViews:
             path_box,
             path_legs,
         )
-        from .scope_view import home_component
+        from .scope import home_component
 
         here = await self._lens_here(repo_url, snapshot_id, path, line)
         homes = await self._homes(repo_url, snapshot_id, {here["file"]})
@@ -1724,7 +1734,7 @@ class SystemViews:
         """A function naming a component box as the drawn views do: the box
         a component is drawn as (a deploy unit folded into the package it
         runs) and its short name. Contract boxes are kept as they are."""
-        from .architecture_view import runnable, short_name
+        from .architecture import runnable, short_name
 
         service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
         boxes, fold, _ = runnable(service_map, role_rows)
@@ -1741,12 +1751,12 @@ class SystemViews:
         return drawn
 
     async def journey(self, repo_url, snapshot_id, subject):
-        """The journey of one datum (see ``journey_view``): the code that
+        """The journey of one datum (see ``flows.journey``): the code that
         writes it, where it is kept, and each hop its value takes from
         there, from the graph's walk of what depends on it."""
         from deepthought.query.blast_radius import blast_radius
-        from .journey_view import WRITES, assemble_journey
-        from .lens_view import path_box
+        from ..flows.journey import WRITES, assemble_journey
+        from ..flows.lens import path_box
 
         _text(subject, "subject")
         found = await self._rows(
@@ -1819,9 +1829,9 @@ class SystemViews:
         )
 
     async def data_map(self, repo_url, snapshot_id, line=None):
-        """The data-flow view (see ``data_view``); with ``line``, the stored
+        """The data-flow view (see ``maps.data``); with ``line``, the stored
         links behind that line of it."""
-        from .data_view import assemble_data_map
+        from .data import assemble_data_map
 
         links = await self._rows(
             "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
@@ -1864,14 +1874,14 @@ class SystemViews:
     )
 
     async def field_path(self, repo_url, snapshot_id, start, line=None, plan=None):
-        """The path of one field or column (see ``field_view``); with
+        """The path of one field or column (see ``maps.field``); with
         ``line``, the stored links behind that line of it. With ``plan``,
         the plan's decisions sit on the fields, columns and parts drawn."""
         view = await self._field_path(repo_url, snapshot_id, start, line)
         if plan is None or line is not None:
             return view
-        from .plan_view import plan_decisions, plan_notes
-        from .scope_view import home_component
+        from ..changes.plan import plan_decisions, plan_notes
+        from .scope import home_component
 
         summary, places, _ = await self._plan_marks(repo_url, snapshot_id, plan)
         drawn = {box["id"] for box in view["boxes"]}
@@ -1898,7 +1908,7 @@ class SystemViews:
         return view
 
     async def _field_path(self, repo_url, snapshot_id, start, line=None):
-        from .field_view import MAX_PLACES, MAX_STEPS, assemble_field_path
+        from .field import MAX_PLACES, MAX_STEPS, assemble_field_path
 
         _text(start, "field")
         found = await self._rows(
@@ -2181,7 +2191,7 @@ def _one_per_place(symbols):
 
 
 def _flow_relations():
-    from .lens_view import FLOW_RELATIONS
+    from ..flows.lens import FLOW_RELATIONS
 
     return FLOW_RELATIONS
 
@@ -2222,9 +2232,9 @@ def _drawn_planned(lines, homes, drawn_of):
     """A plan's proposed links between the boxes drawn: one line per pair,
     direction, link type and whether it is added or taken away. Links within
     one box are not drawn."""
-    from .scope_view import home_component
+    from .scope import home_component
 
-    from .plan_view import new_part_id
+    from ..changes.plan import new_part_id
 
     def box(end):
         if end.get("new_part"):

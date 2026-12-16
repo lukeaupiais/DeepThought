@@ -1260,9 +1260,9 @@ async def _execute(args, scip_report, scip_indexes):
 
 
 async def _serve_view(args, driver, database):
-    from .viewer.system_view import SystemViews
+    from .viewer.maps.system import SystemViews
     from .viewer.server import APP_DIR, serve
-    from .viewer.source_view import source_roots
+    from .viewer.source import source_roots
 
     def ready(url):
         print(f"DeepThought viewer at {url} (Ctrl+C stops it)", file=sys.stderr)
@@ -1274,7 +1274,7 @@ async def _serve_view(args, driver, database):
     sources = source_roots(args.source)
     live = None
     if args.live is not None:
-        from .viewer.live import for_store
+        from .viewer.changes.live import for_store
 
         if not args.repository_id:
             raise ValueError("--live needs --repository-id")
