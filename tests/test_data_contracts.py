@@ -1603,6 +1603,7 @@ class SqlAlchemyTests(unittest.TestCase):
                     "lookups_unbound": 0,
                     "classes": 0,
                     "calls": 0,
+                    "values": 0,
                 },
             },
         )
@@ -1815,6 +1816,7 @@ class SqlModelTests(unittest.TestCase):
                     "lookups_unbound": 0,
                     "classes": 0,
                     "calls": 0,
+                    "values": 0,
                 },
             },
         )
@@ -1862,6 +1864,7 @@ class SqlModelTests(unittest.TestCase):
                     "lookups_unbound": 0,
                     "classes": 0,
                     "calls": 0,
+                    "values": 0,
                 },
             },
         )
@@ -1968,7 +1971,135 @@ class SqlAlchemyGenericTests(unittest.TestCase):
         )
         self.assertEqual(
             output.metadata.custom_metrics["sqlalchemy_access_resolution"]["generic"],
-            {"lookups": 4, "lookups_unbound": 0, "classes": 4, "calls": 2},
+            {
+                "lookups": 4,
+                "lookups_unbound": 0,
+                "classes": 4,
+                "calls": 2,
+                "values": 0,
+            },
+        )
+
+
+SQLALCHEMY_GENERIC_VALUES = {
+    "pyproject.toml": '[project]\nname = "app"\n',
+    "app/__init__.py": "",
+    "app/models.py": "from sqlalchemy.orm import DeclarativeBase\n"
+    "class Base(DeclarativeBase):\n"
+    "    pass\n"
+    "class User(Base):\n"
+    '    __tablename__ = "users"\n'
+    "class Note(Base):\n"
+    '    __tablename__ = "notes"\n',
+    "app/repo.py": "from sqlalchemy import delete, select\n"
+    "from .models import User\n"
+    "class Repo[M]:\n"
+    "    def __init__(self, session, model: type[M]):\n"
+    "        self.session = session\n"
+    "        self.model = model\n"
+    "    def all(self):\n"
+    "        return self.session.scalars(select(self.model))\n"
+    "    def purge(self):\n"
+    "        self.session.execute(delete(self.model))\n"
+    "    def count(self):\n"
+    "        return len(list(self.all()))\n"
+    "    def add(self, data):\n"
+    "        row = self.model(**data)\n"
+    "        self.session.add(row)\n"
+    "        return row\n"
+    "class Users(Repo[User]):\n"
+    "    pass\n",
+    # Properties returning bound repositories.
+    "app/factory.py": "from .models import Note, User\n"
+    "from .repo import Repo, Users\n"
+    "class Repos:\n"
+    "    def __init__(self, session):\n"
+    "        self.session = session\n"
+    "    @property\n"
+    "    def notes(self):\n"
+    "        return Repo(self.session, Note)\n"
+    "    @property\n"
+    "    def users(self):\n"
+    "        return Users(self.session, User)\n",
+    # An object handed a repository, calling it through a field.
+    "app/crud.py": "class Crud[C]:\n"
+    "    def __init__(self, repo, logger):\n"
+    "        self.repo = repo\n"
+    "        self.logger = logger\n"
+    "    def remove(self):\n"
+    "        return self.repo.purge()\n"
+    "    def create(self, data):\n"
+    "        return self.repo.add(data)\n",
+    "app/handlers.py": "from .crud import Crud\n"
+    "from .factory import Repos\n"
+    "class NoteHandler:\n"
+    "    def __init__(self, session):\n"
+    "        self.repos = Repos(session)\n"
+    "    @property\n"
+    "    def repo(self):\n"
+    "        return self.repos.notes\n"
+    "    @property\n"
+    "    def mixins(self):\n"
+    "        return Crud[int](self.repo, None)\n"
+    "    def list_notes(self):\n"
+    "        return self.repo.all()\n"
+    "    def count_notes(self):\n"
+    "        return self.repo.count()\n"
+    "    def delete_note(self):\n"
+    "        return self.mixins.remove()\n"
+    "    def create_note(self, data):\n"
+    "        return self.mixins.create(data)\n"
+    "def users_listing(session):\n"
+    "    return Repos(session).users.all()\n"
+    "def unbound(repo):\n"
+    "    return repo.all()\n",
+}
+
+
+@unittest.skipUnless(
+    PYTHON
+    and indexers.locate(indexers.INDEXERS["scip-python"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-python, the python grammar and the scip extra",
+)
+class SqlAlchemyGenericValueTests(unittest.TestCase):
+    def test_bound_repositories_followed_to_the_calls_using_them(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            write(root, SQLALCHEMY_GENERIC_VALUES)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+            ingested = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                DataContractTool(str(root)).analyze(
+                    "r", languages=["python"], scip_indexes=ingested
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        edges = sorted(
+            (
+                r.type,
+                names.get(r.source_match["qualified_name"]),
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.sqlalchemy-generic-binding"
+            and r.properties["bound_by"] == "value"
+        )
+        # unbound() is handed a repository nobody binds here: no link.
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "NoteHandler.count_notes", "notes"),
+                ("READS", "NoteHandler.list_notes", "notes"),
+                ("READS", "users_listing", "users"),
+                ("WRITES", "NoteHandler.create_note", "notes"),
+                ("WRITES", "NoteHandler.delete_note", "notes"),
+            ],
         )
 
 
