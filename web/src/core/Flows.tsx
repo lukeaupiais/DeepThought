@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { GraphClient } from './client';
 import { shortName } from './names';
-import type { Flow, FlowStep, FlowsView } from './view';
+import type { Flow, FlowChange, FlowStep, FlowsView } from './view';
 
 /** A step in a few words: what it does, then to what. */
 export function stepWords(step: FlowStep): [string, string] {
@@ -13,6 +13,9 @@ export function stepWords(step: FlowStep): [string, string] {
     case 'reads':
     case 'writes':
       return [step.kind, step.detail ? `${target} (${step.detail})` : target];
+    case 'sends':
+      // The keys of the message, when it is built from a literal.
+      return ['sends', step.detail ? `${target} {${step.detail}}` : target];
     case 'planned':
       return ['+', target];
     default:
@@ -23,6 +26,27 @@ export function stepWords(step: FlowStep): [string, string] {
 /** What a flow is called: the route, method or message it handles, else its entry. */
 export function flowName(flow: Flow): string {
   return flow.triggers.length ? flow.triggers.map((t) => t.name).join(' · ') : flow.name;
+}
+
+/** What a plan's layer does to a flow, as diff lines: − removed, + added. */
+export function changeLines(change: FlowChange): [string, string][] {
+  const lines: [string, string][] = [];
+  if (change.mark === 'removed') for (const s of change.signature ?? []) lines.push(['−', s]);
+  if (change.mark === 'added') for (const s of change.signature ?? []) lines.push(['+', s]);
+  for (const s of change.removed ?? []) lines.push(['−', s]);
+  for (const s of change.added ?? []) lines.push(['+', s]);
+  return lines;
+}
+
+/** Why a flow carries its mark, for its tooltip. */
+function changeWhy(change: FlowChange): string {
+  return [
+    change.changed_code?.length && `runs changed ${change.changed_code.join(', ')}`,
+    change.reads_changed_data?.length && `reads data a changed flow writes: ${change.reads_changed_data.join(', ')}`,
+    change.blind && `${change.blind} calls nothing linked`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export interface FlowsProps {
@@ -41,7 +65,9 @@ export interface FlowsProps {
  * order the code runs them. Tapping a step opens its code; a request or
  * message step leads on to the code that answers it, in its own part. With a plan,
  * colour says what the plan does: red needs you, indigo the plan changes
- * it, grey settled; code the plan adds is a dashed step where it goes.
+ * it, grey settled; code the plan adds is a dashed step where it goes. A
+ * plan with a layer also marks what it does to each flow's behaviour, and
+ * lists the signature lines it adds and removes.
  */
 export function Flows({ client, repo, snapshot, component, plan, goTo }: FlowsProps) {
   const [view, setView] = useState<FlowsView | null>(null);
@@ -78,10 +104,22 @@ export function Flows({ client, repo, snapshot, component, plan, goTo }: FlowsPr
                 onClick={() => setOpen(isOpen ? null : flow.id)}
               >
                 <span className="dt-flow-name">{flowName(flow)}</span>
+                {flow.change && (
+                  <span className="dt-flow-mark" title={changeWhy(flow.change) || undefined}>
+                    {flow.change.mark}
+                  </span>
+                )}
                 <span className="dt-flow-n">{flow.steps.length}</span>
               </button>
               {isOpen && (
                 <ol className="dt-flow-steps">
+                  {flow.change &&
+                    changeLines(flow.change).map(([sign, line], i) => (
+                      <li key={`change-${i}`} className={`dt-flow-diff ${sign === '+' ? 'is-added' : 'is-removed'}`}>
+                        <span className="dt-step-kind">{sign}</span>
+                        <span className="dt-step-words">{line}</span>
+                      </li>
+                    ))}
                   {flow.steps.map((step, i) => {
                     const [kind, words] = stepWords(step);
                     return (

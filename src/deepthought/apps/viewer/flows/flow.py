@@ -31,7 +31,11 @@ type of the graph, the same for Python, Go, TypeScript and JavaScript.
 With a plan, each step and each flow takes the plan's colour: ``red`` (it
 needs a person: open, missing, unplanned), ``indigo`` (the plan changes it)
 or ``grey`` (settled), and code the plan adds inside a flow is drawn as a
-planned step where it goes.
+planned step where it goes. When the plan has a layer, each flow also
+carries what the layer does to its behaviour (``query.shape.compare``):
+``proven``, ``added`` or ``removed`` flows are indigo, with the signature
+lines the layer adds and removes; ``blind`` and ``look here`` flows are red,
+because a person has to read them.
 """
 
 from deepthought.core.source_roles import source_roles
@@ -62,6 +66,11 @@ TONE_OF = {
     **dict.fromkeys(("covered", "done"), "grey"),
 }
 TONES = ("red", "indigo", "grey")
+# What a plan layer does to a flow (``query.shape.compare.MARKS``), by colour.
+TONE_OF_MARK = {
+    **dict.fromkeys(("proven", "added", "removed"), "indigo"),
+    **dict.fromkeys(("blind", "look here"), "red"),
+}
 
 
 def _tail(name):
@@ -180,12 +189,14 @@ def _tone(roles):
     return None
 
 
-def assemble_flows(repo_url, snapshot_id, component, rows, places=None):
+def assemble_flows(repo_url, snapshot_id, component, rows, places=None, changes=None):
     """The flows of one component from its rows
     (``query.shape.steps.component_rows``).
 
     ``places`` are a plan's places (role, file, line, name, endpoint id),
-    as the other views take them; each step and flow takes their colour."""
+    as the other views take them; each step and flow takes their colour.
+    ``changes`` are the marked flows of the plan's layer
+    (``query.shape.compare``); each flow they name carries its mark."""
     flows = {}
     for row in rows:
         entry = row["entry"]
@@ -256,6 +267,8 @@ def assemble_flows(repo_url, snapshot_id, component, rows, places=None):
 
     if places:
         _mark(out, places)
+    if changes:
+        _changed(out, changes)
     for flow in out:
         flow["signature"] = sorted(
             {signature_of(s) for s in flow["steps"] if s["kind"] != "planned"}
@@ -288,6 +301,42 @@ def assemble_flows(repo_url, snapshot_id, component, rows, places=None):
             tone: sum(1 for f in out if f.get("plan") == tone) for tone in TONES
         }
     return view
+
+
+def _start_of(change):
+    """The file and own name of the declaration a marked flow starts at."""
+    start = change.get("start") or {}
+    at = start.get("at") or ""
+    file = at.rsplit(":", 1)[0] if ":" in at else at
+    return file, _tail(start.get("by"))
+
+
+def _changed(flows, changes):
+    """Give each flow the mark the plan's layer gives it, matched by the
+    declaration it starts at, and the colour of the mark where the plan's
+    places give it none or a weaker one."""
+    marked = {_start_of(c): c for c in changes}
+    for flow in flows:
+        change = marked.get((flow["file"], _tail(flow["name"])))
+        if change is None:
+            continue
+        flow["change"] = {
+            k: change[k]
+            for k in (
+                "mark",
+                "added",
+                "removed",
+                "signature",
+                "changed_code",
+                "reads_changed_data",
+                "blind",
+            )
+            if change.get(k)
+        }
+        tone = TONE_OF_MARK.get(change["mark"])
+        held = flow.get("plan")
+        if tone and (held not in TONES or TONES.index(tone) < TONES.index(held)):
+            flow["plan"] = tone
 
 
 def line_of(place):
