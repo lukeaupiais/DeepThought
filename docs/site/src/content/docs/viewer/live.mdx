@@ -1,0 +1,106 @@
+---
+title: In step with your edits
+description: The viewer follows each save of a workspace, marks what changed since your last commit or a branch, and checks the code against a plan as you go.
+tableOfContents: false
+sidebar:
+  order: 4
+---
+
+import '../../../styles/design-document.css';
+import { CodeBeside } from '../../../components/viewer';
+import liveMarks from '../../../assets/viewer/live-marks.png';
+import liveCompare from '../../../assets/viewer/live-compare.png';
+import livePlan from '../../../assets/viewer/live-plan.png';
+
+A picture of the system is only useful while it matches the code. Point the
+viewer at the folder you are editing and it keeps the picture in step with
+every save:
+
+```sh
+deepthought-graph view --live docs/site/examples/shop --repository-id shop --plans plans/
+```
+
+It works the same in the browser page, in the VS Code panel and in a page
+that embeds the viewer, because the server does the watching.
+
+## Save a file, see what moved
+
+When files change and stay still for a moment, the viewer indexes the
+workspace again, reusing what it already read for the files that did not
+change. On the [example system](/viewer/overview/#the-example-system) a
+save is in the picture within about ten seconds. The line above the picture
+says when it is behind.
+
+Every box that changed since your last commit gets an amber ring and the
+names of what changed. A solid ring is the box itself, a dashed one a box
+that holds changed code. The marks work at every level, from the services
+down to one function.
+
+<CodeBeside image={liveMarks} alt="The system map under a yellow line reading 'Live: api.ts saved 1 min ago, re-indexed in 9.3 s, picture updated, compared with last commit (543af7d), 2 files and 2 declarations changed'. web has an amber ring and the chip fetchItem; catalog has the chip getItem.">
+
+```go title="catalog/main.go"
+func (srv server) getItem(w http.ResponseWriter, r *http.Request) {
+	it, err := srv.store.Load(r.PathValue("id"))
+	// …
+	if it.Price == 0 {
+		http.Error(w, "no price", http.StatusNotFound)
+		return
+	}
+	json.NewEncoder(w).Encode(it)
+}
+```
+
+<Fragment slot="caption">
+Two saves: a new check in the catalog's handler, and the web client that
+handles its answer. Each service is marked with the function that changed.
+</Fragment>
+
+</CodeBeside>
+
+## Compare with a branch or a commit
+
+Tap **last commit** in the line above the picture and type a branch, tag or
+commit. The viewer indexes that commit once, from a temporary checkout, and
+marks what your working copy changes against it. This is how a pull request
+reads: what it changes in the system, not just which lines.
+
+<CodeBeside image={liveCompare} alt="The same map compared with the branch pricing (5cea81c): worker is now marked too, with the chip 1 file, and the line reads 3 files and 2 declarations changed, with a link back to last commit.">
+The branch changed a file in the worker that the working copy does not
+have, so the worker is marked as well. **back to last commit** returns.
+</CodeBeside>
+
+## Check the code against a plan as you go
+
+Pick a [plan](/viewer/plans/) and the viewer checks your edits against it on
+every save: each planned edit done or still missing, and any change no edit
+names. Nothing has to be committed first.
+
+<CodeBeside image={livePlan} alt="The plan 'Answer 404 for items with no price' with a box 'Code vs plan, your edits since the last commit (543af7d), checked on every save': done getItem answers 404 when the price is 0; missing fetchItem handles the 404; unplanned none. web is outlined as must change.">
+
+```json title="plans/no-price.json"
+{
+  "title": "Answer 404 for items with no price",
+  "edits": [
+    { "id": "check", "op": "change_behaviour",
+      "target": "catalog/main.go:31",
+      "note": "getItem answers 404 when the price is 0" },
+    { "id": "handle", "op": "change_behaviour",
+      "target": "web/src/api.ts:7",
+      "note": "fetchItem handles the 404" }
+  ]
+}
+```
+
+<Fragment slot="caption">
+The catalog's edit is done; the web client's is still missing. Saving the
+client's fix turns it to done on the next re-index.
+</Fragment>
+
+</CodeBeside>
+
+## What it keeps
+
+Each save makes a new snapshot in the graph. The viewer deletes the one
+before once the new one is complete, unless a commit or the base you compare
+with uses it, so a day of saves does not fill the database. Commits and
+branches you compared with stay, ready for next time.
