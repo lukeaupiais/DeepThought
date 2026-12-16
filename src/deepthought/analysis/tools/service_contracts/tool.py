@@ -465,6 +465,38 @@ CLIENT_REPLY_RULES = {
     ),
 }
 
+# What a client sends as the body of a request: CARRIES edges from the
+# route marked ``side: client`` and ``direction: request``, beside the
+# types its handler reads, so the body's fields reach both sides' types.
+CLIENT_BODY_RULES = {
+    "script-sent": register_rule(
+        EvidenceRule(
+            "service-contracts.client-body-sent",
+            "pattern_matched",
+            "The innermost JavaScript or TypeScript function holding a "
+            "request with a body (POST, PUT or PATCH) linked to the route "
+            "serializes a value (JSON.stringify) whose type the TypeScript "
+            "compiler resolves to this declaration of the repository. That "
+            "the serialized value is the body is assumed.",
+        )
+    ),
+    "script-parameter": register_rule(
+        EvidenceRule(
+            "service-contracts.client-body-parameter",
+            "pattern_matched",
+            "The innermost JavaScript or TypeScript function holding a "
+            "request with a body (POST, PUT or PATCH) linked to the route "
+            "serializes nothing itself and takes a parameter whose written "
+            "type names this declaration of the repository (through type "
+            "arguments, arrays and unions); the TypeScript compiler resolves "
+            "the name. That the function sends what it is given as the body "
+            "is assumed.",
+        )
+    ),
+}
+# The HTTP methods whose requests carry a body the server reads.
+_BODY_METHODS = {"POST", "PUT", "PATCH"}
+
 # A field of a carried type carries its own type: the edge from the same
 # route or destination is marked with the fields followed (``via``).
 FIELD_TYPE_RULES = {
@@ -3480,6 +3512,7 @@ NON_SITE_RULES = frozenset(
     | {rule.rule_id for rule in PYTHON_PAYLOAD_RULES.values()}
     | {rule.rule_id for rules in SENT_PAYLOAD_RULES.values() for rule in rules.values()}
     | {rule.rule_id for rule in CLIENT_REPLY_RULES.values()}
+    | {rule.rule_id for rule in CLIENT_BODY_RULES.values()}
     | {_GO_KAFKA_VALUE_RULE.rule_id}
     | {rule.rule_id for rule in FIELD_TYPE_RULES.values()}
 )
@@ -5530,6 +5563,72 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                     (route_name, request, found, CLIENT_REPLY_RULES["go-decode"])
                 )
     return {"links": links, "unresolved": unresolved}
+
+
+def _client_body_types(linked, trees, scripts, declaration):
+    """{"links": [(route name, request, type id, rule)]}: the types a
+    JavaScript or TypeScript client sends as the body of each linked
+    request with a body (POST, PUT, PATCH): the values the innermost
+    function holding it serializes, else the types its parameters are
+    written with. A request made by a shared helper whose callers give it
+    the URL (``argument_from``) is read in each caller's function, never
+    in the helper, whose parameters are the request's options."""
+    links = []
+    if scripts is None:
+        return {"links": links}
+    for request, route_name in linked:
+        if (request.method or "").upper() not in _BODY_METHODS:
+            continue
+        sites = (
+            [(request.file, request.line, request.column)]
+            if not request.argument_from
+            else [
+                (file, int(line), None)
+                for file, _, line in (a.rpartition(":") for a in request.argument_from)
+                if line.isdigit()
+            ]
+        )
+        for file, line, column in sites:
+            if not file.endswith(_SCRIPT_SUFFIXES):
+                continue
+            tree, content = trees.get(file, (None, None))
+            if tree is None:
+                continue
+            if column is None:
+                # A caller's line: read at its end, inside the call.
+                text = (
+                    content.split(b"\n")[line - 1]
+                    if line <= content.count(b"\n") + 1
+                    else b""
+                )
+                column = max(len(text.rstrip()) - 1, 0)
+            function = _innermost(tree, line, column, _FUNCTION_NODES["script"])
+            if function is None:
+                continue
+            start, end = function.start_byte, function.end_byte
+            found, rule = [], "script-sent"
+            for (first, last), types in scripts.compiler.types.get(file, {}).items():
+                if start <= first and last <= end:
+                    found += [
+                        declaration(type_file, type_name, type_line)
+                        for type_file, type_name, type_line, _ in types
+                    ]
+            if not any(found):
+                rule = "script-parameter"
+                found = [
+                    declaration(type_file, type_name, type_line)
+                    for (first, last), types in scripts.compiler.takes.get(
+                        file, {}
+                    ).items()
+                    if last == end
+                    for type_file, type_name, type_line, _ in types
+                ]
+            links += [
+                (route_name, request, i, CLIENT_BODY_RULES[rule])
+                for i in dict.fromkeys(found)
+                if i is not None
+            ]
+    return {"links": links}
 
 
 def _declaration_node(tree, definition):
@@ -8854,6 +8953,26 @@ class ServiceContractTool(AnalysisTool):
                 side="client",
             )
         payload_unresolved += client_replies_found["unresolved"]
+        for route_name, request, found, rule in _client_body_types(
+            [
+                (by_id[r.request_id], route_names[r.route_id])
+                for r in resolutions
+                if r.status == "linked"
+            ],
+            trees,
+            scripts,
+            declaration,
+        )["links"]:
+            carry(
+                ["HttpRoute", "Contract"],
+                route_name,
+                request.file,
+                request.line,
+                "request",
+                found,
+                rule,
+                side="client",
+            )
         counts = {}
         undisclosed = {}
         for resolution in resolutions:
