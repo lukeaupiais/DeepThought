@@ -1,7 +1,7 @@
 """The script of Svelte components (``.svelte``), as Svelte's own parser
 reads it.
 
-``sveltesfc/blocks.js`` asks the pinned ``svelte`` compiler (the parser
+``native/blocks.js`` asks the pinned ``svelte`` compiler (the parser
 Svelte's build tools and its language tools use) where each component's
 module script (``<script module>`` or ``context="module"``) and instance
 ``<script>`` are and what language they are written in. The engine reads a
@@ -16,14 +16,14 @@ missing or different version raises ``SvelteUnavailable``.
 
 from pathlib import Path
 
-from .analysis.tools.tree_sitter.embedded_scripts import read_components
-from .common.npm import locate_package
+from deepthought.analysis.tools.tree_sitter.embedded_scripts import read_components
+from deepthought.common.npm import locate_package
 
 SVELTE_VERSION = "5.58.0"
 SVELTE_TOOL = f"svelte@{SVELTE_VERSION}"
 ENVIRONMENT_VARIABLE = "DEEPTHOUGHT_SVELTE"
 SUFFIX = ".svelte"
-_HELPER = Path(__file__).with_name("sveltesfc") / "blocks.js"
+_HELPER = Path(__file__).with_name("native") / "blocks.js"
 
 
 class SvelteUnavailable(RuntimeError):

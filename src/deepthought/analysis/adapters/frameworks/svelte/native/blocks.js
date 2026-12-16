@@ -1,5 +1,5 @@
 // The script blocks of Svelte components, as Svelte's own parser
-// (svelte/compiler) reads them (deepthought.svelte_sfc).
+// (svelte/compiler) reads them (deepthought.analysis.adapters.frameworks.svelte.sfc).
 //
 // argv: path of the pinned svelte package directory.
 // stdin: {"sources": [component source text, ...]}.
