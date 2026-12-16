@@ -464,6 +464,12 @@ def parser():
         "marked proven, blind, look here, added or removed",
     )
     flow_changes.add_argument("--layer", required=True)
+    flow_changes.add_argument(
+        "--written",
+        help="A snapshot of the code written for the plan: give each flow the "
+        "plan or the code changes a verdict (done, differs, missing, "
+        "unplanned, left)",
+    )
     flow_changes.add_argument("--format", choices=("text", "json"), default="text")
     down = commands.add_parser(
         "roll-down",
@@ -1218,6 +1224,15 @@ async def _execute(args, scip_report, scip_indexes):
             from ..query.shape.cards import cards_text
 
             return {"flows": cards_text(found)}
+        if args.command == "flow-changes" and args.written:
+            from ..planning.layer_checks import flow_check
+
+            found = await flow_check(service, args.layer, args.written)
+            if args.format == "json":
+                return found
+            from ..query.shape.versus import versus_text
+
+            return {"flow_check": versus_text(found)}
         if args.command == "flow-changes":
             from ..planning.layer_checks import flow_changes
 
