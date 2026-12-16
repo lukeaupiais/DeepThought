@@ -129,9 +129,26 @@ def parser():
         help="Earlier tree-sitter analysis; unchanged files need no parsing",
     )
     index.add_argument(
+        "--max-artifact-bytes",
+        type=int,
+        default=50_000_000,
+        help="Largest --previous-artifact read (default 50000000)",
+    )
+    index.add_argument(
         "--write-artifact",
         type=Path,
         help="Write this tree-sitter analysis here, for the next --previous-artifact",
+    )
+    index.add_argument(
+        "--record-keys",
+        type=Path,
+        help="Keep what identifies each record written here, so a later run "
+        "with --replace-snapshot writes only the records that changed",
+    )
+    index.add_argument(
+        "--replace-snapshot",
+        help="Change this snapshot (written with --record-keys, needed by "
+        "nothing else) into the new one in place; it is gone afterwards",
     )
     facts = commands.add_parser(
         "add-call-facts",
@@ -620,6 +637,43 @@ def index_scip(args, directory):
     return report, indexes
 
 
+def write_record_keys(path, snapshot_id, kept):
+    """Keep the record keys of the snapshot just written (``--record-keys``)."""
+    if "keys" not in kept:
+        path.unlink(missing_ok=True)
+        return
+    nodes, edges = kept["keys"]
+    staged = path.with_name(path.name + ".tmp")
+    staged.write_text(
+        json.dumps(
+            {
+                "snapshot_id": snapshot_id,
+                "content_hash": kept["content_hash"],
+                "nodes": {name: key.hex() for name, key in nodes.items()},
+                "edges": edges,
+            }
+        )
+    )
+    staged.replace(path)
+
+
+def read_record_keys(path, snapshot_id):
+    """The kept record keys of ``snapshot_id`` (``GraphWriter.replace``'s
+    ``previous``), or None when the file keeps another snapshot's or none."""
+    try:
+        kept = json.loads(path.read_text())
+        if kept.get("snapshot_id") != snapshot_id:
+            return None
+        return {
+            "snapshot_id": snapshot_id,
+            "content_hash": kept["content_hash"],
+            "nodes": {name: bytes.fromhex(key) for name, key in kept["nodes"].items()},
+            "edges": kept["edges"],
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def _report_coverage(report):
     for run in report["runs"]:
         if run["status"] != "indexed":
@@ -726,13 +780,26 @@ async def _execute(args, scip_report, scip_indexes):
                 from ..core.models import AnalysisResult
 
                 earlier = AnalysisResult.from_json(
-                    _read_artifact(args.previous_artifact, 50_000_000).decode("utf-8")
+                    _read_artifact(args.previous_artifact, args.max_artifact_bytes).decode("utf-8")
                 )
             analysis = reuse = None
             if args.scip_index is not None and "scip" not in names:
                 raise ValueError("--scip-index belongs to the scip tool")
             if args.max_files is not None and "data-contracts" not in names:
                 raise ValueError("--max-files belongs to the data-contracts tool")
+            if args.replace_snapshot is not None and args.record_keys is None:
+                raise ValueError("--replace-snapshot needs --record-keys")
+            replace = (
+                read_record_keys(args.record_keys, args.replace_snapshot)
+                if args.replace_snapshot is not None
+                else None
+            )
+            kept = {}
+
+            def keep_keys(payload, fingerprint):
+                from ..storage.graph.writer import record_keys
+
+                kept["keys"], kept["content_hash"] = record_keys(payload), fingerprint
 
             def make_tool(name):
                 tool = tool_registry.get_tool(
@@ -873,6 +940,8 @@ async def _execute(args, scip_report, scip_indexes):
                     # A revision read from the source names the source, not
                     # the facts: a changed engine publishes beside it.
                     distinct_on_conflict=args.snapshot is None,
+                    on_prepared=keep_keys if args.record_keys is not None else None,
+                    replace=replace,
                 )
             if not result.success:
                 raise ValueError(
@@ -895,7 +964,14 @@ async def _execute(args, scip_report, scip_indexes):
                 )
             if args.write_artifact is not None:
                 args.write_artifact.write_text(analysis.to_json() + "\n")
+            if args.record_keys is not None:
+                write_record_keys(args.record_keys, result.snapshot_id, kept)
             report = {**asdict(result), "source_revision": link.to_dict()}
+            if replace is not None:
+                # Whether the earlier snapshot was changed into this one.
+                report["replaced"] = (
+                    replace["snapshot_id"] if result.stats.nodes_updated else None
+                )
             if failed_tools:
                 report["failed_tools"] = failed_tools
             if earlier is not None:

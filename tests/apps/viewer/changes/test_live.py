@@ -58,7 +58,10 @@ class Store:
     def __init__(self):
         self.commits = {}
         self.dropped = []
+        self.replaced = []
         self.indexed = []
+        # Snapshots plans were made on.
+        self.planned = set()
 
     async def index(self, command):
         workspace = Path(command[4])
@@ -75,10 +78,20 @@ class Store:
         self.commits.setdefault(snapshot, [])
         if clean and commit not in self.commits[snapshot]:
             self.commits[snapshot].append(commit)
-        return {
+        report = {
             "snapshot_id": snapshot,
             "source_revision": {"linked": clean, "commit": commit},
         }
+        if "--record-keys" in command:
+            Path(command[command.index("--record-keys") + 1]).write_text("{}")
+        if "--replace-snapshot" in command:
+            # The earlier snapshot is changed into this one: it is gone.
+            old = command[command.index("--replace-snapshot") + 1]
+            if old != snapshot:
+                self.replaced.append(old)
+                self.commits.pop(old, None)
+                report["replaced"] = old
+        return report
 
     async def drop(self, snapshot):
         self.dropped.append(snapshot)
@@ -90,6 +103,9 @@ class Store:
     async def snapshot_of(self, commit):
         return next((s for s, c in self.commits.items() if commit in c), None)
 
+    async def held(self, snapshot):
+        return snapshot in self.planned
+
 
 def watcher(root, store):
     return LiveWorkspace(
@@ -99,6 +115,7 @@ def watcher(root, store):
         drop=store.drop,
         commits=store.linked,
         snapshot_of=store.snapshot_of,
+        held=store.held,
         interval=0.05,
         settle=0.05,
     )
@@ -152,6 +169,25 @@ class FileTests(unittest.TestCase):
             )
             self.assertNotIn("--previous-artifact", command)
             self.assertEqual(command[-2:], ["--write-artifact", str(root / "w.json")])
+            (root / "kept.json").write_text("x" * 70)
+            command = index_command(
+                root,
+                "repo",
+                previous=root / "kept.json",
+                keys=root / "keys.json",
+                replace="s1",
+            )
+            # The watcher's own artifact is read whatever its size.
+            at = command.index("--max-artifact-bytes")
+            self.assertEqual(command[at + 1], "70")
+            # No keys kept yet: nothing to change in place.
+            self.assertNotIn("--replace-snapshot", command)
+            (root / "keys.json").write_text("{}")
+            command = index_command(root, "repo", keys=root / "keys.json", replace="s1")
+            self.assertEqual(
+                command[-4:],
+                ["--record-keys", str(root / "keys.json"), "--replace-snapshot", "s1"],
+            )
 
 
 class LiveTests(unittest.IsolatedAsyncioTestCase):
@@ -184,10 +220,23 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(live.status()["changed_files"], ["a.py"])
                 # The kept analysis is passed on from the second run.
                 self.assertTrue(store.indexed[-1][1])
+                # The clean checkout is the base: it is never changed in place.
+                self.assertEqual(store.replaced, [])
                 (root / "c.py").write_text("x = 1\n")
                 await until(lambda: live.version == 3 and live.state == "ready")
-                # The earlier draft is gone; the base stays.
-                self.assertEqual(store.dropped, [first])
+                # The earlier draft was changed into the new one in place;
+                # the base stays.
+                self.assertEqual(store.replaced, [first])
+                self.assertEqual(store.dropped, [])
+                self.assertEqual(live.status()["written"], "in place")
+                # A draft a plan was made on is kept: written in full beside it.
+                store.planned.add(live.snapshot_id)
+                kept = live.snapshot_id
+                (root / "c.py").write_text("x = 2\n")
+                await until(lambda: live.version == 4 and live.state == "ready")
+                self.assertEqual(store.replaced, [first])
+                self.assertNotIn(kept, store.dropped)
+                self.assertEqual(live.status()["written"], "in full")
                 self.assertEqual(live.status()["changed_files"], ["a.py", "c.py"])
                 # Committing moves a HEAD base, and the live index links it.
                 git(root, "add", "-A")
@@ -439,8 +488,8 @@ class DropTests(unittest.IsolatedAsyncioTestCase):
                 id="layer-" + repo,
             )
         self.addAsyncCleanup(self._drop_layer, manager, repo)
-        await live._drop("two")
-        self.assertTrue(await count("two"))
+        self.assertTrue(await live._held("two"))
+        self.assertFalse(await live._held("one"))
         self.assertTrue(await writer.drop(repo, "two"))
 
     async def _drop_layer(self, manager, repo):

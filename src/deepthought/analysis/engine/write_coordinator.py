@@ -10,6 +10,7 @@ original source snapshots and semantic metadata remain recorded separately.
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
 import json
+import logging
 
 from deepthought.analysis.engine.post_processing.declaration_binding import (
     bind_declarations,
@@ -38,6 +39,8 @@ from deepthought.storage.graph.writer import (
     WriteStats,
     _collector_paused,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -412,6 +415,7 @@ class WriteCoordinator:
         failed_tools=(),
         distinct_on_conflict=False,
         on_prepared=None,
+        replace=None,
     ):
         """Atomically publish ordered primary/supplemental outputs as one graph.
 
@@ -421,7 +425,13 @@ class WriteCoordinator:
         ([{"tool", "error"}]) names tools that crashed before giving an
         output; the snapshot records them. ``distinct_on_conflict``: see
         ``GraphWriter.write``; the result names the identity published.
-        ``on_prepared``: see ``GraphWriter.write``.
+        ``on_prepared``: see ``GraphWriter.write``. ``replace``: a complete
+        snapshot of the repository nothing else needs, with its record keys
+        (see ``GraphWriter.replace``): it is changed into the new one in
+        place, so only the records that changed are written. When that
+        cannot be done (too much changed, the new snapshot is stored
+        already) the graph is written in full; the previous snapshot may be
+        gone either way.
         """
         outputs = list(outputs)
         revision = snapshot_id
@@ -430,13 +440,29 @@ class WriteCoordinator:
             merged, revision = _combine(
                 outputs, repo_url, snapshot_id, self.config, failed_tools
             )
-            stats = await self.graph_writer.write(
-                merged,
-                repo_url=repo_url,
-                snapshot_id=revision,
-                distinct_on_conflict=distinct_on_conflict,
-                on_prepared=on_prepared,
-            )
+            stats = None
+            if replace is not None and replace["snapshot_id"] != revision:
+                stats = await self.graph_writer.replace(
+                    merged,
+                    replace,
+                    repo_url=repo_url,
+                    snapshot_id=revision,
+                    on_prepared=on_prepared,
+                )
+                if stats.errors:
+                    logger.info(
+                        "Writing the graph in full, not in place: %s",
+                        "; ".join(stats.errors),
+                    )
+                    stats = None
+            if stats is None:
+                stats = await self.graph_writer.write(
+                    merged,
+                    repo_url=repo_url,
+                    snapshot_id=revision,
+                    distinct_on_conflict=distinct_on_conflict,
+                    on_prepared=on_prepared,
+                )
             revision = stats.snapshot_id or revision
         except (ValueError, TypeError, KeyError) as exc:
             stats = WriteStats(errors=[str(exc)], snapshot_id=revision)
