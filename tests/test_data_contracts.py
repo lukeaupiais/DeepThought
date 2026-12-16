@@ -34,7 +34,7 @@ from deepthought.analysis.tools.data_contracts.tables import (
     mongoose_pluralize,
     statement_tables,
 )
-from deepthought.analysis.tools.service_contracts.spring import _text_block
+from deepthought.analysis.adapters.frameworks.spring.web import _text_block
 from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,

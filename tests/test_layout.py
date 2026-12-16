@@ -383,6 +383,26 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.service_contracts.openapi",
         "deepthought.analysis.adapters.frameworks.openapi_generator.gradle",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings",
+        "deepthought.analysis.adapters.frameworks.spring.web",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.data_contracts.tables",
+        "deepthought.analysis.adapters.frameworks.spring.web",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.spring.web",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.messaging",
+        "deepthought.analysis.adapters.frameworks.spring.web",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.spring.web",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
 
 

@@ -28,7 +28,7 @@ from pathlib import Path
 import re
 
 from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
-from deepthought.analysis.tools.service_contracts.spring import (
+from deepthought.analysis.adapters.frameworks.spring.web import (
     _Imports,
     _Values,
     _annotations,
