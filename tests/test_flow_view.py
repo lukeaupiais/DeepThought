@@ -1,0 +1,227 @@
+"""Flows of one component, step by step (apps/viewer/flow_view.py)."""
+
+from deepthought.apps.viewer.flow_view import assemble_flows, signature_of
+
+ROUTE = {"relation": "HANDLES", "id": "route", "name": "GET /items/{id}", "line": 44}
+
+
+def code(name, file, start, end):
+    return {
+        "id": f"{file}::{name}",
+        "name": name,
+        "file": file,
+        "start": start,
+        "end": end,
+    }
+
+
+def row(
+    entry, code_, order, effects, triggers=(), unresolved=0, file="catalog/main.go"
+):
+    return {
+        "entry": f"{file}::{entry}",
+        "entry_name": entry,
+        "entry_file": file,
+        "entry_line": 30,
+        "triggers": list(triggers),
+        "code": code_,
+        "order": order,
+        "effects": effects,
+        "unresolved": unresolved,
+    }
+
+
+TABLE = {"id": "items", "name": "items"}
+
+
+def handler_rows():
+    """A Go route handler that loads an item through an interface and
+    stops when the load fails, then answers the item."""
+    route = dict(
+        ROUTE,
+        carries=[
+            {
+                "direction": "response",
+                "name": "Item",
+                "file": "catalog/main.go",
+                "line": 10,
+            }
+        ],
+    )
+    check = {"relation": "CALLS", "line": 32, "decides": "failure:stops", "name": None}
+    return [
+        row(
+            "server.getItem",
+            code("server.getItem", "catalog/main.go", 30, 38),
+            [],
+            [
+                dict(check, id="Store.Load", name="Store.Load"),
+                dict(check, id="sqlStore.Load", name="sqlStore.Load"),
+            ],
+            [route],
+            unresolved=4,
+        ),
+        row(
+            "server.getItem",
+            code("sqlStore.Load", "catalog/main.go", 22, 27),
+            [32],
+            [
+                {
+                    "relation": "READS",
+                    "line": 24,
+                    "id": "items",
+                    "name": "items",
+                    "table": None,
+                },
+                {
+                    "relation": "READS_COLUMN",
+                    "line": 24,
+                    "id": "items.price",
+                    "name": "items.price",
+                    "table": TABLE,
+                },
+                {
+                    "relation": "READS_COLUMN",
+                    "line": 24,
+                    "id": "items.id",
+                    "name": "items.id",
+                    "table": TABLE,
+                },
+            ],
+            [route],
+            unresolved=2,
+        ),
+        row(
+            "server.getItem",
+            code("Store.Load", "catalog/main.go", 17, 17),
+            [32],
+            [],
+            [route],
+        ),
+    ]
+
+
+def test_steps_follow_the_code_in_the_order_it_runs():
+    view = assemble_flows("shop", "s1", {"id": "c", "name": "catalog"}, handler_rows())
+    (flow,) = view["flows"]
+    assert [t["name"] for t in flow["triggers"]] == ["GET /items/{id}"]
+    words = [signature_of(s) for s in flow["steps"]]
+    # The table read inside the call comes before the check on the call's
+    # failure; the interface and its implementation give one check.
+    assert words == [
+        "reads items (id, price)",
+        "checks Load (fails) stops",
+        "answers Item",
+    ]
+    assert (
+        flow["steps"][0]["file"] == "catalog/main.go" and flow["steps"][0]["line"] == 24
+    )
+    assert flow["unresolved"] == 6
+    assert flow["code"] == 3
+    assert "plan" not in view
+
+
+def test_an_uncalled_entry_needs_steps_and_requests_join_their_handler():
+    rows = [
+        row(
+            "helper",
+            code("helper", "web/src/util.ts", 1, 3),
+            [],
+            [],
+            file="web/src/util.ts",
+        ),
+        row(
+            "showItem",
+            code("showItem", "web/src/page.ts", 3, 6),
+            [],
+            [],
+            file="web/src/page.ts",
+        ),
+        row(
+            "showItem",
+            code("fetchItem", "web/src/api.ts", 7, 10),
+            [4],
+            [
+                {
+                    "relation": "REQUESTS",
+                    "line": 8,
+                    "id": "route",
+                    "name": "GET /items/{id}",
+                    "table": None,
+                    "answer": "catalog::getItem",
+                }
+            ],
+            file="web/src/page.ts",
+        ),
+        row(
+            "testFetch",
+            code("testFetch", "web/src/api.test.ts", 1, 9),
+            [],
+            [
+                {
+                    "relation": "READS_ENV",
+                    "line": 2,
+                    "id": "env",
+                    "name": "API",
+                    "table": None,
+                }
+            ],
+            file="web/src/api.test.ts",
+        ),
+    ]
+    view = assemble_flows("shop", "s1", {"id": "w", "name": "web"}, rows)
+    assert [f["name"] for f in view["flows"]] == ["showItem"]
+    (step,) = view["flows"][0]["steps"]
+    assert (step["kind"], step["target"], step["to"]) == (
+        "requests",
+        "GET /items/{id}",
+        "catalog::getItem",
+    )
+
+
+def test_a_plan_colours_steps_and_flows_and_draws_added_code():
+    places = [
+        {
+            "role": "edit",
+            "name": "items.price",
+            "file": None,
+            "line": None,
+            "endpoint": {"id": "items.price"},
+        },
+        {
+            "role": "gap",
+            "name": "server.getItem",
+            "file": "catalog/main.go",
+            "line": 32,
+            "endpoint": {},
+        },
+        {
+            "role": "added",
+            "name": "price is 0",
+            "file": "catalog/main.go",
+            "line": 33,
+            "endpoint": {},
+        },
+        {
+            "role": "covered",
+            "name": "elsewhere",
+            "file": "other.go",
+            "line": 3,
+            "endpoint": {},
+        },
+    ]
+    view = assemble_flows(
+        "shop", "s1", {"id": "c", "name": "catalog"}, handler_rows(), places
+    )
+    (flow,) = view["flows"]
+    assert flow["plan"] == "red"
+    assert flow["plan_counts"] == {"red": 1, "indigo": 2, "grey": 0}
+    assert [(s["kind"], s.get("plan")) for s in flow["steps"]] == [
+        ("reads", "indigo"),
+        ("checks", "red"),
+        ("planned", "indigo"),
+        ("answers", None),
+    ]
+    # Planned code is drawn but is not part of what the code does today.
+    assert "planned price is 0" not in flow["signature"]
+    assert view["plan"] == {"red": 1, "indigo": 0, "grey": 0}

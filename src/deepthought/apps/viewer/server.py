@@ -9,6 +9,8 @@ endpoints over ``SystemViews``:
 - ``GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=][&line=]``:
   one component, folder, file or declaration from the inside, or with
   ``line`` the stored links behind one of its lines;
+- ``GET /api/view/flows?repo=&snapshot=&component=[&plan=]``: what the
+  component does, one flow per entry, step by step;
 - ``GET /api/view/architecture?repo=&snapshot=[&area=][&group_by=]``: the
   drawn architecture, its areas or the boxes of one area, grouped by owner,
   namespace, compose_profile, folder or links;
@@ -273,6 +275,16 @@ class ViewServer:
                         _required(query, "path"),
                         int(line),
                         group_by=query.get("group_by") or None,
+                    ),
+                )
+            if path == "/api/view/flows":
+                return _json(
+                    200,
+                    await self.views.flows(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "component"),
+                        **_plan(query),
                     ),
                 )
             if path == "/api/view/inside":

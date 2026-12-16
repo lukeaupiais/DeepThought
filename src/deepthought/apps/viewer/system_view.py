@@ -874,6 +874,43 @@ class SystemViews:
         _mark_tests(view, files)
         return view
 
+    async def flows(self, repo_url, snapshot_id, component, plan=None):
+        """The flows of one component, step by step (``flow_view``); with
+        ``plan``, each step and flow in the plan's colour."""
+        from .flow_view import ANSWERED_BY, FLOWS_QUERY, assemble_flows
+
+        _text(component, "component")
+        found = await self._rows(
+            "MATCH (c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$component}) "
+            "OPTIONAL MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[:PART_OF]->(c) "
+            "RETURN properties(c) AS component, collect(f.file_path) AS files",
+            repo_url,
+            snapshot_id,
+            component=component,
+        )
+        if not found:
+            raise ValueError("no such component in this snapshot")
+        properties = decode_properties(found[0]["component"])
+        files = sorted(f for f in found[0]["files"] if f)
+        rows = await self._rows(
+            FLOWS_QUERY, repo_url, snapshot_id, files=files, answered=ANSWERED_BY
+        )
+        places = None
+        if plan is not None:
+            _, places, _ = await self._plan_marks(repo_url, snapshot_id, plan)
+        return assemble_flows(
+            repo_url,
+            snapshot_id,
+            {
+                "id": component,
+                "name": properties.get("display_name") or properties.get("name"),
+            },
+            rows,
+            places,
+        )
+
     async def source(self, repo_url, snapshot_id, path, first=None, last=None):
         """The text of a file of the snapshot (``source_view.read_source``)."""
         _text(path, "path")
