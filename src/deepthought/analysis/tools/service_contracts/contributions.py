@@ -62,7 +62,29 @@ declaration of the repository the type extends, as the index resolves
 them): it returns the members the language plugin read, with the names
 the framework's serializer gives them (leaving out one whose name it
 cannot tell); renames apply in the order the plugins loaded.
+
+``GO_ROUTERS``: a ``GoRouter`` for a Go HTTP router library: the import
+``packages`` declaring its router types, the ``model`` of its API
+(``go_routes.RouterModel``: the methods registering routes, where the path
+and handler are among their arguments, groups and mounts) and the evidence
+``rule`` of the routes it declares. A route is a call whose receiver the
+Go type checker types as one of the model's router types.
+
+``GO_HANDLER_BODIES``: a ``GoHandlerBodies`` for a Go library whose
+handlers read their request body or write their reply through methods:
+``calls`` maps (import path of the declaring package, receiver type,
+method) to (direction, "request" or "response", index of the argument
+holding the body); ``imports`` are the import path prefixes that mark a
+file whose handlers may make such calls.
+
+``SCRIPT_CLIENT_METHODS``: a ``ScriptClientMethod`` for a JavaScript or
+TypeScript HTTP client whose request method is called with fetch's shape
+(``send(url, {method, ...})``, GET without a method): ``symbol``, a
+pattern of the SCIP symbol the index resolves the called name to, and
+the ``client`` name the requests are recorded under.
 """
+
+import re
 
 from dataclasses import dataclass
 from typing import Callable
@@ -75,6 +97,9 @@ PROJECT_ROUTE_READERS = "service_contracts.project_route_readers"
 MESSAGE_READERS = "service_contracts.message_readers"
 GENERATED_CLIENTS = "service_contracts.generated_clients"
 WIRE_NAMES = "service_contracts.wire_names"
+GO_ROUTERS = "service_contracts.go_routers"
+GO_HANDLER_BODIES = "service_contracts.go_handler_bodies"
+SCRIPT_CLIENT_METHODS = "service_contracts.script_client_methods"
 
 
 @dataclass(frozen=True)
@@ -89,6 +114,41 @@ class WireNames:
     members: Callable | None = None
     fold_case: bool = False
     rename: Callable | None = None
+
+
+@dataclass(frozen=True)
+class GoRouter:
+    packages: tuple[str, ...]
+    model: object
+    rule: object
+
+
+@dataclass(frozen=True)
+class GoHandlerBodies:
+    calls: dict
+    imports: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ScriptClientMethod:
+    symbol: re.Pattern
+    client: str
+
+
+def _values(point):
+    return tuple(c.value for c in plugin_registry.contributions(point))
+
+
+def go_routers():
+    return _values(GO_ROUTERS)
+
+
+def go_handler_bodies():
+    return _values(GO_HANDLER_BODIES)
+
+
+def script_client_methods():
+    return _values(SCRIPT_CLIENT_METHODS)
 
 
 def _readers(point):

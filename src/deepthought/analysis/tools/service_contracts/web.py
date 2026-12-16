@@ -30,6 +30,7 @@ from .folding import (
     environment_sources,
     text,
 )
+from .contributions import script_client_methods
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
 from .model import HttpRequest, HttpRoute, Unread
@@ -3476,18 +3477,18 @@ def extract_javascript(context, nest=None, axios_imports=None):
                     module,
                 )
                 continue
-            if (
-                verb == "send"
-                and positional
-                and context.client_of is not None
-                and context.client_of(
+            fetch_shaped = {m.client for m in script_client_methods()}
+            client = (
+                context.client_of(
                     context.file, function.child_by_field_name("property")
                 )
-                == "pocketbase"
-            ):
-                # PocketBase's JavaScript SDK: send(path, options) requests
-                # a path of the client's server, with the options' method
-                # (GET without one), as fetch's options give it.
+                if fetch_shaped and positional and context.client_of is not None
+                else None
+            )
+            if client in fetch_shaped:
+                # A client method a framework plugin contributes, called as
+                # fetch is (send(url, options)): the options' method, GET
+                # without one.
                 init = positional[1] if len(positional) > 1 else None
                 options = _js_object(init, content)
                 default = "GET" if init is None or init.type == "object" else None
@@ -3497,7 +3498,7 @@ def extract_javascript(context, nest=None, axios_imports=None):
                         _fetch_method(f, m, d, i),
                         f.evaluate(u),
                     ),
-                    "pocketbase",
+                    client,
                 )
                 continue
             if verb in _OPENAPI_FETCH_VERBS and positional:
