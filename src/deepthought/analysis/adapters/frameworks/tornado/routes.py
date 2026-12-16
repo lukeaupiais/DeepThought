@@ -20,11 +20,11 @@ also answers the methods those answer (GET, and HEAD for static files). Tornado 
 
 import re
 
-from ..tree_sitter.syntax import identifier
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
 from deepthought.analysis.adapters.frameworks.django.urls import _regex_path
-from .folding import Folder, text
-from .http import PLACEHOLDER, join_paths
-from .model import HttpRoute, Unread
+from deepthought.analysis.tools.service_contracts.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER, join_paths
+from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 # A class of Tornado's that handles requests: group 1 is the class.
 _TORNADO = re.compile(
