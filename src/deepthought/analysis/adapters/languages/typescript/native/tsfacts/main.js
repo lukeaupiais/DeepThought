@@ -50,7 +50,7 @@
 // `declare const NAME` without initializer takes the value the innermost
 // project around the file using it defines.
 //
-// Usage: node main.js TYPESCRIPT_MODULE ROOT DEFINES < files (one relative
+// Usage: node main.js TYPESCRIPT_MODULE ROOT DEFINES UNBUILT STAND_INS < files (one relative
 // path a line)
 "use strict";
 
@@ -189,6 +189,25 @@ function configs() {
 // default library or @types package is loaded.
 const QUIET = { noLib: true, types: [], noEmit: true, skipLibCheck: true };
 
+// Configurations read in place of missing ones the repository's configs
+// extend (a file a framework generates by running its config), as JSON
+// {relative path: configuration}: argv[6].
+const standIns = new Map(
+  Object.entries(JSON.parse(process.argv[6] || "{}")).map(([file, config]) => [
+    path.resolve(root, file),
+    JSON.stringify(config),
+  ]),
+);
+const configHost = {
+  ...ts.sys,
+  fileExists: (file) => standIns.has(path.resolve(file)) || ts.sys.fileExists(file),
+  readFile: (file, encoding) => {
+    const standIn = standIns.get(path.resolve(file));
+    return standIn !== undefined ? standIn : ts.sys.readFile(file, encoding);
+  },
+  onUnRecoverableConfigFileDiagnostic: () => {},
+};
+
 function programs() {
   const made = [];
   const covered = new Set();
@@ -201,14 +220,7 @@ function programs() {
   while (queue.length > 0) {
     const config = queue.shift();
     if (!fs.existsSync(config)) continue;
-    const parsed = ts.getParsedCommandLineOfConfigFile(
-      config,
-      { allowJs: true },
-      {
-        ...ts.sys,
-        onUnRecoverableConfigFileDiagnostic: () => {},
-      },
-    );
+    const parsed = ts.getParsedCommandLineOfConfigFile(config, { allowJs: true }, configHost);
     if (!parsed) {
       emit({ error: relative(config) });
       continue;

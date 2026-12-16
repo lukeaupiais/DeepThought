@@ -126,6 +126,7 @@ from . import nats as nats_subjects
 from . import python_payloads
 from .payloads import wire_fields
 from ..scip.calls import ScipReferences
+from ..scip.indexers import stand_in_configs
 from .gateways import (
     caddy_routes,
     nginx_routes,
@@ -4002,6 +4003,7 @@ def _script_constants(root, sources):
         list(scripts),
         defines,
         unbuilt=js_dependencies.unbuilt_entries(root, built_too=True),
+        stand_ins=stand_in_configs(root),
     )
     return ScriptConstants(scripts, facts, defines)
 
