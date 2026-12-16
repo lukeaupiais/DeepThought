@@ -193,7 +193,12 @@ LIST_LIMIT = 10
 _LIST_REACHED = (
     "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
     "OPTIONAL MATCH (d)-[:HANDLES|READS_ENV]->(c) "
-    "WITH collect(d) + collect(c) AS found UNWIND found AS n "
+    # A route whose file is its handler (routing by file path) is handled by
+    # every declaration the file holds.
+    "OPTIONAL MATCH (f:File {repo_url: d.repo_url, snapshot_id: d.snapshot_id, "
+    "path: d.file_path})-[:HANDLES]->(h) "
+    "WITH d, collect(c) + collect(h) AS linked "
+    "WITH [d] + linked AS found UNWIND found AS n "
     "WITH DISTINCT n WHERE n:HttpRoute OR n:EnvironmentVariable "
     "RETURN elementId(n) AS id, n:HttpRoute AS route, "
     "coalesce(n.path, n.name) AS name, n.service AS service"
