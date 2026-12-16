@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
-from deepthought.query.shape.cards import cards_text
+from deepthought.query.shape.cards import card_text, cards_text
 from deepthought.query.shape.flows import build_cards, select, signature
 
 from test_call_facts import _run
@@ -251,3 +251,38 @@ class FlowsOnAStoredGraphTests(unittest.TestCase):
         self.assertEqual(reprice["start"]["how"], "no known caller")
         self.assertIn("items.price", {e["what"] for e in reprice["writes"]})
         self.assertEqual(reprice["shares_data_with"], ["GET /items/{var}"])
+
+
+class ValueCheckTests(unittest.TestCase):
+    def test_values_one_condition_tests_are_checks_on_one_line(self):
+        card = build_cards(
+            [ENTRY],
+            {},
+            {"h": {"h": []}},
+            {
+                "h": [
+                    _fact(
+                        "READS_FIELD", "Item.owner_id", decides="answer:stops", line=5
+                    ),
+                    _fact("READS_FIELD", "User.id", decides="answer:stops", line=5),
+                    _fact("READS_VALUE", "settings.DEBUG", decides="answer", line=8),
+                ]
+            },
+            {},
+            {},
+            set(),
+        )[0]
+        self.assertEqual(
+            [(e["what"], e["link"]) for e in card["checks"]],
+            [
+                ("Item.owner_id", "READS_FIELD"),
+                ("User.id", "READS_FIELD"),
+                ("settings.DEBUG", "READS_VALUE"),
+            ],
+        )
+        self.assertIn("checks Item.owner_id answer:stops", signature(card))
+        text = card_text(card)
+        self.assertIn(
+            "values Item.owner_id, User.id are tested, then the flow stops", text
+        )
+        self.assertIn("value settings.DEBUG is tested, then the flow branches", text)

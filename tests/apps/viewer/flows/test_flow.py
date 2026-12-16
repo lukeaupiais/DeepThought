@@ -251,3 +251,35 @@ def test_new_code_from_a_plan_layer_goes_at_the_line_its_step_names():
     _place_new_code(planned, overlay)
     assert planned[0]["at"] == 32
     assert "at" not in planned[1]
+
+
+def test_a_branch_on_a_field_is_a_check_on_a_value():
+    view = assemble_flows(
+        "shop",
+        "s1",
+        {"id": "catalog", "name": "catalog"},
+        [
+            row(
+                "server.getItem",
+                code("server.getItem", "catalog/main.go", 30, 38),
+                [],
+                [
+                    {
+                        "relation": "READS_FIELD",
+                        "line": 33,
+                        "decides": "answer:stops",
+                        "id": "Item.Hidden",
+                        "name": "Item.Hidden",
+                    }
+                ],
+                triggers=[ROUTE],
+            )
+        ],
+    )
+    (step,) = view["flows"][0]["steps"]
+    assert (step["kind"], step["target"], step["detail"], step["stops"]) == (
+        "checks",
+        "Hidden",
+        "value",
+        True,
+    )

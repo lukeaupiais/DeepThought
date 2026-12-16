@@ -899,7 +899,9 @@ the chat model. The port answers from stored edges only:
   the same walk (`shape/walk.py`, rows from `shape/steps.py`). Each flow's signature is what it
   reads (READS, READS_COLUMN, READS_ENV, READS_CONFIG, READS_METADATA,
   USES_DATASTORE), checks (CALLS with `decides`, and the handler's
-  `catch_handling`), writes (WRITES, WRITES_COLUMN, SETS_METADATA), sends
+  `catch_handling`; READS_FIELD and READS_VALUE with `decides`, a branch on
+  a field's or module value's value such as `if not user.is_superuser and
+  item.owner_id != user.id: raise`), writes (WRITES, WRITES_COLUMN, SETS_METADATA), sends
   (REQUESTS, PUBLISHES) and answers or takes (the contract's CARRIES in
   the handler's process or a shared schema, never a copy in the code of a
   client that requests or publishes the contract), plus the calls in it nothing resolved for

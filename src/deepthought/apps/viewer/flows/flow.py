@@ -10,8 +10,9 @@ know). Along the way each declaration contributes its steps, read from
 links the graph already holds:
 
 - ``reads`` / ``writes``: a table, with the columns read or written;
-- ``checks``: a call whose answer or failure a branch tests (``decides`` on
-  the CALLS link), and whether the branch stops there;
+- ``checks``: a call's answer or failure, or a field or module value, that
+  a branch tests (``decides`` on the CALLS, READS_FIELD or READS_VALUE
+  link), and whether the branch stops there;
 - ``requests`` / ``sends``: a contract it requests or a message it
   publishes, joined to the code that handles it (and the part that code
   is in) when the graph knows one, so a flow leads on into the next;
@@ -40,6 +41,9 @@ FLOWS_KEPT = 40
 STEPS_KEPT = 40
 LAST = 10**9
 
+# Links that are a step where a branch tests what they give (``decides``):
+# a call's answer, a field's or module value's value.
+CHECK_LINKS = ("CALLS", "READS_FIELD", "READS_VALUE")
 # How each link reads as a step.
 STEP_OF = {
     "READS": "reads",
@@ -76,18 +80,23 @@ def _steps(code, order, effects):
     for effect in effects:
         relation = effect["relation"]
         line = effect.get("line") or code.get("start")
-        if relation == "CALLS":
+        if relation in CHECK_LINKS:
             decides = effect.get("decides") or ""
             what, _, stops = decides.partition(":")
             steps.append(
                 {
                     "kind": "checks",
                     "target": _tail(effect.get("name")),
-                    "detail": "fails" if what == "failure" else "answer",
+                    "detail": (
+                        ("missing" if what == "failure" else "value")
+                        if relation != "CALLS"
+                        else ("fails" if what == "failure" else "answer")
+                    ),
                     "stops": stops == "stops",
                     "ids": [effect.get("id")],
                     "line": line,
-                    # The branch runs after the call returns.
+                    # The branch runs after the call returns or the value
+                    # is read.
                     "key": order + [line, LAST],
                 }
             )

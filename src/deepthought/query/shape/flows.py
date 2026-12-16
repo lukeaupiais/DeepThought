@@ -54,6 +54,10 @@ READ_LINKS = (
 )
 WRITE_LINKS = ("WRITES", "WRITES_COLUMN", "SETS_METADATA")
 SEND_LINKS = ("REQUESTS", "PUBLISHES")
+# Reads of a field or module value a branch tests (``decides``): a check
+# on a value, as a CALLS link with ``decides`` is a check on an answer.
+VALUE_CHECK_LINKS = ("READS_FIELD", "READS_VALUE")
+CHECK_LINKS = ("CALLS", *VALUE_CHECK_LINKS)
 ENTRY_LINKS = ("HANDLES", "CONSUMES")
 WALK_LINKS = ("CALLS", "DISPATCHES_TO")
 # Links that start a flow from outside the code base: what calls or names a
@@ -85,7 +89,7 @@ _EFFECTS = (
 
 _FACTS = (
     "MATCH (d)-[r]->(x) WHERE elementId(d) IN $ids AND type(r) IN $links "
-    "AND (type(r) <> 'CALLS' OR r.decides IS NOT NULL) "
+    "AND (NOT type(r) IN $checks OR r.decides IS NOT NULL) "
     "RETURN elementId(d) AS id, d.name AS within, "
     "coalesce(d.file_path, d.path) AS file, type(r) AS how, r.line AS line, "
     "r.evidence_type AS evidence, r.decides AS decides, "
@@ -106,8 +110,7 @@ _CONTRACT_USERS = (
     "coalesce(d.file_path, d.path) AS file, r.line AS line, type(r) AS how"
 )
 
-_FACT_LINKS = list(READ_LINKS + WRITE_LINKS + SEND_LINKS) + [
-    "CALLS",
+_FACT_LINKS = list(READ_LINKS + WRITE_LINKS + SEND_LINKS + CHECK_LINKS) + [
     "HAS_UNRESOLVED_CALL",
 ]
 
@@ -150,6 +153,7 @@ def _element(kind, row):
     if kind == "checks":
         return {
             "what": target,
+            "link": how,
             "decides": row["decides"],
             "handling": row["handling"],
             "within": row["within"],
@@ -181,7 +185,7 @@ def _kind_of(row):
         return "writes"
     if how in SEND_LINKS:
         return "sends"
-    if how == "CALLS":
+    if how in CHECK_LINKS:
         return "checks"
     if how == "HAS_UNRESOLVED_CALL":
         return None if row["reason"] in EXTERNAL_REASONS else "blind"
@@ -193,6 +197,8 @@ def _key(kind, element):
     how it is used, not where. Interface and implementation calls at one
     line test the same answer, so a check is keyed by its place too."""
     if kind == "checks":
+        if element.get("link") in VALUE_CHECK_LINKS:
+            return (element["at"], element["decides"], element["what"])
         return (element["at"], element["decides"])
     if kind == "blind":
         return (element["what"], element["at"])
@@ -394,7 +400,12 @@ async def flow_cards(read, *, max_depth=12, max_nodes=5000, max_roots=500):
     facts = defaultdict(list)
     ids = sorted(nodes)
     for chunk in range(0, len(ids), 500):
-        for row in await read(_FACTS, ids=ids[chunk : chunk + 500], links=_FACT_LINKS):
+        for row in await read(
+            _FACTS,
+            ids=ids[chunk : chunk + 500],
+            links=_FACT_LINKS,
+            checks=list(CHECK_LINKS),
+        ):
             facts[row["id"]].append(row)
     contracts = sorted({e["contract_id"] for e in entries})
     carries, users = defaultdict(list), defaultdict(list)

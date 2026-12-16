@@ -46,7 +46,17 @@ def _sure(evidence):
 def _check(e):
     what, decides = e["what"], e["decides"] or ""
     side, _, stops = decides.partition(":")
-    text = f"{what} {'fails or gives nothing' if side == 'failure' else 'answers'}, then the flow "
+    if e.get("link") in ("READS_FIELD", "READS_VALUE"):
+        many = e.get("many")
+        tested = (
+            ("are" if many else "is")
+            + " tested"
+            + (" for nothing" if side == "failure" else "")
+        )
+        text = f"{'values' if many else 'value'} {what} {tested}, then the flow "
+    else:
+        answer = "fails or gives nothing" if side == "failure" else "answers"
+        text = f"{what} {answer}, then the flow "
     text += "stops" if stops else "branches"
     if e.get("handling"):
         text += f" ({e['handling']})"
@@ -70,6 +80,24 @@ def _passed_back(e):
     """A failure the flow only hands back to its caller: it decides nothing
     of its own, so the text counts it instead of listing it."""
     return e["decides"] == "failure:stops" and e.get("handling") == "returns the error"
+
+
+def _one_test(elements):
+    """Values one condition tests together (``a.owner_id != user.id``) on
+    one line: same place, same branch."""
+    out, held = [], {}
+    for e in elements:
+        if e.get("link") not in ("READS_FIELD", "READS_VALUE"):
+            out.append(e)
+            continue
+        key = (e["at"], e["decides"], e.get("within"))
+        if key in held:
+            held[key]["what"] += f", {e['what']}"
+            held[key]["many"] = True
+            continue
+        held[key] = {**e}
+        out.append(held[key])
+    return out
 
 
 def _folded(kind, elements):
@@ -116,6 +144,8 @@ def card_text(card, *, full=False):
         if kind == "checks" and not full:
             passed = [e for e in elements if _passed_back(e)]
             elements = [e for e in elements if not _passed_back(e)]
+        if kind == "checks":
+            elements = _one_test(elements)
         for e, columns in _folded(kind, elements):
             line = _line(kind, e)
             if columns:

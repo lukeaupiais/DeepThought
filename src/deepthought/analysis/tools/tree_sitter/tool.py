@@ -2314,6 +2314,7 @@ class TreeSitterTool(AnalysisTool):
                         "sites": use.sites,
                         **({"lines": list(use.lines)} if use.sites > 1 else {}),
                         **({"returned": True} if use.returned else {}),
+                        **({"decides": use.decides} if use.decides else {}),
                         **_produced(use.producer),
                         **_evidence(USE_RULES[use.kind]),
                     },
