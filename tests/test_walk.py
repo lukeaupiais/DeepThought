@@ -1,8 +1,8 @@
 """Which folders a walk of a repository's own files enters."""
 
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from deepthought.common.walk import is_go_vendor, kept_directories
 
@@ -25,6 +25,24 @@ class WalkTest(unittest.TestCase):
             Path(root, "vendor").mkdir()
             self.assertFalse(is_go_vendor(Path(root, "vendor")))
             self.assertEqual(kept_directories(root, ["vendor"]), ["vendor"])
+
+    def test_nested_checkouts_are_left_out(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, ".git").mkdir()
+            Path(root, "src").mkdir()
+            clone = Path(root, "third_party", "lib")
+            clone.mkdir(parents=True)
+            Path(clone, ".git").mkdir()
+            worktree = Path(root, ".worktrees", "feature")
+            worktree.mkdir(parents=True)
+            Path(worktree, ".git").write_text("gitdir: ../../.git/worktrees/feature\n")
+            self.assertEqual(
+                kept_directories(root, ["src", ".worktrees"]), [".worktrees", "src"]
+            )
+            self.assertEqual(
+                kept_directories(Path(root, ".worktrees"), ["feature"]), []
+            )
+            self.assertEqual(kept_directories(Path(root, "third_party"), ["lib"]), [])
 
 
 if __name__ == "__main__":
