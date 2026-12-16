@@ -4150,7 +4150,9 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         # answer leaves (nothing calls it), outer hands it on to top.
         self.assertEqual(stated, {"page", "top"}, stated)
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertTrue(report["green"].startswith("not yet"), report["green"])
+        # They are listed to check, whatever is decided: no decision is owed.
+        self.assertEqual(report["green"], "yes", report["green"])
+        self.assertIn("Uses what the change changes", report["final_answer"])
         # Code only its own file uses reaches no one new.
         private = await plan_loop.edit_plan(
             self.service,
@@ -4249,23 +4251,18 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("not_added", widened, widened)
 
-    async def test_a_statement_lists_what_it_reaches_to_decide_until_green(self):
+    async def test_a_statement_lists_what_it_reaches_and_nothing_takes_it_out(self):
         plan, names = await self.open()
         answer = await self.step(
             plan, names, exactly=[{"kind": "range", "why": "results capped"}]
         )
         self.assertNotIn("not_added", answer, answer)
-        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertTrue(report["green"].startswith("not yet"), report["green"])
-        self.assertIn("Not green yet", report["final_answer"])
         exported = await plan_loop.export_plan(self.service, plan)
         stated = [p for p in exported["places"] if p.get("kind") == "stated"]
-        names = {p["name"] for p in stated}
-        self.assertTrue({"outer", "page"} <= names, stated)
+        self.assertTrue({"outer", "page"} <= {p["name"] for p in stated}, stated)
         groups = sorted({p.get("group") for p in stated if p.get("group")})
-        # Until decided they count as changing in the plan's answer.
-        self.assertIn("page", plan_loop.final_answer(exported))
-        await plan_loop.edit_plan(
+        # No verdict takes a place the graph reaches out of the plan.
+        dismissed = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[
@@ -4277,9 +4274,10 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
+        self.assertIn("not_decided", dismissed, dismissed)
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertEqual(report["green"], "yes", report["green"])
-        self.assertNotIn("Not green yet", report["final_answer"])
+        self.assertIn("page", report["final_answer"])
 
     async def test_places_are_decided_only_once_every_step_stands(self):
         repo, snapshot, names = await self.write(
@@ -4402,7 +4400,9 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("+    target: f.target,", report["apply"]["patch"])
 
-    async def test_removing_a_step_that_breaks_places_takes_a_reason(self):
+    async def test_a_reworded_step_keeps_what_it_breaks_and_a_removed_one_drops_it(
+        self,
+    ):
         repo, snapshot, names = await self.write(
             {
                 "package.json": '{"name": "views", "version": "1.0.0"}\n',
@@ -4452,16 +4452,14 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         steps = plan_loop._steps(await plan_loop._load(self.service, plan, "draft"))
         self.assertNotIn(step, steps)
         step = next(iter(steps))
-        refused = await plan_loop.edit_plan(self.service, plan=plan, remove_step=[step])
-        self.assertEqual(refused.get("not_removed"), [step], refused)
-        self.assertIn("src/save.ts", refused["says"])
-        removed = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            remove_step=[step],
-            reason="the target travels inside the existing value",
-        )
+        # Removing it is a design choice: the copies leave with it.
+        removed = await plan_loop.edit_plan(self.service, plan=plan, remove_step=[step])
         self.assertNotIn("not_removed", removed, removed)
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertFalse(
+            [p for p in exported["places"] if p["file"] == "src/save.ts"],
+            exported["places"],
+        )
 
     async def test_a_green_plan_passes_a_new_parameter_where_callers_have_it(self):
         report = await self.green_report(
