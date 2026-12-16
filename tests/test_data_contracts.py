@@ -1604,6 +1604,7 @@ class SqlAlchemyTests(unittest.TestCase):
                     "classes": 0,
                     "calls": 0,
                     "values": 0,
+                    "row_writes": 0,
                 },
             },
         )
@@ -1817,6 +1818,7 @@ class SqlModelTests(unittest.TestCase):
                     "classes": 0,
                     "calls": 0,
                     "values": 0,
+                    "row_writes": 0,
                 },
             },
         )
@@ -1865,6 +1867,7 @@ class SqlModelTests(unittest.TestCase):
                     "classes": 0,
                     "calls": 0,
                     "values": 0,
+                    "row_writes": 0,
                 },
             },
         )
@@ -1977,6 +1980,7 @@ class SqlAlchemyGenericTests(unittest.TestCase):
                 "classes": 4,
                 "calls": 2,
                 "values": 0,
+                "row_writes": 0,
             },
         )
 
@@ -2056,6 +2060,63 @@ SQLALCHEMY_GENERIC_VALUES = {
 }
 
 
+SQLALCHEMY_GENERIC_ROWS = {
+    "pyproject.toml": '[project]\nname = "app"\n',
+    "app/__init__.py": "",
+    "app/models.py": "from sqlalchemy.orm import DeclarativeBase\n"
+    "class Base(DeclarativeBase):\n"
+    "    def apply(self, **values):\n"
+    "        for key, value in values.items():\n"
+    "            setattr(self, key, value)\n"
+    "    def describe(self):\n"
+    "        return repr(self)\n"
+    "class Note(Base):\n"
+    '    __tablename__ = "notes"\n',
+    # Rows fetched by one method and changed or deleted by another.
+    "app/repo.py": "from sqlalchemy import select\n"
+    "from .models import Base\n"
+    "class Repo[M: Base]:\n"
+    "    def __init__(self, session, model: type[M]):\n"
+    "        self.session = session\n"
+    "        self.model = model\n"
+    "    def _query(self):\n"
+    "        return select(self.model)\n"
+    "    def _one(self, key) -> M:\n"
+    "        return self.session.execute(self._query()).scalars().one()\n"
+    "    def rename(self, key, name):\n"
+    "        row = self._one(key)\n"
+    "        row.name = name\n"
+    "    def remove(self, key):\n"
+    "        row = self._one(key)\n"
+    "        self.session.delete(row)\n"
+    "    def change(self, key, values):\n"
+    "        row = self._one(key)\n"
+    "        row.apply(**values)\n"
+    "    def describe(self, key):\n"
+    "        row = self._one(key)\n"
+    "        return row.describe()\n"
+    "    def save(self, row: M):\n"
+    '        setattr(row, "seen", True)\n'
+    "    def touch_all(self):\n"
+    "        for row in self.session.scalars(self._query()):\n"
+    "            row.seen = True\n",
+    "app/handlers.py": "from .models import Note\n"
+    "from .repo import Repo\n"
+    "def do_rename(session):\n"
+    '    Repo(session, Note).rename(1, "a")\n'
+    "def do_remove(session):\n"
+    "    Repo(session, Note).remove(1)\n"
+    "def do_change(session):\n"
+    "    Repo(session, Note).change(1, {})\n"
+    "def do_describe(session):\n"
+    "    Repo(session, Note).describe(1)\n"
+    "def do_save(session, row):\n"
+    "    Repo(session, Note).save(row)\n"
+    "def do_touch(session):\n"
+    "    Repo(session, Note).touch_all()\n",
+}
+
+
 @unittest.skipUnless(
     PYTHON
     and indexers.locate(indexers.INDEXERS["scip-python"])
@@ -2101,6 +2162,54 @@ class SqlAlchemyGenericValueTests(unittest.TestCase):
                 ("WRITES", "NoteHandler.delete_note", "notes"),
             ],
         )
+
+
+@unittest.skipUnless(
+    PYTHON
+    and indexers.locate(indexers.INDEXERS["scip-python"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-python, the python grammar and the scip extra",
+)
+class SqlAlchemyGenericRowTests(unittest.TestCase):
+    def test_rows_fetched_elsewhere_written_where_changed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            write(root, SQLALCHEMY_GENERIC_ROWS)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+            ingested = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                DataContractTool(str(root)).analyze(
+                    "r", languages=["python"], scip_indexes=ingested
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        edges = {
+            (
+                r.type,
+                names.get(r.source_match["qualified_name"]),
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.sqlalchemy-generic-binding"
+            and r.properties["bound_by"] == "value"
+        }
+        # describe() only reads the row it fetches: no write.
+        self.assertEqual(
+            sorted(e for e in edges if e[0] == "WRITES"),
+            [
+                ("WRITES", "do_change", "notes"),
+                ("WRITES", "do_remove", "notes"),
+                ("WRITES", "do_rename", "notes"),
+                ("WRITES", "do_save", "notes"),
+                ("WRITES", "do_touch", "notes"),
+            ],
+        )
+        self.assertIn(("READS", "do_describe", "notes"), edges)
 
 
 TYPEORM_SCIP = {

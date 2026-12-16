@@ -915,10 +915,14 @@ def create_server(instructions=None):
               its ``id`` to revise one: only the fields given change. A
               document goes stale when code it is about changes or goes.
             - ``remove_step`` (a step id, or a list of them to remove at
-              once) or ``revert`` (a commit id). Removing a step that
-              breaks places no other step covers takes a ``reason``. To
-              reword a step, add the new wording with ``replaces`` (the
-              ids it replaces) instead of removing and adding again.
+              once) or ``revert`` (a commit id). To reword a step, add the
+              new wording with ``replaces`` (the ids it replaces) instead
+              of removing and adding again. With the exact plan rules (the
+              default), the graph alone says what a change reaches: there
+              is no ``not_affected`` verdict and no reason is asked; places
+              leave the plan only when its design (its steps) no longer
+              reaches them, and places that use a changed result are always
+              listed to check.
 
             Every change is a commit: nothing is overwritten, and the code
             graph is never edited; proposed code is kept beside it. The
