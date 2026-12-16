@@ -796,6 +796,8 @@ export interface FlowStep {
   /** The code that handles what a request or message step sends, and its part. */
   to?: { id: string; name: string | null; file: string | null; line: number | null; component: { id: string; name: string; kind: string | null } | null };
   plan?: PlanTone;
+  /** A planned step: why the plan adds it. */
+  reason?: string | null;
 }
 
 /** What one entry of a component does, step by step. */

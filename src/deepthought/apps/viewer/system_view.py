@@ -369,6 +369,7 @@ class SystemViews:
                 await self._layer_files(repo_url, snapshot_id, layer)
                 overlay = []
                 planned, planned_lines = layer_places(layer)
+                _place_new_code(planned, export.get("overlay") or ())
             else:
                 overlay = await self._anchor_overlay(
                     repo_url, snapshot_id, export.get("overlay") or []
@@ -2026,6 +2027,27 @@ class SystemViews:
             },
             **sides,
         }
+
+
+def _place_new_code(planned, overlay):
+    """Give new code from a plan's layer the line it goes at (``at``): the
+    line its add step names in the file, else the line of the declaration
+    it goes into. The layer keeps only the file; a flow draws the new code
+    as a step inside the declaration at that line."""
+    where = {}
+    for entry in overlay:
+        if entry.get("op") != "add" or not entry.get("name"):
+            continue
+        node = entry.get("node") or {}
+        path, _, line = (entry.get("target") or "").rpartition(":")
+        if line.isdigit() and path == node.get("file", path):
+            where[entry["name"]] = (path, int(line))
+        elif node.get("file") and node.get("line"):
+            where[entry["name"]] = (node["file"], node["line"])
+    for place in planned:
+        found = where.get(place.get("name"))
+        if place.get("role") == "added" and found and found[0] == place.get("file"):
+            place["at"] = found[1]
 
 
 def _mark_tests(view, files):
