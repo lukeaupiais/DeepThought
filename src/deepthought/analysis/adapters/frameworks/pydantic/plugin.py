@@ -5,14 +5,18 @@ carries to the names pydantic serializes them under (aliases and alias
 generators), for the service-contracts tool.
 """
 
-from deepthought.analysis.tools.service_contracts.contributions import WIRE_NAMES
+from deepthought.analysis.tools.service_contracts.contributions import (
+    NAME_CONVERTERS,
+    WIRE_NAMES,
+)
 from deepthought.core.plugins import Plugin
 
-from .wire import WIRE_NAMES as ALIASES
+from .wire import CONVERTERS, WIRE_NAMES as ALIASES
 
 
 def register(registry):
     registry.contribute(WIRE_NAMES, ALIASES)
+    registry.contribute(NAME_CONVERTERS, CONVERTERS)
 
 
 PLUGIN = Plugin(

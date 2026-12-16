@@ -7,7 +7,7 @@ travel under come from pydantic's own rules, not from the attribute names.
 
 | Module | Feeds | What it reads |
 | --- | --- | --- |
-| `wire.py` | service-contracts | The name each field of a carried model travels under |
+| `wire.py` | service-contracts | The name each field of a carried model travels under; pydantic's alias generators as name converters |
 
 `plugin.py` registers the reader with its tool.
 
@@ -21,10 +21,12 @@ travel under come from pydantic's own rules, not from the attribute names.
   `validation_alias`, else `alias`.
 - An alias generator set on the model (`model_config = ConfigDict(...)`,
   a `model_config` dict, a `Config` class or a class keyword), or on a
-  base model declared in the same file: pydantic's own
-  `pydantic.alias_generators` functions (`to_camel`, `to_pascal`,
-  `to_snake`), run from the installed pydantic, and `AliasGenerator`
-  combining them for writing and reading.
+  base model: any name converter a plugin contributes to the
+  service-contracts tool (`NAME_CONVERTERS`), run from the installed
+  library, under whatever module of its package the code imports it from,
+  and `AliasGenerator` combining them for writing and reading. This plugin
+  contributes pydantic's own `pydantic.alias_generators` functions
+  (`to_camel`, `to_pascal`, `to_snake`).
 
 ## Sources
 
@@ -33,7 +35,6 @@ travel under come from pydantic's own rules, not from the attribute names.
 
 ## Known limits
 
-- A generator that is not one of pydantic's functions (a lambda, a
+- A generator that is no contributed name converter (a lambda, a
   function of the project) gives unknown names: those fields are left
   out rather than linked by attribute name.
-- A generator set on a base model declared in another file is not seen.

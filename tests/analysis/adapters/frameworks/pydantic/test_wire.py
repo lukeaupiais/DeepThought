@@ -130,3 +130,18 @@ class PydanticWireTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+MODULE_ALIAS = b"""import pydantic.alias_generators as cases
+from pydantic import BaseModel, ConfigDict
+
+
+class Shown(BaseModel):
+    model_config = ConfigDict(alias_generator=cases.to_pascal)
+    shown_at: str
+"""
+
+
+class ConverterReferenceTests(unittest.TestCase):
+    def test_a_converter_named_through_a_module_alias(self):
+        self.assertEqual(names(MODULE_ALIAS, 5, True), [("shown_at", "ShownAt")])
