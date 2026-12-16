@@ -1699,8 +1699,6 @@ the chat model. The port answers from stored edges only:
   The viewer reads the same history (`GET /api/plan/history`), and with
   `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON
   from the viewer's own loopback page only). Agents have no merge tool.
-  `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
-  for baseline reruns.
 
 - Plan overlay (`src/deepthought/planning/overlay.py`): a plan says what the code
   should become with five general moves on any node the graph holds or any
