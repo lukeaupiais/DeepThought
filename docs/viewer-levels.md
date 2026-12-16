@@ -84,7 +84,8 @@ the tables and columns it reads and writes, the calls whose answer or
 failure it checks (and whether it stops there), what it requests and
 sends, the settings it reads, and what its route takes and answers. Every
 step is a link the graph already holds, so the rule is the same for every
-language. A tap on a step opens its code. The count of calls the graph
+language. A tap on a step opens its code; a request or message step
+leads on (`→ catalog`) to the code that answers it in the other part. The count of calls the graph
 could not follow is said under the steps, so a blind spot is named, not
 hidden. With a plan drawn, a flow and its steps take the plan's colour:
 red needs you, indigo the plan changes it, grey settled; code the plan
