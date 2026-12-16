@@ -462,6 +462,14 @@ import { RouterModule } from '@nestjs/core';
 export class AppModule {}
 """
 
+ANGULAR_CLIENT = """
+import { NgModule } from '@angular/core';
+import { RouterModule } from '@angular/router';
+
+@NgModule({ imports: [RouterModule.forRoot(routes, { useHash: true })] })
+export class ClientModule {}
+"""
+
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_typescript
@@ -479,6 +487,9 @@ class NestRouterModuleTests(unittest.TestCase):
                 "dynamic/package.json": "{}",
                 "dynamic/src/app.module.ts": DYNAMIC_ROUTER,
                 "dynamic/src/controllers.ts": ROUTER_CONTROLLERS,
+                # Another framework's RouterModule in the same package is
+                # not Nest's and leaves the routes read.
+                "api/src/client.module.ts": ANGULAR_CLIENT,
             },
         )
         self.tool = ServiceContractTool(root)
