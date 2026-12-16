@@ -446,6 +446,26 @@ class PluginRegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Plugin("x", "framework", ())
 
+    def test_first_read_discovers_plugins_once(self):
+        calls = []
+        registry = ContributionRegistry(
+            discover=lambda: calls.append(
+                registry.load(
+                    Plugin(
+                        "one",
+                        "framework",
+                        ("python",),
+                        register=lambda r: r.contribute("tool.readers", "a"),
+                    )
+                )
+            )
+        )
+        self.assertEqual(
+            [c.value for c in registry.contributions("tool.readers")], ["a"]
+        )
+        registry.contributions("tool.readers")
+        self.assertEqual(len(calls), 1)
+
 
 class PluginLoadingTests(unittest.TestCase):
     def test_every_plugin_module_loads(self):
