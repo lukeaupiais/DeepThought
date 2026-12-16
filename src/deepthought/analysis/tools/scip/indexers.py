@@ -852,6 +852,15 @@ def go_module_of(path, modules):
 
 
 @dataclass
+class CrashedFiles:
+    """The files scip-python crashed on in earlier runs over one workspace,
+    and the copy of the workspace without them that later runs index."""
+
+    copy: Path
+    files: list = field(default_factory=list)
+
+
+@dataclass
 class IndexRun:
     """One indexer's outcome: an index and receipt, or why there is none."""
 
@@ -952,6 +961,7 @@ def run_indexer(
     tags=(),
     part=None,
     installed=None,
+    crashes=None,
 ):
     """Run one pinned indexer; return an IndexRun, never raise for tool failures.
 
@@ -973,6 +983,9 @@ def run_indexer(
     whole run compiled them in). Either keeps only ``files``.
     ``installed`` (scip-python) is the workspace's installed environment
     (``python_dependencies.install``) the parts share, installed once.
+    ``crashes`` (scip-python, a CrashedFiles) carries the files scip-python
+    crashed on from one run to the next: a run indexes the copy without
+    them from its start, and adds the files it crashes on.
     """
     if part is not None and (
         files is None or spec.name not in {"scip-typescript", "scip-python"}
@@ -1196,6 +1209,8 @@ def run_indexer(
                 run,
                 installed=_without_logs(run.dependencies),
             ):
+                if crashes is not None:
+                    crashes.files += [f for f in run.crashed if f not in crashes.files]
                 run.wall_seconds = time.monotonic() - started
                 return run
         env = _environment(spec, root, environ, platform, dependencies, base, tags)
@@ -1239,12 +1254,27 @@ def run_indexer(
                 env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         rerun_after_call_graph = True
         alone = False
-        crashed = []
+        crashed = list(crashes.files) if crashes is not None else []
+        known = len(crashed)
+        copies_to = crashes.copy if crashes is not None else Path(scratch) / "crashed"
         # Where cwd and base lie in the workspace, for runs on a copy of it
         # without the files scip-python crashed on.
         indexed_in = root
         within_cwd = _within(cwd, (indexed_root, root))
         within_base = _within(base, (indexed_root, root))
+
+        def index_copy():
+            nonlocal cwd, env, indexed_in
+            copy = _copy_without(root, before, crashed, copies_to)
+            argv[argv.index("--cwd") + 1] = str(copy / within_cwd)
+            cwd = copy / within_cwd
+            env = _environment(
+                spec, copy, environ, platform, dependencies, copy / within_base, tags
+            )
+            indexed_in = copy
+
+        if crashed and spec.name == "scip-python":
+            index_copy()
         while True:
             try:
                 with _running_alone() if alone else _running_beside_others():
@@ -1308,26 +1338,15 @@ def run_indexer(
             if (
                 crash is not None
                 and crash not in crashed
-                and len(crashed) < CRASH_RETRIES
+                and len(crashed) - known < CRASH_RETRIES
             ):
                 # scip-python stops at the first file it crashes on and
                 # writes no index: index a copy of the workspace without
                 # that file, which is left to the parser.
                 crashed.append(crash)
-                copy = _copy_without(root, before, crashed, Path(scratch) / "crashed")
-                # cwd and base lie in the last copy after an earlier crash.
-                argv[argv.index("--cwd") + 1] = str(copy / within_cwd)
-                cwd = copy / within_cwd
-                env = _environment(
-                    spec,
-                    copy,
-                    environ,
-                    platform,
-                    dependencies,
-                    copy / within_base,
-                    tags,
-                )
-                indexed_in = copy
+                if crashes is not None:
+                    crashes.files.append(crash)
+                index_copy()
                 continue
             if spec.name != "scip-typescript" or indexed_root == root:
                 break
@@ -1535,8 +1554,10 @@ def run_indexer(
     return run
 
 
-# Files scip-python may crash on in one run before the run is given up.
-CRASH_RETRIES = 5
+# Files scip-python may newly crash on in one run before the run is given up.
+# Parts of a workspace pass the files on, so each is found once: one file
+# often makes several that import the same package crash.
+CRASH_RETRIES = 20
 _CRASHED_FILE = re.compile(r"currentFilepath: '([^']+)'")
 
 
@@ -2507,6 +2528,21 @@ def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **opt
     most = max(
         1 if depth else PART_FLOOR, math.ceil(len(files) / (PARTS if not depth else 4))
     )
+    if spec.name == "scip-python" and "crashes" not in options:
+        # A file scip-python crashes on is often outside the part (it checks
+        # the files the part imports too): every later part leaves it out
+        # from the start, and they share one copy of the workspace.
+        with scratch_directories.temporary_directory("deepthought-crashed-") as copy:
+            return _index_in_parts(
+                spec,
+                root,
+                directory,
+                files,
+                depth=depth,
+                project=project,
+                crashes=CrashedFiles(Path(copy) / "workspace"),
+                **options,
+            )
     plan = _parts(files, most, spec.name == "scip-python")
     if depth and len(plan) < 2:
         # Nothing smaller to index: the part that failed stays failed.
@@ -2886,6 +2922,8 @@ def _index_workspace(
     }
     # Second passes, for files the first leaves out: path -> (run, fields).
     passes = {}
+    # Files an indexer crashed on in a part, left to the parser.
+    crashed_in_parts = set()
     # A workspace-wide run Node's heap could not hold, with no room for a
     # larger heap, is indexed in parts instead.
     for run in [r for r in runs if r.module is None and r.heap_exhausted]:
@@ -2916,6 +2954,7 @@ def _index_workspace(
                 dependencies_dir=packages,
             ):
                 runs.append(extra)
+                crashed_in_parts.update(extra.crashed)
                 for path in extra.documents:
                     passes[path] = (extra, {"pass": "part"})
     # Files outside every tsconfig of the workspace get a scip-typescript
@@ -3182,7 +3221,9 @@ def _index_workspace(
             }
         else:
             reason = run.reason if run.status != "indexed" else "not_in_index"
-            if run.status == "indexed" and path in run.crashed:
+            if (
+                run.status == "indexed" and path in run.crashed
+            ) or path in crashed_in_parts:
                 # The indexer crashed on this file: the rest was indexed
                 # without it, and the parser reads it.
                 reason = "indexer_crashed"

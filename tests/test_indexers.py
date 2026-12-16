@@ -44,6 +44,14 @@ FAKE = textwrap.dedent(
         # As Node stops when the workspace needs more than V8's own heap limit.
         sys.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n")
         sys.exit(134)
+    for crash in filter(None, os.environ.get("FAKE_CRASH", "").split(",")):
+        # As scip-python stops on a file it checks, inside the part or not.
+        if os.path.isfile(crash) and os.path.getsize(crash):
+            with open(os.environ.get("FAKE_CRASH_LOG", os.devnull), "a") as log:
+                log.write(crash + "\\n")
+            sys.stderr.write("Experienced Fatal Error While Indexing\\n")
+            sys.stderr.write("currentFilepath: '" + os.path.abspath(crash) + "'\\n")
+            sys.exit(1)
     if os.environ.get("FAKE_HEAP_LOG"):
         with open(os.environ["FAKE_HEAP_LOG"], "a") as log:
             log.write(os.environ.get("NODE_OPTIONS", "") + "\\n")
@@ -329,6 +337,38 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(indexers.failed_files(report), {})
         # The workspace-wide run and its parts share one install.
         self.assertEqual(install.call_count, 1)
+
+    def test_a_file_one_part_crashes_on_is_left_out_of_every_later_part(self):
+        self.fake("scip-python")
+        (self.root / "top.py").write_text("x = 1\n")
+        crashes = self.out.parent / "crashes.log"
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
+            mock.patch.object(indexers, "PART_FLOOR", 1),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("python",),
+                environ=self.environ(
+                    FAKE_HEAP_WHOLE="1",
+                    FAKE_DOCUMENTS="src/pkg/a.py,src/pkg/b.py,top.py",
+                    FAKE_CRASH="src/pkg/b.py",
+                    FAKE_CRASH_LOG=str(crashes),
+                ),
+            )
+        parts = report["runs"][1:]
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(r["status"] == "indexed" for r in parts), parts)
+        # Found by the first part, checked by none after it.
+        self.assertEqual(crashes.read_text().split(), ["src/pkg/b.py"])
+        self.assertEqual(
+            report["coverage"]["src/pkg/b.py"]["reason"], "indexer_crashed"
+        )
+        for path in ("src/pkg/a.py", "top.py"):
+            self.assertEqual(report["coverage"][path]["status"], "covered", path)
+        self.assertEqual(indexers.failed_files(report), {})
 
     def test_heap_limit_set_replaces_one_already_given(self):
         env = indexers._with_heap({"NODE_OPTIONS": "--a --max-old-space-size=100"}, 7)
