@@ -195,6 +195,33 @@ class GoEngineTest(unittest.TestCase):
         self.done(result)
         self.assertIn("func Skip(_, _ int) int", self.read("store/blank.go"))
 
+    def test_a_call_holding_a_variable_of_the_parameter_passes_it(self):
+        (self.root / "api/more.go").write_text(
+            'package api\n\nimport "example.com/shop/store"\n\n'
+            "func held(limit int) int { return store.Total(1, 2) }\n\n"
+            "func wrong(limit string) int { return store.Total(3, 4) }\n"
+        )
+        result = run(
+            self.root,
+            [
+                EditRequest(
+                    "add_parameter",
+                    "store/store.go",
+                    13,
+                    "Total",
+                    parameter=Parameter("limit", type="int", value="0"),
+                )
+            ],
+        )
+        self.done(result)
+        more = self.read("api/more.go")
+        self.assertIn("store.Total(1, 2, limit)", more)
+        self.assertIn("store.Total(3, 4, 0)", more)
+        self.assertIn("store.Total(1, 2, 0)", self.read("api/api.go"))
+        self.assertIn(
+            "1 calls pass the limit they already hold", result.outcomes[0][1].notes
+        )
+
     def test_go_needs_a_value_for_existing_calls(self):
         result = run(
             self.root,

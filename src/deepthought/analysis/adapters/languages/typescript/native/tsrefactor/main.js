@@ -363,6 +363,7 @@ function parameters(ls, source, file, pos, request, edits, notes) {
   }
   // Every call of a family member.
   const seen = new Set();
+  const held = new Set();
   for (const f of family) {
     const s = f.getSourceFile();
     let at = f.name ? f.name.getStart(s) : undefined;
@@ -393,10 +394,11 @@ function parameters(ls, source, file, pos, request, edits, notes) {
         const key = `${rs.fileName}:${call.getStart(rs)}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        callArgument(rs, call, index, request, edits, notes);
+        callArgument(rs, call, index, request, edits, notes, checker, held);
       }
     }
   }
+  if (held.size) notes.push(`${held.size} calls pass the ${p.name} they already hold`);
 }
 
 // The super(...) call in the constructor of a class that extends the
@@ -416,7 +418,22 @@ function superCall(node) {
   return found;
 }
 
-function callArgument(s, call, index, request, edits, notes) {
+// Whether a variable named like the new parameter, of the parameter's
+// type, is in scope at call: such a call passes that variable (a caller
+// holding its own ctx passes ctx) instead of the value given for calls
+// that have nothing better.
+function holds(checker, call, p) {
+  if (!checker || !p.type || p.value === p.name) return false;
+  const symbol = checker
+    .getSymbolsInScope(call, ts.SymbolFlags.Variable)
+    .find((x) => x.name === p.name);
+  if (!symbol) return false;
+  const type = checker.typeToString(checker.getTypeOfSymbolAtLocation(symbol, call));
+  const squeeze = (t) => t.replace(/\s+/g, "");
+  return squeeze(type) === squeeze(p.type);
+}
+
+function callArgument(s, call, index, request, edits, notes, checker, held) {
   const args = call.arguments || [];
   const where = () => {
     const { line } = s.getLineAndCharacterOfPosition(call.getStart(s));
@@ -434,14 +451,19 @@ function callArgument(s, call, index, request, edits, notes) {
       notes.push(`${where()}: the call leaves out earlier optional arguments; pass ${p.value} by hand`);
       return;
     }
+    let value = p.value;
+    if (holds(checker, call, p)) {
+      value = p.name;
+      held.add(`${s.fileName}:${call.getStart(s)}`);
+    }
     const sep = gap(s.text, [...args], s);
     if (index < args.length) {
-      edits.add(s.fileName, args[index].getStart(s), args[index].getStart(s), p.value + sep);
+      edits.add(s.fileName, args[index].getStart(s), args[index].getStart(s), value + sep);
     } else if (args.length) {
-      edits.add(s.fileName, args[args.length - 1].getEnd(), args[args.length - 1].getEnd(), sep + p.value);
+      edits.add(s.fileName, args[args.length - 1].getEnd(), args[args.length - 1].getEnd(), sep + value);
     } else {
       const close = call.getEnd() - 1;
-      edits.add(s.fileName, close, close, p.value);
+      edits.add(s.fileName, close, close, value);
     }
     return;
   }
