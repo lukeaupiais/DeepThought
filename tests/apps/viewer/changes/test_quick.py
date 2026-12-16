@@ -9,7 +9,7 @@ from deepthought.analysis.engine.orchestrator import analyze_repository
 from deepthought.apps.viewer.changes.diff import read_changes
 from deepthought.apps.viewer.changes.quick import overlay, read_saved
 
-from .test_live import Store, git, repository, until, watcher
+from .test_live import Store, repository, until, watcher
 
 PY = "class Box:\n    def size(self):\n        return 1\n\n\ndef make():\n    return Box()\n"
 GO = "package b\n\ntype T struct{}\n\nfunc (t T) Run() int { return 1 }\n"
