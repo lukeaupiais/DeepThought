@@ -92,6 +92,7 @@ _STEP_FIELDS = (
     "signature",
     "signatures",
     "callers",
+    "arguments",
     "reason",
     "uses",
     "exactly",
@@ -524,6 +525,7 @@ def create_server(instructions=None):
         signature: str | None = None,
         signatures: dict[str, str] | None = None,
         callers: str | dict[str, str] | None = None,
+        arguments: dict[str, str | dict[str, str]] | None = None,
         uses: list[str] | None = None,
         exactly: list[str | dict] | None = None,
         remove_step: str | list[str] | None = None,
@@ -592,7 +594,11 @@ def create_server(instructions=None):
           whose new parameters callers may leave out: none change), or
           beside (the new header under a new name is added beside the
           old one, which stays); {name: choice} per part. Without it the
-          step is refused with the break counted. A declaration whose
+          step is refused with the break counted. ``arguments`` says
+          what existing calls pass for each new parameter: {parameter:
+          value} for every call, or {parameter: {caller: value, "*":
+          value for the other callers}}; once the plan is green, the
+          language's refactoring tool writes them into the calls. A declaration whose
           shape stays but that does not reach what it now ``uses`` (an
           instance of the type holding it: not its owner, not in its
           signature, not a field it or its parameters hold, not used
@@ -693,6 +699,7 @@ def create_server(instructions=None):
                 signature=signature,
                 signatures=signatures,
                 callers=callers,
+                arguments=arguments,
                 uses=uses,
                 exactly=exactly,
                 reason=reason if op else None,

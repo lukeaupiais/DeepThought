@@ -275,13 +275,17 @@ def _param_parts(param):
     return name, kind, default
 
 
-def parameter_requests(file, line, name, old, new):
+def parameter_requests(file, line, name, old, new, arguments=None, callers=None):
     """Refactor requests (as dicts) for the parameters header ``new``
     adds to or removes from ``old``: a removed parameter is removed with
     every argument passed for it; an added one is added when the header
-    gives it a default (calls stay as they are), else left to the agent,
-    since where each caller's value comes from is a choice. Returns
-    (requests, left)."""
+    gives it a default (calls stay as they are) or the step's
+    ``arguments`` say what calls pass for it: {parameter: value} for every
+    call, or {parameter: {caller: value, "*": value for the other
+    callers}}, a caller named as the graph names it. ``callers`` gives
+    each named caller's (file, first line, last line). Without either,
+    an added parameter is left to the agent, since where each caller's
+    value comes from is a choice. Returns (requests, left)."""
     a, b = shape._header(old), shape._header(new)
     if a is None or b is None:
         return [], []
@@ -289,6 +293,7 @@ def parameter_requests(file, line, name, old, new):
     after = [_param_parts(p) for p in shape._split_top(b[1]) if p.strip()]
     had = [p[0] for p in before]
     has = [p[0] for p in after]
+    arguments, callers = arguments or {}, callers or {}
     requests, left = [], []
     for gone in [n for n in had if n and n not in has]:
         requests.append(
@@ -303,21 +308,46 @@ def parameter_requests(file, line, name, old, new):
     for i, (pname, kind, default) in enumerate(after):
         if not pname or pname in had:
             continue
-        if default is None:
-            left.append(f"{name} gains {pname}: each caller's value is a choice")
+        given = arguments.get(pname)
+        value, values, unknown = None, [], []
+        if isinstance(given, dict):
+            value = given.get("*")
+            for caller, passed in sorted(given.items()):
+                if caller == "*":
+                    continue
+                if caller not in callers:
+                    unknown.append(caller)
+                    continue
+                at, first, last = callers[caller]
+                values.append(
+                    {"file": at, "first": first, "last": last, "value": str(passed)}
+                )
+        elif given is not None:
+            value = str(given)
+        if unknown:
+            left.append(
+                f"{name} gains {pname}: the graph holds no code named "
+                + ", ".join(unknown)
+            )
             continue
+        if default is None and value is None and not values:
+            left.append(
+                f"{name} gains {pname}: each caller's value is a choice "
+                "(give it in the step's arguments)"
+            )
+            continue
+        parameter = {"name": pname, "type": kind, "default": default, "index": i}
+        if value is not None:
+            parameter["value"] = value
+        if values:
+            parameter["values"] = values
         requests.append(
             {
                 "op": "add_parameter",
                 "file": file,
                 "line": line,
                 "name": name,
-                "parameter": {
-                    "name": pname,
-                    "type": kind,
-                    "default": default,
-                    "index": i,
-                },
+                "parameter": parameter,
             }
         )
     return requests, left
