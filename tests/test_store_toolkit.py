@@ -6,7 +6,7 @@ import importlib.util
 import unittest
 
 from deepthought.analysis.adapters.frameworks.redux import actions as store_actions
-from deepthought.analysis.tools.service_contracts import store_slices
+from deepthought.analysis.adapters.frameworks.redux import slices as store_slices
 from test_python_jobs import READY, _Index
 
 SLICE = b"""import { createSlice, createAsyncThunk, createAction } from '@reduxjs/toolkit';

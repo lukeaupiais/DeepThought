@@ -24,7 +24,7 @@ package (nearest ``package.json``) the code is in, since each package
 builds its own store.
 """
 
-from .python_jobs import _walk
+from deepthought.analysis.tools.service_contracts.python_jobs import _walk
 from deepthought.analysis.adapters.frameworks.redux.actions import (
     _FUNCTIONS,
     _at,
@@ -511,7 +511,7 @@ def endpoints(file, tree, content, indexed, repository_id, definitions, facts, p
     """(MessageEndpoints, MessageUnreads) of one file's reducers writing a
     slice and selectors reading one; ``package`` is the file's package
     directory, ``facts`` a finished ``Facts``."""
-    from .messaging import _Sites
+    from deepthought.analysis.tools.service_contracts.messaging import _Sites
 
     sites = _Sites(tree, content, repository_id, file, definitions)
     slices = {path for found in facts.paths.values() for _, path in found}
@@ -770,7 +770,7 @@ def scoped(endpoints, facts):
     from collections import defaultdict
     from dataclasses import replace
 
-    from ..tree_sitter.syntax import identifier
+    from deepthought.analysis.tools.tree_sitter.syntax import identifier
 
     slices = {path for found in facts.paths.values() for _, path in found}
 
