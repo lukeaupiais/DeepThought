@@ -890,7 +890,8 @@ class SystemViews:
                 "AND NOT EXISTS { MATCH (:Symbol {repo_url:$repo_url,"
                 "snapshot_id:$snapshot_id,file_path:$path})-[:CONTAINS]->(s) } "
                 "RETURN s.qualified_name AS id "
-                "ORDER BY s.start_line DESC, s.qualified_name LIMIT 1",
+                "ORDER BY 'scip' IN coalesce(s.analyzed_by, []), "
+                "s.start_line DESC, s.qualified_name LIMIT 1",
                 repo_url,
                 snapshot_id,
                 path=path,
@@ -1049,7 +1050,11 @@ class SystemViews:
             "RETURN s.qualified_name AS id, coalesce(s.display_name, s.name) AS name, "
             "s.kind AS kind, s.file_path AS file, s.start_line AS line, "
             "s.end_line AS end_line "
-            "ORDER BY s.start_line DESC, coalesce(s.end_line, s.start_line), "
+            # A parsed declaration wins over a code indexer's symbol at the
+            # same line: the indexer repeats declarations and adds locals,
+            # and the links are stored on the parsed one.
+            "ORDER BY 'scip' IN coalesce(s.analyzed_by, []), "
+            "s.start_line DESC, coalesce(s.end_line, s.start_line), "
             "s.qualified_name LIMIT 1",
             repo_url,
             snapshot_id,
