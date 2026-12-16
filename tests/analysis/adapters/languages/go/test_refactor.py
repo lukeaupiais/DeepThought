@@ -132,6 +132,34 @@ class GoEngineTest(unittest.TestCase):
         )
         self.assertIn("store.Total(1, 1, 2)", self.read("api/api.go"))
 
+    def test_a_parameter_of_a_neighbour_s_type_joins_its_group(self):
+        self.done(
+            run(
+                self.root,
+                [
+                    EditRequest(
+                        "add_parameter",
+                        "store/store.go",
+                        13,
+                        "Total",
+                        parameter=Parameter("c", type="int", value="0"),
+                    ),
+                    EditRequest(
+                        "add_parameter",
+                        "store/store.go",
+                        5,
+                        "Get",
+                        parameter=Parameter("label", type="string", value='""'),
+                    ),
+                ],
+            )
+        )
+        text = self.read("store/store.go")
+        self.assertIn("func Total(a, b, c int) int", text)
+        self.assertIn("Get(id, label string) string\n}", text)
+        self.assertIn("func (m *Memory) Get(id, label string) string", text)
+        self.assertIn("store.Total(1, 2, 0)", self.read("api/api.go"))
+
     def test_go_needs_a_value_for_existing_calls(self):
         result = run(
             self.root,

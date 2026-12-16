@@ -460,6 +460,27 @@ func declare(fset *token.FileSet, file string, src []byte, ft *ast.FuncType, ind
 		starts = append(starts, offset(fset, field.Pos()))
 	}
 	sep := separator(src, starts)
+	// Next to a parameter of the same type, the new one joins its group
+	// ("a, x T"), as gofmt users and gofumpt write adjacent parameters of
+	// one type; lists written one parameter a line keep that shape.
+	typeOf := func(f *ast.Field) string {
+		return string(src[offset(fset, f.Type.Pos()):offset(fset, f.Type.End())])
+	}
+	if named && !strings.Contains(sep, "\n") {
+		if index < len(slots) && typeOf(slots[index].field) == p.Type {
+			at := offset(fset, slots[index].pos)
+			c.add(file, edit{at, at, p.Name + ", "})
+			return
+		}
+		if index > 0 && index <= len(slots) && typeOf(slots[index-1].field) == p.Type {
+			prev := slots[index-1].field
+			if index == len(slots) || slots[index].field != prev {
+				at := offset(fset, prev.Names[len(prev.Names)-1].End())
+				c.add(file, edit{at, at, ", " + p.Name})
+				return
+			}
+		}
+	}
 	switch {
 	case index < len(slots):
 		s := slots[index]
