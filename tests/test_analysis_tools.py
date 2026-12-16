@@ -1,6 +1,7 @@
 """Public interface/conformance tests; no private project inputs or model calls."""
 
 import asyncio
+import importlib
 import importlib.util
 import json
 import subprocess
@@ -474,6 +475,30 @@ class PluginLoadingTests(unittest.TestCase):
             sorted(name.split(".")[-2] for name in plugin_modules()),
             sorted(registry.plugins),
         )
+
+
+class TemplateTests(unittest.TestCase):
+    """The folders copied to add a plugin or a tool stay loadable."""
+
+    def test_template_plugins_load_and_are_not_discovered(self):
+        for kind in ("frameworks", "languages"):
+            module = importlib.import_module(
+                f"deepthought.analysis.adapters.{kind}._template.plugin"
+            )
+            registry = ContributionRegistry()
+            registry.load(module.PLUGIN)
+            self.assertEqual(list(registry.plugins), ["_template"])
+        self.assertFalse([m for m in plugin_modules() if "._template." in m])
+
+    def test_template_tool_runs_its_stages(self):
+        from deepthought.analysis.tools._template.tool import TemplateTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            tool = TemplateTool(Path(directory))
+            self.assertTrue(asyncio.run(tool.check_availability()))
+            output = asyncio.run(tool.analyze("repo"))
+        self.assertEqual((output.nodes, output.relationships), ([], []))
+        self.assertNotIn("_template", [m.name for m in load_tools().list_tools()])
 
 
 if __name__ == "__main__":
