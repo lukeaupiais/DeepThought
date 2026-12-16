@@ -5089,6 +5089,7 @@ def _go_messaging_facts(root, sources):
             ([], [], [], [], [], []),
             {},
             {},
+            {},
         )
     facts = go_facts.collect(
         root,
@@ -5204,7 +5205,18 @@ def _go_messaging_facts(root, sources):
         ),
         _go_argument_methods(facts),
         _go_dispatches(facts),
+        _go_fills(facts),
     )
+
+
+def _go_fills(facts):
+    """{file: [(line, 0-based column, ((field reference, parameter
+    reference), ...))]} of the struct literals setting an interface field to
+    their function's interface parameter."""
+    found = defaultdict(list)
+    for file, line, column, filled in facts.fills:
+        found[file].append((line, column, filled))
+    return dict(found)
 
 
 def _go_dispatches(facts):
@@ -5330,7 +5342,9 @@ def _carry_field_types(
     under (wire_fields). A field written with its holder's own type
     parameter (``items: T[]``) holds what the root's written type gives it
     (each root's ``arguments``: {generic type id: {position: [type ids]}},
-    ``ApiResponse<Page<Item>>``), placed under that field. Returns (edges
+    ``ApiResponse<Page<Item>>``), placed under that field; an interface
+    field the code sets from a value of a known type holds that type
+    (``arguments``: {("field", file, line): [type ids]}). Returns (edges
     added, field types not resolved, edges marked)."""
     go_by_name = defaultdict(list)
     for struct in go_structs:
@@ -5494,6 +5508,9 @@ def _carry_field_types(
                 # What the root's written type gives the holder's own type
                 # parameters the field is written with.
                 placed = [t for position in held for t in given.get(position, ())]
+                # What the code put in the field itself, where it is known
+                # (an interface field set from a value of a known type).
+                placed += (arguments or {}).get(("field", file, line), ())
                 for target_id in dict.fromkeys([*ids, *placed]):
                     target = definitions.get(target_id)
                     if target is None:
@@ -7198,6 +7215,7 @@ class ServiceContractTool(AnalysisTool):
             ),
             go_argument_methods,
             go_dispatches,
+            go_fills,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -9281,7 +9299,7 @@ class ServiceContractTool(AnalysisTool):
                     if argument in parameters and parameter is not None
                 }
                 callee = item.callee
-                if not received or callee is None:
+                if callee is None:
                     continue
                 # A call behind a type assertion the caller's value cannot
                 # pass ("if p, ok := v.(*Problem); ok" when v holds an
@@ -9303,6 +9321,10 @@ class ServiceContractTool(AnalysisTool):
                             given[parameter] = bound[argument]
                     elif sent is not None:
                         given[parameter] = (sent, where)
+                # Followed for the context it is given, or for a value of a
+                # known type it is handed.
+                if not received and not given:
+                    continue
                 ids = go_declarations.get(callee[1:3], [])
                 key = (tuple(ids), tuple(sorted(given.items(), key=repr)))
                 if len(ids) != 1 or key in seen:
@@ -9354,6 +9376,9 @@ class ServiceContractTool(AnalysisTool):
                 handled.extend((route, body, None) for body in go_bodies(handler))
             elif literal is not None:
                 handled.append((route, None, literal))
+        # The route's payloads, carried once every body that runs for it has
+        # said what the interface fields of its structs hold.
+        route_payloads, route_fills = [], {}
         for route, handler, literal in handled:
             if handler is not None:
                 file = handler.file
@@ -9381,7 +9406,26 @@ class ServiceContractTool(AnalysisTool):
                 inside = [c for c in calls if start <= (c.line, c.column) < end]
             bodies = [(function, content, inside, (), {})]
             bodies += go_helpers(file, function, _go_parameter_refs(function, file))
+            fields = route_fills.setdefault(route.id, {})
             for body, body_content, body_calls, via, bound in bodies:
+                # What an interface field of a struct the body builds holds:
+                # the value its caller gave the parameter set there.
+                start = (body.start_point.row + 1, body.start_point.column)
+                end = (body.end_point.row + 1, body.end_point.column)
+                # A helper's file leads its name ("file::symbol").
+                in_file = via[-1].split("::", 1)[0] if via else file
+                for line, column, filled in go_fills.get(in_file, ()):
+                    if not start <= (line, column) < end:
+                        continue
+                    for field_ref, parameter in filled:
+                        sent, where = bound.get(parameter, (None, None))
+                        if sent is None or where is None or field_ref is None:
+                            continue
+                        found = declaration(where[0], sent[1], where[1])
+                        if found is not None:
+                            held = fields.setdefault(("field", *field_ref[1:3]), [])
+                            if found not in held:
+                                held.append(found)
                 for direction, sent, where, path in handler_payloads(
                     body, body_content, body_calls, bound
                 ):
@@ -9395,19 +9439,20 @@ class ServiceContractTool(AnalysisTool):
                     if found is None:
                         payload_unresolved += 1
                         continue
-                    carry(
-                        ["HttpRoute", "Contract"],
-                        f"{repo_url}::{route.file}::http-route::{route.id}",
-                        route.file,
-                        route.line,
-                        direction,
-                        found,
-                        (GO_HELPER_PAYLOAD_RULES if via else GO_PAYLOAD_RULES)[
-                            direction
-                        ],
-                        via=list(via),
-                        path=path,
-                    )
+                    route_payloads.append((route, direction, found, via, path))
+        for route, direction, found, via, path in route_payloads:
+            carry(
+                ["HttpRoute", "Contract"],
+                f"{repo_url}::{route.file}::http-route::{route.id}",
+                route.file,
+                route.line,
+                direction,
+                found,
+                (GO_HELPER_PAYLOAD_RULES if via else GO_PAYLOAD_RULES)[direction],
+                via=list(via),
+                path=path,
+                arguments=route_fills.get(route.id) or None,
+            )
 
         python_routes = [r for r in routes if r.payloads and r.framework == "fastapi"]
         if python_routes:

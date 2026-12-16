@@ -139,6 +139,40 @@ func main() {
 """
 
 
+GIN_ENVELOPE = """package main
+
+import (
+\t"github.com/gin-gonic/gin"
+
+\t"example.com/shop/api"
+)
+
+type Envelope struct {
+\tCode int `json:"code"`
+\tData any `json:"data,omitempty"`
+}
+
+func NewEnvelope(code int, data any) Envelope {
+\treturn Envelope{Code: code, Data: data}
+}
+
+func Success(c *gin.Context, data any) {
+\tresp := NewEnvelope(0, data)
+\tc.JSON(200, resp)
+}
+
+func create(c *gin.Context) {
+\tSuccess(c, &api.Order{ID: "1"})
+}
+
+func main() {
+\tr := gin.Default()
+\tr.POST("/gin/orders", create)
+\tr.Run()
+}
+"""
+
+
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_go
 class GoPayloadTypeTests(unittest.TestCase):
@@ -271,6 +305,23 @@ class GoPayloadTypeTests(unittest.TestCase):
             [(f[1].rsplit(".", 1)[-1], f[2]) for f in found],
             [("CreateOrder", "request"), ("Order", "response")],
         )
+
+    def test_an_envelope_field_holds_what_the_helper_was_handed(self):
+        # Success hands its data on to the envelope's constructor, which
+        # puts it in the envelope's any field: the order is carried there.
+        found = self.carried(
+            {
+                **go_stub_files(),
+                "svc/go.mod": go_mod("example.com/shop", "github.com/gin-gonic/gin"),
+                "svc/api/types.go": TYPES,
+                "svc/main.go": GIN_ENVELOPE,
+            }
+        )
+        self.assertEqual(
+            sorted({(f[1].rsplit(".", 1)[-1], f[2]) for f in found}),
+            [("Envelope", "response"), ("Order", "response")],
+        )
+        self.assertIn(["Envelope.Data"], self.via)
 
     def test_fiber_v3_binds_the_body_and_writes_json(self):
         # A body bound into an any (raw) is not known: unresolved.
