@@ -787,7 +787,9 @@ async def _execute(args, scip_report, scip_indexes):
                 from ..core.models import AnalysisResult
 
                 earlier = AnalysisResult.from_json(
-                    _read_artifact(args.previous_artifact, args.max_artifact_bytes).decode("utf-8")
+                    _read_artifact(
+                        args.previous_artifact, args.max_artifact_bytes
+                    ).decode("utf-8")
                 )
             analysis = reuse = None
             if args.scip_index is not None and "scip" not in names:
