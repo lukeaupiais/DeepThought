@@ -375,6 +375,10 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.nitro.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.oapi_codegen.clients",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
 
 

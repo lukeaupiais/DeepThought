@@ -36,7 +36,11 @@ from pathlib import PurePosixPath
 import re
 import shlex
 
-from .openapi import HTTP_METHODS, _operation_line, _route_line
+from deepthought.analysis.tools.service_contracts.openapi import (
+    HTTP_METHODS,
+    _operation_line,
+    _route_line,
+)
 
 _DIRECTIVE = re.compile(r"^//go:generate[ \t]+(.+?)\s*$", re.MULTILINE)
 _PROGRAM = re.compile(
