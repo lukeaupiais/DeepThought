@@ -703,9 +703,15 @@ SA_GENERIC_RULE = register_rule(
         "delete (WRITES), or .query or .get; this class binds M to a mapped "
         "class by extending the generic class, directly or through generic "
         "bases (Users(Repo[UserOut, User])), or this function constructs it "
-        "with the mapped class as that argument (Repo(session, User)). The "
-        "attribute, the parameter, the bases and the model resolved through "
-        "a SCIP index.",
+        "with the mapped class as that argument (Repo(session, User)), or "
+        "this function calls a method on a value holding such a bound "
+        "repository: the receiver followed through the functions, properties "
+        "and variables returning or holding it to its construction, and "
+        "through the constructor parameter of an object it was handed to "
+        "into the field that object's methods call (bound_by value). The "
+        "attribute, the parameter, the bases, the model and each name on the "
+        "way resolved through a SCIP index; a method the index cannot type "
+        "is looked up on the class the value flow found.",
     )
 )
 
@@ -2581,13 +2587,23 @@ class DataContractTool(AnalysisTool):
             return kinds
 
         def link_field_accesses(
-            field_at, field_name, trees, rule, counts, direction=python_direction
+            field_at,
+            field_name,
+            trees,
+            rule,
+            counts,
+            direction=python_direction,
+            held=None,
         ):
             """READS_COLUMN/WRITES_COLUMN edges of the attribute accesses the
             index resolves to an ORM field (``field_at``: the field's
             definition site -> {table: DbColumn}). An assignment writes, an
             augmented assignment reads and writes, a key of a dict passed to
             ``values()`` or ``update()`` writes; any other access reads.
+            ``held(node)`` tells a write that only changes the object in
+            memory, for a library that stores it only when the object is
+            then handed to a save: the edge says ``until_saved`` and is kept
+            only where the object reaches one (``saved_field_writes``).
             Returns the sites linked."""
             sites = set()
             if not field_at:
@@ -2616,6 +2632,14 @@ class DataContractTool(AnalysisTool):
                     continue
                 sites.add((file, line, column))
                 tool, receipt = references.tool(file)
+                in_memory = held is not None and held(node)
+                statement = node if in_memory else None
+                while statement is not None and not (
+                    statement.type.endswith("statement")
+                    or statement.type.endswith("declaration")
+                    or statement.type == "assignment"
+                ):
+                    statement = statement.parent
                 for kind in kinds:
                     counts["writes" if kind == "WRITES_COLUMN" else "reads"] += 1
                     link(
@@ -2629,6 +2653,18 @@ class DataContractTool(AnalysisTool):
                             "field": field_name[site],
                             "indexer": tool,
                             "receipt": receipt,
+                            **(
+                                {
+                                    "until_saved": True,
+                                    "statement_line": (
+                                        statement.start_point.row + 1
+                                        if statement is not None
+                                        else line
+                                    ),
+                                }
+                                if in_memory and kind == "WRITES_COLUMN"
+                                else {}
+                            ),
                         },
                         labels=("DbColumn", "Contract"),
                     )
@@ -2750,13 +2786,27 @@ class DataContractTool(AnalysisTool):
                         django_models[related]["reverse"].setdefault(
                             model_name, (target, name)
                         )
+
         # Attribute accesses the index resolves to a field.
+        def assigned_attribute(node):
+            """Whether the access at ``node`` is the target of an assignment
+            (``obj.field = v``, ``obj.field += v``): a Django model instance
+            stores it only on ``save()``."""
+            access = node.parent if node is not None else None
+            holder = access.parent if access is not None else None
+            return (
+                holder is not None
+                and holder.type in ("assignment", "augmented_assignment")
+                and holder.child_by_field_name("left") == access
+            )
+
         django_sites = link_field_accesses(
             django_field_at,
             django_field_name,
             django_trees,
             DJANGO_COLUMN_ACCESS_RULE,
             django_columns_counts,
+            held=assigned_attribute,
         )
 
         def django_keys(file, keyed, method):
@@ -4174,6 +4224,9 @@ class DataContractTool(AnalysisTool):
             GORM_COLUMN_ACCESS_RULE,
             gorm_columns_counts,
             go_direction,
+            # A struct's fields reach the table only through a *gorm.DB call
+            # given the struct (Create, Save, Updates).
+            held=lambda node: True,
         )
         # Columns *gorm.DB calls name in strings.
         GORM_FRAGMENTS = {

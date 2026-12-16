@@ -48,6 +48,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -128,6 +129,27 @@ func loosenMemoryLimit(limit int64) {
 	}
 }
 
+// readOverlay reads a go command overlay file into packages.Config.Overlay.
+func readOverlay(name string) (map[string][]byte, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	var file struct{ Replace map[string]string }
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, fmt.Errorf("overlay %s: %w", name, err)
+	}
+	overlay := make(map[string][]byte, len(file.Replace))
+	for path, source := range file.Replace {
+		text, err := os.ReadFile(source)
+		if err != nil {
+			return nil, err
+		}
+		overlay[path] = text
+	}
+	return overlay, nil
+}
+
 func run(root string, args []string) error {
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -144,6 +166,17 @@ func run(root string, args []string) error {
 		// a far smaller program, for one that with them does not fit in
 		// memory.
 		Tests: os.Getenv("GOCALLGRAPH_TESTS") != "0",
+	}
+	// GOCALLGRAPH_OVERLAY names a go command overlay file ({"Replace":
+	// {path: file}}): source files the repository does not hold, made from
+	// its own definitions (Go code generated from .proto files), loaded as
+	// if they were in place.
+	if name := os.Getenv("GOCALLGRAPH_OVERLAY"); name != "" {
+		overlay, err := readOverlay(name)
+		if err != nil {
+			return err
+		}
+		cfg.Overlay = overlay
 	}
 	initial, err := packages.Load(cfg, args...)
 	if err != nil {
