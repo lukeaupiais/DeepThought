@@ -70,7 +70,7 @@ from deepthought.analysis.adapters.frameworks.falcon.routes import falcon_routes
 from deepthought.analysis.adapters.frameworks.flask_appbuilder.routes import (
     appbuilder_routes,
 )
-from .flask_views import flask_view_routes
+from deepthought.analysis.adapters.frameworks.flask.views import flask_view_routes
 from deepthought.analysis.adapters.frameworks.fastify.plugins import FastifyPlugins
 from .script_proxies import ProxyRoutes
 from .static_folders import origins as static_origins

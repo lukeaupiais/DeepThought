@@ -25,7 +25,7 @@ A ``<converter:name>`` is a path variable.
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.flask_views import (
+from deepthought.analysis.adapters.frameworks.flask.views import (
     _Reader,
     _arguments,
     _name_node,
