@@ -35,10 +35,16 @@ from ..analysis.adapters.frameworks.gorm.naming import table_names as gorm_table
 from ..analysis.adapters.frameworks.django.naming import (
     column_names as django_column_names,
 )
-from ..typeorm_naming import column_names as typeorm_column_names
-from ..typeorm_naming import project_strategy as typeorm_project_strategy
+from ..analysis.adapters.frameworks.typeorm.naming import (
+    column_names as typeorm_column_names,
+)
+from ..analysis.adapters.frameworks.typeorm.naming import (
+    project_strategy as typeorm_project_strategy,
+)
 from ..name_texts import Family as name_texts_family
-from ..typeorm_naming import table_names as typeorm_table_names
+from ..analysis.adapters.frameworks.typeorm.naming import (
+    table_names as typeorm_table_names,
+)
 from ..components import PACKAGE_KINDS, scan_components
 from ..common.walk import SKIPPED_DIRECTORIES, kept_directories
 from ..service_contracts.http import PLACEHOLDER
