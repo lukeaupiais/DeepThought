@@ -515,6 +515,74 @@ func routeRecords(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef 
 	})
 }
 
+// interfaceFills emits a "fill" fact for each struct literal, in a module
+// function, that sets an interface-typed field of a module struct to one of
+// the function's interface-typed parameters (APIResponse{Data: data} in
+// func NewSuccessResponse(message string, data any) APIResponse): each
+// argument pairs the field's reference with the parameter's. What a caller
+// passes that parameter is then what the field holds.
+func interfaceFills(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef func(types.Object) string, functionRef func(*types.Func) string, where func(token.Pos) (string, int, int), emit func(fact)) {
+	callee := functionRef(fn)
+	if callee == "" {
+		return
+	}
+	sig := fn.Type().(*types.Signature)
+	params := map[types.Object]bool{}
+	for i := 0; i < sig.Params().Len(); i++ {
+		if types.IsInterface(sig.Params().At(i).Type()) {
+			params[sig.Params().At(i)] = true
+		}
+	}
+	if len(params) == 0 {
+		return
+	}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		literal, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		t := info.TypeOf(literal)
+		if t == nil {
+			return true
+		}
+		named, ok := types.Unalias(t).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil {
+			return true
+		}
+		if f, _, _ := where(named.Obj().Pos()); f == "" {
+			return true
+		}
+		if _, ok := named.Underlying().(*types.Struct); !ok {
+			return true
+		}
+		out := fact{Kind: "fill", Callee: callee}
+		for _, element := range literal.Elts {
+			kv, ok := element.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, ok := kv.Key.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			field, _ := info.Uses[key].(*types.Var)
+			value, ok := ast.Unparen(kv.Value).(*ast.Ident)
+			if field == nil || !field.IsField() || !types.IsInterface(field.Type()) || !ok || !params[info.Uses[value]] {
+				continue
+			}
+			from, to := objectRef(field), objectRef(info.Uses[value])
+			if from != "" && to != "" {
+				out.Arguments = append(out.Arguments, argument{Ref: from, Parameter: to})
+			}
+		}
+		if len(out.Arguments) > 0 {
+			out.File, out.Line, out.Column = where(literal.Pos())
+			emit(out)
+		}
+		return true
+	})
+}
+
 // appended is the parts of the items an append call adds (its arguments
 // after the first), a spread parameter marked as such.
 func appended(call *ast.CallExpr, partsOf func(ast.Expr, int) []part, depth int) []part {
@@ -5311,24 +5379,29 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 						out.Arguments = append(out.Arguments, argument{Ref: r, Parameter: objectRef(params.At(i))})
 					}
 				}
-				if len(out.Arguments) > 0 {
-					for i, arg := range call.Args {
-						if i >= params.Len() || !types.IsInterface(params.At(i).Type()) {
-							continue
-						}
-						parameter := objectRef(params.At(i))
-						t := info.TypeOf(arg)
-						if parameter == "" || t == nil {
-							continue
-						}
-						typed := typedArgument{Ref: reference(arg), Parameter: parameter}
-						if types.IsInterface(t) {
-							typed.Interface = true
-						} else {
-							typed.Type = named(t)
-						}
-						out.Typed = append(out.Typed, typed)
+				// A value held as an interface handed on to another
+				// interface parameter (a helper passing its v any on) is
+				// followed too: what its caller gave it travels on.
+				handsOn := false
+				for i, arg := range call.Args {
+					if i >= params.Len() || !types.IsInterface(params.At(i).Type()) {
+						continue
 					}
+					parameter := objectRef(params.At(i))
+					t := info.TypeOf(arg)
+					if parameter == "" || t == nil {
+						continue
+					}
+					typed := typedArgument{Ref: reference(arg), Parameter: parameter}
+					if types.IsInterface(t) {
+						typed.Interface = true
+						handsOn = handsOn || typed.Ref != ""
+					} else {
+						typed.Type = named(t)
+					}
+					out.Typed = append(out.Typed, typed)
+				}
+				if len(out.Arguments) > 0 || handsOn {
 					for _, block := range guarded {
 						if block.start <= call.Pos() && call.Pos() < block.end {
 							out.Guards = append(out.Guards, block.guard)
@@ -5571,6 +5644,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		sig := fn.Type().(*types.Signature)
 		builtFields(fd, fn, info, objectRef, functionRef, where, emit)
 		routeRecords(fd, fn, info, objectRef, functionRef, function, where, emit)
+		interfaceFills(fd, fn, info, objectRef, functionRef, where, emit)
 		if !routeShaped(sig) {
 			continue
 		}
