@@ -914,7 +914,13 @@ the chat model. The port answers from stored edges only:
   a reason other than a library (blind). Flows join across services: a send
   continues in the flows serving its contract, and a write is shared with
   the flows reading the same table or column. `signature(card)` gives a
-  flow's signature without places, for comparing two versions of it. Text
+  flow's signature without places, for comparing two versions of it.
+  `deepthought-graph flow-changes --layer ID` (`shape/compare.py`) compares
+  a plan layer's checkout with its snapshot flow by flow and marks each flow
+  the change reaches: proven (signature differs, with what was added and
+  removed), added or removed, blind (same signature, runs changed code that
+  holds unlinked calls) or look here (same signature and runs changed code,
+  or reads data a flow with a changed signature writes). Text
   answers fold a table's columns into one line and count the failures a
   flow only hands back to its caller.
 
