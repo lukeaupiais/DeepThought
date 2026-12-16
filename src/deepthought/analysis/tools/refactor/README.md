@@ -15,19 +15,30 @@ It adds nothing to the graph, so it has no `tool.py`: the planner calls
 | `model.py` | `EditRequest` (op, declaration, arguments), `Outcome`, `Result` |
 | `contributions.py` | The `RefactorEngine` interface and its registry |
 | `run.py` | Runs requests in a workspace and records them as one patch |
+| `generate.py` | `regenerate`: runs again every generator the repository configures to read a changed contract (buf built in; others from plugins) |
 
 ## Contribution points
 
 | Point | Interface | Contributed by |
 | --- | --- | --- |
 | `refactor.engines` | `RefactorEngine(tool, suffixes, operations, edit, available)` | language plugins |
+| `refactor.generators` | `CodeGenerator(tool, find)`; `find(root)` gives `Generation(config, inputs, command, cwd)` | language and framework plugins (go:generate, sqlc, OpenAPI Generator, GraphQL Code Generator) |
 
 `edit(root, request)` performs one request in the workspace with the
 language's own tool and returns an `Outcome`. A request an engine cannot
 perform safely is declined with the reason (for example a parameter added
 without a value for existing callers to pass), never guessed.
 
+A contract is not edited on its generated ends: after its text changes,
+`regenerate` runs the generator the repository configures, with that
+configuration, so server stubs, clients and typed queries follow it. That
+runs the command the repository declares, as its build would, and only when
+a request asks for it.
+
 ## Known limits
+
+- Generators configured only in code (a build script, `codegen.ts`) or in
+  package scripts are not found: nothing declares which contract they read.
 
 - The patch is recorded from snapshots of the workspace, so files the
   workspace ignores (installed packages, build output) never appear in it.

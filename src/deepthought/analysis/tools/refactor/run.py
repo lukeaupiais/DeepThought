@@ -15,7 +15,8 @@ import subprocess
 import tempfile
 
 from .contributions import engine_for
-from .model import Outcome, Result
+from .generate import regenerate
+from .model import REGENERATE, Outcome, Result
 
 
 class GitMissing(RuntimeError):
@@ -71,6 +72,9 @@ def run(root, requests):
         )
         before = _snapshot(store, root)
         for request in requests:
+            if request.op == REGENERATE:
+                outcomes.append((request, regenerate(root, request)))
+                continue
             engine = engine_for(request.file, request.op)
             if engine is None:
                 outcomes.append(
