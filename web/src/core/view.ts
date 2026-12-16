@@ -807,7 +807,7 @@ export type PlanTone = 'red' | 'indigo' | 'grey';
 export interface FlowStep {
   kind: 'reads' | 'writes' | 'checks' | 'requests' | 'sends' | 'setting' | 'takes' | 'answers' | 'planned';
   target: string | null;
-  /** Columns read or written; for a check, what it tests (`fails`, `answer`). */
+  /** Columns read or written; for a check, what it tests (`fails`, `answer`, `value`, `missing`). */
   detail?: string | null;
   /** A check that stops the flow when it holds. */
   stops?: boolean;
