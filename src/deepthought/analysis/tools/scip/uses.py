@@ -30,6 +30,9 @@ package ``var`` or ``const``) are not parsed declarations either: each such
 term the index defines, where no parsed declaration (a function held in a
 ``const``) is named, becomes a ``Value`` of its file. Uses of one kind from one
 source to one target are one edge, with the first site and the number of sites.
+A field or module-value read a branch tests carries ``decides`` (the
+strongest of its sites, ``_Decides``), as a call whose answer a branch tests
+does.
 References in import statements are left to the import edges, the bases a class
 declaration names to its INHERITS_FROM edges, and local variables have no
 declaration to link.
@@ -147,6 +150,11 @@ class Use:
     lines: tuple = ()
     # REFERENCES_FUNCTION: a site returns the function's value (``_Returns``).
     returned: bool = False
+    # READS_FIELD, READS_VALUE: the strongest way a site's branch tests the
+    # value read (``_Decides``), or None, and the statement the first
+    # stopping branch leaves by (``result_use.tested``).
+    decides: str | None = None
+    stops_with: str | None = None
 
     @property
     def rule_id(self):
@@ -212,15 +220,17 @@ class _Writes:
         """``shared``: another reader whose parsed trees this one reuses."""
         if shared is None:
             self.root, self.trees, self.parsers = root, OrderedDict(), {}
+            self.sources = {}
         else:
             self.root, self.trees, self.parsers = root, shared.trees, shared.parsers
+            self.sources = shared.sources
 
     def _tree(self, file):
         if file in self.trees:
             self.trees.move_to_end(file)
         else:
             language = _language(file)
-            tree = None
+            tree = content = None
             if language is not None:
                 try:
                     # A Vue component is read as its script blocks.
@@ -234,8 +244,10 @@ class _Writes:
                 except (OSError, ImportError, ValueError):
                     tree = None
             self.trees[file] = (language, tree)
+            self.sources[file] = content if tree is not None else None
             while len(self.trees) > self._KEPT:
-                self.trees.popitem(last=False)
+                dropped, _ = self.trees.popitem(last=False)
+                self.sources.pop(dropped, None)
         return self.trees[file]
 
     def __call__(self, file, line, column):
@@ -848,6 +860,72 @@ class _Returns(_Holders):
         return False
 
 
+class _Decides(_Writes):
+    """(``Use.decides``, ``Use.stops_with``) of a field or module value
+    read at a position: the value read, or a name it is assigned to, is in
+    the condition of an if, a loop, a conditional expression or an
+    assertion, as ``CALLS.decides`` says of a call's answer
+    (``tree_sitter.result_use.decides``): "answer" or "failure" (compared
+    with nothing), ":stops" when a branch it decides leaves the
+    declaration, with the statement it leaves by. (None, None) when no
+    branch tests it."""
+
+    # The member a chain reads (`a.b`: b), and the side of a chain that
+    # carries the value read on (`a.b.c`, `a.b[i]`: a.b).
+    _OBJECTS = {
+        "attribute": "object",
+        "member_expression": "object",
+        "selector_expression": "operand",
+        "subscript": "value",
+        "subscript_expression": "object",
+        "index_expression": "operand",
+    }
+
+    def __init__(self, root, shared=None):
+        super().__init__(root, shared)
+        self.conditions = OrderedDict()
+
+    def __call__(self, file, line, column):
+        from deepthought.analysis.tools.tree_sitter.result_use import tested
+
+        language, tree = self._tree(file)
+        content = self.sources.get(file)
+        if tree is None or content is None:
+            return None, None
+        point = (line - 1, column)
+        node = tree.root_node.named_descendant_for_point_range(point, point)
+        if node is None:
+            return None, None
+        member = self._MEMBERS.get(node.parent.type) if node.parent else None
+        if member is not None and node.parent.child_by_field_name(member) == node:
+            node = node.parent
+        # `a.b.c`, `a.b[i]`: the value the field holds is read on.
+        while node.parent is not None:
+            side = self._OBJECTS.get(node.parent.type)
+            if side is None or node.parent.child_by_field_name(side) != node:
+                break
+            node = node.parent
+        # Each declaration's conditions, kept with the tree they were read
+        # from (a tree parsed again has other nodes).
+        held = self.conditions.get(file)
+        if held is None or held[0] is not tree:
+            held = self.conditions[file] = (tree, {})
+            while len(self.conditions) > self._KEPT:
+                self.conditions.popitem(last=False)
+        return tested(node, content, go=language == "go", cache=held[1])
+
+
+# How strongly a site decides, to keep the strongest of a use's sites.
+_DECIDES_RANK = {None: 0, "failure": 1, "answer": 2, "failure:stops": 3}
+_DECIDES_RANK["answer:stops"] = 4
+
+
+def _stronger(a, b):
+    """The stronger of two (decides, stops_with) pairs, the first on a tie."""
+    a, b = a or (None, None), b or (None, None)
+    return a if _DECIDES_RANK.get(a[0], 0) >= _DECIDES_RANK.get(b[0], 0) else b
+
+
 def bind_uses(result: AnalysisResult, indexes, root):
     """The uses (``Use``), fields (``Field``) and module-level values
     (``Value``) that ``indexes`` (pairs of
@@ -1057,6 +1135,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
     puts_value = _PutsValue(root)
     returns = _Returns(root, writes)
     keyed = _Keyed(root, writes)
+    decides = _Decides(root, writes)
     # Field reads by position, and field writes with the position their
     # value is read from: a write whose value is a read of a field copies
     # that field (COPIES_FIELD).
@@ -1064,7 +1143,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
     copied = []
     grouped = {}
 
-    def record(kind, source, file, target, site, view, returned=False):
+    def record(kind, source, file, target, site, view, returned=False, test=None):
         key = (kind, source.id if source else file, target)
         earlier = grouped.get(key)
         if earlier is None:
@@ -1076,12 +1155,14 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 (view.tool, view.receipt),
                 {site[0]},
                 returned,
+                test,
             ]
         else:
             earlier[2] = min(earlier[2], site)
             earlier[3] += 1
             earlier[5].add(site[0])
             earlier[6] = earlier[6] or returned
+            earlier[7] = _stronger(earlier[7], test)
 
     def references_at(file, at, view):
         line, column = at
@@ -1250,6 +1331,11 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 view,
                 target_kind == REFERENCES_FUNCTION
                 and returns(reference.file, reference.line, column),
+                (
+                    decides(reference.file, reference.line, column)
+                    if target_kind in (READS_FIELD, READS_VALUE)
+                    else (None, None)
+                ),
             )
             if target_kind == USES_TYPE:
                 for field in held_annotations.fields(
@@ -1300,6 +1386,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             producer,
             tuple(sorted(lines)[:_LINES]),
             returned,
+            *(test or (None, None)),
         )
         for (kind, _, target), (
             file,
@@ -1309,6 +1396,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             producer,
             lines,
             returned,
+            test,
         ) in grouped.items()
     ]
     uses.sort(key=lambda u: (u.file, u.line, u.column, u.kind, u.target_id))

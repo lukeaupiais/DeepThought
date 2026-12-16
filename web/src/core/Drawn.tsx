@@ -2,6 +2,7 @@ import type { ELK } from 'elkjs/lib/elk-api';
 import { useEffect, useMemo, useState } from 'react';
 import { DRAWN_HEIGHT, GUTTER, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, routePath, type DrawnPlaced } from './drawn';
 import type { Box, Layer, Line } from './view';
+import { ChangeRing, useChangedLines } from './Live';
 
 const LAYER_SHORT: Record<Layer, string> = {
   clients: 'Clients',
@@ -53,7 +54,9 @@ function startBox(boxes: DrawnBoxLike[], lines: DrawnLineLike[]): string | null 
   return best?.id ?? null;
 }
 
-export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, label }: DrawnProps) {
+export function Drawn({ elk, boxes, lines: given, focus, toward, onOpen, onSelectLine, label }: DrawnProps) {
+  // Links that changed since the live picture's base.
+  const { lines, kinds: changed } = useChangedLines(boxes, given);
   const [placed, setPlaced] = useState<DrawnPlaced | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Progressive disclosure: one box is selected and only its own lines are
@@ -123,7 +126,7 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
         return (
           <g
             key={line.id}
-            className={`dt-drawn-line${hot ? ' is-hot' : ''}`}
+            className={`dt-drawn-line${hot ? ' is-hot' : ''}${changed.has(line.id) ? ` is-live-${changed.get(line.id)}` : ''}`}
             onClick={() => onSelectLine?.(line)}
             role={onSelectLine ? 'button' : undefined}
           >
@@ -136,7 +139,7 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
         const at = placed.labels.get(line.id);
         if (!at) return null;
         return (
-          <text key={line.id} className="dt-drawn-words" x={at.x} y={at.y} textAnchor={at.anchor}>
+          <text key={line.id} className={`dt-drawn-words${changed.has(line.id) ? ` is-live-${changed.get(line.id)}` : ''}`} x={at.x} y={at.y} textAnchor={at.anchor}>
             <title>{line.label ?? line.reads_as}</title>
             {at.rows.map((row, i) => (
               <tspan key={i} x={at.x} dy={i === 0 ? 0 : 12}>
@@ -166,6 +169,7 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
           >
             <title>{[box.name, box.role, box.root ? `${box.root}/` : null].filter(Boolean).join('\n')}</title>
             <rect width={at.width} height={DRAWN_HEIGHT} rx={box.layer === 'data' && !box.files ? 14 : 5} />
+            <ChangeRing box={box} width={at.width} height={DRAWN_HEIGHT} rx={box.layer === 'data' && !box.files ? 14 : 5} />
             <text className="dt-drawn-name" x={at.width / 2} y={19} textAnchor="middle">
               {clip(box.name, placed.wide ? STAR_NAME_MAX : NAME_MAX)}
             </text>

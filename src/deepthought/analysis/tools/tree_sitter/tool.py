@@ -1265,16 +1265,24 @@ CALL_RULES.update(
 
 
 def _go_dynamic_calls(result, root):
-    """{"targets": {call site id: declaration ids}, "failures": {package
+    """{"targets": {call site id: declaration ids}, "instances": {(site,
+    declaration): "caller|callee" type argument pairs}, "failures": {package
     directory: error}} from the pinned Go call graph tool, for the Go
     modules of the analyzed files; none without Go modules. The tool is
     required where there are any."""
     packages = go_callgraph.analyzed_packages(result)
     if not packages:
-        return {"targets": {}, "failures": {}, "without_tests": {}, "packages": 0}
+        return {
+            "targets": {},
+            "instances": {},
+            "failures": {},
+            "without_tests": {},
+            "packages": 0,
+        }
     calls, failures, without_tests = go_callgraph.analyzed_calls(result, root, packages)
     return {
         "targets": go_callgraph.bind_dynamic_calls(result, calls),
+        "instances": go_callgraph.dynamic_call_instances(result, calls),
         "failures": failures,
         "without_tests": without_tests,
         "packages": sum(len(p) for p in packages.values()),
@@ -1383,6 +1391,7 @@ def _evidence(rule):
 FLOW_KEYS = (
     "result_use",
     "decides",
+    "stops_with",
     "forwards",
     "runs_in",
     "caught",
@@ -1404,6 +1413,8 @@ def _flow(site):
         found["result_use"] = site.result_use
     if site.decides is not None:
         found["decides"] = site.decides
+    if site.stops_with is not None:
+        found["stops_with"] = site.stops_with
     if site.forwards:
         found["forwards"] = list(site.forwards)
     if site.runs_in:
@@ -2125,6 +2136,14 @@ class TreeSitterTool(AnalysisTool):
                                 if site.result_use
                                 else {}
                             ),
+                            # A branch on what a library call answered is
+                            # a check of the caller's, linked or not.
+                            **({"decides": site.decides} if site.decides else {}),
+                            **(
+                                {"stops_with": site.stops_with}
+                                if site.stops_with
+                                else {}
+                            ),
                             **_evidence(UNLINKED_CALL_RULE),
                         },
                     )
@@ -2306,6 +2325,8 @@ class TreeSitterTool(AnalysisTool):
                         "sites": use.sites,
                         **({"lines": list(use.lines)} if use.sites > 1 else {}),
                         **({"returned": True} if use.returned else {}),
+                        **({"decides": use.decides} if use.decides else {}),
+                        **({"stops_with": use.stops_with} if use.stops_with else {}),
                         **_produced(use.producer),
                         **_evidence(USE_RULES[use.kind]),
                     },
@@ -2645,6 +2666,15 @@ class TreeSitterTool(AnalysisTool):
                             "line": site.line,
                             "column": site.column,
                             "dispatch": "vta",
+                            **(
+                                {"instances": instances}
+                                if (
+                                    instances := go_dynamic["instances"].get(
+                                        (site_id, target)
+                                    )
+                                )
+                                else {}
+                            ),
                             "producer": go_callgraph.GO_CALLGRAPH_TOOL,
                             **_evidence(GO_CALL_VTA_RULE),
                         },

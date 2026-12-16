@@ -387,10 +387,44 @@ def parser():
         help="Directory of plan files (*.json, as check-plan reads) to draw on the map",
     )
     view.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        metavar="[REPO=]DIR",
+        help="Where a repository's source is read for the code pane (repeatable; a bare DIR is every repository's)",
+    )
+    view.add_argument(
+        "--live",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Watch this workspace: index it again on every save and compare "
+        "it with its HEAD commit (needs --repository-id; its source is read "
+        "for the code pane too)",
+    )
+    view.add_argument(
+        "--repository-id",
+        default=None,
+        help="The repository id --live indexes the workspace as",
+    )
+    view.add_argument(
         "--allow-merge",
         action="store_true",
         help="Let the person at the viewer merge a graph plan's draft (writes plan nodes)",
     )
+    flows = commands.add_parser(
+        "flows",
+        help="Each flow (what a route, RPC or message starts) and what it "
+        "reads, checks, writes, sends and answers",
+    )
+    flows.add_argument("--repository-id", required=True)
+    flows.add_argument("--snapshot", required=True)
+    flows.add_argument(
+        "--flow",
+        help="Only flows whose contract, starting declaration or file "
+        "contains this text",
+    )
+    flows.add_argument("--format", choices=("text", "json"), default="text")
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -1041,6 +1075,15 @@ async def _execute(args, scip_report, scip_indexes):
                 workspace=args.workspace,
                 max_items=args.max_items,
             )
+        if args.command == "flows":
+            found = await service.get_flows(
+                args.repository_id, snapshot_id=args.snapshot, subject=args.flow
+            )
+            if args.format == "json":
+                return found
+            from ..query.shape.cards import cards_text
+
+            return {"flows": cards_text(found)}
         if args.command == "blast-radius":
             return await service.get_blast_radius(
                 args.subject,
@@ -1217,8 +1260,9 @@ async def _execute(args, scip_report, scip_indexes):
 
 
 async def _serve_view(args, driver, database):
-    from .viewer.system_view import SystemViews
+    from .viewer.maps.system import SystemViews
     from .viewer.server import APP_DIR, serve
+    from .viewer.source import source_roots
 
     def ready(url):
         print(f"DeepThought viewer at {url} (Ctrl+C stops it)", file=sys.stderr)
@@ -1227,17 +1271,30 @@ async def _serve_view(args, driver, database):
 
             webbrowser.open(url)
 
+    sources = source_roots(args.source)
+    live = None
+    if args.live is not None:
+        from .viewer.changes.live import for_store
+
+        if not args.repository_id:
+            raise ValueError("--live needs --repository-id")
+        live = for_store(driver, database, args.live, args.repository_id)
+        sources.setdefault(args.repository_id, live.workspace)
+    views = SystemViews(
+        driver,
+        database=database,
+        plans=args.plans,
+        merging=args.allow_merge,
+        sources=sources,
+    )
+    views.live = live
     try:
         await serve(
-            SystemViews(
-                driver,
-                database=database,
-                plans=args.plans,
-                merging=args.allow_merge,
-            ),
+            views,
             port=args.port,
             app_dir=args.app or APP_DIR,
             ready=ready,
+            live=live,
         )
     except asyncio.CancelledError:
         pass

@@ -19,7 +19,6 @@ In Neo4j:
     layer links: LAYER_<the source's type>, its properties, layer_id, reason;
         `_dt_incoming: true` on copies of links that point at a changed node
     (:Decision {layer_id, decision_id, title, markdown, status})-[:ABOUT]->code
-    (:Layer)-[:CLEARS {key, reason}]->code
 """
 
 from __future__ import annotations
@@ -438,28 +437,6 @@ async def set_decision(
     return decision_id
 
 
-async def clear(service, layer_id, keys, reason) -> list[str]:
-    """Record that reached places need no change, with the reason."""
-    view = await visibility(service, layer_id)
-    rows = await _run(
-        service,
-        "MATCH (l:Layer {layer_id:$layer}) UNWIND $keys AS key"
-        " MATCH (n:GraphNode {repo_url:$repo, qualified_name:key})"
-        " WHERE elementId(n) IN $visible"
-        "  OR (n.snapshot_id = $base AND NOT key IN $touched)"
-        " MERGE (l)-[c:CLEARS {key:key}]->(n) SET c.reason = $reason"
-        " RETURN key",
-        layer=layer_id,
-        keys=list(keys),
-        reason=reason,
-        repo=(await layer(service, layer_id))["repo_url"],
-        visible=view["__dt_visible"],
-        base=view["__dt_base"],
-        touched=view["__dt_touched"],
-    )
-    return [r["key"] for r in rows]
-
-
 # -------------------------------------------------------------------- diff
 
 
@@ -555,12 +532,6 @@ async def layer_diff(service, layer_id) -> dict:
     )
     for d in decisions:
         d["fingerprints"] = json.loads(d["fingerprints"] or "{}")
-    clears = await _run(
-        service,
-        "MATCH (:Layer {layer_id:$layer})-[c:CLEARS]->() RETURN c.key AS key,"
-        " c.reason AS reason",
-        layer=layer_id,
-    )
     return {
         "layer": {
             "layer_id": layer_id,
@@ -572,6 +543,4 @@ async def layer_diff(service, layer_id) -> dict:
         "nodes": sorted(nodes, key=lambda n: n["key"]),
         "links": links,
         "decisions": decisions,
-        "clears": [c["key"] for c in clears],
-        "clear_reasons": {c["key"]: c["reason"] for c in clears},
     }

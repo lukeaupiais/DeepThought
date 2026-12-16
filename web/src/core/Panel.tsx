@@ -6,8 +6,12 @@ import { Drawn } from './Drawn';
 import { headline, splitNotes, Focused, Skeleton } from './Focused';
 import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
+import { GraphPlanCheck, PlanCheck, useLiveSnapshot } from './Live';
 import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
+import type { Jump } from './Search';
+import { Flows } from './Flows';
+import { JourneyOf } from './Journey';
 import type { OverlayEntry } from './view';
 import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView } from './view';
 
@@ -77,6 +81,10 @@ export interface PanelProps {
   elk: ELK;
   repo: string;
   snapshot: string;
+  /** A place to move to, picked outside the panel (the search box); a new `at` moves again. */
+  jump?: (Jump & { at: number }) | null;
+  /** Told the code in view whenever the panel shows a line of code. */
+  onCode?(at: { path: string; line: number }): void;
   /** Where the editor's cursor is, if the host follows one. */
   cursor?: { path: string; line: number } | null;
   /** A place to start from instead of the cursor. */
@@ -325,8 +333,9 @@ function viewNames(view: ArchitectureView): [string, string][] {
 type Middle = { from: Spot; to: Spot | null; name: string; detail?: string; details?: Details };
 type OnMiddle = (to: Spot | null, name: string, extra?: { detail?: string; details?: Details }) => void;
 
-export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide }: PanelProps) {
+export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide, onCode, jump }: PanelProps) {
   const [spot, setSpot] = useState<Spot | null>(start ?? null);
+  const jumpTo = useRef<((to: Jump) => void) | null>(null);
   // The grouping the areas come from, as the person picked it for this repository.
   const [groupBy, setGroupBy] = useState<string | undefined>(() => loadGroupBy(repo));
   const onGroupBy = (by: string | undefined) => {
@@ -414,6 +423,13 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     return () => watch.disconnect();
   }, [wide]);
 
+  // Tell the host the code in view, so code beside the panel can show it.
+  const lensPath = spot?.level === 'code' ? spot.lens?.path : undefined;
+  const lensLine = spot?.level === 'code' ? spot.lens?.line : undefined;
+  useEffect(() => {
+    if (lensPath && lensLine) onCode?.({ path: lensPath, line: lensLine });
+  }, [lensPath, lensLine]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Follow the cursor unless held.
   useEffect(() => {
     if (!cursor || held) return;
@@ -483,6 +499,11 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     if (el) el.scrollLeft = el.scrollWidth;
   }, [trailKey]);
 
+  // Move where the search box sent us (jumpTo is set below, once the spot is known).
+  useEffect(() => {
+    if (jump) jumpTo.current?.(jump);
+  }, [jump?.at]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (error && !spot) return <div className="dt-panel"><p className="dt-error dt-small">{error}</p></div>;
   if (!spot) return <div className="dt-panel"><p className="dt-muted dt-small">Put the cursor in a file of the indexed repository.</p></div>;
 
@@ -519,6 +540,12 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       })
       .catch(() => go(there, p.name ?? undefined));
   };
+  jumpTo.current = (to: Jump) => {
+    if (to.to === 'code') openPlace({ file: to.path, line: to.line, name: to.name });
+    else if (to.to === 'service')
+      go({ ...spot, level: 'service', component: to.component, drawn: to.component, area: undefined, toward: null, folder: undefined, file: undefined, lens: null, contract: undefined, field: undefined, reason: undefined }, to.name);
+    else go({ ...spot, level: 'data', contract: to.contract, lens: { path: to.path, line: to.line }, file: to.path, folder: dirname(to.path) }, to.name);
+  };
   const level = (
     <>
       {spot.reason && spot.level !== 'code' && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
@@ -527,7 +554,10 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       {(spot.level === 'service' || spot.level === 'folder') && (
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan, openPlace }} onMiddle={onMiddle} />
       )}
-      {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
+      {spot.level === 'service' && spot.component && (
+        <Flows client={client} repo={repo} snapshot={snapshot} component={spot.component} plan={plan} goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)} />
+      )}
+      {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth, openPlace }} />}
       {spot.level === 'field' && <FieldLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth, plan, openPlace }} />}
       {spot.level === 'code' && spot.lens && (
         <CodeLevel
@@ -617,6 +647,8 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
         </label>
       )}
       {plan && planError && <p className="dt-error dt-small">{planError}</p>}
+      {plan && planView?.review && <PlanCheck view={planView} />}
+      {plan && planView?.conformance && <GraphPlanCheck check={planView.conformance} />}
       {wide ? (
         <div className="dt-wide">
           <div className="dt-wide-main" ref={mainRef}>
@@ -679,10 +711,18 @@ function Loading({ name, width }: { name: string; width?: number }) {
 function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null; error: string | null } {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A re-index after a save (the live snapshot changed) refreshes the
+  // picture in place: the last one stays until the new one is read.
+  const snapshot = useLiveSnapshot();
+  const loadedFor = useRef(snapshot);
   useEffect(() => {
     let live = true;
-    setValue(null);
-    setError(null);
+    const refresh = loadedFor.current !== snapshot;
+    loadedFor.current = snapshot;
+    if (!refresh) {
+      setValue(null);
+      setError(null);
+    }
     load()
       .then((v) => live && setValue(v))
       .catch((e: Error) => live && setError(e.message));
@@ -970,7 +1010,8 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
 }
 
 /** Who writes and who reads the table, column or topic on the cursor's line. */
-function DataLevel({ client, elk, repo, snapshot, spot, opening, width }: Omit<LevelProps, 'go'>) {
+function DataLevel({ client, elk, repo, snapshot, spot, opening, width, openPlace }: Omit<LevelProps, 'go'>) {
+  const [follow, setFollow] = useState(false);
   const lensAt = spot.lens!;
   const { value: lens, error } = useLoad<LensView>(
     () => client.lens(repo, snapshot, lensAt.path, lensAt.line),
@@ -985,14 +1026,19 @@ function DataLevel({ client, elk, repo, snapshot, spot, opening, width }: Omit<L
       <p className="dt-muted dt-small">
         {picture.kind} · used in {picture.boxes.length - 1} component{picture.boxes.length === 2 ? '' : 's'} · yours is marked
       </p>
-      <Drawn
-        elk={elk}
-        boxes={picture.boxes}
-        lines={picture.lines}
-        focus={picture.contract}
-        toward={picture.here}
-        label={`Who uses ${picture.name}`}
-      />
+      <PictureOrJourney follow={follow} onFollow={setFollow} />
+      {follow ? (
+        <JourneyOf client={client} repo={repo} snapshot={snapshot} subject={picture.contract} onOpen={(p) => openPlace?.(p)} />
+      ) : (
+        <Drawn
+          elk={elk}
+          boxes={picture.boxes}
+          lines={picture.lines}
+          focus={picture.contract}
+          toward={picture.here}
+          label={`Who uses ${picture.name}`}
+        />
+      )}
     </>
   );
 }
@@ -1002,9 +1048,12 @@ const WRITE_WORDS = new Set(['writes', 'publishes to', 'defines', 'declares', 'm
 /** The contract in the data layer, the components touching it above, arrows the way the data goes. */
 /** Where one field's value travels: copied into other fields, mapped to columns, the same field on the wire. */
 function FieldLevel({ client, repo, snapshot, spot, opening, width, plan, openPlace }: Omit<LevelProps, 'go'>) {
+  const [chosen, setFollow] = useState<boolean | null>(null);
   const { value: view, error } = useLoad<FieldView>(() => client.fieldPath(repo, snapshot, spot.field ?? '', plan), [client, repo, snapshot, spot.field, plan]);
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
+  // A field copied nowhere has a picture of one box: its journey says more.
+  const follow = chosen ?? view.summary.places <= 1;
   const start = view.boxes.find((b) => b.id === view.start);
   return (
     <>
@@ -1014,18 +1063,37 @@ function FieldLevel({ client, repo, snapshot, spot, opening, width, plan, openPl
         {view.summary.components === 1 ? '' : 's'}
         {view.complete ? '' : ' · the walk stopped early'}
       </p>
-      <Focused
-        boxes={view.boxes}
-        lines={view.lines}
-        here={view.start}
-        width={width}
-        label={`Where ${start?.name ?? 'the field'} travels`}
-        marks={view.marks}
-        planTitle={view.plan?.title}
-        {...splitNotes(view.plan_notes)}
-        onNote={openPlace}
-      />
+      <PictureOrJourney follow={follow} onFollow={setFollow} />
+      {follow ? (
+        <JourneyOf client={client} repo={repo} snapshot={snapshot} subject={view.start} onOpen={(p) => openPlace?.(p)} />
+      ) : (
+        <Focused
+          boxes={view.boxes}
+          lines={view.lines}
+          here={view.start}
+          width={width}
+          label={`Where ${start?.name ?? 'the field'} travels`}
+          marks={view.marks}
+          planTitle={view.plan?.title}
+          {...splitNotes(view.plan_notes)}
+          onNote={openPlace}
+        />
+      )}
     </>
+  );
+}
+
+/** The two ways to see one datum: the picture of who touches it, or its journey stop by stop. */
+function PictureOrJourney({ follow, onFollow }: { follow: boolean; onFollow(follow: boolean): void }) {
+  return (
+    <div className="dt-switch dt-j-switch" role="group" aria-label="How to show it">
+      <button type="button" aria-pressed={!follow} onClick={() => onFollow(false)}>
+        Picture
+      </button>
+      <button type="button" aria-pressed={follow} onClick={() => onFollow(true)}>
+        Follow it
+      </button>
+    </div>
   );
 }
 

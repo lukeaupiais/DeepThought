@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { FOCUS_WIDTH, framePath, layoutFocus, type FocusBox } from './focus';
 import { NO_PINS, PINS_LOADED, applyPins, exportLayouts, importLayouts, keep, loadPins, savePins, unkeep, type Pins } from './pins';
 import { drawnMeta } from './drawn';
+import { ChangeRing, useChangedLines } from './Live';
 import { markOf, type Mark } from './marks';
 import { textWidth, wrap } from './text';
 import { DECISIONS, PLANNED, type Line, type Marks, type PlannedLine } from './view';
@@ -469,7 +470,9 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
     [given, newBoxes],
   );
   const pinnedBoxes = useMemo(() => applyPins(withNew, pins), [withNew, pins]);
-  const { lines, kinds } = useMemo(() => withPlanned(pinnedBoxes, drawnLines, planned), [pinnedBoxes, drawnLines, planned]);
+  const { lines: planLines, kinds } = useMemo(() => withPlanned(pinnedBoxes, drawnLines, planned), [pinnedBoxes, drawnLines, planned]);
+  // Links that changed since the live picture's base.
+  const { lines, kinds: changed } = useChangedLines(pinnedBoxes, planLines);
   // Both ends of a link the plan adds or takes away are part of the plan.
   const planEnds = new Set(lines.filter((l) => kinds.has(l.id)).flatMap((l) => [l.from, l.to]));
   const kindOf = (b: Shown) => (b.kind === 'planned' ? 'added' : diffKind(diffStat(marks?.[b.id])));
@@ -669,7 +672,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
         {placed.lines.map((l) => {
           const hot = !!toward && (l.from === toward || l.to === toward);
           return (
-            <g key={l.id} className={`dt-f-line${hot ? ' is-hot' : ''}${kinds.has(l.id) ? ` is-plan-${kinds.get(l.id)}` : marks && !(marks[l.from] && marks[l.to]) ? ' is-faded' : ''}`}>
+            <g key={l.id} className={`dt-f-line${hot ? ' is-hot' : ''}${changed.has(l.id) ? ` is-live-${changed.get(l.id)}` : ''}${kinds.has(l.id) ? ` is-plan-${kinds.get(l.id)}` : marks && !(marks[l.from] && marks[l.to]) ? ' is-faded' : ''}`}>
               <polyline points={l.points.map((p) => `${p.x},${p.y}`).join(' ')} markerEnd={`url(#${hot ? 'dt-f-arrow-hot' : 'dt-f-arrow'})`} />
               {l.words && !marks && (
                 <text x={l.at.x} y={l.at.y} className="dt-f-words">
@@ -698,6 +701,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
             >
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
+              <ChangeRing box={b} width={at.width} height={at.height} />
               <BoxText words={words} width={at.width} height={at.height} store={store} />
               {marks && !notes && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
             </g>

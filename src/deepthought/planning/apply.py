@@ -248,3 +248,76 @@ def patch(changes):
         for start, old, new in sorted(by[path]):
             lines += diff(path, start, old, new)
     return "\n".join(lines) + ("\n" if lines else "")
+
+
+# ------------------------------------------------ steps for the refactor tool
+
+
+def _param_parts(param):
+    """(name, type, default) of one parameter as a header writes it, in
+    Python (``x: int = 1``), TypeScript (``x?: T = d``), JavaScript
+    (``x = 1``) or Go (``x int``)."""
+    text = param.strip()
+    default = None
+    head, eq, rest = text.partition("=")
+    if eq and not rest.startswith(">") and not head.endswith(("<", ">", "!")):
+        text, default = head.strip(), rest.strip()
+    name = _param_name(text)
+    after = text[text.find(name) + len(name) :].strip() if name else ""
+    optional = after.startswith("?")
+    after = after.lstrip("?").strip()
+    if after.startswith(":"):
+        kind = after[1:].strip() or None
+    else:
+        kind = after or None
+    if optional and default is None:
+        default = "undefined"
+    return name, kind, default
+
+
+def parameter_requests(file, line, name, old, new):
+    """Refactor requests (as dicts) for the parameters header ``new``
+    adds to or removes from ``old``: a removed parameter is removed with
+    every argument passed for it; an added one is added when the header
+    gives it a default (calls stay as they are), else left to the agent,
+    since where each caller's value comes from is a choice. Returns
+    (requests, left)."""
+    a, b = shape._header(old), shape._header(new)
+    if a is None or b is None:
+        return [], []
+    before = [_param_parts(p) for p in shape._split_top(a[1]) if p.strip()]
+    after = [_param_parts(p) for p in shape._split_top(b[1]) if p.strip()]
+    had = [p[0] for p in before]
+    has = [p[0] for p in after]
+    requests, left = [], []
+    for gone in [n for n in had if n and n not in has]:
+        requests.append(
+            {
+                "op": "remove_parameter",
+                "file": file,
+                "line": line,
+                "name": name,
+                "parameter": {"name": gone},
+            }
+        )
+    for i, (pname, kind, default) in enumerate(after):
+        if not pname or pname in had:
+            continue
+        if default is None:
+            left.append(f"{name} gains {pname}: each caller's value is a choice")
+            continue
+        requests.append(
+            {
+                "op": "add_parameter",
+                "file": file,
+                "line": line,
+                "name": name,
+                "parameter": {
+                    "name": pname,
+                    "type": kind,
+                    "default": default,
+                    "index": i,
+                },
+            }
+        )
+    return requests, left

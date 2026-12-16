@@ -102,6 +102,77 @@ def _implementations(index_path):
     )
 
 
+def descriptor_name(symbol):
+    """The name a person reads for a global SCIP symbol: the name of its
+    last descriptor, skipping meta descriptors (``name:``) when another
+    descriptor is named, per the SCIP symbol grammar
+    (``<scheme> <manager> <package> <version> <descriptors>``, a space in a
+    field written as two, a name with other characters in backticks).
+    ``page.ts`` for ``scip-typescript npm web 1.0.0 src/`page.ts`/``,
+    ``worker.reprice`` for ``scip-python python workspace 0
+    `worker.reprice`/__init__:``. None for a local or malformed symbol."""
+    if not symbol or symbol.startswith("local "):
+        return None
+    i, fields = 0, 0
+    while i < len(symbol) and fields < 4:
+        if symbol[i] == " ":
+            if symbol[i + 1 : i + 2] == " ":
+                i += 2
+                continue
+            fields += 1
+        i += 1
+    if fields < 4:
+        return None
+    text, named = symbol[i:], []
+
+    def read_name(at):
+        if text[at : at + 1] == "`":
+            end, out = at + 1, []
+            while end < len(text):
+                if text[end] == "`":
+                    if text[end + 1 : end + 2] == "`":
+                        out.append("`")
+                        end += 2
+                        continue
+                    return "".join(out), end + 1
+                out.append(text[end])
+                end += 1
+            return None, len(text)
+        end = at
+        while end < len(text) and (text[end].isalnum() or text[end] in "_+-$"):
+            end += 1
+        return (text[at:end] or None), end
+
+    at = 0
+    while at < len(text):
+        if text[at] in "([":
+            # A parameter ``(name)`` or a type parameter ``[name]``.
+            close = ")" if text[at] == "(" else "]"
+            name, at = read_name(at + 1)
+            if name is None or text[at : at + 1] != close:
+                return None
+            named.append((name, False))
+            at += 1
+            continue
+        name, at = read_name(at)
+        if name is None:
+            return None
+        suffix = text[at : at + 1]
+        if suffix == "(":
+            # A method: ``name(disambiguator).``.
+            close = text.find(").", at)
+            if close == -1:
+                return None
+            at = close + 2
+        elif suffix in ("/", "#", ".", ":", "!"):
+            at += 1
+        else:
+            return None
+        named.append((name, suffix == ":"))
+    shown = [name for name, meta in named if not meta] or [n for n, _ in named]
+    return shown[-1] if shown else None
+
+
 def _evidence(rule):
     return {"evidence_type": rule.evidence_type, "rule_id": rule.rule_id}
 
@@ -406,11 +477,15 @@ class ScipAnalysisTool(AnalysisTool):
             name = f"{repo_url}::scip-definition::{item.id}"
             targets[item.id] = name
             token = source_token(d)
-            display_name = (
-                token
-                if d.symbol == d.native_id and token and len(token) <= 256
-                else d.symbol
-            )
+            # An indexer without a display name for a symbol leaves its
+            # native id: show the source token there, else (a module or
+            # file symbol, whose range holds no name) its descriptor's name.
+            display_name = d.symbol
+            if d.symbol == d.native_id:
+                if token and len(token) <= 256:
+                    display_name = token
+                else:
+                    display_name = descriptor_name(d.symbol) or d.symbol
             properties = {
                 "qualified_name": name,
                 "repo_url": repo_url,

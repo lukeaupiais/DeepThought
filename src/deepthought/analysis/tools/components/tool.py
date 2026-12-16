@@ -837,6 +837,56 @@ def bind_table_owners(nodes, relationships, repo_url):
     return edges, {"tables_owned": len(owned), "tables_unowned": len(tables - owned)}
 
 
+TABLE_HOST_RULE = register_rule(
+    EvidenceRule(
+        "components.compose-table-host",
+        "resolved",
+        "The Compose service runs the database that holds the table: the "
+        "table is keyed to a database its project's services name in a "
+        "connection URL whose host is this service, which runs a database "
+        "image (data-contracts' compose:<directory>#<service>/<database> "
+        "scope). Every Compose file of that directory declaring the service "
+        "hosts it.",
+    )
+)
+_COMPOSE_SCOPE = re.compile(r"compose:(?P<directory>[^#]*)#(?P<service>[^/]+)/")
+
+
+def bind_table_hosts(nodes, repo_url):
+    """HOSTS_TABLE edges from the Compose services that run a database to
+    the tables data-contracts keyed to that database (a ``compose:`` scope).
+    Run when tool outputs are combined, as tables and components come from
+    different tools. Returns (relationships, counts)."""
+    services, tables = {}, []
+    for node in nodes:
+        p = node.properties
+        if "Component" in node.labels and p.get("kind") == "compose_service":
+            directory = str(PurePosixPath(p.get("manifest") or "").parent)
+            services.setdefault((directory, p.get("name")), []).append(
+                p["qualified_name"]
+            )
+        elif "DbTable" in node.labels:
+            match = _COMPOSE_SCOPE.match(p.get("scope") or "")
+            if match:
+                tables.append((match["directory"], match["service"], p))
+    edges, hosted = [], 0
+    for directory, service, table in tables:
+        hosts = services.get((directory, service), ())
+        hosted += bool(hosts)
+        edges += [
+            RelationshipData(
+                "HOSTS_TABLE",
+                ["Component"],
+                {"qualified_name": host, "repo_url": repo_url},
+                ["DbTable", "Contract"],
+                {"qualified_name": table["qualified_name"], "repo_url": repo_url},
+                _evidence(TABLE_HOST_RULE),
+            )
+            for host in sorted(hosts)
+        ]
+    return edges, {"tables_hosted": hosted, "tables_unhosted": len(tables) - hosted}
+
+
 def _unit_name(repo_url, unit):
     kind, manifest, name = unit
     return component_name(repo_url, Component(kind, manifest, name))

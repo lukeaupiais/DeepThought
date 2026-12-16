@@ -883,6 +883,39 @@ the chat model. The port answers from stored edges only:
   `GrpcMethod`, `GraphqlField`, `MessageDestination`, `DbTable`), each with
   its provider and client counts.
 
+- `get_flows()` (`deepthought-graph flows [--flow TEXT] [--format json]`)
+  reads the system as flows rather than functions
+  (`src/deepthought/query/shape/`). A flow starts at a declaration that
+  HANDLES or CONSUMES a contract, or at effect-holding code (it writes data
+  or sends to a contract) that nothing in the code calls. It runs what that
+  start reaches over CALLS and DISPATCHES_TO, test code left out. Where a
+  value-flow analysis resolved a call site (`CALLS.dispatch`), the site's
+  other links (to the interface method and its implementations by type)
+  are not followed; through generic code the walk keeps the instantiation
+  it entered with (`CALLS.instances`). It stays inside the start's
+  process: a hop into a component the start's component neither requires
+  nor is required by (from the build manifests, PART_OF and REQUIRES) is
+  counted, not followed. The viewer's flows of one component are read with
+  the same walk (`shape/walk.py`, rows from `shape/steps.py`). Each flow's signature is what it
+  reads (READS, READS_COLUMN, READS_ENV, READS_CONFIG, READS_METADATA,
+  USES_DATASTORE), checks (CALLS with `decides`, and the handler's
+  `catch_handling`; READS_FIELD and READS_VALUE with `decides`, a branch on
+  a field's or module value's value such as `if not user.is_superuser and
+  item.owner_id != user.id: raise`; a library call, HAS_UNRESOLVED_CALL to
+  an external symbol, with `decides`), each with what a stopping branch
+  leaves by (`stops_with`: the return, raise, throw or panic as written,
+  such as `raise HTTPException(status_code=404)`, so a reader sees what a
+  stopped request answers), writes (WRITES, WRITES_COLUMN, SETS_METADATA), sends
+  (REQUESTS, PUBLISHES) and answers or takes (the contract's CARRIES in
+  the handler's process or a shared schema, never a copy in the code of a
+  client that requests or publishes the contract), plus the calls in it nothing resolved for
+  a reason other than a library (blind). Flows join across services: a send
+  continues in the flows serving its contract, and a write is shared with
+  the flows reading the same table or column. `signature(card)` gives a
+  flow's signature without places, for comparing two versions of it. Text
+  answers fold a table's columns into one line and count the failures a
+  flow only hands back to its caller.
+
 - `get_blast_radius(subject)` (`deepthought-graph blast-radius --subject`,
   MCP getBlastRadius) answers "what can this change reach, up to what runs
   it" compactly (`src/deepthought/query/blast_radius.py`). The subject is a
@@ -1626,8 +1659,9 @@ the chat model. The port answers from stored edges only:
   checkPlan), following "Planning is refined in rounds" in `AGENTS.md`.
   `editPlan` makes exactly one recorded change per call: open a plan from an
   intent of any size, add a step (op and target, as for plan sessions), remove
-  a step, decide places (`change`, `covered` by a step, or `not_affected` with
-  a required reason, by `file:line`, file or component), or revert a commit.
+  a step, decide places (`change` or `covered` by a step, by `file:line`,
+  file or component; there is no not-affected verdict: places leave the plan
+  only when its steps no longer reach them), or revert a commit.
   Each change is a commit (append-only; a revert is a new commit and replay
   skips the reverted one) in the history of the plan's layer
   (`src/deepthought/planning/layer.py`, on `src/deepthought/planning/layers.py`): the
@@ -1637,20 +1671,19 @@ the chat model. The port answers from stored edges only:
   places decided change or covered (`plan_change`, `plan_verdict`,
   `plan_steps`, `reason`), tombstones (`deleted`) for what steps remove, new
   nodes for what they add, the copies' links (stored as `LAYER_<type>`),
-  `(:Layer)-[:CLEARS {key, reason}]->` places decided not affected, and
-  `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
+  and `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
   is never written. A checkout (`src/deepthought/query/checkout_cypher.py`) reads
   the snapshot with a layer chain applied; raw queryGraph on a repository
   that has layers reads the snapshot alone through the same rewrite. Each answer lists what the plan newly
   reaches with no decision, coarse first; `checkPlan` lists what changed since
   the last check (newly open places, newly contradicted or stale decisions,
   one line of counts) and `checkPlan(report=true)` the whole plan with
-  `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
-  forces, covered by a step that does not reach it) and stale ones (places no
+  `plan_places` for the final report. Contradicted decisions are (covered by a step that does not
+  reach it) and stale ones (places no
   longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/core/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). Steps follow their code the same way: a step added on an earlier snapshot whose target is no longer there under that name (renamed, moved, or a `file:line` now holding other code) is pointed, in memory, at the same declaration on the newer snapshot (the same qualified name, else the one new declaration of the same kind with the same fingerprint); the stored step is unchanged, and the move is reported under `moved` as `step e1: old -> new`. On httpx commit 41597adf, steps on `obfuscate_sensitive_headers` and `parse_header_links` (moved from `_utils.py` to `_models.py` with a `_` prefix) follow to `_obfuscate_sensitive_headers` and `_parse_header_links`, and their callers' decisions follow down the file. A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
-  A place a step makes a must change is never marked not affected, as a
-  whole or by its own `file:line`: the step says it changes, so the answer
-  names the forcing step and its mechanism and asks to narrow it
+  A place a step makes a must change stays in the plan: the step says it
+  changes, so the answer names the forcing step and its mechanism; to take
+  it out, narrow the step
   (`parts=[...]` or a weaker op) or remove it, after which what no longer
   depends on it drops to re-test. (An earlier rule also reached every user
   of a library whose name a word of the intent matched. It was removed: an
@@ -1660,12 +1693,6 @@ the chat model. The port answers from stored edges only:
   change never touches, and agents settled them by deciding the whole
   library not affected, losing more than it found: TD1 62.75/97 with it
   against 69.5 without. A step on the library reaches its users.)
-  With `DEEPTHOUGHT_PLAN_RETEST=keep` (off by default, under evaluation),
-  re-test places are treated the same way for bulk decisions: a file or
-  component decided not affected as a whole leaves them re-test
-  (`kept_open`), only a decision on the place's own `file:line` settles one,
-  and `checkPlan(report=true)` lists the undecided ones in `plan_places` as
-  re-test.
   `checkPlan` also reads the plan's layer for contracts it changes (the
   Contract node itself, or a handler or client link to it, as in
   `layer_checks.contract_changes`) and lists under `contracts_changed` each
@@ -1678,8 +1705,6 @@ the chat model. The port answers from stored edges only:
   The viewer reads the same history (`GET /api/plan/history`), and with
   `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON
   from the viewer's own loopback page only). Agents have no merge tool.
-  `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
-  for baseline reruns.
 
 - Plan overlay (`src/deepthought/planning/overlay.py`): a plan says what the code
   should become with five general moves on any node the graph holds or any
@@ -1697,14 +1722,13 @@ the chat model. The port answers from stored edges only:
   facts unchanged is reported as missing with a note that a body edit may not
   show. The gate also checks every place the plan holds a verdict on
   against its declaration text in the newer snapshot (`plan_verify`):
-  a place decided change whose text is unchanged is missed, a place
-  decided covered or not affected whose text changed is contradicted
+  a place decided change whose text is unchanged is missed
   (an open place in a file the plan changes counts as a change, as in the
   final answer), and changed declarations no verdict names are unplanned,
   by file. Declarations match by file and name; same text found elsewhere
   counts as moved, not changed. Every plan text uses the shared words of `docs/plan-vocabulary.md`:
   why a place is in the plan (planned, must change, re-test), the decision
-  (open, change, covered, not affected), proposed code (+ add, − remove,
+  (open, change, covered), proposed code (+ add, − remove,
   ~ modify, → link, ↛ unlink), after the code exists (done, missing,
   unplanned), and the warnings contradicted, stale and moved.
   Proposed code also changes what classes hold, read from the graph's own
@@ -2415,6 +2439,15 @@ matched). Several declarers in different packages give several owners; a
 table only used, or declared outside every package and build context, has
 none (`table_owners` counts both). Like USES_CONTRACT_OF the edges are made
 when outputs are combined.
+
+A table keyed to a Compose database (its `scope` is
+`compose:<directory>#<service>/<database>`: the project's services name it
+in a connection URL whose host is that service, which runs a database
+image) is held by that service: HOSTS_TABLE runs from every Compose file of
+the directory declaring the service to the table
+(`components.compose-table-host`, resolved; `table_hosts` counts tables
+with and without a host). Tables scoped to a package or a Spring datasource
+get none.
 
 The same comparison tool checks REQUIRES against `cargo metadata
 --all-features` resolve graphs, `go mod edit -json` replacements and a Yarn
@@ -3914,8 +3947,14 @@ there. Each becomes a CALLS edge from the caller with rule `go.call-vta`,
 `dispatch: vta` and `producer: callgraph@v0.53.0`; the site is the parsed
 call whose callee's last name ends at the call's opening parenthesis, and the
 target the parsed function or method of the callee's name whose span holds
-the callee's position. Calls of function values (handlers, callbacks) are
-linked this way only. The tool is required where the analyzed files include a
+the callee's position. Generics are instantiated before the analysis, so a
+call made in or into generic code has an edge per instantiation; the CALLS
+edge keeps them as `instances`, each "caller|callee" type arguments (full
+type strings, "" for code that is not generic). A generic decorator's call
+to what it wraps then names, for each command type, only that type's
+handler, and a walk that entered the decorator with one instantiation
+follows only that instantiation's calls (`query/shape/flows.py`). Calls of
+function values (handlers, callbacks) are linked this way only. The tool is required where the analyzed files include a
 `go.mod`. `$DEEPTHOUGHT_GO_CALLGRAPH` names it, else
 `deepthought-gocallgraph` on PATH (`go install .` in
 `src/deepthought/analysis/adapters/languages/go/native/gocallgraph`, as offline hosts need) if built from that
@@ -10139,7 +10178,10 @@ component roll-up like HTTP routes and message destinations:
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name-types` | resolved | the Go type checker finds a `TableName()` method of the type with one return of a constant string (a literal, a named constant, a constant expression), in a module whose `go.mod` requires `gorm.io/gorm` or `github.com/jinzhu/gorm` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.xorm-table-name` | resolved | the Go type checker finds a `TableName()` method of the type (on the value or its pointer) with one return of a constant string, in a module whose `go.mod` requires `xorm.io/xorm` or `github.com/go-xorm/xorm` and not GORM (GORM's call patterns never apply to these types) |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.xorm-call` | resolved | a call gofacts resolves to a method xorm declares (`Session` or `Engine`, any major version path): `Get`, `Find`, `FindAndCount`, `Count`, `Exist`, `Iterate`, `Rows`, `Sum`, `Sums`, `SumInt`, `SumsInt` read, `Insert`, `InsertOne`, `InsertMulti`, `Update`, `Delete` write the table of an `xorm-table-name` model the go/types static type of one of the first three arguments names (through pointers, slices and arrays: `Get(&n)`, `Find(&[]*T{})`, `Update(&T{}, cond)`), with the `model` and `method` on the edge; `xorm_access_resolution` counts links and calls naming no model. On an untuned xorm task-management repository: 216 tables, 319 reads, 321 writes (before: no xorm table and 3 readers); a sample of 12 links all correct |
-| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql-types` | pattern_matched | the Go type checker resolves a call to a method of the `go-sql` list declared in a database/sql, sqlx, pgx, GORM or bun package (also when promoted from an embedded field), or to an interface method returning one of their types (sqlc's `DBTX`), and computes SQL text for one of its first three arguments: a constant, a local whose value is followed through the function's statements (`=`, `:=`, `+=`, `if`/`switch`/`select` branches; each path's text kept), `+` joins (other operands unfixed) or sqlx's `Rebind`; one of its texts starts with a reading or writing verb, and the call links the tables of every such text |
+| Symbol -[:MAPS_COLUMN]-> DbColumn | `data-contracts.go-row-scan` | resolved | the Go type checker resolves a `Scan` of database/sql, pgx or sqlx (a Row or Rows) called on the result of a `go-sql-types` call, either on the call itself or on a variable it is assigned to (the last such assignment above the Scan in the file; a query run on a prepared statement stands for its `Prepare`), and an argument `&x.F` to a field of a named struct. Scan copies the row's columns in the order the query returns them, which sqlglot's optimizer gives (the outermost SELECT list or RETURNING, through aliases and derived tables, `*` expanded from the table's known columns). The struct maps the column at that position (`field`, at `line`; the Scan at `scan_file`, `scan_line`); a computed value maps none, and a Scan whose argument count differs from the row's maps nothing. Needs the table's columns (migrations). Counted in `row_mappings`. SQL a helper receives as a parameter is the text its callers pass (see `go-sql-types`) |
+| Symbol -[:MAPS_COLUMN]-> DbColumn | `data-contracts.script-row-type` | resolved | a JavaScript or TypeScript call linked by `script-sql` or `typeorm-sql` names its row type in its first type argument (node-postgres' `query<Row>`, mysql2's `query<Row[]>`, a tagged ``sql<Row[]>`...` ``; `Row[]`, `Array<Row>`, parentheses and intersections such as `Row & RowDataPacket` looked through), a SCIP index resolves the name to an interface, object type alias or class of the repository, and one of its properties is named as an output of the statement. A driver gives each row a property per output named as the database names it (the alias, else the column), so the type maps the column that output passes on (`statement_row`: sqlglot's optimizer, as `go-row-scan`; `field`, at `line`; the call at `scan_file`, `scan_line`). A computed value maps none. Counted in `row_mappings` |
+| Symbol -[:MAPS_COLUMN]-> DbColumn | `data-contracts.psycopg-class-row` | resolved | a Python call linked by `python-sql` runs on a cursor made with `row_factory=class_row(C)` (`with x.cursor(row_factory=...) as cur`, `cur = x.cursor(row_factory=...)`) or given one (`cur.row_factory = class_row(C)`) earlier in the same function; a scip-python index resolves `class_row` to `psycopg.rows.class_row` and `C` to a class of the repository. psycopg builds each row as `C(**row)`, so each of C's annotated class-level names (not `ClassVar`) named as an output of the statement maps the column that output passes on (`statement_row`; `field`, at `line`; the call at `scan_file`, `scan_line`). A computed value maps none. Counted in `row_mappings` |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql-types` | pattern_matched | the Go type checker resolves a call to a method of the `go-sql` list declared in a database/sql, sqlx, pgx, GORM or bun package (also when promoted from an embedded field), or to an interface method returning one of their types (sqlc's `DBTX`), and computes SQL text for one of its first three arguments: a constant, a local whose value is followed through the function's statements (`=`, `:=`, `+=`, `if`/`switch`/`select` branches; each path's text kept), `+` joins (other operands unfixed) or sqlx's `Rebind`; one of its texts starts with a reading or writing verb, and the call links the tables of every such text. When the SQL argument is a parameter of the module's function or method holding the call (a helper such as `fetch(ctx, query)`), its texts are those every call of the helper passes there where gofacts knows them (`text_param` facts); the helper's call links each one's tables |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-query-builder` | pattern_matched | the Go type checker resolves a call to a method or package function declared in a SQL query builder's own package (squirrel; goqu, any major version) whose first argument names a statement's table: `From` and the `Join` methods read it, `Insert`, `Replace`, `Into`, `Update`, `Table`, `Delete` and a delete builder's `From` write it. gofacts computes the argument's text (constants, locals, `+` joins, every path's); its first word, without quotes, schema, alias or join condition, is the table. A name the code completes at run time and a subquery give none; goqu's `T(name)` (with or without `.As(...)`) names `name`. Counted as `builder` in `sql_text`. On flatcar/nebraska (goqu) 80 calls link 20 tables and on ncarlier/readflow (squirrel) 49 link 7, all of them tables the migrations create. A package with squirrel's API is the builder whatever its path or name (a fork, a copy): gofacts checks with go/types that it has package functions `Insert`, `Update` and `Delete` taking a string (or `...string`) and returning a named type of the package, and `Select(...string)` returning a named type whose `From(string)` returns that type (a `query_builder` fact); a package merely named like a builder is not one. An untuned log UI using a fork went from no builder link to 13 reads of 5 tables, each the table its `From` names (its writes go through the repository's own wrappers taking the table as a parameter: see below); a module using another fork (whose `Update` takes `...string`) links its `From`, `Insert` and `Delete` tables. A module function passing one of its string parameters on as a builder call's table (`func Update(table string) sq.UpdateBuilder { return sq.StatementBuilder.Update(table) }`) is a wrapper: each call of it giving a constant names the table there, read or written as the builder method does (gofacts `builder_table`, one level). The log UI's two `Update` calls through its wrapper now write their tables; ncarlier/readflow and a goqu media server are unchanged. A builder or table held elsewhere is followed too (gofacts `builder_table` without a callee): a builder kept in a struct field or package variable that a constructor builds (`s.postsQuery.Where(...)`), a table name or `T(...)` kept in a variable or field (`qb.table.table` set in a composite literal), and a module function returning a builder (`q.groupsQuery().Where(...)`) give their chain's `From`/`Join` tables at the call using them. A field or variable is followed only when every write sets one value (or the field is read off a literal of known value); parameters never resolve, so a generic `table.find` used with several tables names none. A goqu media server went from 2 to 251 builder links (13 sampled, all right), flatcar/nebraska from 38 to 55 reads (the new ones through functions returning queries), ncarlier/readflow and the log UI unchanged |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql` | pattern_matched | SQL starting with a reading or writing verb in one of the first three arguments of a database/sql, sqlx, pgx, GORM (`Raw`, `Exec`) or bun query method (`Query*`, `Exec*`, `Prepare*`, `Select`, `Get`, `Named*`, `MustExec*`, `NewRaw`), in a file importing one of those packages or a SQL driver: string literals, `+` joins (other operands unfixed) and `x.Rebind(literal)` |
 | File -[:DECLARES]-> DbTable | `data-contracts.laravel-migration-table` | resolved | `Schema::create('name', ...)` or the target of `Schema::rename(..., 'name')` (`Illuminate\Support\Facades\Schema`) with a fixed string, in PHP outside `test/`, `tests/` and `spec/` |

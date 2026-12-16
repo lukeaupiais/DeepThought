@@ -1483,6 +1483,111 @@ def statement_columns(statement, schema):
     return tuple(dict.fromkeys(state.uses)), complete
 
 
+def statement_row(statement, schema):
+    """The row a statement returns, in order: for each output of its
+    outermost SELECT (or RETURNING list), (name, column), the name the row
+    gives it (its alias, else the column's name) and the (table key,
+    column) it passes on unchanged, through aliases and derived tables, or
+    None for a computed value. ``schema`` is as statement_columns', so
+    a ``*`` expands to the known columns. None for a statement sqlglot did
+    not read, that returns no row, or whose paths (``alternatives``)
+    return different rows."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+    from sqlglot.optimizer.qualify import qualify
+    from sqlglot.optimizer.scope import build_scope
+    from sqlglot.schema import MappingSchema
+
+    if statement is not None and statement.alternatives:
+        found = {statement_row(s, schema) for s in statement.alternatives}
+        return found.pop() if len(found) == 1 else None
+    if statement is None or statement.reader != "sqlglot" or not statement.text:
+        return None
+    try:
+        trees = [
+            t
+            for t in sqlglot.parse(statement.text, read=statement.dialect)
+            if t is not None
+        ]
+        if len(trees) != 1:
+            return None
+        mapping = MappingSchema(
+            {t: {c: "UNKNOWN" for c in columns} for t, columns in schema.items()},
+            dialect=statement.dialect,
+            normalize=False,
+        )
+        tree = qualify(
+            trees[0].copy(),
+            schema=mapping,
+            dialect=statement.dialect,
+            validate_qualify_columns=False,
+            quote_identifiers=False,
+            identify=False,
+        )
+    except (SqlglotError, ValueError, KeyError, RecursionError):
+        return None
+
+    def key(table):
+        return table_key(table.name) if table.name else None
+
+    if isinstance(tree, (exp.Insert, exp.Update, exp.Delete)):
+        returning = tree.args.get("returning")
+        target = tree.this.this if isinstance(tree.this, exp.Schema) else tree.this
+        if returning is None or not isinstance(target, exp.Table):
+            return None
+        names = {target.name, target.alias_or_name}
+        outputs = []
+        for item in returning.expressions:
+            name = item.alias_or_name
+            item = item.unalias()
+            if isinstance(item, exp.Star):
+                outputs += [(c, (key(target), c)) for c in schema.get(key(target), ())]
+            elif isinstance(item, exp.Column) and (
+                not item.table or item.table in names
+            ):
+                outputs.append((name, (key(target), column_key(item))))
+            else:
+                outputs.append((name, None))
+        if any(column is not None and not column[1] for _, column in outputs):
+            return None
+        return tuple(outputs)
+    if not isinstance(tree, exp.Select):
+        return None
+    try:
+        scope = build_scope(tree)
+    except (SqlglotError, ValueError, KeyError, RecursionError):
+        return None
+    if scope is None:
+        return None
+
+    def output(scope, item):
+        item = item.unalias()
+        if not isinstance(item, exp.Column) or not item.table:
+            return None
+        source = scope.sources.get(item.table)
+        if isinstance(source, exp.Table):
+            table = key(source)
+            return (table, column_key(item)) if table in schema else None
+        inner = getattr(source, "expression", None)
+        if not isinstance(inner, exp.Select):
+            return None
+        named = [p for p in inner.expressions if p.alias_or_name == item.name]
+        return output(source, named[0]) if len(named) == 1 else None
+
+    if any(isinstance(p.unalias(), exp.Star) for p in tree.expressions):
+        return None  # a * qualify could not expand: a table's columns unknown
+    return tuple((p.alias_or_name, output(scope, p)) for p in tree.expressions)
+
+
+def statement_outputs(statement, schema):
+    """The columns of the row a statement returns, in order (statement_row
+    without the names): None where an output is a computed value; None
+    for a statement whose row is not known."""
+    row = statement_row(statement, schema)
+    return None if row is None else tuple(column for _, column in row)
+
+
 class _Columns:
     """Column uses of statements, gathered by statement_columns."""
 
@@ -4144,6 +4249,130 @@ def _imports_any(imports, aliases, modules):
     return any(o == m or o.startswith(m + ".") for o in origins for m in modules)
 
 
+# psycopg's row factory that builds each row as ``cls(**row)``: the
+# documented ``psycopg.rows.class_row``, by its scip-python symbol.
+PSYCOPG_CLASS_ROW_SYMBOL = re.compile(
+    r"scip-python python psycopg \S+ `?psycopg\.rows`?/class_row\(\)\."
+)
+
+
+def python_row_classes(tree):
+    """{(line, column) of a Python call that runs SQL on a cursor (as
+    extract_python_sql places it): ((line, column) of the row factory
+    called, (line, column) of the class named)} for cursors made with
+    ``row_factory=<factory>(<class>)`` (``with x.cursor(row_factory=...)
+    as cur``, ``cur = x.cursor(row_factory=...)``) or given one
+    (``cur.row_factory = <factory>(<class>)``), and calls of
+    PYTHON_SQL_METHODS on that name later in the same function. Which
+    factory it is is left to the caller (PSYCOPG_CLASS_ROW_SYMBOL)."""
+    found = {}
+    for call in _descendants(tree.root_node, "call"):
+        arguments = call.child_by_field_name("arguments")
+        named = [
+            c
+            for c in (arguments.named_children if arguments else ())
+            if c.type != "comment"
+        ]
+        if len(named) != 1 or named[0].type not in ("identifier", "attribute"):
+            continue
+        factory = call.child_by_field_name("function")
+        if factory is None or factory.type not in ("identifier", "attribute"):
+            continue
+        if factory.type == "attribute":
+            factory = factory.child_by_field_name("attribute")
+        target = named[0]
+        if target.type == "attribute":
+            target = target.child_by_field_name("attribute")
+        variable, start = None, None
+        parent = call.parent
+        if (
+            parent is not None
+            and parent.type == "keyword_argument"
+            and parent.child_by_field_name("name").text == b"row_factory"
+            and parent.parent is not None
+            and parent.parent.parent is not None
+            and parent.parent.parent.type == "call"
+        ):
+            made = parent.parent.parent
+            holder = made.parent
+            if holder is not None and holder.type == "as_pattern":
+                alias = holder.child_by_field_name("alias")
+                names = [n for n in _descendants(alias, "identifier")] if alias else []
+                variable = names[0] if len(names) == 1 else None
+            elif holder is not None and holder.type == "assignment":
+                left = holder.child_by_field_name("left")
+                variable = (
+                    left if left is not None and left.type == "identifier" else None
+                )
+            start = made.end_point
+        elif parent is not None and parent.type == "assignment":
+            left = parent.child_by_field_name("left")
+            if (
+                left is not None
+                and left.type == "attribute"
+                and left.child_by_field_name("attribute").text == b"row_factory"
+                and left.child_by_field_name("object").type == "identifier"
+            ):
+                variable = left.child_by_field_name("object")
+                start = parent.end_point
+        if variable is None:
+            continue
+        scope = call.parent
+        while scope is not None and scope.type not in ("function_definition", "module"):
+            scope = scope.parent
+        if scope is None:
+            continue
+        for use in _descendants(scope, "call"):
+            function = use.child_by_field_name("function")
+            if (
+                use.start_point < start
+                or function is None
+                or function.type != "attribute"
+                or function.child_by_field_name("object").text != variable.text
+                or function.child_by_field_name("attribute").text.decode()
+                not in PYTHON_SQL_METHODS
+            ):
+                continue
+            found[(use.start_point.row + 1, use.start_point.column)] = (
+                (factory.start_point.row + 1, factory.start_point.column),
+                (target.start_point.row + 1, target.start_point.column),
+            )
+    return found
+
+
+def python_class_fields(tree, line, column):
+    """[(field name, line)] of the Python class whose name is at ``line``
+    and ``column``: its annotated class-level names, the keyword arguments
+    a dataclass, attrs, pydantic or NamedTuple class is built with
+    (``ClassVar`` annotations left out); None when no class is there."""
+    point = (line - 1, column)
+    node = tree.root_node.named_descendant_for_point_range(point, point)
+    declaration = node.parent if node is not None else None
+    if (
+        declaration is None
+        or declaration.type != "class_definition"
+        or declaration.child_by_field_name("name") != node
+    ):
+        return None
+    fields = []
+    for statement in declaration.child_by_field_name("body").named_children:
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        assignment = statement.named_children[0]
+        if assignment.type != "assignment":
+            continue
+        left = assignment.child_by_field_name("left")
+        annotation = assignment.child_by_field_name("type")
+        if left is None or left.type != "identifier" or annotation is None:
+            continue
+        if b"ClassVar" in annotation.text:
+            continue
+        fields.append(
+            (left.text.decode("utf-8", "replace"), statement.start_point.row + 1)
+        )
+    return fields
+
+
 def extract_python_sql(tree, content, file, definitions):
     """SQL that one Python module passes to an execute-style call, in a
     module that imports a database driver, SQLAlchemy or ``django.db``."""
@@ -6393,12 +6622,15 @@ def _owner_at(definitions, file, line, column):
     return best[1] if best else None
 
 
-def go_sql_from_facts(calls, definitions):
+def go_sql_from_facts(calls, definitions, text_params=None):
     """SQL uses of Go calls the type checker resolved (``go_facts``): a
     method of GO_SQL_METHODS declared in a Go SQL package, or returning one
     of its types (an interface such as sqlc's DBTX), passed SQL text that
     gofacts computes: constants, ``+`` joins and the texts a local variable
-    may hold there, one per path; the call may run any of them."""
+    may hold there, one per path; the call may run any of them. SQL passed
+    as a parameter of the module's function or method holding the call
+    (a helper such as ``fetch(ctx, query)``) is the text each of its calls
+    passes there, where gofacts knows it (``text_params``)."""
     uses = []
     for call in calls:
         if call.method not in GO_SQL_METHODS or not (
@@ -6406,6 +6638,14 @@ def go_sql_from_facts(calls, definitions):
         ):
             continue
         texts = next((t for t in call.texts[:3] if t is not None), None)
+        if texts is None and text_params:
+            passed = next(
+                (text_params[r] for r in call.refs[:3] if r in text_params), None
+            )
+            if passed:
+                texts = tuple(
+                    dict.fromkeys(t for _, ts in sorted(passed.items()) for t in ts)
+                )
         if texts is None:
             continue
         statements = []
@@ -6449,6 +6689,69 @@ def go_sql_from_facts(calls, definitions):
             )
         )
     return uses
+
+
+def go_row_scans(calls):
+    """{(file, line, column) of a Go SQL call (as go_sql_from_facts places
+    it): (line, destinations) of each Scan of the row or rows it returns},
+    the destinations being the references (GoRef) of the arguments in
+    order, None where an argument is not a variable or field. Scan is the
+    method database/sql's Row and Rows, pgx's Row and Rows and sqlx's Row
+    and Rows document for copying a row's columns, in the order the query
+    returns them, into the values its arguments point to. A Scan is tied
+    to its query by the type checker's references: called on the query
+    call itself, or on a variable a SQL call of GO_SQL_METHODS is assigned
+    to, the last such assignment written above it in the same file. A
+    query run on a prepared statement stands for the Prepare call."""
+    sql = [
+        call
+        for call in calls
+        if call.method in GO_SQL_METHODS
+        and (_sql_package(call.declared) or any(map(_sql_package, call.results)))
+    ]
+    by_call, assigned = {}, defaultdict(list)
+    for call in sql:
+        place = (call.file, call.line, call.column)
+        if call.reference is not None:
+            by_call[call.reference] = place
+        if call.assigned is not None and call.assigned[0] == "o":
+            assigned[call.assigned].append(place)
+
+    def query(ref, file, line):
+        """The SQL call whose result ``ref`` is at ``line`` of ``file``."""
+        if ref in by_call:
+            return by_call[ref]
+        above = [p for p in assigned.get(ref, ()) if p[0] == file and p[1] <= line]
+        return max(above, default=None)
+
+    # A query run on a prepared statement (Prepare's result) runs the SQL
+    # Prepare was given: its rows are that statement's.
+    prepared = {}
+    for call in sql:
+        source = query(call.operand, call.file, call.line)
+        if source is not None:
+            prepared[(call.file, call.line, call.column)] = source
+
+    def statement(place):
+        seen = {place}
+        while place in prepared and prepared[place] not in seen:
+            place = prepared[place]
+            seen.add(place)
+        return place
+
+    scans = defaultdict(list)
+    for call in calls:
+        if call.method != "Scan" or not _sql_package(call.declared) or not call.refs:
+            continue
+        place = query(call.operand, call.file, call.line)
+        if place is not None:
+            scans[statement(place)].append(
+                (
+                    call.name_line or call.line,
+                    tuple(r if r and r[0] == "o" else None for r in call.refs),
+                )
+            )
+    return dict(scans)
 
 
 # SQL query builders whose methods name the table a statement reads or
@@ -14041,6 +14344,87 @@ TYPEORM_QUERY_SYMBOL = re.compile(
 )
 
 
+def script_row_types(tree):
+    """{(line, column) of a JavaScript or TypeScript call (as
+    extract_script_sql places it): ((line, UTF-8 byte column), ...) of
+    each type named in its first type argument}: the row type a driver's
+    generic query method types its rows with (node-postgres'
+    query<Row>, mysql2's query<Row[]>, postgres.js' sql<Row[]>`...`).
+    Arrays (Row[], Array<Row>, ReadonlyArray<Row>), parentheses and
+    intersections (Row & RowDataPacket) are looked through."""
+    found = {}
+    for call in _descendants(tree.root_node, "call_expression"):
+        typed = call.child_by_field_name("type_arguments")
+        first = next(
+            (c for c in (typed.named_children if typed else ()) if c.type != "comment"),
+            None,
+        )
+        names = []
+        stack = [first] if first is not None else []
+        while stack:
+            node = stack.pop()
+            if node.type == "type_identifier":
+                names.append(node)
+            elif node.type == "generic_type":
+                inner = node.child_by_field_name("type_arguments")
+                stack.extend(reversed(inner.named_children) if inner else ())
+            elif node.type in (
+                "array_type",
+                "parenthesized_type",
+                "intersection_type",
+                "readonly_type",
+            ):
+                stack.extend(reversed(node.named_children))
+        if names:
+            found[(call.start_point.row + 1, call.start_point.column)] = tuple(
+                (n.start_point.row + 1, n.start_point.column) for n in names
+            )
+    return found
+
+
+def script_type_fields(tree, line, column):
+    """[(property name, line)] of the TypeScript interface, object type
+    alias or class whose name is at ``line`` and UTF-8 byte ``column``;
+    None when no such declaration is there. Computed, quoted-with-escapes
+    and method members are left out."""
+    point = (line - 1, column)
+    node = tree.root_node.named_descendant_for_point_range(point, point)
+    declaration = node.parent if node is not None else None
+    if declaration is None or declaration.child_by_field_name("name") != node:
+        return None
+    body = declaration.child_by_field_name(
+        "value" if declaration.type == "type_alias_declaration" else "body"
+    )
+    if (
+        declaration.type
+        not in (
+            "interface_declaration",
+            "type_alias_declaration",
+            "class_declaration",
+        )
+        or body is None
+        or body.type not in ("object_type", "interface_body", "class_body")
+    ):
+        return None
+    fields = []
+    for member in body.named_children:
+        if member.type not in ("property_signature", "public_field_definition"):
+            continue
+        name = member.child_by_field_name("name")
+        if name is None or name.type not in (
+            "property_identifier",
+            "string",
+        ):
+            continue
+        text = name.text.decode("utf-8", "replace")
+        if name.type == "string":
+            text = text[1:-1]
+            if "\\" in text:
+                continue
+        fields.append((text, member.start_point.row + 1))
+    return fields
+
+
 def extract_script_sql(tree, content, file, definitions, references=None):
     """SQL that one JavaScript or TypeScript file passes to a Node driver's
     query method, in a file importing a SQL driver or knex
@@ -14080,6 +14464,14 @@ def extract_script_sql(tree, content, file, definitions, references=None):
                 )
             )
             continue
+        if (
+            function is not None
+            and function.type == "await_expression"
+            and function.named_children
+        ):
+            # The TypeScript grammar reads `await db.query<Row>(...)` as a
+            # call of `await db.query`: the awaited member is the method.
+            function = function.named_children[0]
         if function is None or function.type != "member_expression":
             continue
         name = function.child_by_field_name("property")

@@ -81,6 +81,13 @@ from .tables import (
     drizzle_helper_name,
     drizzle_spread_columns,
     statement_columns,
+    statement_outputs,
+    statement_row,
+    script_row_types,
+    python_row_classes,
+    python_class_fields,
+    PSYCOPG_CLASS_ROW_SYMBOL,
+    script_type_fields,
     statement_tables,
     app_config_label,
     alembic_order,
@@ -96,6 +103,7 @@ from .tables import (
     replay_tables,
     extract_entity_manager,
     extract_go_sql,
+    go_row_scans,
     go_sql_from_facts,
     go_query_builder_from_facts,
     GORM_MODULES,
@@ -1021,6 +1029,52 @@ SQLC_MODEL_RULE = register_rule(
         "of each column (the config's rename map first, then letters and "
         "digits only, compared without case). Neither the struct's nor the "
         "table's name is compared; a struct two tables fit gets no link.",
+    )
+)
+GO_ROW_SCAN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.go-row-scan",
+        "resolved",
+        "The Go type checker (go/types) resolves a Scan of database/sql, pgx "
+        "or sqlx (Row or Rows) called on the result of a query call linked "
+        "by go-sql-types (the call itself, or the one variable it is "
+        "assigned to), and its argument to this struct's field: Scan copies "
+        "the row's columns, in the order the query returns them, into the "
+        "values its arguments point to. sqlglot's optimizer gives that order "
+        "(SELECT list or RETURNING, aliases and derived tables followed, * "
+        "expanded from the table's known columns); a computed value maps no "
+        "column, and a Scan whose argument count differs maps nothing.",
+    )
+)
+SCRIPT_ROW_TYPE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.script-row-type",
+        "resolved",
+        "A JavaScript or TypeScript call linked by script-sql or typeorm-sql "
+        "names its row type in its first type argument (node-postgres' "
+        "query<Row>, mysql2's query<Row[]>, a tagged sql<Row[]>`...`; "
+        "arrays, parentheses and intersections looked through), a SCIP index "
+        "resolves that name to an interface, object type alias or class of "
+        "the repository, and one of its properties is named as an output of "
+        "the statement: the driver gives each row a property per output, "
+        "named as the database names it (the alias, else the column). "
+        "sqlglot's optimizer gives the outputs and the column each passes on "
+        "unchanged; a computed value maps no column.",
+    )
+)
+PYTHON_ROW_CLASS_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.psycopg-class-row",
+        "resolved",
+        "A Python call linked by python-sql runs on a cursor made with, or "
+        "given, row_factory=class_row(C) earlier in the same function, a "
+        "scip-python index resolves class_row to psycopg.rows.class_row and "
+        "C to a class of the repository, and one of C's annotated "
+        "class-level names is named as an output of the statement: psycopg "
+        "builds each row as C(**row), a keyword argument per output named "
+        "as the database names it (the alias, else the column). sqlglot's "
+        "optimizer gives the outputs and the column each passes on "
+        "unchanged; a computed value maps no column.",
     )
 )
 GORM_COLUMN_RULE = register_rule(
@@ -3472,6 +3526,7 @@ class DataContractTool(AnalysisTool):
             ],
         )
         typed = {(c.file, c.line, c.column) for c in facts.calls}
+        row_scans = go_row_scans(facts.calls)
         go_names = [
             GoTableName(
                 item.file,
@@ -3522,7 +3577,7 @@ class DataContractTool(AnalysisTool):
                 },
             )
         go_uses = go_sql_from_facts(
-            facts.calls, result.definitions
+            facts.calls, result.definitions, facts.text_params
         ) + go_query_builder_from_facts(
             facts.calls,
             result.definitions,
@@ -3662,6 +3717,192 @@ class DataContractTool(AnalysisTool):
                 )
             return complete
 
+        go_tree_of = {file: tree for file, _, tree in go_trees}
+
+        def struct_field(ref):
+            """(struct definition id, field name) of the Go field declared
+            at a gofacts reference, or None (a variable, or a field of an
+            anonymous struct)."""
+            tree = go_tree_of.get(ref[1]) if ref is not None else None
+            if tree is None:
+                return None
+            point = (ref[2] - 1, ref[3])
+            node = tree.root_node.named_descendant_for_point_range(point, point)
+            if node is None or node.type != "field_identifier":
+                return None
+            parents = [node.parent]
+            while len(parents) < 4 and parents[-1] is not None:
+                parents.append(parents[-1].parent)
+            if None in parents or [p.type for p in parents] != [
+                "field_declaration",
+                "field_declaration_list",
+                "struct_type",
+                "type_spec",
+            ]:
+                return None
+            holder = type_at(ref[1], ref[2])
+            name = parents[3].child_by_field_name("name")
+            if holder is None or name is None:
+                return None
+            if definitions[holder].symbol != name.text.decode("utf-8", "replace"):
+                return None
+            return holder, node.text.decode("utf-8", "replace")
+
+        scan_counts = Counter()
+
+        def scanned_fields(item):
+            """MAPS_COLUMN edges from the struct whose fields a Scan of a Go
+            query's rows fills to the columns the query returns there, by
+            position (go_row_scans, statement_outputs)."""
+            scans = row_scans.get((item.file, item.line, item.column), ())
+            if not scans:
+                return
+            schema = {
+                name: table_columns[table(item.file, name)]
+                for name in item.statement.reads + item.statement.writes
+                if table(item.file, name) in table_columns
+            }
+            outputs = statement_outputs(item.statement, schema) if schema else None
+            for line, destinations in scans:
+                scan_counts["scans"] += 1
+                if outputs is None or len(outputs) != len(destinations):
+                    scan_counts["row_unknown"] += 1
+                    continue
+                for output, ref in zip(outputs, destinations):
+                    field = struct_field(ref)
+                    if output is None or field is None:
+                        continue
+                    scan_counts["fields"] += 1
+                    link(
+                        "MAPS_COLUMN",
+                        symbol(field[0]),
+                        f"{table(item.file, output[0])}::column::{output[1]}",
+                        GO_ROW_SCAN_RULE,
+                        {
+                            "line": ref[2],
+                            "field": field[1],
+                            "scan_file": item.file,
+                            "scan_line": line,
+                        },
+                        labels=("DbColumn", "Contract"),
+                    )
+
+        script_tree_of = {file: tree for file, _, tree in script_trees}
+        row_types = {}
+
+        def row_of(item):
+            """The row ``item``'s statement returns (statement_row), counted."""
+            schema = {
+                name: table_columns[table(item.file, name)]
+                for name in item.statement.reads + item.statement.writes
+                if table(item.file, name) in table_columns
+            }
+            row = statement_row(item.statement, schema) if schema else None
+            scan_counts["named_calls"] += 1
+            if row is None:
+                scan_counts["named_row_unknown"] += 1
+            return row
+
+        def named_fields(item, row, site, fields, rule):
+            """MAPS_COLUMN edges from the type declared at ``site`` (file,
+            line) to the columns ``row`` passes on, for each of its
+            ``fields`` (name, line) named as an output."""
+            holder = next(
+                (
+                    d.id
+                    for d in result.definitions
+                    if d.file == site[0] and d.line == site[1] and "." not in d.symbol
+                ),
+                None,
+            )
+            if not fields or holder is None:
+                return
+            by_name = dict(fields)
+            for name, column_at in row:
+                if column_at is None or name not in by_name:
+                    continue
+                scan_counts["named_fields"] += 1
+                link(
+                    "MAPS_COLUMN",
+                    symbol(holder),
+                    f"{table(item.file, column_at[0])}::column::{column_at[1]}",
+                    rule,
+                    {
+                        "line": by_name[name],
+                        "field": name,
+                        "scan_file": item.file,
+                        "scan_line": item.line,
+                    },
+                    labels=("DbColumn", "Contract"),
+                )
+
+        def typed_rows(item):
+            """MAPS_COLUMN edges from the type a JavaScript or TypeScript
+            driver call types its rows with (script_row_types, resolved by
+            a SCIP index) to the columns the statement returns, by name: a
+            driver gives each row a property per output, named as the
+            database names it (statement_row)."""
+            tree = script_tree_of.get(item.file)
+            if tree is None:
+                return
+            if item.file not in row_types:
+                row_types[item.file] = script_row_types(tree)
+            named = row_types[item.file].get((item.line, item.column))
+            row = row_of(item) if named else None
+            if row is None:
+                return
+            for line, column in named:
+                for site_file, site_line, site_column in (
+                    references.definition_sites(item.file, line, column) or ()
+                ):
+                    site_tree = script_tree_of.get(site_file)
+                    fields = (
+                        script_type_fields(site_tree, site_line, site_column)
+                        if site_tree is not None
+                        else None
+                    )
+                    named_fields(
+                        item, row, (site_file, site_line), fields, SCRIPT_ROW_TYPE_RULE
+                    )
+
+        python_tree_of = {file: tree for file, _, tree in python_trees}
+        row_classes = {}
+
+        def classed_rows(item):
+            """MAPS_COLUMN edges from the class a psycopg cursor builds its
+            rows with (class_row, python_row_classes) to the columns the
+            statement run on it returns, by name: class_row calls the class
+            with each output as a keyword argument."""
+            tree = python_tree_of.get(item.file)
+            if tree is None:
+                return
+            if item.file not in row_classes:
+                row_classes[item.file] = python_row_classes(tree)
+            made = row_classes[item.file].get((item.line, item.column))
+            if made is None:
+                return
+            factory, named = made
+            if not any(
+                PSYCOPG_CLASS_ROW_SYMBOL.fullmatch(s)
+                for s in references.symbols(item.file, *factory) or ()
+            ):
+                return
+            row = row_of(item)
+            if row is None:
+                return
+            for site_file, site_line, site_column in (
+                references.definition_sites(item.file, *named) or ()
+            ):
+                site_tree = python_tree_of.get(site_file)
+                fields = (
+                    python_class_fields(site_tree, site_line, site_column)
+                    if site_tree is not None
+                    else None
+                )
+                named_fields(
+                    item, row, (site_file, site_line), fields, PYTHON_ROW_CLASS_RULE
+                )
+
         for item in uses:
             if item.how == "sql-text":
                 source = code(item.file, item.owner_id)
@@ -3695,6 +3936,12 @@ class DataContractTool(AnalysisTool):
                     item.file, item.statement, source, SQL_RULES[item.how], place
                 )
             )
+            if item.how == "go-sql-types":
+                scanned_fields(item)
+            elif item.how in ("script-sql", "typeorm-sql"):
+                typed_rows(item)
+            elif item.how == "python-sql":
+                classed_rows(item)
             for kind, names in (
                 ("READS", item.statement.reads),
                 ("WRITES", item.statement.writes),
@@ -6765,6 +7012,7 @@ class DataContractTool(AnalysisTool):
                     "sqlalchemy_columns": dict(sa_columns_counts),
                     "gorm_columns": dict(gorm_columns_counts),
                     "sql_text": sql_counts,
+                    "row_mappings": dict(scan_counts),
                     "sql_text_anywhere": text_counts,
                     "sql_columns": dict(column_counts),
                     "mybatis_mapper_statements": mybatis_counts,
