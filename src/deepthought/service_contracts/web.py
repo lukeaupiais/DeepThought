@@ -1305,6 +1305,140 @@ def _browser_url(url):
     return url
 
 
+# Functions whose bodies run apart from the enclosing one.
+_NESTED_FUNCTIONS = (
+    "function_declaration",
+    "function_expression",
+    "function",
+    "arrow_function",
+    "method_definition",
+    "class_declaration",
+)
+
+
+def _helper_function(folder, content, callee):
+    """The function a call's callee names in this module: a function bound
+    once to a name, or a method or function-valued property of an object
+    literal bound once to a name (``request.safe``); None otherwise."""
+    if callee is None:
+        return None
+    if callee.type == "identifier":
+        bound = folder.binding(callee)
+        value = bound[1] if bound is not None else None
+        if bound is None:
+            # A function declared once at the module's top level.
+            name = text(callee, content)
+            declared = [
+                c
+                for c in folder.root.named_children
+                if (c.child_by_field_name("declaration") or c).type
+                == "function_declaration"
+                and text(
+                    (c.child_by_field_name("declaration") or c).child_by_field_name(
+                        "name"
+                    ),
+                    content,
+                )
+                == name
+            ]
+            if len(declared) == 1:
+                value = declared[0].child_by_field_name("declaration") or declared[0]
+        if value is not None and value.type in (
+            "function_declaration",
+            "arrow_function",
+            "function_expression",
+            "function",
+        ):
+            return value
+        return None
+    if callee.type != "member_expression":
+        return None
+    owner = callee.child_by_field_name("object")
+    key = text(callee.child_by_field_name("property"), content)
+    bound = folder.binding(owner) if owner.type == "identifier" else None
+    literal = bound[1] if bound is not None else None
+    while literal is not None and literal.type in (
+        "as_expression",
+        "satisfies_expression",
+    ):
+        literal = literal.named_children[0]
+    if literal is None or literal.type != "object":
+        return None
+    for member in literal.named_children:
+        if (
+            member.type == "method_definition"
+            and text(member.child_by_field_name("name"), content) == key
+        ):
+            return member
+        if (
+            member.type == "pair"
+            and text(member.child_by_field_name("key"), content) == key
+        ):
+            value = member.child_by_field_name("value")
+            if value is not None and value.type in (
+                "arrow_function",
+                "function_expression",
+                "function",
+            ):
+                return value
+    return None
+
+
+def _handed_call(folder, content, callee, positional):
+    """(function, arguments) a call of a module's helper amounts to when the
+    helper's one call of a function-valued parameter passes it only the
+    helper's own parameters (``safe(funcCall, url, data)`` calling
+    ``funcCall(url, data)``): the function the call hands it, named
+    (``axiosInstance.post``), and the call's arguments at those positions.
+    None otherwise."""
+    helper = _helper_function(folder, content, callee)
+    if helper is None:
+        return None
+    listed = helper.child_by_field_name("parameters")
+    names = []
+    for parameter in listed.named_children if listed is not None else ():
+        if parameter.type == "comment":
+            continue
+        pattern = parameter.child_by_field_name("pattern") or parameter
+        names.append(text(pattern, content) if pattern.type == "identifier" else None)
+    calls, stack = [], [helper.child_by_field_name("body")]
+    while stack:
+        current = stack.pop()
+        if current is None:
+            continue
+        if current.type in _NESTED_FUNCTIONS:
+            continue
+        stack.extend(current.named_children)
+        if current.type != "call_expression":
+            continue
+        called = script_callee(current)
+        if called is not None and called.type == "identifier":
+            name = text(called, content)
+            if name in names and names.count(name) == 1:
+                calls.append((current, names.index(name)))
+    if len(calls) != 1:
+        return None
+    call, index = calls[0]
+    if index >= len(positional) or positional[index].type not in (
+        "member_expression",
+        "identifier",
+    ):
+        return None
+    given = call.child_by_field_name("arguments")
+    arguments = []
+    for argument in given.named_children if given is not None else ():
+        if argument.type == "comment":
+            continue
+        name = text(argument, content) if argument.type == "identifier" else None
+        if name is None or names.count(name) != 1:
+            return None
+        at = names.index(name)
+        if at == index or at >= len(positional):
+            return None
+        arguments.append(positional[at])
+    return positional[index], arguments
+
+
 def _client_verb(module, verb):
     """The HTTP method of ``module.verb(url, ...)`` for an HTTP client module:
     superagent also names DELETE ``del``."""
@@ -3241,6 +3375,11 @@ def extract_javascript(context, nest=None, axios_imports=None):
         if arguments is None or arguments.type != "arguments":
             continue
         positional = [c for c in arguments.named_children if c.type != "comment"]
+        handed = _handed_call(context.folder, content, function, positional)
+        if handed is not None:
+            # A helper calling the client method it is handed: read as that
+            # method called with what the helper passes it.
+            function, positional = handed
         written = text(function, content)
         socket = _websocket_client(node, modules, content)
         if socket is not None and positional:

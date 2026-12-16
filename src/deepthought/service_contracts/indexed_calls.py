@@ -473,7 +473,9 @@ class IndexedCalls:
             elif node.type == "abstract_class_declaration":
                 continue
             else:
-                given = _SubclassFields(self._folder, node, each, above, files)
+                given = _SubclassFields(
+                    self._folder, node, each, above, files, top=(file, cls)
+                )
             values.append((given, f"{each}:{node.start_point.row + 1}"))
         return values
 
