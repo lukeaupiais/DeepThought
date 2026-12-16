@@ -4,7 +4,7 @@ import ELK from 'elkjs/lib/elk-api';
 import elkWorker from 'elkjs/lib/elk-worker.min.js?raw';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Home, HttpGraphClient, Panel, type HostBridge, type Transport } from '../../core';
+import { Home, HttpGraphClient, LiveContext, Panel, useLive, type HostBridge, type Transport } from '../../core';
 
 /**
  * The VS Code shell: the core in a webview panel. The extension owns the
@@ -94,17 +94,21 @@ function LensPane() {
     vscode.postMessage({ type: 'ready' });
     return () => window.removeEventListener('message', listen);
   }, []);
+  // A watched workspace (view --live): follow each save, mark what changed.
+  const live = useLive(client, at?.repo ?? null);
   if (problem) return <div className="dt-inspector-body dt-muted">{problem}</div>;
   if (!at) return <div className="dt-inspector-body dt-muted">Put the cursor in a file of the indexed repository.</div>;
   return (
-    <Panel
-      client={client}
-      bridge={bridge}
-      elk={elk}
-      repo={at.repo}
-      snapshot={at.snapshot}
-      cursor={{ path: at.path, line: at.line }}
-    />
+    <LiveContext.Provider value={{ snapshot: live.snapshot, marks: live.changes?.marks ?? null }}>
+      <Panel
+        client={client}
+        bridge={bridge}
+        elk={elk}
+        repo={at.repo}
+        snapshot={live.snapshot ?? at.snapshot}
+        cursor={{ path: at.path, line: at.line }}
+      />
+    </LiveContext.Provider>
   );
 }
 
