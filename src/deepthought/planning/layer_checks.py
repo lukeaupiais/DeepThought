@@ -214,8 +214,11 @@ async def flow_changes(service, layer_id, **options):
     """What the layer does to the system's flows: each flow it reaches,
     marked proven, blind, look here, added or removed
     (``query.shape.compare``), read from the layer's checkout and the
-    snapshot it sits on."""
+    snapshot it sits on, and the marks rolled up to functions, parts,
+    areas, contracts, data and the system (``levels``,
+    ``query.shape.levels``)."""
     from ..query.shape.compare import flow_changes as compare_flows
+    from ..query.shape.levels import read_levels
     from ..query.shape.walk import Reader, snapshot_reader
 
     info = await layers.layer(service, layer_id)
@@ -227,13 +230,15 @@ async def flow_changes(service, layer_id, **options):
     ) as session:
         tx = await session.begin_transaction()
         try:
+            plan_read = Reader(tx, params)
             found = await compare_flows(
                 snapshot_reader(tx, info["repo_url"], info["base"]),
-                Reader(tx, params),
+                plan_read,
                 params["__dt_touched"],
                 params["__dt_visible"],
                 **options,
             )
+            found["levels"] = await read_levels(plan_read, found)
         finally:
             await tx.rollback()
     return {"layer": layer_id, "snapshot": info["base"], **found}

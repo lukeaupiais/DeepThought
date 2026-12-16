@@ -216,6 +216,8 @@ def changes_text(result):
         f"{len(result['flows'])} flows the change reaches ({head or 'none'}); "
         f"{result['unchanged']} unchanged."
     ]
+    if result.get("levels"):
+        lines += ["", levels_text(result["levels"])]
     for e in result["flows"]:
         lines.append("")
         line = f"[{e['mark']}] {e['flow']}"
@@ -239,4 +241,47 @@ def changes_text(result):
                 "  reads data a changed flow writes: "
                 + ", ".join(e["reads_changed_data"])
             )
+    return "\n".join(lines)
+
+
+def _counted(level):
+    counts = ", ".join(f"{n} {mark}" for mark, n in level["counts"].items())
+    return (
+        f"[{level['mark']}] {level['name'] or level['key'] or 'outside any part'}"
+        + (f" ({counts})" if counts else "")
+    )
+
+
+def levels_text(levels):
+    """``levels.roll_up`` as text, top down: the system, then each level
+    with its strongest mark and counts."""
+    system = levels["system"]
+    lines = [
+        (
+            f"System: [{system['mark'] or 'unchanged'}] {system['flows']} flows "
+            f"in {system['parts']} parts reached, {system['unchanged']} unchanged."
+        )
+    ]
+    for level, title in (
+        ("areas", "Areas"),
+        ("parts", "Parts"),
+        ("contracts", "Contracts"),
+        ("data", "Data"),
+        ("functions", "Changed code"),
+    ):
+        entries = levels.get(level) or ()
+        if not entries:
+            continue
+        lines.append(f"{title}:")
+        for entry in entries:
+            line = "  " + _counted(entry)
+            if entry.get("senders_changed"):
+                line += ", senders change: " + ", ".join(entry["senders_changed"])
+            if entry.get("changed_by"):
+                line += ", changed by: " + ", ".join(entry["changed_by"])
+            elif level == "data":
+                line += ", written by a changed flow, read by these"
+            if level == "functions":
+                line += f", runs in {len(entry['flows'])} flows"
+            lines.append(line)
     return "\n".join(lines)
