@@ -2464,6 +2464,7 @@ func main() {
 	}
 	helpers := environmentHelpers(sources, key)
 	helperResults(sources, key, helpers)
+	environmentTables(sources, where, emit)
 	factories := literalFactories(sources, key, where)
 	// Variables written once anywhere the module's code was checked: a
 	// handler held in another package's variable (middleware.ReqSignedIn)
@@ -3335,6 +3336,294 @@ type environmentHelper struct {
 	// unset: getEnv(name, fallback)), -1 for none (see helperResults).
 	returns  bool
 	fallback int
+}
+
+// environmentTables finds the tables the module matches the whole
+// environment against: os.Environ() handed (directly or through parameters
+// of the module's functions) to a loop over its entries, each entry cut at
+// its "=" (strings.Cut, strings.SplitN and the like) and the name used as
+// the key of a map variable or field (cp.options[key]). Every string
+// constant the module indexes that same map with, and every key of a map
+// literal written to it, names an environment variable the code reads
+// there: each is emitted as a "call" fact of os.Environ with that name.
+func environmentTables(sources []environmentSource, where func(token.Pos) (string, int, int), emit func(fact)) {
+	const (
+		entries = iota // the list os.Environ() returns
+		entry          // one "NAME=value" entry
+		parts          // an entry split into its name and value
+		name           // the entry's name
+	)
+	type flow struct {
+		decl *ast.FuncDecl
+		info *types.Info
+		v    *types.Var
+		role int
+	}
+	decls := map[*types.Func]flow{}
+	for _, s := range sources {
+		for _, f := range s.files {
+			for _, d := range f.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+					if fn, ok := s.info.Defs[fd.Name].(*types.Func); ok {
+						decls[fn] = flow{decl: fd, info: s.info}
+					}
+				}
+			}
+		}
+	}
+	callee := func(info *types.Info, call *ast.CallExpr) *types.Func {
+		switch x := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			fn, _ := info.Uses[x].(*types.Func)
+			return fn
+		case *ast.SelectorExpr:
+			fn, _ := info.Uses[x.Sel].(*types.Func)
+			return fn
+		}
+		return nil
+	}
+	isEnviron := func(info *types.Info, e ast.Expr) bool {
+		call, ok := ast.Unparen(e).(*ast.CallExpr)
+		if !ok || len(call.Args) != 0 {
+			return false
+		}
+		fn := callee(info, call)
+		return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "os" && fn.Name() == "Environ"
+	}
+	variable := func(info *types.Info, e ast.Expr) *types.Var {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			if v, ok := info.Uses[id].(*types.Var); ok {
+				return v
+			}
+			if v, ok := info.Defs[id].(*types.Var); ok {
+				return v
+			}
+		}
+		return nil
+	}
+	parameter := func(fn *types.Func, index int) (flow, bool) {
+		target, ok := decls[fn]
+		if !ok {
+			return flow{}, false
+		}
+		params := fn.Type().(*types.Signature).Params()
+		if index >= params.Len() || (fn.Type().(*types.Signature).Variadic() && index >= params.Len()-1) {
+			return flow{}, false
+		}
+		target.v = params.At(index)
+		return target, true
+	}
+	seen := map[*types.Var]bool{}
+	var work []flow
+	push := func(f flow) {
+		if f.v != nil && !seen[f.v] {
+			seen[f.v] = true
+			work = append(work, f)
+		}
+	}
+	// handed follows a value given to a call of the module's function into
+	// the parameter at its position.
+	handed := func(info *types.Info, call *ast.CallExpr, matches func(ast.Expr) bool, role int) {
+		fn := callee(info, call)
+		if fn == nil {
+			return
+		}
+		for i, arg := range call.Args {
+			if matches(arg) {
+				if target, ok := parameter(fn, i); ok {
+					target.role = role
+					push(target)
+				}
+			}
+		}
+	}
+	for _, s := range sources {
+		for _, f := range s.files {
+			for _, d := range f.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					switch x := n.(type) {
+					case *ast.CallExpr:
+						handed(s.info, x, func(e ast.Expr) bool { return isEnviron(s.info, e) }, entries)
+					case *ast.AssignStmt:
+						if len(x.Lhs) == 1 && len(x.Rhs) == 1 && isEnviron(s.info, x.Rhs[0]) {
+							push(flow{fd, s.info, variable(s.info, x.Lhs[0]), entries})
+						}
+					case *ast.RangeStmt:
+						if x.Value != nil && isEnviron(s.info, x.X) {
+							push(flow{fd, s.info, variable(s.info, x.Value), entry})
+						}
+					}
+					return true
+				})
+			}
+		}
+	}
+	tables := map[types.Object]bool{}
+	tableOf := func(info *types.Info, e ast.Expr) types.Object {
+		t := info.TypeOf(e)
+		if t == nil {
+			return nil
+		}
+		if _, ok := t.Underlying().(*types.Map); !ok {
+			return nil
+		}
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			return info.Uses[x]
+		case *ast.SelectorExpr:
+			return info.Uses[x.Sel]
+		}
+		return nil
+	}
+	for len(work) > 0 {
+		current := work[0]
+		work = work[1:]
+		info := current.info
+		is := func(e ast.Expr) bool { return variable(info, e) == current.v }
+		// The name an expression gives: the variable itself, or the first
+		// part of a split entry (parts[0]).
+		named := func(e ast.Expr) bool {
+			if current.role == name {
+				return is(e)
+			}
+			if index, ok := ast.Unparen(e).(*ast.IndexExpr); ok && current.role == parts && is(index.X) {
+				if tv, ok := info.Types[index.Index]; ok && tv.Value != nil && tv.Value.String() == "0" {
+					return true
+				}
+			}
+			return false
+		}
+		ast.Inspect(current.decl.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.RangeStmt:
+				if current.role == entries && x.Value != nil && is(x.X) {
+					push(flow{current.decl, info, variable(info, x.Value), entry})
+				}
+			case *ast.AssignStmt:
+				if current.role == entry && len(x.Rhs) == 1 {
+					if call, ok := x.Rhs[0].(*ast.CallExpr); ok && len(x.Lhs) >= 1 && cutsAtEquals(info, call) {
+						for _, arg := range call.Args {
+							if is(arg) {
+								role := name
+								if _, ok := info.TypeOf(x.Lhs[0]).(*types.Slice); ok {
+									role = parts
+								}
+								push(flow{current.decl, info, variable(info, x.Lhs[0]), role})
+								break
+							}
+						}
+					}
+				}
+				if current.role == parts && len(x.Lhs) == 1 && len(x.Rhs) == 1 && named(x.Rhs[0]) {
+					push(flow{current.decl, info, variable(info, x.Lhs[0]), name})
+				}
+			case *ast.IndexExpr:
+				if (current.role == name || current.role == parts) && named(x.Index) {
+					if obj := tableOf(info, x.X); obj != nil {
+						tables[obj] = true
+					}
+				}
+			case *ast.CallExpr:
+				switch current.role {
+				case entries:
+					handed(info, x, is, entries)
+				case entry:
+					handed(info, x, is, entry)
+				case parts, name:
+					handed(info, x, named, name)
+				}
+			}
+			return true
+		})
+	}
+	if len(tables) == 0 {
+		return
+	}
+	read := func(info *types.Info, key ast.Expr) {
+		tv, ok := info.Types[key]
+		if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+			return
+		}
+		f, line, column := where(key.Pos())
+		emit(fact{
+			Kind: "call", File: f, Line: line, Column: column,
+			Method: "Environ", Declared: "os",
+			Arguments: []argument{{Texts: []string{constant.StringVal(tv.Value)}}},
+		})
+	}
+	for _, s := range sources {
+		for _, f := range s.files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.IndexExpr:
+					if obj := tableOf(s.info, x.X); obj != nil && tables[obj] {
+						read(s.info, x.Index)
+					}
+				case *ast.KeyValueExpr:
+					// A map literal written to a table field (options:
+					// map[string]*option{"LOG_FILE": ...}).
+					if id, ok := x.Key.(*ast.Ident); ok && tables[s.info.Uses[id]] {
+						if literal, ok := ast.Unparen(x.Value).(*ast.CompositeLit); ok {
+							for _, element := range literal.Elts {
+								if kv, ok := element.(*ast.KeyValueExpr); ok {
+									read(s.info, kv.Key)
+								}
+							}
+						}
+					}
+				case *ast.ValueSpec:
+					// A map literal a table is declared with (var t =
+					// map[...]...{...}).
+					for i, id := range x.Names {
+						if i >= len(x.Values) || !tables[s.info.Defs[id]] {
+							continue
+						}
+						if literal, ok := ast.Unparen(x.Values[i]).(*ast.CompositeLit); ok {
+							for _, element := range literal.Elts {
+								if kv, ok := element.(*ast.KeyValueExpr); ok {
+									read(s.info, kv.Key)
+								}
+							}
+						}
+					}
+				case *ast.AssignStmt:
+					// A map literal assigned to a table (t = map[...]...{...}).
+					for i, left := range x.Lhs {
+						if i >= len(x.Rhs) {
+							break
+						}
+						if obj := tableOf(s.info, left); obj == nil || !tables[obj] {
+							continue
+						}
+						if literal, ok := ast.Unparen(x.Rhs[i]).(*ast.CompositeLit); ok {
+							for _, element := range literal.Elts {
+								if kv, ok := element.(*ast.KeyValueExpr); ok {
+									read(s.info, kv.Key)
+								}
+							}
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+// cutsAtEquals reports whether a call is given the string constant "=" (an
+// environment entry cut at its first "=": strings.Cut(entry, "="),
+// strings.SplitN(entry, "=", 2)), so that its first result is the whole name.
+func cutsAtEquals(info *types.Info, call *ast.CallExpr) bool {
+	for _, arg := range call.Args {
+		if tv, ok := info.Types[arg]; ok && tv.Value != nil && tv.Value.Kind() == constant.String && constant.StringVal(tv.Value) == "=" {
+			return true
+		}
+	}
+	return false
 }
 
 type environmentSource struct {

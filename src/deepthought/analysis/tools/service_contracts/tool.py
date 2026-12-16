@@ -4950,7 +4950,12 @@ def _go_messaging_facts(root, sources):
         for c, content, _ in sources
         if c.language == "go"
         and c.file.endswith(".go")
-        and (b"Getenv" in content or b"LookupEnv" in content or b"EnvVar" in content)
+        and (
+            b"Getenv" in content
+            or b"LookupEnv" in content
+            or b"EnvVar" in content
+            or b"Environ()" in content
+        )
     ]
     # JSON-RPC clients (sourcegraph/jsonrpc2).
     jsonrpc = [
@@ -5103,7 +5108,12 @@ def _go_messaging_facts(root, sources):
         facts.structs,
         facts.proto_files,
         environment_reads.go_reads(
-            c for c in facts.calls if c.file in set(environment) or c.via
+            c
+            for c in facts.calls
+            if c.file in set(environment)
+            or c.via
+            # A table the environment is matched against is read anywhere.
+            or (c.declared, c.method) == ("os", "Environ")
         )
         + environment_reads.go_sets(
             item for item in facts.literals if item.file in set(environment)
