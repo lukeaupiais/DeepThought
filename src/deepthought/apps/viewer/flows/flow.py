@@ -59,7 +59,7 @@ STEP_OF = {
 TONE_OF = {
     **dict.fromkeys(("gap", "missing", "unplanned", "open"), "red"),
     **dict.fromkeys(("edit", "change", "added", "removed", "changed"), "indigo"),
-    **dict.fromkeys(("covered", "not_affected", "done"), "grey"),
+    **dict.fromkeys(("covered", "done"), "grey"),
 }
 TONES = ("red", "indigo", "grey")
 

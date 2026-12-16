@@ -1659,8 +1659,9 @@ the chat model. The port answers from stored edges only:
   checkPlan), following "Planning is refined in rounds" in `AGENTS.md`.
   `editPlan` makes exactly one recorded change per call: open a plan from an
   intent of any size, add a step (op and target, as for plan sessions), remove
-  a step, decide places (`change`, `covered` by a step, or `not_affected` with
-  a required reason, by `file:line`, file or component), or revert a commit.
+  a step, decide places (`change` or `covered` by a step, by `file:line`,
+  file or component; there is no not-affected verdict: places leave the plan
+  only when its steps no longer reach them), or revert a commit.
   Each change is a commit (append-only; a revert is a new commit and replay
   skips the reverted one) in the history of the plan's layer
   (`src/deepthought/planning/layer.py`, on `src/deepthought/planning/layers.py`): the
@@ -1670,20 +1671,19 @@ the chat model. The port answers from stored edges only:
   places decided change or covered (`plan_change`, `plan_verdict`,
   `plan_steps`, `reason`), tombstones (`deleted`) for what steps remove, new
   nodes for what they add, the copies' links (stored as `LAYER_<type>`),
-  `(:Layer)-[:CLEARS {key, reason}]->` places decided not affected, and
-  `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
+  and `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
   is never written. A checkout (`src/deepthought/query/checkout_cypher.py`) reads
   the snapshot with a layer chain applied; raw queryGraph on a repository
   that has layers reads the snapshot alone through the same rewrite. Each answer lists what the plan newly
   reaches with no decision, coarse first; `checkPlan` lists what changed since
   the last check (newly open places, newly contradicted or stale decisions,
   one line of counts) and `checkPlan(report=true)` the whole plan with
-  `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
-  forces, covered by a step that does not reach it) and stale ones (places no
+  `plan_places` for the final report. Contradicted decisions are (covered by a step that does not
+  reach it) and stale ones (places no
   longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/core/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). Steps follow their code the same way: a step added on an earlier snapshot whose target is no longer there under that name (renamed, moved, or a `file:line` now holding other code) is pointed, in memory, at the same declaration on the newer snapshot (the same qualified name, else the one new declaration of the same kind with the same fingerprint); the stored step is unchanged, and the move is reported under `moved` as `step e1: old -> new`. On httpx commit 41597adf, steps on `obfuscate_sensitive_headers` and `parse_header_links` (moved from `_utils.py` to `_models.py` with a `_` prefix) follow to `_obfuscate_sensitive_headers` and `_parse_header_links`, and their callers' decisions follow down the file. A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
-  A place a step makes a must change is never marked not affected, as a
-  whole or by its own `file:line`: the step says it changes, so the answer
-  names the forcing step and its mechanism and asks to narrow it
+  A place a step makes a must change stays in the plan: the step says it
+  changes, so the answer names the forcing step and its mechanism; to take
+  it out, narrow the step
   (`parts=[...]` or a weaker op) or remove it, after which what no longer
   depends on it drops to re-test. (An earlier rule also reached every user
   of a library whose name a word of the intent matched. It was removed: an
@@ -1722,14 +1722,13 @@ the chat model. The port answers from stored edges only:
   facts unchanged is reported as missing with a note that a body edit may not
   show. The gate also checks every place the plan holds a verdict on
   against its declaration text in the newer snapshot (`plan_verify`):
-  a place decided change whose text is unchanged is missed, a place
-  decided covered or not affected whose text changed is contradicted
+  a place decided change whose text is unchanged is missed
   (an open place in a file the plan changes counts as a change, as in the
   final answer), and changed declarations no verdict names are unplanned,
   by file. Declarations match by file and name; same text found elsewhere
   counts as moved, not changed. Every plan text uses the shared words of `docs/plan-vocabulary.md`:
   why a place is in the plan (planned, must change, re-test), the decision
-  (open, change, covered, not affected), proposed code (+ add, − remove,
+  (open, change, covered), proposed code (+ add, − remove,
   ~ modify, → link, ↛ unlink), after the code exists (done, missing,
   unplanned), and the warnings contradicted, stale and moved.
   Proposed code also changes what classes hold, read from the graph's own

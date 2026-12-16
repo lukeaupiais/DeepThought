@@ -43,10 +43,10 @@ code reaches every user of what it changes in other files (``users``),
 and the clients of the contracts it serves, as places to decide; the
 statements above add the places further away that the change travels to.
 
-The places a statement reaches are not changes: each needs a decision (a
-step, or not affected with a reason), group by group. The plan is green
-when no step is vague where code is shared and every place a statement
-reaches is decided.
+The places a statement reaches are not changes: they are listed to check,
+group by group, and decided change where code there changes. The plan is
+green when no step is vague where code is shared and every place a step
+forces has a step.
 
 Every rule reads only link types (CALLS with its ``value_from``,
 HANDLES/PUBLISHES, REQUESTS/CONSUMES, READS_*/WRITES_*, CONTAINS) and the

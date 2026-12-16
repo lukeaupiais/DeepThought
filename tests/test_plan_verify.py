@@ -56,22 +56,17 @@ class CompareTests(unittest.TestCase):
                     decl(file, "other", 24, 27, "x1"),
                 ]
                 out = self.check(
-                    [
-                        place(file, 3, member, "change"),
-                        place(file, 1, owner, "not_affected"),
-                        place(file, 22, "other", "not_affected"),
-                    ],
+                    [place(file, 3, member, "change")],
                     before,
                     after,
                 )
                 self.assertEqual(out["done"], 1)
                 self.assertEqual(out["missed"], [])
-                # The container changed only through its member: no contradiction.
-                self.assertEqual(out["contradicted"], [])
-                self.assertEqual(out["kept"], 2)
+                # The container changed only through its member, and
+                # "other" only moved: neither is unplanned.
                 self.assertEqual(out["unplanned_changed"], [])
 
-    def test_missed_contradicted_open_and_unplanned(self):
+    def test_missed_open_and_unplanned(self):
         before = [
             decl("a.go", "f", 1, 3, "f1"),
             decl("a.go", "g", 5, 7, "g1"),
@@ -90,7 +85,6 @@ class CompareTests(unittest.TestCase):
             [
                 place("a.go", 1, "f", "change"),
                 place("a.go", 5, "g", "open"),
-                place("b.go", 1, "h", "not_affected"),
                 place("c.go", 1, "k", "open"),
             ],
             before,
@@ -99,9 +93,8 @@ class CompareTests(unittest.TestCase):
         self.assertEqual([m["name"] for m in out["missed"]], ["f"])
         # g is undecided in a file the plan changes: counted as a change, done.
         self.assertEqual(out["done"], 1)
-        self.assertEqual([c["name"] for c in out["contradicted"]], ["h"])
         self.assertEqual([o["name"] for o in out["open_changed"]], ["k"])
-        self.assertEqual(out["unplanned_changed"], ["d.go: u"])
+        self.assertEqual(out["unplanned_changed"], ["b.go: h", "d.go: u"])
 
     def test_moved_unchanged_is_missed_and_removed_is_done(self):
         before = [decl("old.ts", "f", 1, 3, "f1"), decl("old.ts", "g", 5, 7, "g1")]
@@ -119,22 +112,19 @@ class CompareTests(unittest.TestCase):
     def test_tests_are_left_out(self):
         before = [decl("x_test.go", "TestX", 1, 3, "t1")]
         after = [decl("x_test.go", "TestX", 1, 3, "t2")]
-        out = self.check(
-            [place("x_test.go", 1, "TestX", "not_affected")], before, after
-        )
-        self.assertEqual(out["contradicted"], [])
+        out = self.check([], before, after)
         self.assertEqual(out["unplanned_changed"], [])
 
     def test_same_name_twice_in_a_file_matches_by_text(self):
         before = [decl("a.py", "f", 1, 3, "s1"), decl("a.py", "f", 10, 12, "s2")]
         after = [decl("a.py", "f", 1, 3, "s1"), decl("a.py", "f", 10, 13, "s3")]
         out = self.check(
-            [place("a.py", 1, "f", "not_affected"), place("a.py", 10, "f", "change")],
+            [place("a.py", 10, "f", "change")],
             before,
             after,
         )
-        self.assertEqual(out["contradicted"], [])
         self.assertEqual(out["done"], 1)
+        self.assertEqual(out["missed"], [])
 
 
 if __name__ == "__main__":
