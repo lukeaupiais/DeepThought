@@ -411,15 +411,38 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=N
     (``joined_modules``)."""
     from . import scratch as scratch_directories
 
+    from . import go_generated
+
     with scratch_directories.temporary_directory("deepthought-gowork-") as scratch:
         modfiles = joined_modules(root, sorted(packages), go, scratch)
-        return _dynamic_calls(
-            root, packages, binary, go, timeout, without_tests, modfiles
+        # Go code the repository generates from its .proto files at build
+        # time and does not commit (``go_generated``): without it the
+        # packages using it do not type-check and yield no edges.
+        generated = go_generated.generate(root, packages, scratch)
+        calls, failures = _dynamic_calls(
+            root,
+            packages,
+            binary,
+            go,
+            timeout,
+            without_tests,
+            modfiles,
+            generated.overlay,
         )
+        for what, why in generated.failures.items():
+            failures.setdefault(f"generated code: {what}", why)
+        return calls, failures
 
 
 def _dynamic_calls(
-    root, packages, binary, go="go", timeout=1200, without_tests=None, modfiles=None
+    root,
+    packages,
+    binary,
+    go="go",
+    timeout=1200,
+    without_tests=None,
+    modfiles=None,
+    overlay=None,
 ):
     """(dynamic call edges, failures) for ``packages``, {module directory
     relative to ``root`` ("" for the root): package directories relative to
@@ -439,7 +462,11 @@ def _dynamic_calls(
     A program the kernel killed again when it ran alone runs once more
     without its test files, a far smaller program: its package's own
     dynamic calls are kept, and ``without_tests`` (a dict, when given)
-    gets {package directory: why} for each such program."""
+    gets {package directory: why} for each such program.
+
+    ``overlay`` ({absolute path: file standing in for it}) adds files the
+    go command loads as if they were at those paths (``go_generated``); no
+    edge whose call site or callee lies in one of them is kept."""
     from concurrent.futures import ThreadPoolExecutor
     import tempfile
     import threading
@@ -470,6 +497,20 @@ def _dynamic_calls(
         **_environment(go),
         "GOMEMLIMIT": str(WORKER_MEMORY_BYTES),
     }
+    overlay = {str(Path(k).resolve()): v for k, v in (overlay or {}).items()}
+    standing, overlaid = set(), ""
+    if overlay:
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".json", prefix="deepthought-overlay-", delete=False
+        )
+        with handle:
+            json.dump({"Replace": overlay}, handle)
+        environment["GOCALLGRAPH_OVERLAY"] = handle.name
+        standing = {_relative(root, path) for path in overlay}
+        digest = hashlib.sha256()
+        for path in sorted(overlay):
+            digest.update(path.encode() + b"\0" + _file_digest(overlay[path]).encode())
+        overlaid = digest.hexdigest()
 
     def free():
         """Free memory less what the running programs hold in swap (they
@@ -704,7 +745,7 @@ def _dynamic_calls(
                 continue
             site = _relative(root, fields[0])
             callee = _relative(root, fields[3])
-            if site is None or callee is None:
+            if site is None or callee is None or {site, callee} & standing:
                 continue
             found.add(
                 DynamicCall(
@@ -721,7 +762,7 @@ def _dynamic_calls(
 
     closures, failing = {}, set()
     keys = program_keys(
-        root, packages, binary, go, environment, modfiles, closures, failing
+        root, packages, binary, go, environment, modfiles, closures, failing, overlaid
     )
 
     def kept(program, result):
@@ -850,6 +891,8 @@ def _dynamic_calls(
             failures[name.as_posix()] = errors.strip()[-2000:]
             continue
         found |= edges_
+    if overlay:
+        Path(environment["GOCALLGRAPH_OVERLAY"]).unlink(missing_ok=True)
     return sorted(found, key=lambda c: tuple(vars(c).values())), failures
 
 
@@ -913,9 +956,10 @@ def program_keys(
     modfiles=None,
     closures=None,
     failing=None,
+    overlaid="",
 ):
     """{(module, package): key} naming each program's edges by what decides
-    them: the tool binary, the toolchain and build settings, and every
+    them: the files overlaid on the tree (``overlaid``, a digest), the tool binary, the toolchain and build settings, and every
     package the program loads (``go list -deps -test``), a directory under
     ``root`` (or outside the module cache and the toolchain) by the bytes of
     its files, one in the module cache or the toolchain by its path, which
@@ -952,6 +996,8 @@ def program_keys(
         return {}
     goroot, modcache = Path(settings[1]), Path(settings[2])
     common = [str(RESULTS_VERSION), tool, settings[0], *settings[3:6], "-tags="]
+    if overlaid:
+        common.append(f"overlay={overlaid}")
     directories = {}
 
     def identity(directory):
