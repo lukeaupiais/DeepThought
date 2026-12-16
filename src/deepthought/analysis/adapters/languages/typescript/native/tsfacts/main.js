@@ -1555,6 +1555,22 @@ function declaredTypes(checker, file, offset, out) {
       (node.typeArguments || []).forEach((t) => named(t, depth + 1, found));
     }
   }
+  // The type parameter of a function, method or arrow function that a
+  // written type name stands for, or null.
+  function typeParameterOf(name) {
+    const symbol = checker.getSymbolAtLocation(name);
+    const declaration = ((symbol && symbol.declarations) || []).find((d) =>
+      ts.isTypeParameterDeclaration(d),
+    );
+    if (!declaration || !declaration.parent) return null;
+    const holder = declaration.parent;
+    const functionLike =
+      ts.isFunctionDeclaration(holder) ||
+      ts.isMethodDeclaration(holder) ||
+      ts.isArrowFunction(holder) ||
+      ts.isFunctionExpression(holder);
+    return functionLike && holder.typeParameters ? declaration : null;
+  }
   // The repository's declarations of a symbol's class, interface, type
   // alias or enum, as named() records them.
   function declared(symbol, found) {
@@ -1889,6 +1905,45 @@ function declaredTypes(checker, file, offset, out) {
           file: out,
           typed_call: { start: offset(node.getStart(file)), end: offset(node.end) },
           types: found,
+        });
+      }
+      // Every type argument by position, for the callers of a function
+      // that passes its own type parameter on (`get<T>(url)` calling
+      // `axios.get<T>(url)`): the caller's argument at T's position is
+      // the one the inner call is made with.
+      const args = node.typeArguments.map((argument) => {
+        const types = [];
+        try {
+          named(argument, 0, types);
+        } catch (error) {
+          // Read as naming nothing.
+        }
+        return types;
+      });
+      if (args.some((types) => types.length > 0)) {
+        emit({
+          file: out,
+          typed_args: { start: offset(node.getStart(file)), end: offset(node.end) },
+          args,
+        });
+      }
+      const first = node.typeArguments[0];
+      const parameter =
+        ts.isTypeReferenceNode(first) && !first.typeArguments
+          ? typeParameterOf(first.typeName)
+          : null;
+      if (parameter) {
+        emit({
+          file: out,
+          type_parameter_call: {
+            start: offset(node.getStart(file)),
+            end: offset(node.end),
+          },
+          function: {
+            start: offset(parameter.parent.getStart(file)),
+            end: offset(parameter.parent.end),
+          },
+          index: parameter.parent.typeParameters.indexOf(parameter),
         });
       }
     }

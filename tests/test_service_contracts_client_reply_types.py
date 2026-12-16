@@ -246,6 +246,50 @@ class AwaitedTypedCallTests(unittest.TestCase):
         )
 
 
+HELPER_FILES = {
+    **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
+    "src/http.ts": (
+        'import axios from "axios";\n'
+        "export interface Envelope<T> { data: T | null; error: unknown; }\n"
+        "export async function get<T>(url: string): Promise<Envelope<T>> {\n"
+        "  const res = await axios.get<T>(url);\n"
+        "  return { data: res.data, error: null };\n"
+        "}\n"
+    ),
+    "src/api.ts": (
+        'import { get } from "./http";\n'
+        "export interface Item { name: string; }\n"
+        "export function loadItem(base: string) {\n"
+        "  return get<Item>(base + '/items');\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class SharedHelperReplyTests(unittest.TestCase):
+    def test_the_callers_type_argument_is_the_reply(self):
+        # The helper requests with its own type parameter: the caller's
+        # type argument is the reply, never the helper's envelope.
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, HELPER_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertEqual(
+            sorted({(f, t, r) for f, t, _, _, r in client_side(output)}),
+            [
+                (
+                    "src/api.ts",
+                    "Item",
+                    "service-contracts.client-reply-type-argument",
+                )
+            ],
+        )
+
+
 PY_FILES = {
     "server/go.mod": "module example.com/svc\n\ngo 1.22\n",
     "server/main.go": GO_SERVER,
