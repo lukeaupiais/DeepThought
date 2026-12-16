@@ -1575,6 +1575,27 @@ function declaredTypes(checker, file, offset, out) {
       ts.isClassExpression(holder);
     return held && holder.typeParameters ? declaration : null;
   }
+  // The type parameters of a function or class that a written type is,
+  // or is written with: its type arguments, array elements, union and
+  // intersection members (`Page<T>`, `T[]`, `T | null`), as
+  // {node, parameter}.
+  function heldParameters(node, depth, found) {
+    if (!node || depth > MAX_DEPTH) return;
+    if (ts.isTypeReferenceNode(node)) {
+      const parameter = node.typeArguments ? null : typeParameterOf(node.typeName);
+      if (parameter) {
+        found.push({ node, parameter });
+        return;
+      }
+      (node.typeArguments || []).forEach((t) => heldParameters(t, depth + 1, found));
+    } else if (ts.isArrayTypeNode(node)) {
+      heldParameters(node.elementType, depth + 1, found);
+    } else if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) {
+      node.types.forEach((t) => heldParameters(t, depth + 1, found));
+    } else if (ts.isParenthesizedTypeNode(node)) {
+      heldParameters(node.type, depth + 1, found);
+    }
+  }
   // The repository's declarations a checker type names: each member of a
   // union, else its own declaration, else those of its type arguments
   // (an array's elements, a Promise's value).
@@ -2092,24 +2113,27 @@ function declaredTypes(checker, file, offset, out) {
           reply,
         });
       }
-      // The type arguments that are type parameters of a function or class
-      // around the call (`axios.get<T>(url)` inside `get<T>(url)`), by
-      // position: what each caller, or each subclass, gives at that
-      // parameter is the type the call is made with.
+      // The type parameters of a function or class around the call that
+      // its type arguments are written with (`axios.get<T>(url)` inside
+      // `get<T>(url)`, or wrapped: `get<Page<T>>(url)`), by position: what
+      // each caller, or each subclass, gives at that parameter is the type
+      // the call is made with. A wrapped argument also names the types it
+      // is written with (`args`).
       const parameters = node.typeArguments.map((argument) => {
-        const parameter =
-          ts.isTypeReferenceNode(argument) && !argument.typeArguments
-            ? typeParameterOf(argument.typeName)
-            : null;
-        return parameter
-          ? {
-              holder: {
-                start: offset(parameter.parent.getStart(file)),
-                end: offset(parameter.parent.end),
-              },
-              index: parameter.parent.typeParameters.indexOf(parameter),
-            }
-          : null;
+        const held = [];
+        heldParameters(argument, 0, held);
+        if (held.length === 0) return null;
+        const bare = held.length === 1 && held[0].node === argument;
+        return {
+          wrapped: !bare,
+          held: held.map(({ parameter }) => ({
+            holder: {
+              start: offset(parameter.parent.getStart(file)),
+              end: offset(parameter.parent.end),
+            },
+            index: parameter.parent.typeParameters.indexOf(parameter),
+          })),
+        };
       });
       if (parameters.some((parameter) => parameter)) {
         emit({
