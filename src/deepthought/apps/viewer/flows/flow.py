@@ -1,11 +1,13 @@
 """Flows: what one part of the system does, step by step.
 
-A flow starts at an entry and follows the calls it makes inside its own
-part. An entry is a declaration that handles a route or method, consumes a
-message, or that nothing in the graph calls (a process start, a callback
-handed to a framework, or code whose caller the graph does not know). Along
-the way each declaration contributes its steps, read from links the graph
-already holds:
+A flow starts at an entry and follows the calls it makes, inside its
+process and its instantiation, the same walk every flow is read with
+(``query.shape.steps.component_rows``, ``query.shape.walk``). An entry is a
+declaration of the part that handles a route or method, consumes a
+message, or that nothing outside test code calls (a process start, a
+callback handed to a framework, or code whose caller the graph does not
+know). Along the way each declaration contributes its steps, read from
+links the graph already holds:
 
 - ``reads`` / ``writes``: a table, with the columns read or written;
 - ``checks``: a call whose answer or failure a branch tests (``decides`` on
@@ -34,7 +36,6 @@ planned step where it goes.
 from deepthought.core.source_roles import source_roles
 
 FLOW_FORMAT = "deepthought.view.flows/1"
-CALL_DEPTH = 6
 FLOWS_KEPT = 40
 STEPS_KEPT = 40
 LAST = 10**9
@@ -49,7 +50,6 @@ STEP_OF = {
     "PUBLISHES": "sends",
     "READS_ENV": "setting",
 }
-ANSWERED_BY = {"REQUESTS": "HANDLES", "PUBLISHES": "CONSUMES"}
 
 # Plan roles by the colour they are drawn in (docs/plan-vocabulary.md).
 TONE_OF = {
@@ -58,50 +58,6 @@ TONE_OF = {
     **dict.fromkeys(("covered", "not_affected", "done"), "grey"),
 }
 TONES = ("red", "indigo", "grey")
-
-FLOWS_QUERY = f"""
-MATCH (e:Symbol {{repo_url:$repo_url, snapshot_id:$snapshot_id}})
-WHERE e.file_path IN $files AND (e:Function OR e:Method)
-OPTIONAL MATCH (e)-[h:HANDLES|CONSUMES]->(k:Contract)
-OPTIONAL MATCH (k)-[c:CARRIES]->(ty) WHERE c.file_path IN $files
-WITH e, h, k, collect(CASE WHEN ty IS NULL THEN null ELSE
-  {{direction: c.direction, name: coalesce(ty.display_name, ty.name),
-    file: ty.file_path, line: ty.start_line}} END) AS carries
-WITH e, collect(CASE WHEN k IS NULL THEN null ELSE
-  {{relation: type(h), id: k.qualified_name,
-    name: coalesce(k.display_name, k.name), line: h.line,
-    carries: [x IN carries WHERE x IS NOT NULL]}} END) AS triggers
-WITH e, [x IN triggers WHERE x IS NOT NULL] AS triggers
-WHERE size(triggers) > 0
-   OR NOT EXISTS {{ MATCH ()-[:CALLS|DISPATCHES_TO|REFERENCES_FUNCTION]->(e) }}
-MATCH p = (e)-[:CALLS|DISPATCHES_TO*0..{CALL_DEPTH}]->(s:Symbol)
-WHERE all(n IN nodes(p) WHERE n.file_path IN $files)
-WITH e, triggers, s, p ORDER BY length(p)
-WITH e, triggers, s,
-     collect([r IN relationships(p) | coalesce(r.line, 0)])[0] AS order
-OPTIONAL MATCH (s)-[r:READS|WRITES|READS_COLUMN|WRITES_COLUMN|REQUESTS|PUBLISHES|READS_ENV|CALLS]->(x)
-WHERE type(r) <> 'CALLS' OR r.decides IS NOT NULL
-OPTIONAL MATCH (t:Contract)-[:HAS_COLUMN]->(x)
-OPTIONAL MATCH (o:Symbol)-[a:HANDLES|CONSUMES]->(x)
-WHERE $answered[type(r)] = type(a)
-WITH e, triggers, s, order, r, x, t, collect(CASE WHEN o IS NULL THEN null ELSE
-  {{id: o.qualified_name, name: coalesce(o.display_name, o.name),
-    file: o.file_path, line: o.start_line}} END)[0] AS answer
-WITH e, triggers, s, order, collect(CASE WHEN r IS NULL THEN null ELSE
-  {{relation: type(r), line: r.line, decides: r.decides,
-    id: x.qualified_name, name: coalesce(x.display_name, x.name),
-    table: CASE WHEN t IS NULL THEN null ELSE
-      {{id: t.qualified_name, name: coalesce(t.display_name, t.name)}} END,
-    answer: answer}} END) AS effects
-OPTIONAL MATCH (s)-[:HAS_UNRESOLVED_CALL]->(u)
-WITH e, triggers, s, order, effects, count(u) AS unresolved
-RETURN e.qualified_name AS entry, coalesce(e.display_name, e.name) AS entry_name,
-  e.file_path AS entry_file, e.start_line AS entry_line, triggers,
-  {{id: s.qualified_name, name: coalesce(s.display_name, s.name),
-    file: s.file_path, start: s.start_line, end: s.end_line}} AS code,
-  order, [x IN effects WHERE x IS NOT NULL] AS effects, unresolved
-LIMIT 20000
-"""
 
 
 def _tail(name):
@@ -202,7 +158,8 @@ def _tone(roles):
 
 
 def assemble_flows(repo_url, snapshot_id, component, rows, places=None):
-    """The flows of one component from the rows of ``FLOWS_QUERY``.
+    """The flows of one component from its rows
+    (``query.shape.steps.component_rows``).
 
     ``places`` are a plan's places (role, file, line, name, endpoint id),
     as the other views take them; each step and flow takes their colour."""

@@ -628,6 +628,25 @@ class SystemViews:
             finally:
                 await tx.rollback()
 
+    async def _read(self, repo_url, snapshot_id, reads):
+        """``reads(read)`` over one complete snapshot, rolled back after;
+        ``read`` is a ``query.shape.walk.Reader``."""
+        from deepthought.query.shape.walk import snapshot_reader
+
+        _text(repo_url, "repo_url")
+        _text(snapshot_id, "snapshot_id")
+        async with self.driver.session(
+            database=self.database,
+            default_access_mode="READ",
+            notifications_min_severity="OFF",
+        ) as session:
+            tx = await session.begin_transaction(timeout=self.timeout)
+            try:
+                await GraphQueryService._marker(tx, repo_url, snapshot_id)
+                return await reads(snapshot_reader(tx, repo_url, snapshot_id))
+            finally:
+                await tx.rollback()
+
     async def repositories(self):
         """Each repository's latest complete snapshot, newest first."""
         async with self.driver.session(
@@ -885,7 +904,8 @@ class SystemViews:
     async def flows(self, repo_url, snapshot_id, component, plan=None):
         """The flows of one component, step by step (``flows.flow``); with
         ``plan``, each step and flow in the plan's colour."""
-        from ..flows.flow import ANSWERED_BY, FLOWS_QUERY, assemble_flows
+        from deepthought.query.shape.steps import component_rows
+        from ..flows.flow import assemble_flows
 
         _text(component, "component")
         found = await self._rows(
@@ -902,8 +922,8 @@ class SystemViews:
             raise ValueError("no such component in this snapshot")
         properties = decode_properties(found[0]["component"])
         files = sorted(f for f in found[0]["files"] if f)
-        rows = await self._rows(
-            FLOWS_QUERY, repo_url, snapshot_id, files=files, answered=ANSWERED_BY
+        rows = await self._read(
+            repo_url, snapshot_id, lambda read: component_rows(read, files)
         )
         places = None
         if plan is not None:
