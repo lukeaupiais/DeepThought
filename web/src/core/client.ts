@@ -1,4 +1,5 @@
 import type {
+  WorkspaceState,
   SearchView,
   FlowsView,
   ArchitectureView,
@@ -26,6 +27,8 @@ import type {
 /** How the core asks for views. Every shell hands the core one of these. */
 export interface GraphClient {
   repositories(): Promise<Repository[]>;
+  /** The repository a host's workspace folder is, indexing it the first time (`view --workspaces`). */
+  workspace(path: string, retry?: boolean): Promise<WorkspaceState>;
   serviceMap(repo: string, snapshot: string, plan?: string): Promise<ServiceMap>;
   lineEvidence(
     repo: string,
@@ -113,7 +116,7 @@ export class HttpGraphClient implements GraphClient {
       return body as T;
     })();
     // Repositories, plans and source files change on disk; a failed answer may work next time.
-    if (!/^\/api\/(repositories|plans?|source|live|live\/compare)$/.test(path) && !('plan' in query)) {
+    if (!/^\/api\/(repositories|workspace|plans?|source|live|live\/compare)$/.test(path) && !('plan' in query)) {
       this.answers.set(url, asked);
       asked.catch(() => this.answers.delete(url));
       while (this.answers.size > 96) this.answers.delete(this.answers.keys().next().value as string);
@@ -123,6 +126,10 @@ export class HttpGraphClient implements GraphClient {
 
   async repositories() {
     return (await this.get<{ repositories: Repository[] }>('/api/repositories')).repositories;
+  }
+
+  async workspace(path: string, retry = false) {
+    return (await this.get<{ workspace: WorkspaceState }>('/api/workspace', { path, ...(retry ? { retry: '1' } : {}) })).workspace;
   }
 
   serviceMap(repo: string, snapshot: string, plan?: string) {

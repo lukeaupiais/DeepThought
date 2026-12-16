@@ -394,6 +394,15 @@ def parser():
         help="Where a repository's source is read for the code pane (repeatable; a bare DIR is every repository's)",
     )
     view.add_argument(
+        "--workspaces",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="Let a page that frames the viewer open any workspace under this "
+        "folder (repeatable): it is shown as its repository, indexed the "
+        "first time, and its source is read for the code pane",
+    )
+    view.add_argument(
         "--live",
         type=Path,
         default=None,
@@ -1288,6 +1297,16 @@ async def _serve_view(args, driver, database):
         sources=sources,
     )
     views.live = live
+    workspaces = None
+    if args.workspaces:
+        from .viewer.changes.workspaces import Workspaces
+
+        async def indexed():
+            return [r["repo_url"] for r in await views.repositories()]
+
+        workspaces = Workspaces(
+            args.workspaces, repositories=indexed, sources=views.sources
+        )
     try:
         await serve(
             views,
@@ -1295,6 +1314,7 @@ async def _serve_view(args, driver, database):
             app_dir=args.app or APP_DIR,
             ready=ready,
             live=live,
+            workspaces=workspaces,
         )
     except asyncio.CancelledError:
         pass

@@ -966,3 +966,12 @@ export interface LiveStatus {
   changed_files: string[];
   changed_count: number;
 }
+
+/** A host's workspace folder in the viewer (``/api/workspace``). */
+export interface WorkspaceState {
+  /** The repository it is shown as. */
+  repo: string;
+  /** In the graph, being indexed for the first time, or failed to index. */
+  state: 'ready' | 'indexing' | 'failed';
+  error: string | null;
+}
