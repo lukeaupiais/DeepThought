@@ -1,0 +1,54 @@
+---
+/** Figure: The graph as ten stacked layers, from the immutable snapshot at the bottom through files, declarations, behaviour, data stores, deploy and config, contracts, components and areas, with plan layers on top. Each layer names its node labels and the tools that extract it. */
+import Figure from '../Figure.astro';
+---
+
+<Figure>
+<svg viewBox="0 0 1200 760" role="img" aria-label="The graph as ten stacked layers, from the immutable snapshot at the bottom through files, declarations, behaviour, data stores, deploy and config, contracts, components and areas, with plan layers on top. Each layer names its node labels and the tools that extract it.">
+<g font-family="'Archivo Variable',Archivo,sans-serif" fill="currentColor">
+<text x="20" y="30" font-size="20" font-weight="800">One graph, ten layers</text>
+<text x="20" y="52" font-size="13" opacity=".7">first line: the node labels of the layer · second line: what extracts them</text>
+<rect x="20" y="70" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="7 4"/>
+<text x="34" y="103" font-size="15" font-weight="800">Plan layers</text>
+<text x="230" y="93" font-size="13.5">Layer · Decision · changed copies of code nodes</text>
+<text x="230" y="112" font-size="12" opacity=".7">an agent's or a person's plan, never extraction</text>
+<rect x="20" y="132" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="1.6"/>
+<text x="34" y="165" font-size="15" font-weight="800">Areas</text>
+<text x="230" y="155" font-size="13.5">Area</text>
+<text x="230" y="174" font-size="12" opacity=".7">CODEOWNERS · Kubernetes namespaces · Compose profiles</text>
+<rect x="20" y="194" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="1.6"/>
+<text x="34" y="227" font-size="15" font-weight="800">Components</text>
+<text x="230" y="217" font-size="13.5">Component: package · Compose service · Kubernetes workload / Service</text>
+<text x="230" y="236" font-size="12" opacity=".7">build manifests · compose-go · helm · kustomize · Skaffold</text>
+<rect x="20" y="256" width="1160" height="54" fill="none" stroke="#3949ab" stroke-width="3"/>
+<text x="34" y="289" font-size="15" font-weight="800" fill="#3949ab">Contracts</text>
+<text x="230" y="279" font-size="13.5">HttpRoute · GrpcMethod · GraphqlField · JsonRpcMethod · MessageDestination · ErrorCode · Datastore · Proto*</text>
+<text x="230" y="298" font-size="12" opacity=".7">framework and client readers · protoc · SCIP · type checkers</text>
+<rect x="20" y="318" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="1.6"/>
+<text x="34" y="351" font-size="15" font-weight="800">Deploy & config</text>
+<text x="230" y="341" font-size="13.5">EnvironmentVariable · ConfigKey · MetadataKey</text>
+<text x="230" y="360" font-size="12" opacity=".7">compose-go · helm template · kustomize build · gofacts (go/types)</text>
+<rect x="20" y="380" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="1.6"/>
+<text x="34" y="413" font-size="15" font-weight="800">Data stores</text>
+<text x="230" y="403" font-size="13.5">DbTable · DbColumn (also Contracts)</text>
+<text x="230" y="422" font-size="12" opacity=".7">sqlglot · PostgreSQL parser · ORM readers on resolved symbols</text>
+<rect x="20" y="442" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="1.6"/>
+<text x="34" y="475" font-size="15" font-weight="800">Files & packages</text>
+<text x="230" y="465" font-size="13.5">Repository · File · ExternalPackage</text>
+<text x="230" y="484" font-size="12" opacity=".7">tree-sitter · SCIP import resolution · TS compiler · go command</text>
+<rect x="20" y="504" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="1.6"/>
+<text x="34" y="537" font-size="15" font-weight="800">Declarations</text>
+<text x="230" y="527" font-size="13.5">Symbol: Function · Method · Class · Interface · Struct · Enum · TypeAlias · Field · Value …</text>
+<text x="230" y="546" font-size="12" opacity=".7">tree-sitter spans + SCIP definitions</text>
+<rect x="20" y="566" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="1.6"/>
+<text x="34" y="599" font-size="15" font-weight="800">Behaviour & data use</text>
+<text x="230" y="589" font-size="13.5">CALLS · DISPATCHES_TO · UnresolvedCall · USES_* · READS_/WRITES_FIELD · value facts on calls</text>
+<text x="230" y="608" font-size="12" opacity=".7">scip-python/-go/-typescript · pyright · go/types + VTA · TS checker · jelly</text>
+<rect x="20" y="628" width="1160" height="54" fill="none" stroke="currentColor" stroke-width="3"/>
+<text x="34" y="661" font-size="15" font-weight="800">Snapshot</text>
+<text x="230" y="651" font-size="13.5">AnalysisSnapshot · EdgeCoverage (how complete each link family is)</text>
+<text x="230" y="670" font-size="12" opacity=".7">the writer: immutable, content-addressed, atomic publish</text>
+<text x="20" y="712" font-size="13">Every link between any two nodes carries <tspan font-weight="800">evidence_type</tspan> (resolved · pattern_matched · name_matched) and the <tspan font-weight="800">rule_id</tspan> that made it. 63 relationship types, 655 registered rules.</text>
+</g></svg>
+<slot slot="caption" />
+</Figure>
