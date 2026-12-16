@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.pytest_fixtures import fixture_uses
+from deepthought.analysis.adapters.frameworks.pytest.fixtures import fixture_uses
 
 CONFTEST_ROOT = """\
 import pytest

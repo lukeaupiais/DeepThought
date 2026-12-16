@@ -4,7 +4,7 @@ A test receives a fixture's value through a parameter without an annotation
 (``def test_x(app): app.route(...)``), so pyright gives the parameter no
 type and scip-python records nothing at ``route``, nor at anything reached
 from it (``client = app.test_client(); client.get(...)``). pytest decides
-which fixture fills the parameter (``deepthought.pytest_fixtures`` follows
+which fixture fills the parameter (``deepthought.analysis.adapters.frameworks.pytest.fixtures`` follows
 its lookup), and the fixture function returns or yields the value.
 
 So the tests are indexed a second time, in a copy of the workspace's Python
@@ -35,7 +35,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
-from .pytest_fixtures import _FUNCTIONS, fixture_uses
+from .fixtures import _FUNCTIONS, fixture_uses
 
 HELPERS = "_deepthought_fixture_probes"
 HELPERS_TEXT = """\
@@ -314,7 +314,7 @@ def merge(index, rewritten, rewrite, directory):
     """Add to ``index``'s documents the global symbols ``rewritten`` (the
     index of the rewritten copy, limited to ``directory``) records outside
     the edited spans where ``index`` has no occurrence. Returns how many."""
-    from ._scip import scip_pb2
+    from deepthought._scip import scip_pb2
 
     documents = {d.relative_path: d for d in index.documents}
     added = 0

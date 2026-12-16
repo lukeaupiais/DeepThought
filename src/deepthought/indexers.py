@@ -1560,12 +1560,18 @@ def _probe_fixtures(
 ):
     """Add to ``parsed`` what scip-python gives the code of tests and
     fixtures once their fixture parameters are typed
-    (``deepthought.fixture_probes``): a second run over a rewritten copy of
+    (``deepthought.analysis.adapters.frameworks.pytest.fixture_probes``): a second run over a rewritten copy of
     the workspace's Python files, limited to the directory holding this
     run's rewritten files. Returns the counts for the receipt, or None when
     nothing is rewritten."""
     from ._scip import scip_pb2
-    from .fixture_probes import HELPERS, HELPERS_TEXT, merge, plan, target
+    from .analysis.adapters.frameworks.pytest.fixture_probes import (
+        HELPERS,
+        HELPERS_TEXT,
+        merge,
+        plan,
+        target,
+    )
 
     sources = {}
     for path in inputs:

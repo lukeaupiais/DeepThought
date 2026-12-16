@@ -17,7 +17,7 @@ import sys
 try:
     from .analysis.adapters.frameworks.fastapi.dependencies import dependency_facts
     from .python_parameter_calls import parameter_facts
-    from .pytest_fixtures import fixture_uses
+    from .analysis.adapters.frameworks.pytest.fixtures import fixture_uses
 except ImportError:  # Run as a script by another interpreter.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from fastapi_dependencies import dependency_facts
