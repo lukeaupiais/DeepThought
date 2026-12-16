@@ -98,10 +98,11 @@ codebase's names (see the first rule in `AGENTS.md`).
 - A module inside a package does not repeat the package name: use
   `adapters/languages/go/facts.py`, not `go/go_facts.py`.
 - Plugin tools are packages: `analysis/tools/<tool>/tool.py` defines the
-  `AnalysisTool` subclass and registers it.
-- No new modules at the root of `deepthought`. The root keeps only
-  `__init__.py`, `__main__.py` and `_version.py`. The modules still there are
-  being moved, and the test lists them.
+  `AnalysisTool` subclass and registers it. `analysis/engine/tools.py` lists
+  the tool packages, and `load_tools()` imports them, so that the registry
+  holds every tool.
+- No modules at the root of `deepthought` besides `__init__.py`,
+  `__main__.py` and `_version.py`, and no folders besides the layers.
 
 ## Pull requests
 
@@ -112,17 +113,13 @@ codebase's names (see the first rule in `AGENTS.md`).
   also shows that the tests give the same results as `main`, and that the
   graph output on sample repositories is byte-identical.
 
-## Moving modules out of the root
+## Known exceptions
 
-The modules still at the root of `deepthought` move package by package. The
-target of each is listed in the restructuring plan. Each move does the
-following:
-
-1. Move the files with `git mv`, so their history follows.
-2. Rewrite every import and dotted reference in the source, tests, tools and
-   docs.
-3. Remove the moved modules from `LEGACY_ROOT` in `tests/test_layout.py`.
-4. Add any import that still breaks a rule to `KNOWN_EXCEPTIONS`, with the
-   reason. Exceptions are temporary. They go once the code moves to the
-   plugin that owns it, or once the tool reads the plugin's contribution
-   from a registry instead of importing it.
+`KNOWN_EXCEPTIONS` in `tests/test_layout.py` lists every import that still
+breaks a rule, with its reason. Most are tools and the engine reaching a
+language or framework plugin directly, because the language and framework
+parts of a tool have moved into their plugin but the tool does not yet read
+them from a registry. Each exception goes when the plugin registers what it
+contributes and the tool reads it from there. The test fails both on a new
+crossing and on an exception that no longer happens, so the list only
+shrinks.
