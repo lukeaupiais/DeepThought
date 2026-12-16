@@ -9621,7 +9621,7 @@ No edge is wrong. On the corpora, nothing changes.
 
 #### Amazon SQS and SNS
 
-`deepthought.analysis.tools.service_contracts.aws_messaging` reads SQS queues (protocol
+`deepthought.analysis.adapters.frameworks.aws_sdk.messaging` reads SQS queues (protocol
 `sqs`) and SNS topics (protocol `sns`). Code sites are the AWS SDK's own
 request shapes, which every SDK names the same way:
 

@@ -46,11 +46,18 @@ from pathlib import Path, PurePosixPath
 import re
 
 from deepthought.common.walk import kept_directories
-from ..tree_sitter.syntax import identifier
-from .folding import Folder, text
-from .http import PLACEHOLDER
-from .messaging import MessageEndpoint, MessageUnread, _walk
-from .web import _js_modules, _python_imports
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.messaging import (
+    MessageEndpoint,
+    MessageUnread,
+    _walk,
+)
+from deepthought.analysis.tools.service_contracts.web import (
+    _js_modules,
+    _python_imports,
+)
 
 # -- Names ---------------------------------------------------------------------
 

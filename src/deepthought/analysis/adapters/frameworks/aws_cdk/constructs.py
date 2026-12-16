@@ -34,7 +34,7 @@ one stack exports to another) are not followed.
 from pathlib import Path, PurePosixPath
 import re
 
-from deepthought.analysis.tools.service_contracts.aws_messaging import (
+from deepthought.analysis.adapters.frameworks.aws_sdk.messaging import (
     Function,
     Template,
     _normal,
