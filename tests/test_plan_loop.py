@@ -4281,6 +4281,49 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["green"], "yes", report["green"])
         self.assertNotIn("Not green yet", report["final_answer"])
 
+    async def test_a_green_plan_lists_the_calls_the_graph_could_not_place(self):
+        repo, snapshot, names = await self.write(SHARED)
+        async with self.service.driver.session(database=self.service.database) as s:
+            await s.run(
+                "CREATE (:UnresolvedCall {repo_url: $repo, snapshot_id: $snap, "
+                "name: 'pick', callee: 'x.pick', reason: 'scip_no_occurrence', "
+                "status: 'unresolved', file_path: 'far.py', line: 7}), "
+                "(:UnresolvedCall {repo_url: $repo, snapshot_id: $snap, "
+                "name: 'pick', callee: 'lib.pick', reason: 'scip_external', "
+                "status: 'unresolved', file_path: 'lib.py', line: 3})",
+                repo=repo,
+                snap=snapshot,
+            )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Cap pages", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await self.step(plan, names)
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {
+                    "places": [p["file"] + ":" + str(p["line"]) for p in stated],
+                    "verdict": "not_affected",
+                    "reason": "callers pass their own limit",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertEqual(report["green"], "yes", report["green"])
+        calls = report["blind_spots"]["unlinked_calls"]
+        # The library call is placed outside the repository: not a blind spot.
+        self.assertEqual(len(calls), 1, calls)
+        self.assertTrue(calls[0].startswith("far.py:7"), calls)
+
     async def test_input_reaches_callers_through_those_that_pass_it_on(self):
         plan, names = await self.open()
         await self.step(plan, names, exactly=["input"])
