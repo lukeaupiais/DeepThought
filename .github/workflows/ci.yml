@@ -26,6 +26,7 @@ jobs:
       ground_truth: ${{ steps.scope.outputs.ground_truth }}
       gate: ${{ steps.scope.outputs.gate }}
       viewer: ${{ steps.scope.outputs.viewer }}
+      docs: ${{ steps.scope.outputs.docs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,6 +80,7 @@ jobs:
           # What the ground-truth scores read: the engine, the scoring tools,
           # the pinned corpora and their baselines, the build and this workflow.
           viewer=$([ "$mode" = full ] || grep -qE '^web/|^\.github/workflows/' "$changed" && echo true || echo false)
+          docs=$([ "$mode" = full ] || grep -qE '^docs/site/|^\.github/workflows/' "$changed" && echo true || echo false)
           scored=$(grep -qE '^src/|^tools/|^evals/ground_truth/|^pyproject\.toml$|^\.github/workflows/' "$changed" && echo true || echo false)
           case "$mode" in
             full)    pythons=$all; tests=true; ground_truth=true; gate=ci-ok ;;
@@ -99,6 +101,7 @@ jobs:
             echo "ground_truth=$ground_truth"
             echo "gate=$gate"
             echo "viewer=$viewer"
+            echo "docs=$docs"
           } >> "$GITHUB_OUTPUT"
           echo "Pythons: $pythons; tests: $tests; ground truth: $ground_truth; gate: $gate"
 
@@ -360,10 +363,33 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
 
+  docs:
+    needs: attribution
+    if: needs.attribution.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: docs/site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Install the documentation site's pinned dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Type-check and build the documentation site
+        run: |
+          npm run check
+          npm run build
+          test -f dist/index.html
+
   ci-ok:
     name: ${{ needs.attribution.outputs.gate || 'ci-ok' }}
     if: ${{ !cancelled() }}
-    needs: [attribution, acceptance, graph-port, ground-truth, ground-truth-scip, viewer]
+    needs: [attribution, acceptance, graph-port, ground-truth, ground-truth-scip, viewer, docs]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
