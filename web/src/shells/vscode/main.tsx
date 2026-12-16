@@ -99,7 +99,7 @@ function LensPane() {
   if (problem) return <div className="dt-inspector-body dt-muted">{problem}</div>;
   if (!at) return <div className="dt-inspector-body dt-muted">Put the cursor in a file of the indexed repository.</div>;
   return (
-    <LiveContext.Provider value={{ snapshot: live.snapshot, marks: live.changes?.marks ?? null }}>
+    <LiveContext.Provider value={{ snapshot: live.snapshot, marks: live.changes?.marks ?? null, lines: live.changes?.lines ?? null }}>
       <Panel
         client={client}
         bridge={bridge}

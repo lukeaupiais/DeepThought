@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ago, baseWords, liveWords, markFor } from './Live';
-import type { LiveStatus } from './view';
+import { ago, baseWords, countWords, liveWords, markFor, withChanges } from './Live';
+import type { LineChange, LiveStatus } from './view';
 
 const status = (over: Partial<LiveStatus> = {}): LiveStatus => ({
   repo_url: 'shop',
@@ -47,5 +47,40 @@ describe('change marks', () => {
     expect(markFor(marks, { id: 'area', members: ['other', 'comp'] })?.words).toBe('getItem');
     expect(markFor(marks, { id: 'web' })).toBeNull();
     expect(markFor(null, { id: 'comp' })).toBeNull();
+  });
+});
+
+const link = (id: string, from: string, to: string, change: string, words: string): LineChange => ({ id, from, to, kind: 'USES_CONTRACT_OF', reads_as: 'uses', change, words });
+const drawn = (id: string, from: string, to: string, members: string[] = []) => ({ id, from, to, kind: 'DRAWN', reads_as: 'calls', label: 'calls', members });
+
+describe('changed links', () => {
+  const boxes = [{ id: 'web' }, { id: 'api', runs_as: [{ id: 'api-deploy' }] }, { id: 'area:data', members: ['db'] }];
+
+  it('marks the drawn line that holds an added or changed link', () => {
+    const { lines, kinds } = withChanges(boxes, [drawn('d1', 'web', 'api', ['l1'])], [link('l1', 'web', 'api', 'added', 'new: uses · GET /items')]);
+    expect(kinds.get('d1')).toBe('added');
+    expect(lines[0].label).toBe('new · calls');
+  });
+
+  it('draws a link that is gone between the boxes it joined', () => {
+    const { lines, kinds } = withChanges<ReturnType<typeof drawn>>(boxes, [], [link('l2', 'api-deploy', 'db', 'removed', 'gone: uses')]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ from: 'api', to: 'area:data', label: 'gone: uses' });
+    expect(kinds.get(lines[0].id)).toBe('removed');
+  });
+
+  it('says a gone link on a line still drawn, and skips links inside one box', () => {
+    const { lines, kinds } = withChanges(
+      boxes,
+      [drawn('d1', 'web', 'api')],
+      [link('l3', 'web', 'api', 'removed', 'gone: uses'), link('l4', 'web', 'web', 'removed', 'gone: uses')],
+    );
+    expect(lines).toHaveLength(1);
+    expect(kinds.get('d1')).toBe('changed');
+  });
+
+  it('counts links in the bar', () => {
+    expect(countWords({ files: 1, declarations: 2, lines: 1 })).toBe('1 file · 2 declarations · 1 link changed');
+    expect(countWords({ files: 0, declarations: 0 })).toBe('no changes');
   });
 });

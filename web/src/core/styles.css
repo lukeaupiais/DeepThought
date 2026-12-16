@@ -522,6 +522,12 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 @keyframes dt-live-pulse { 50% { opacity: 0.25; } }
 svg g.dt-change rect.dt-change-ring { fill: none !important; stroke: #f9a825 !important; stroke-width: 2.5; stroke-dasharray: none; pointer-events: none; }
 svg g.dt-change.is-inside rect.dt-change-ring { stroke-dasharray: 5 3; stroke-width: 2; }
+/* Links between parts that changed since the base: new solid amber, gone dashed red, changed amber words. */
+.dt-f-line.is-live-added polyline, .dt-drawn-line.is-live-added path:first-child { stroke: #f9a825 !important; stroke-width: 2; }
+.dt-f-line.is-live-removed polyline, .dt-drawn-line.is-live-removed path:first-child { stroke: #c62828 !important; stroke-width: 2.2; stroke-dasharray: 6 5; opacity: 0.85; }
+.dt-f-line.is-live-changed polyline, .dt-drawn-line.is-live-changed path:first-child { stroke: #f9a825 !important; stroke-width: 2.2; stroke-dasharray: 2 3; }
+.dt-f-line.is-live-added .dt-f-words, .dt-f-line.is-live-changed .dt-f-words, .dt-drawn-words.is-live-added, .dt-drawn-words.is-live-changed { fill: #b26a00 !important; font-weight: 600; }
+.dt-f-line.is-live-removed .dt-f-words, .dt-drawn-words.is-live-removed { fill: #c62828 !important; font-weight: 600; }
 svg g.dt-change rect.dt-change-chip { fill: #f9a825 !important; stroke: #fff !important; stroke-width: 1; stroke-dasharray: none; }
 svg g.dt-change text { font-size: 11px; font-weight: 600; fill: #3e2c00; pointer-events: none; }
 .dt-plan-check { margin: 4px 0 8px; padding: 6px 10px; border: 1px solid var(--dt-line); border-radius: 6px; font-size: 12px; }

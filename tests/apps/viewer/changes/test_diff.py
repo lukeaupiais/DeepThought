@@ -11,7 +11,9 @@ from deepthought.apps.viewer.changes.diff import (
     FILES,
     HOMES,
     assemble_changes,
+    compare_lines,
     read_changes,
+    with_lines,
 )
 from deepthought.apps.viewer.server import ViewServer
 
@@ -117,6 +119,75 @@ class AssembleTests(unittest.TestCase):
         self.assertTrue(
             all(files == ["a.py"] for _, _, files in asked if files is not None)
         )
+
+
+def line(key, source, target, kind="USES_CONTRACT_OF", contracts=()):
+    return {
+        "id": key,
+        "from": source,
+        "to": target,
+        "kind": kind,
+        "reads_as": "uses",
+        "links": len(contracts) or 1,
+        "contracts": [{"id": c, "name": c.upper(), "kind": "route"} for c in contracts],
+    }
+
+
+class LineTests(unittest.TestCase):
+    def test_added_removed_and_changed_links(self):
+        lines, parts = compare_lines(
+            [
+                line("l1", "web", "api", contracts=["get", "put"]),
+                line("l2", "web", "db", kind="CONNECTS_TO"),
+                line("l3", "api", "db"),
+            ],
+            [
+                line("l1", "web", "api", contracts=["get", "post"]),
+                line("l3", "api", "db"),
+                line("l4", "worker", "api", contracts=["get"]),
+            ],
+            ["web", "api", "db"],
+            ["web", "api", "db", "worker"],
+        )
+        self.assertEqual(
+            [(x["id"], x["change"], x["words"]) for x in lines],
+            [
+                ("l1", "changed", "+POST · −PUT"),
+                ("l2", "removed", "gone: uses"),
+                ("l4", "added", "new: uses · GET"),
+            ],
+        )
+        self.assertEqual(lines[1]["from"], "web")
+        self.assertEqual(lines[1]["to"], "db")
+        self.assertEqual(parts, {"worker": "added"})
+
+    def test_with_lines_marks_new_parts(self):
+        view = {
+            "marks": {
+                "worker": {
+                    "change": "inside",
+                    "words": "main",
+                    "files": 2,
+                    "declarations": 1,
+                }
+            },
+            "summary": {},
+        }
+        out = with_lines(
+            view,
+            {
+                "boxes": [{"id": "api", "name": "api"}, {"id": "old", "name": "Old"}],
+                "lines": [],
+            },
+            {
+                "boxes": [{"id": "api"}, {"id": "worker"}],
+                "lines": [line("l", "worker", "api")],
+            },
+        )
+        self.assertEqual(out["marks"]["worker"]["change"], "added")
+        self.assertEqual(out["marks"]["worker"]["files"], 2)
+        self.assertEqual(out["removed_parts"], [{"id": "old", "name": "Old"}])
+        self.assertEqual(out["summary"]["lines"], 1)
 
 
 class FakeViews:
