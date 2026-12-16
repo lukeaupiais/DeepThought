@@ -25,8 +25,8 @@ format suffix patterns are DRF's own views and are not read.
 
 import re
 
-from .folding import Folder, text
-from .http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 
 _REGISTER = re.compile(
     r"^scip-python python djangorestframework \S+ `rest_framework\.routers`/"

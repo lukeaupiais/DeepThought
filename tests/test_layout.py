@@ -315,6 +315,10 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.service_contracts.tornado_routes",
         "deepthought.analysis.adapters.frameworks.django.urls",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.adapters.frameworks.django.urls",
+        "deepthought.analysis.adapters.frameworks.django_rest_framework.routers",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
 
 
