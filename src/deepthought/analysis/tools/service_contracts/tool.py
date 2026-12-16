@@ -100,7 +100,6 @@ from deepthought.analysis.adapters.frameworks.aws_sdk import messaging as aws_me
 from . import (
     datastores,
     error_codes,
-    faust_streams,
     mqtt_topics,
     pg_notify,
     python_jobs,
@@ -114,6 +113,7 @@ from . import (
     python_sockets,
     temporal_queues,
 )
+from deepthought.analysis.adapters.frameworks.faust import streams as faust_streams
 from deepthought.analysis.adapters.frameworks.faststream import (
     brokers as faststream_brokers,
 )
