@@ -1042,6 +1042,9 @@ def _changed_channels(said, go, answers):
     return out
 
 
+_WRITES_WORDS = "ignores the answer, but the call writes data it may hold"
+
+
 def _proof(changed, flow, answer=None):
     """Why a user that reads none of what changes sees no difference."""
     parts = []
@@ -1090,11 +1093,15 @@ async def _sorted_users(
     out, seen = [], set(ids)
     # The headers of the changed code, by name: which results a call to it
     # gives (a Go failure beside the answer).
-    headers = {
-        h["name"]: h["signature"]
-        for h in await _read(service, _HEADERS, ids=sorted(ids))
-        if h["name"]
-    }
+    found_headers = await _read(service, _HEADERS, ids=sorted(ids))
+    headers = {h["name"]: h["signature"] for h in found_headers if h["name"]}
+    # Changed code that writes fields (of what it is handed, or of its own
+    # object) changes more than its answer: a caller that ignores the
+    # answer still sees the data it handed in or holds change, unless the
+    # statements say only the answer or the failure changes.
+    said_set = set(said or ())
+    side = not said_set or bool(said_set - {"range", "input", "shape", "failure"})
+    writers = {h["name"] for h in found_headers if h["name"] and h["writes"]}
     frontier = list(rows)
     for depth in range(st._INPUT_DEPTH + 1):
         calls = sorted({r["id"] for r in frontier if r.get("link") == "CALLS"})
@@ -1144,6 +1151,8 @@ async def _sorted_users(
                     onward[r["id"]] = r
                 else:
                     out.append({**r, "use": _USE_WORDS[result_use_mod.RETURNS]})
+            elif side and r.get("via") in writers:
+                out.append({**r, "use": _WRITES_WORDS})
             elif proven is not None:
                 proven.append({**r, "proven": _proof(changed, flow, answer)})
         if not onward:
@@ -1166,7 +1175,8 @@ async def _sorted_users(
 
 _HEADERS = """
 UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
-RETURN n.name AS name, n.signature AS signature
+RETURN n.name AS name, n.signature AS signature,
+       EXISTS { MATCH (n)-[:WRITES_FIELD]->() } AS writes
 """
 
 _SOURCES = """

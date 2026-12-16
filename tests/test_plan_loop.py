@@ -3776,6 +3776,48 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         users = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
         self.assertIn("show", users, exported["places"])
 
+    async def test_a_caller_ignoring_the_answer_still_sees_what_was_written(self):
+        # Code that writes into what it is handed changes more than its
+        # answer: its caller ignores the answer but reads the data after.
+        repo, snapshot, names = await self.write(
+            {
+                "order.py": "class Order:\n"
+                "    def __init__(self):\n"
+                "        self.status = 'new'\n"
+                "\n"
+                "def mark(o: Order):\n"
+                "    o.status = 'paid'\n",
+                "jobs.py": "from order import Order, mark\n"
+                "\n"
+                "def run(o: Order):\n"
+                "    mark(o)\n"
+                "    return o.status\n",
+            }
+        )
+        for exactly, kept in (([], True), ([{"kind": "range", "why": "x"}], False)):
+            with self.subTest(exactly=exactly):
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Marking changes",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                step = {"op": "change_behaviour", "target": names["mark"]}
+                if exactly:
+                    step["exactly"] = exactly
+                await plan_loop.edit_plan(self.service, plan=plan, steps=[step])
+                exported = await plan_loop.export_plan(self.service, plan)
+                reached = {
+                    p["name"] for p in exported["places"] if p.get("kind") == "stated"
+                }
+                self.assertEqual("run" in reached, kept, exported["places"])
+
     async def test_the_graph_clears_code_that_ignores_the_answer(self):
         repo, snapshot, names = await self.write(
             {
