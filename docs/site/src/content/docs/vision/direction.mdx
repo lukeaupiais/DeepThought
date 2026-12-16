@@ -1,0 +1,70 @@
+---
+title: A new way to code with AI
+description: Plans made on a graph of the whole system, approved as a picture, and checked against the code before a change is done.
+sidebar:
+  order: 2
+---
+
+import '../../../styles/design-document.css';
+import { ContractOverTime, GateFlow, ProseVersusGraphPlan } from '../../../components/vision';
+
+DeepThought aims at a way of coding with AI that is **reliable**,
+**deterministic**, **structured** and **visual**. The agent still writes the
+code. What changes is what happens around it: the plan is made on a precise
+model of the whole system, a person approves what the change will do before
+it is written, and the finished change is held to that plan.
+
+:::note
+This section describes where DeepThought is going. The
+[design documents](/design/graph/) describe how the parts that exist today
+work.
+:::
+
+## Plans made on the graph, not in prose
+
+DeepThought reads every repository of a system into one graph: the code, and
+the links between services through APIs, messages, shared data and
+deployment. A plan is a set of steps placed on that graph, so the graph can
+show everything each step reaches, in every service.
+
+<ProseVersusGraphPlan>The same four steps, written as prose and placed on the graph. The prose reads as complete. The graph shows the flows the steps were meant to change, and three consequences the prose never mentioned.</ProseVersusGraphPlan>
+
+The plan is refined until it resolves: every consequence is either part of
+the plan, shown to be unaffected, or explicitly left for a person to judge.
+This happens before any code is written, when changing course costs nothing.
+
+## A picture a person can approve
+
+Developers think about the shape and the behaviour of their software, not
+about lists of functions. A plan on the graph is shown that way: which
+services, contracts and data change, which flows gain or lose a step, which
+checks move. The developer approves the picture, at the level where they
+can judge it, instead of approving a paragraph of intent.
+
+## A gate, before and after the code
+
+<GateFlow>From intent to a plan on the graph, refined until it resolves and approved as a picture; only then code. The finished change is checked against the plan: what was planned and done, what was planned and is missing, and what was done without being planned.</GateFlow>
+
+The check after the code is what catches the frustrations that prose plans
+let through:
+
+- a step that was planned and never written is **missing**,
+- a change that was never planned, in a file nobody asked about, is
+  **unplanned**,
+- a consumer, a migration or a setting the plan reached but the change did
+  not touch is **left behind**.
+
+Because the plan and the check sit in the workflow, they do not depend on the
+agent choosing to use them.
+
+## A contract that steers future work
+
+What a plan decides does not disappear with the session. Decisions, rules
+and ownership stay on the graph as a contract that every later plan is
+checked against.
+
+<ContractOverTime>Each approved change adds to the contract. A later plan that contradicts an earlier decision is flagged on the plan, before any code exists.</ContractOverTime>
+
+The contract is shared by the developer and the agent: both can read it,
+both are held to it, and it keeps a long piece of work consistent long after
+the conversation that started it is gone.
