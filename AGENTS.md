@@ -35,6 +35,24 @@ other rule in this file.
 - When code turns out to be tailored to one codebase, delete it and report
   the honest score. Never keep it to protect a benchmark result.
 
+## Where code goes
+
+The package layout is a contract: [architecture](docs/architecture.md). Read
+it before adding or moving code. `tests/test_layout.py` enforces it.
+
+- Layers import only downwards: `common`, `core`, `storage`, `analysis`
+  (engine, plugin tools, adapters), `query`, `planning`, `apps`.
+- Each language and each framework is a self-contained adapter in
+  `analysis/adapters/languages/<language>/` or
+  `analysis/adapters/frameworks/<framework>/`. An adapter never imports
+  another adapter. Anything shared goes below the adapters, in `core` or
+  `common`.
+- Plugin tools live in `analysis/tools/<tool>/tool.py`.
+- No new modules at the package root. A module never sits beside a folder
+  of the same name. Helper programs in other languages go in a `native/`
+  folder of the package that runs them.
+- One move or one change per pull request.
+
 ## Graph and planning tool answers
 
 Every tool that answers from the graph, planning tools included, follows one
