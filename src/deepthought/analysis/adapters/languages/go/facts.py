@@ -519,6 +519,10 @@ class GoFacts:
     # route registration, and the calls of such package functions.
     params: dict = field(default_factory=dict)
     module_calls: list = field(default_factory=list)
+    # {parameter reference (GoRef): {(file, line): texts}} of the module's
+    # functions and methods: the text each call passes to the parameter,
+    # where it is known (gofacts text_param).
+    text_params: dict = field(default_factory=dict)
     # {function reference: {field reference: ("param", index) or ("field",
     # receiver field reference)}} of the library-typed fields a module
     # function's returned struct literal sets (gofacts builtFields).
@@ -1508,6 +1512,14 @@ def _read(text, directory, members, facts):
                     ref(item.get("inside")),
                 )
             )
+        elif kind == "text_param":
+            file = relative(item["file"])
+            for argument in item.get("arguments") or ():
+                param = ref(argument.get("ref"))
+                if param is not None and argument.get("texts"):
+                    facts.text_params.setdefault(param, {})[(file, item["line"])] = (
+                        tuple(argument["texts"])
+                    )
         elif kind == "constant_method":
             # Every module type's, whatever files were asked for: a library
             # calls it on a value of the type wherever the value is made.

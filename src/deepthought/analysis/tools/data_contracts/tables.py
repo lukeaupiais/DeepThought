@@ -6486,12 +6486,15 @@ def _owner_at(definitions, file, line, column):
     return best[1] if best else None
 
 
-def go_sql_from_facts(calls, definitions):
+def go_sql_from_facts(calls, definitions, text_params=None):
     """SQL uses of Go calls the type checker resolved (``go_facts``): a
     method of GO_SQL_METHODS declared in a Go SQL package, or returning one
     of its types (an interface such as sqlc's DBTX), passed SQL text that
     gofacts computes: constants, ``+`` joins and the texts a local variable
-    may hold there, one per path; the call may run any of them."""
+    may hold there, one per path; the call may run any of them. SQL passed
+    as a parameter of the module's function or method holding the call
+    (a helper such as ``fetch(ctx, query)``) is the text each of its calls
+    passes there, where gofacts knows it (``text_params``)."""
     uses = []
     for call in calls:
         if call.method not in GO_SQL_METHODS or not (
@@ -6499,6 +6502,14 @@ def go_sql_from_facts(calls, definitions):
         ):
             continue
         texts = next((t for t in call.texts[:3] if t is not None), None)
+        if texts is None and text_params:
+            passed = next(
+                (text_params[r] for r in call.refs[:3] if r in text_params), None
+            )
+            if passed:
+                texts = tuple(
+                    dict.fromkeys(t for _, ts in sorted(passed.items()) for t in ts)
+                )
         if texts is None:
             continue
         statements = []

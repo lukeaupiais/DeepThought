@@ -3540,7 +3540,7 @@ class DataContractTool(AnalysisTool):
                 },
             )
         go_uses = go_sql_from_facts(
-            facts.calls, result.definitions
+            facts.calls, result.definitions, facts.text_params
         ) + go_query_builder_from_facts(
             facts.calls,
             result.definitions,
