@@ -37,3 +37,5 @@ export { default as TableOwners } from './TableOwners.astro';
 export { default as LinkAccuracy } from './LinkAccuracy.astro';
 export { default as MissedLinks } from './MissedLinks.astro';
 export { default as WorkedExampleGraph } from './WorkedExampleGraph.astro';
+export { default as ShapeBehaviourElements } from './ShapeBehaviourElements.astro';
+export { default as FlowSignature } from './FlowSignature.astro';
