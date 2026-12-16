@@ -43,6 +43,7 @@ from . import answer_format as fmt
 from . import blast_radius as br
 from . import call_budget
 from . import code_identity as ci
+from . import plan_apply as apply_
 from . import plan_check as pc
 from . import plan_docs as docs_
 from . import plan_layer as pl
@@ -421,6 +422,145 @@ async def _refresh_stated(plan):
                 continue
             rows.append({**r, "step": ident, "statement": x})
     plan["stated"] = {"key": key, "rows": rows}
+
+
+_NODE_SOURCE = """
+UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
+RETURN id, n.source_code AS code, coalesce(n.source_start_line, n.start_line) AS start,
+       coalesce(n.file_path, n.path) AS file, n.signature AS signature,
+       n.name AS name, n.member_copies AS copies
+"""
+
+
+async def _mechanical(plan):
+    """The part of the plan the engine writes itself (``plan_apply``): each
+    added member copied into the code that copies its record member by
+    member, and each added parameter passed on by callers that already have
+    it. Returns the patch, how many places it edits, and the places of those
+    kinds it leaves to the agent, with why."""
+    if "session_id" not in plan:
+        return None
+    session = ps._session(plan["service"], plan["session_id"])
+    work = []
+    for c in _changes(plan):
+        state = session["edits"].get(c["id"]) or {}
+        forced = state.get("forced") or {}
+        if c.get("op") == "add" and c.get("name"):
+            for node, site in forced.items():
+                if "COPIES_MEMBERS" in site["relations"]:
+                    work.append(("member", c, node, site, None))
+        elif c.get("signature") and forced:
+            seeds = sorted(state.get("seeds") or ())
+            work.append(("args", c, None, forced, seeds))
+    if not work:
+        return None
+    ids = {w[2] for w in work if w[2]}
+    for w in work:
+        if w[0] == "args":
+            ids.update(w[3])
+            ids.update(w[4])
+    rows = await _read(plan["service"], _NODE_SOURCE, ids=sorted(ids))
+    nodes = {r["id"]: r for r in rows}
+    current, done, left = {}, 0, []
+
+    def text(node):
+        return current.get(node, nodes[node]["code"] or "")
+
+    # The new header each signature step gives its code: written into the
+    # patch where the old one stands as it is, and read as the caller's
+    # header when a caller is changed by a step too (it passes on what
+    # its own new header takes).
+    headers = {}
+    for kind, c, _, _, seeds in work:
+        if kind != "args":
+            continue
+        for x in seeds:
+            n = nodes.get(x)
+            if n and n["signature"]:
+                headers[x] = c["signature"]
+                if n["code"] and n["signature"] in text(x):
+                    current[x] = text(x).replace(n["signature"], c["signature"].rstrip(" {:"), 1)
+
+    for kind, c, node, site, seeds in work:
+        if kind == "member":
+            n = nodes.get(node)
+            if not n or not n["code"] or not n["start"]:
+                continue
+            spans = []
+            for copy in n["copies"] or ():
+                span, _, names = copy.partition(":")
+                first, _, last = span.partition("-")
+                if first.isdigit() and last.isdigit() and int(first) in site["lines"]:
+                    spans.append((int(first), int(last), names.split(",")))
+            changed = None
+            for first, last, names in spans:
+                changed = apply_.add_member(
+                    text(node),
+                    first - n["start"] + 1,
+                    last - n["start"] + 1,
+                    names,
+                    c["name"],
+                ) or changed
+            if changed:
+                current[node] = changed
+                done += 1
+            else:
+                left.append(
+                    f"{n['file']}:{min(site['lines'] or [n['start']])} "
+                    f"{n['name']}: copies the record, but not one member per "
+                    f"element; add {c['name']} by hand"
+                )
+            continue
+        old = next(
+            (nodes[x]["signature"] for x in seeds if x in nodes and nodes[x]["signature"]),
+            None,
+        )
+        callee = next((nodes[x]["name"] for x in seeds if x in nodes), None)
+        added = apply_.added_parameters(old, c["signature"]) if old else []
+        if not added or not callee:
+            continue
+        short = callee.rsplit(".", 1)[-1]
+        for caller, place in site.items():
+            n = nodes.get(caller)
+            if not n or not n["code"] or not n["start"] or "CALLS" not in place["relations"]:
+                continue
+            missing = [
+                name
+                for _, name in added
+                if not apply_.caller_has(headers.get(caller) or n["code"], name)
+            ]
+            if missing:
+                left.append(
+                    f"{n['file']}:{min(place['lines'] or [n['start']])} "
+                    f"{n['name']}: has no {', '.join(missing)} to pass; "
+                    "where the value comes from is a design choice"
+                )
+                continue
+            lines = text(caller).split("\n")
+            ok = False
+            for line in sorted(place["lines"]):
+                i = line - n["start"]
+                if not 0 <= i < len(lines):
+                    continue
+                new = lines[i]
+                for index, name in added:
+                    new = apply_.pass_argument(new, short, index, name) or new
+                if new != lines[i]:
+                    lines[i] = new
+                    ok = True
+            if ok:
+                current[caller] = "\n".join(lines)
+                done += 1
+    changes = [
+        (nodes[k]["file"], nodes[k]["start"], nodes[k]["code"], v)
+        for k, v in current.items()
+        if v != nodes[k]["code"]
+    ]
+    return {
+        "edits": f"{done} place(s) written by the engine",
+        "patch": apply_.patch(changes),
+        **({"left_to_you": left} if left else {}),
+    }
 
 
 _USE_WORDS = {
@@ -1056,6 +1196,23 @@ def _follow(reached, decided, prints=None, twins=()):
             del out[anchor]
             out[f"{anchor} ({d['name']})"] = {**d, "gone": True}
     return out
+
+
+def _phase_refine(waiting):
+    """The refine phase's only next move: answer or withdraw each refused
+    step before places are decided."""
+    shown = sorted(waiting.items())[:_WIDE_SHOWN]
+    return {
+        "now": "refine",
+        "waiting": [f"{t}: {why}" for t, why in shown]
+        + ([f"and {len(waiting) - len(shown)} more"] if len(waiting) > len(shown) else []),
+        "next": (
+            f"{len(waiting)} refused step(s) wait for an answer. Add each "
+            "again with what its refusal asks, or withdraw it "
+            "(editPlan remove_step=[its target]). Places are decided once "
+            "every step stands."
+        ),
+    }
 
 
 def _not_green(reached, decided):
@@ -3345,8 +3502,23 @@ async def _edit_plan(
             out["held"] = held
         if shapes:
             out["shape"] = shapes
+        # A refused step waits for an answer (the refine phase) until a
+        # step on its target is added or it is withdrawn.
+        waiting = record.setdefault("refused", {})
+        for r in refused:
+            if r.get("target"):
+                waiting[str(r["target"])] = str(
+                    r.get("says") or r.get("error") or "refused"
+                )[:300]
+        for edit in given:
+            if edit.get("target") and not any(
+                r.get("target") == edit.get("target") for r in refused
+            ):
+                waiting.pop(str(edit["target"]), None)
         if refused:
             out["not_added"] = refused
+        if waiting and _exact():
+            out["phase"] = _phase_refine(waiting)
         if added:
             ids = {c["id"] for c in added}
             broken = [
@@ -3359,6 +3531,18 @@ async def _edit_plan(
         # plan's reach is refreshed once after all of them.
         removed = [remove_step] if isinstance(remove_step, str) else list(remove_step)
         current = _steps(record)
+        waiting = record.setdefault("refused", {})
+        withdrawn = [r for r in removed if r not in current and r in waiting]
+        for r in withdrawn:
+            waiting.pop(r)
+        removed = [r for r in removed if r not in withdrawn]
+        if withdrawn and not removed:
+            out = {
+                "says": "Withdrew the refused step(s) on " + ", ".join(withdrawn) + ".",
+            }
+            if waiting and _exact():
+                out["phase"] = _phase_refine(waiting)
+            return out
         unknown = [r for r in removed if r not in current]
         if unknown:
             raise ValueError(
@@ -3388,6 +3572,16 @@ async def _edit_plan(
         if dropped:
             out["dropped_from_plan"] = dropped
     elif kinds == ["decide"]:
+        waiting = record.get("refused") or {}
+        if waiting and _exact():
+            # One phase at a time: places are decided once the steps they
+            # come from stand, so a decision is never made on a reach a
+            # refused step would still change.
+            return {
+                "plan": plan,
+                "not_decided": "the plan's steps are not settled yet",
+                "phase": _phase_refine(waiting),
+            }
         if verdict not in VERDICTS:
             raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
         if verdict == "not_affected" and not (reason or "").strip():
@@ -3983,15 +4177,37 @@ async def _check_plan(
         if not open_rows and not contradicted and not uncovered:
             out["next"] = _ANSWER_NEXT
         missing = _not_green(reached, decided) if _exact() else []
+        waiting = (record.get("refused") or {}) if _exact() else {}
+        if waiting:
+            # Refine phase: the only next move is the refused steps; no
+            # place is asked about until every step stands.
+            missing = [f"{len(waiting)} refused step(s) wait for an answer"] + missing
+            out.pop("questions", None)
+            out.pop("group_questions", None)
+            questions = group_questions = None
+            out["phase"] = _phase_refine(waiting)
+        elif _exact():
+            out["phase"] = {"now": "green" if not missing else "decide"}
         out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
+        if not missing and _exact():
+            try:
+                applied = await _mechanical(record)
+            except Exception:  # noqa: BLE001 - a part of the report, never a failure
+                applied = None
+            if applied and (applied["patch"] or applied.get("left_to_you")):
+                out["apply"] = applied
         if missing:
             # Handed in only from a green plan: until then the report says
             # what keeps it from green, not the answer.
             out["final_answer"] = (
                 "Not green yet, so there is no answer to hand in: "
                 + "; ".join(missing)
-                + ". Decide them (editPlan decide by group id or file:line), "
-                "then ask for the report again."
+                + (
+                    ". " + out["phase"]["next"]
+                    if waiting
+                    else ". Decide them (editPlan decide by group id or "
+                    "file:line), then ask for the report again."
+                )
             )
         if questions and not contradicted:
             out["next"] += _QUESTIONS_NEXT
@@ -4050,6 +4266,7 @@ _REPORT_ALWAYS = (
     "plan",
     "summary",
     "green",
+    "phase",
     "intent",
     "proposed_code",
     "next",
@@ -4060,6 +4277,7 @@ _REPORT_ALWAYS = (
 # steps, open places, notes and proposed code the agent made or saw
 # answer by answer while planning.
 _REPORT_ON_REQUEST = (
+    "apply",
     "changes",
     "steps",
     "open",
