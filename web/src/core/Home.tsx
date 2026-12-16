@@ -9,6 +9,8 @@ export interface HomeProps {
   client: GraphClient;
   bridge: HostBridge;
   elk: ELK;
+  /** Where the host's cursor is, if it follows one: the picture follows it. */
+  cursor?: { path: string; line: number } | null;
 }
 
 /**
@@ -18,7 +20,7 @@ export interface HomeProps {
  * picture larger, with where it sits in the system and what its middle box
  * does beside it.
  */
-export function Home({ client, bridge, elk }: HomeProps) {
+export function Home({ client, bridge, elk, cursor }: HomeProps) {
   const [repos, setRepos] = useState<Repository[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(() => new URLSearchParams(window.location.search).get('repo'));
@@ -69,6 +71,7 @@ export function Home({ client, bridge, elk }: HomeProps) {
         repo={repo.repo_url}
         snapshot={repo.snapshot_id}
         start={{ level: 'system' }}
+        cursor={cursor}
         wide={wide}
       />
     </div>

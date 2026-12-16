@@ -44,6 +44,23 @@ worker). Hosts supply a `GraphClient` and a `HostBridge`:
 `src/shells/standalone` is the browser host, and `src/shells/vscode` with the
 extension in [`vscode/`](vscode/README.md) is the VS Code host, and
 [`desktop/`](desktop/README.md) puts the standalone app in its own window.
+`src/shells/embedded` is for any app that frames the viewer (see below).
+
+## Embed it in another app
+
+`npm run build` also builds the embedded shell, served at
+`/embedded/index.html?host=ORIGIN[&repo=]`. Frame that page and pass your
+page's origin as `host`; the two then talk by `window.postMessage`, and only
+with that origin:
+
+| Message | Direction | Meaning |
+| --- | --- | --- |
+| `{type: 'deepthought.ready'}` | viewer → host | the viewer is listening |
+| `{type: 'deepthought.openFile', path, line}` | viewer → host | open this repository path at this line |
+| `{type: 'deepthought.cursor', path, line}` | host → viewer | the host's cursor moved; the picture follows it |
+
+Paths are relative to the indexed repository's root. Without `host` the page
+is the plain viewer and shows file paths instead of opening them.
 
 ## API
 
