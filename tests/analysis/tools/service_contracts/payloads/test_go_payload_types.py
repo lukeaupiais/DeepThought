@@ -108,6 +108,37 @@ func main() {
 """
 
 
+GIN_INTERFACE = """package main
+
+import (
+\t"github.com/gin-gonic/gin"
+
+\t"example.com/shop/api"
+)
+
+type Orders interface {
+\tCreate(c *gin.Context)
+}
+
+type orders struct{}
+
+func (orders) Create(c *gin.Context) {
+\tvar in api.CreateOrder
+\t_ = c.ShouldBindJSON(&in)
+\tc.JSON(200, api.Order{ID: in.Item})
+}
+
+func NewOrders() Orders { return orders{} }
+
+func main() {
+\tr := gin.Default()
+\tvar o Orders = NewOrders()
+\tr.POST("/gin/orders", o.Create)
+\tr.Run()
+}
+"""
+
+
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_go
 class GoPayloadTypeTests(unittest.TestCase):
@@ -224,6 +255,22 @@ class GoPayloadTypeTests(unittest.TestCase):
             ],
         )
         self.assertEqual(self.unresolved, 1)
+
+    def test_a_handler_registered_through_an_interface_reads_its_types(self):
+        # The route names the interface's method: the body that runs is the
+        # implementing type's.
+        found = self.carried(
+            {
+                **go_stub_files(),
+                "svc/go.mod": go_mod("example.com/shop", "github.com/gin-gonic/gin"),
+                "svc/api/types.go": TYPES,
+                "svc/main.go": GIN_INTERFACE,
+            }
+        )
+        self.assertEqual(
+            [(f[1].rsplit(".", 1)[-1], f[2]) for f in found],
+            [("CreateOrder", "request"), ("Order", "response")],
+        )
 
     def test_fiber_v3_binds_the_body_and_writes_json(self):
         # A body bound into an any (raw) is not known: unresolved.
