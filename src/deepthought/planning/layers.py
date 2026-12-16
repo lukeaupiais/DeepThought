@@ -15,8 +15,9 @@ In Neo4j:
     (:Layer {layer_id, repo_url, name, owner, shared, version, notes, base})
         -[:ON]->(:AnalysisSnapshot | :Layer)
     layer code nodes: the source's labels, snapshot_id 'layer:<id>',
-        layer_id, qualified_name (the key), reason, deleted
-    layer links: LAYER_<the source's type>, its properties, layer_id, reason;
+        layer_id, qualified_name (the key), _dt_reason, deleted
+    layer links: LAYER_<the source's type>, its properties, layer_id,
+        _dt_reason;
         `_dt_incoming: true` on copies of links that point at a changed node
     (:Decision {layer_id, decision_id, title, markdown, status})-[:ABOUT]->code
 """
@@ -313,7 +314,7 @@ async def edit_layer(service, layer_id, ops) -> list[dict]:
             service,
             "UNWIND $rows AS row CREATE (c) SET c = row.props,"
             " c.qualified_name = row.key, c.repo_url = $repo, c.snapshot_id = $snap,"
-            " c.layer_id = $layer, c.reason = row.reason SET c:$(row.labels)",
+            " c.layer_id = $layer, c._dt_reason = row.reason SET c:$(row.labels)",
             rows=rows,
             repo=info["repo_url"],
             snap=_snap(layer_id),
@@ -336,7 +337,7 @@ async def edit_layer(service, layer_id, ops) -> list[dict]:
             service,
             "UNWIND $rows AS row MATCH (c) WHERE elementId(c) = row.id"
             " SET c += coalesce(row.props, {})"
-            " SET c.reason = coalesce(row.reason, c.reason)"
+            " SET c._dt_reason = coalesce(row.reason, c._dt_reason)"
             " FOREACH (_ IN CASE WHEN row.deleted THEN [1] ELSE [] END |"
             "   SET c.deleted = true)",
             rows=sets,
@@ -372,7 +373,7 @@ async def edit_layer(service, layer_id, ops) -> list[dict]:
             "UNWIND $rows AS row MATCH (c) WHERE elementId(c) = row.id"
             " MATCH (t) WHERE elementId(t) = row.to"
             " CREATE (c)-[r:$('LAYER_' + row.type)]->(t) SET r = row.props, r.layer_id = $layer,"
-            " r.reason = row.reason",
+            " r._dt_reason = row.reason",
             rows=[
                 {
                     "id": nodes[op["key"]],
@@ -454,7 +455,7 @@ async def layer_diff(service, layer_id) -> dict:
         " collect(CASE WHEN r IS NULL THEN NULL ELSE"
         "  {type:"
         + _BASE_TYPE
-        + ", to:t.qualified_name, reason:r.reason} END) AS links",
+        + ", to:t.qualified_name, reason:r._dt_reason} END) AS links",
         snap=_snap(layer_id),
         repo=info["repo_url"],
     )
@@ -492,7 +493,7 @@ async def layer_diff(service, layer_id) -> dict:
                 "file": props.get("file_path") or props.get("path"),
                 "line": props.get("start_line") or props.get("line"),
                 "fingerprint": props.get("fingerprint"),
-                "reason": props.get("reason"),
+                "reason": props.get("_dt_reason"),
                 # A plan layer's own words: the change a step writes, and
                 # the verdict a reached place was given (plan_layer).
                 "change": props.get("plan_change"),
@@ -519,7 +520,7 @@ async def layer_diff(service, layer_id) -> dict:
                     "to_key": to,
                     "type": t,
                     "role": "deleted",
-                    "reason": props.get("reason"),
+                    "reason": props.get("_dt_reason"),
                 }
             )
     decisions = await _run(
