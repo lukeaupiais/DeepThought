@@ -1,7 +1,7 @@
 """GORM's default table and column names and field tag settings, from
 GORM's own naming and tag-parsing code.
 
-``gormnames/main.go`` calls ``schema.NamingStrategy{}.TableName`` for each
+``native/main.go`` calls ``schema.NamingStrategy{}.TableName`` for each
 model type name, and ``schema.ParseTagSetting`` and
 ``NamingStrategy{}.ColumnName`` for each requested struct field. It is
 built inside a scratch copy of the analyzed module's
@@ -32,8 +32,8 @@ import shutil
 import subprocess
 import tempfile
 
-from .go_facts import toolchain
-from .common.cache import cache_directory
+from deepthought.go_facts import toolchain
+from deepthought.common.cache import cache_directory
 
 
 def _first_line(text, fallback):
@@ -68,7 +68,7 @@ def _local_replacements(go, directory, environment):
 
 def build(go, module_directory, timeout=600):
     """(path of the helper binary for this module, None), or (None, reason)."""
-    source = resources.files(__package__).joinpath("gormnames/main.go").read_bytes()
+    source = resources.files(__package__).joinpath("native/main.go").read_bytes()
     directory = Path(module_directory).resolve()
     go_mod = (directory / "go.mod").read_bytes()
     go_sum = (

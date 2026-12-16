@@ -6629,7 +6629,7 @@ class GormTests(unittest.TestCase):
     @needs_go
     @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
     def test_default_names_come_from_gorm(self):
-        from deepthought.gorm_naming import table_names
+        from deepthought.analysis.adapters.frameworks.gorm.naming import table_names
 
         # GORM's NamingStrategy at the version the module selects; these are
         # gorm.io/gorm 1.25.12's answers.

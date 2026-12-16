@@ -7345,7 +7345,7 @@ def apply_rails_inflections(tree, content, inflections):
     return supported
 
 
-# GORM default table names come from GORM's own code (deepthought.gorm_naming).
+# GORM default table names come from GORM's own code (deepthought.analysis.adapters.frameworks.gorm.naming).
 
 
 @dataclass(frozen=True)
