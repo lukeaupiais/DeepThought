@@ -281,9 +281,11 @@ _SEAM = (
     "<-[k:WRITES_FIELD|WRITES_COLUMN|WRITES|SETS_CONFIG]-(d) "
     # Two callers filling in the parameter of the same call pass a value,
     # they share no data: a field of a type the callee's signature names,
-    # written by both while calling it.
+    # written by both while calling it, and read only by code taking that
+    # type (a record that is also read elsewhere is data both change).
     "WHERE NOT EXISTS { MATCH (o)-[:CONTAINS]->(v), (g)-[:SIGNATURE_USES]->(o) "
-    "WHERE (x)-[:CALLS]->(g) AND (d)-[:CALLS]->(g) } "
+    "WHERE (x)-[:CALLS]->(g) AND (d)-[:CALLS]->(g) AND NOT EXISTS { "
+    "MATCH (r)-[:READS_FIELD]->(v) WHERE NOT (r)-[:SIGNATURE_USES]->(o) } } "
     "RETURN d, v, k, 'writes the same data' AS seam "
     "UNION "
     "MATCH (v)-[:DISPATCHES_TO]->(x) MATCH (v)-[k:DISPATCHES_TO]->(d) "
