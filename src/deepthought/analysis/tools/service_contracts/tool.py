@@ -169,7 +169,6 @@ from deepthought.analysis.adapters.frameworks.laravel.routes import (
     extract_laravel,
     route_loaders,
 )
-from deepthought.analysis.adapters.frameworks.nitro import routes as nitro
 from deepthought.analysis.adapters.frameworks.sveltekit.routes import (
     endpoint_paths,
     extract_sveltekit,
@@ -6686,15 +6685,6 @@ class ServiceContractTool(AnalysisTool):
             )
             if read is not None:
                 project_readers.append((languages, read))
-        nitro_apps = nitro.nitro_projects(
-            root,
-            [
-                c.file
-                for c, _, _ in sources
-                if c.language in ("javascript", "typescript")
-                and ("/api/" in c.file or "/routes/" in c.file)
-            ],
-        )
         svelte_apps = sveltekit_projects(
             root,
             [
@@ -7340,12 +7330,6 @@ class ServiceContractTool(AnalysisTool):
                     )
                     found[0].extend(read)
                     found[2].extend(not_read)
-            if coverage.language in ("javascript", "typescript") and nitro_apps:
-                nitro_found = nitro.route_of(coverage.file, nitro_apps)
-                if nitro_found is not None:
-                    found[0].append(
-                        nitro.nitro_route(repo_url, coverage.file, nitro_found)
-                    )
             if coverage.language in ("javascript", "typescript") and svelte_apps:
                 svelte_paths = endpoint_paths(coverage.file, svelte_apps)
                 if svelte_paths:
