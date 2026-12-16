@@ -176,6 +176,25 @@ class GoEngineTest(unittest.TestCase):
         self.assertFalse(result.outcomes[0][1].done)
         self.assertIn("already has b", result.outcomes[0][1].reason)
 
+    def test_the_blank_name_may_repeat(self):
+        (self.root / "store/blank.go").write_text(
+            "package store\n\nfunc Skip(_ int) int { return 0 }\n"
+        )
+        result = run(
+            self.root,
+            [
+                EditRequest(
+                    "add_parameter",
+                    "store/blank.go",
+                    3,
+                    "Skip",
+                    parameter=Parameter("_", type="int", value="0"),
+                )
+            ],
+        )
+        self.done(result)
+        self.assertIn("func Skip(_, _ int) int", self.read("store/blank.go"))
+
     def test_go_needs_a_value_for_existing_calls(self):
         result = run(
             self.root,

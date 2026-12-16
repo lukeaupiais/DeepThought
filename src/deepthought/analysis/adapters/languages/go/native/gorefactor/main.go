@@ -299,7 +299,8 @@ func addParameter(pkgs []*packages.Package, file string, req request, c changes)
 		return nil, fmt.Errorf("a Go parameter needs a type")
 	}
 	for i := 0; i < count; i++ {
-		if sig.Params().At(i).Name() == req.Parameter.Name {
+		// The blank name "_" may repeat; any other name may not.
+		if req.Parameter.Name != "_" && sig.Params().At(i).Name() == req.Parameter.Name {
 			return nil, fmt.Errorf("%s already has %s", req.Name, req.Parameter.Name)
 		}
 	}
