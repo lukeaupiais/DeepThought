@@ -115,6 +115,15 @@ class BuildCardsTests(unittest.TestCase):
         (card,) = self.cards({"h": both})
         self.assertEqual(len(card["checks"]), 1)
 
+    def test_the_written_call_stands_for_its_resolved_implementations(self):
+        written = _fact("CALLS", "Store.Load", decides="failure:stops", line=5)
+        resolved = _fact(
+            "CALLS", "sqlStore.Load", decides="failure:stops", line=5, dispatch="vta"
+        )
+        for rows in ([resolved, written], [written, resolved]):
+            (card,) = self.cards({"h": rows})
+            self.assertEqual([e["what"] for e in card["checks"]], ["Store.Load"])
+
     def test_flows_join_through_contracts_and_data(self):
         roots = {"r": ("reprice", "jobs/reprice.py", 3)}
         cards = self.cards(

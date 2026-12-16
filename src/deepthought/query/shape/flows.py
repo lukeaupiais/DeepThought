@@ -92,7 +92,7 @@ _FACTS = (
     "AND (NOT type(r) IN $checks OR r.decides IS NOT NULL) "
     "RETURN elementId(d) AS id, d.name AS within, "
     "coalesce(d.file_path, d.path) AS file, type(r) AS how, r.line AS line, "
-    "r.evidence_type AS evidence, r.decides AS decides, "
+    "r.evidence_type AS evidence, r.decides AS decides, r.dispatch AS dispatch, "
     "r.stops_with AS stops_with, r.payload_keys AS payload_keys, "
     "r.catch_handling AS handling, "
     "coalesce(x.callee, x.name) AS target, x.reason AS reason, "
@@ -206,6 +206,19 @@ def _kind_of(row):
     return None
 
 
+def _fact_order(row):
+    """Facts in a fixed order, so the element that stands for several at
+    one key (an interface call and the implementations a value analysis
+    resolved it to, at one line) is the same in every read: the call as it
+    is written first, then by link, target and line."""
+    return (
+        row.get("dispatch") is not None,
+        row["how"] or "",
+        row["target"] or "",
+        row["line"] or 0,
+    )
+
+
 def _key(kind, element):
     """What makes two elements the same part of a signature: what it is and
     how it is used, not where. Interface and implementation calls at one
@@ -288,7 +301,7 @@ def build_cards(entries, roots, reach, facts, carries, users, truncated, left=No
         seen = {kind: {} for kind in KINDS}
         depth = reach.get(card["_node"], {card["_node"]: 0})
         for node in depth:
-            for row in facts.get(node, ()):
+            for row in sorted(facts.get(node, ()), key=_fact_order):
                 kind = _kind_of(row)
                 if kind is None:
                     continue

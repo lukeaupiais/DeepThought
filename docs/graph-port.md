@@ -986,6 +986,19 @@ the chat model. The port answers from stored edges only:
   those flows that writes or sends (on data, its writers); shape lands on
   the types a contract carries and asks for their new header. Data refuses
   range, input and shape, which are about what code answers or takes.
+  `deepthought-graph flow-changes --layer ID --written SNAPSHOT`
+  (`shape/versus.py`, `layer_checks.flow_check`) checks a plan against the
+  code written for it, flow by flow: the written code is indexed as a
+  snapshot and compared with the plan's snapshot the same way (a
+  declaration changed where its text digest differs under the same
+  qualified name). Each flow the plan or the code changes is done (same
+  elements gained and lost), differs (both change it, not the same way:
+  what only the plan says and what only the code does are listed), missing
+  (the plan changes it, the code does not), unplanned (the code changes a
+  flow the plan does not reach) or left (the plan only marked it to look
+  at). A check is matched by the thing it tests, since how the branch reads
+  is only written with the code. The verdicts roll up like marks, so a
+  forgotten step shows on the part, contract and data it belongs to.
 
 - `get_blast_radius(subject)` (`deepthought-graph blast-radius --subject`,
   MCP getBlastRadius) answers "what can this change reach, up to what runs

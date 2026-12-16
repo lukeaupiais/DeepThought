@@ -242,3 +242,39 @@ async def flow_changes(service, layer_id, **options):
         finally:
             await tx.rollback()
     return {"layer": layer_id, "snapshot": info["base"], **found}
+
+
+async def flow_check(service, layer_id, written_snapshot, **options):
+    """The plan layer checked against the code written for it, flow by
+    flow (``query.shape.versus``): each flow the plan or the code changes
+    is done, differs, missing, unplanned or left, rolled up to functions,
+    parts, areas, contracts, data and the system (``levels``).
+    ``written_snapshot``: the snapshot indexed from the written code, of the
+    same repository as the snapshot the layer sits on."""
+    from ..query.shape.levels import read_levels
+    from ..query.shape.versus import VERDICTS, versus, written_changes
+    from ..query.shape.walk import snapshot_reader
+
+    info = await layers.layer(service, layer_id)
+    planned = await flow_changes(service, layer_id, **options)
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction()
+        try:
+            head = snapshot_reader(tx, info["repo_url"], written_snapshot)
+            written = await written_changes(
+                snapshot_reader(tx, info["repo_url"], info["base"]), head, **options
+            )
+            found = versus(planned, written)
+            found["levels"] = await read_levels(head, found, VERDICTS)
+        finally:
+            await tx.rollback()
+    return {
+        "layer": layer_id,
+        "snapshot": info["base"],
+        "written": written_snapshot,
+        **found,
+    }
