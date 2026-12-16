@@ -1,0 +1,122 @@
+---
+title: The viewer
+description: See a system the way the graph sees it, from the services down to one line of code. Real screenshots of a small example, beside the code they come from.
+tableOfContents: false
+sidebar:
+  order: 1
+---
+
+import '../../../styles/design-document.css';
+import { CodeBeside } from '../../../components/viewer';
+import systemMap from '../../../assets/viewer/system-map.png';
+import serviceCatalog from '../../../assets/viewer/service-catalog.png';
+
+The viewer draws the graph DeepThought builds from your code. It opens on the
+whole system, the services and stores that run and the requests, messages
+and tables that connect them, and lets you open any box to see what is inside,
+down to a single function and the line under your cursor.
+
+Every box and line in it comes from the graph. Nothing is drawn from folder
+names or guesses: a line between two services is there because the code on
+one side sends a request, a message or a query that the code on the other
+side handles.
+
+Every screenshot on these pages is the real viewer, run on the small example
+system in [`docs/site/examples/shop`](https://github.com/lukeaupiais/DeepThought/tree/main/docs/site/examples/shop),
+with the code it was drawn from beside it.
+
+## The example system
+
+Five running parts, in three languages:
+
+| Part | What it is | Language |
+| --- | --- | --- |
+| `catalog` | HTTP service that serves `GET /items/{id}` from Postgres | Go |
+| `web` | Front-end code that calls the catalog | TypeScript |
+| `worker` | Reprices items in the same table and announces it on Kafka | Python |
+| `db` | Postgres, created from `db/schema.sql` | SQL |
+| `kafka` | Message broker | (image) |
+
+## Run it
+
+Index the example into a graph, then start the viewer on it:
+
+```sh
+deepthought-graph index docs/site/examples/shop --repository-id shop --snapshot v1 \
+  --language go --language typescript --language python \
+  --tool tree-sitter --tool scip --tool components \
+  --tool service-contracts --tool data-contracts
+deepthought-graph view --port 8765 --open
+```
+
+The viewer only reads the graph. It listens on the loopback address and
+needs no account.
+
+## The system
+
+The first picture is the whole system. Each box is a part that runs; each
+line is something one part asks of another.
+
+<CodeBeside image={systemMap} alt="The system map: web and worker above catalog, catalog above db. Lines read GET /items/{id} from web, shares · items from worker, POSTGRES :5432 to db.">
+
+```ts title="web/src/api.ts"
+const res = await fetch(`/items/${id}`);
+```
+
+```go title="catalog/main.go"
+mux.HandleFunc("GET /items/{id}", srv.getItem)
+```
+
+```python title="worker/reprice.py"
+conn.execute("UPDATE items SET price = %s WHERE id = %s", ...)
+```
+
+```yaml title="compose.yaml"
+catalog:
+  environment:
+    DATABASE_URL: postgres://db:5432/app
+```
+
+<Fragment slot="caption">
+`web` requests a route that `catalog` handles, so a line joins them, named
+by the route. `worker` never calls `catalog`, but both use the `items`
+table, so they **share** it. `catalog` reaches `db` through the address
+Compose gives it. Kafka is counted under "1 more part not drawn": only the
+worker talks to it.
+</Fragment>
+
+</CodeBeside>
+
+The side panel reads the picture back in words: what the highlighted part
+serves, what it calls, and what data it reads and writes.
+
+## One service
+
+Open a box to see the service's own folders and files, with the parts of the
+system it talks to drawn outside it, dashed.
+
+<CodeBeside image={serviceCatalog} alt="The catalog service: main.go, with web above it requesting GET /items/{id}, and below it a dashed box '1 database table, also used by worker' reached by '3 database columns, 1 database table'.">
+
+```go title="catalog/main.go"
+func (s sqlStore) Load(id string) (Item, error) {
+	var it Item
+	err := s.db.QueryRow(
+		"SELECT id, name, price FROM items WHERE id = $1", id).
+		Scan(&it.ID, &it.Name, &it.Price)
+	return it, err
+}
+
+func main() {
+	// …
+	mux.HandleFunc("GET /items/{id}", srv.getItem)
+}
+```
+
+<Fragment slot="caption">
+The request from `web` lands on `main.go`, the file that registers the
+route. The query reads three columns of one table, and the table's box says
+who else uses it: the worker, in another language and another service.
+</Fragment>
+
+</CodeBeside>
+
