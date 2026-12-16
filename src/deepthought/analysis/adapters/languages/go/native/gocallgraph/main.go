@@ -428,6 +428,7 @@ type edge struct {
 	name       string
 	callerArgs string
 	calleeArgs string
+	end        place
 }
 
 // instance is the type arguments a function was instantiated with, as
@@ -462,10 +463,21 @@ func at(fset *token.FileSet, pos token.Pos) place {
 }
 
 func (e edge) String() string {
-	return fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s",
+	return fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%d",
 		e.site.file, e.site.line, e.site.column,
 		e.callee.file, e.callee.line, e.callee.column, e.name,
-		e.callerArgs, e.calleeArgs)
+		e.callerArgs, e.calleeArgs, e.end.line, e.end.column)
+}
+
+// literalEnd is where a function literal's syntax ends (its closing
+// brace), for a callee that is one; the zero place for any other function.
+// A literal has no declaration of its own: its code is part of the
+// declaration that holds it, and the span says which part.
+func literalEnd(fset *token.FileSet, fn *ssa.Function) place {
+	if lit, ok := fn.Syntax().(*ast.FuncLit); ok {
+		return at(fset, lit.End())
+	}
+	return place{}
 }
 
 // edgeLine is a dynamic call's output line; false for a static call or
@@ -479,7 +491,7 @@ func edgeLine(fset *token.FileSet, call *callgraph.Edge, inside func(string) boo
 	if !inside(site.file) || !inside(callee.file) {
 		return edge{}, false
 	}
-	return edge{site, callee, call.Callee.Func.Name(), instance(call.Caller.Func), instance(call.Callee.Func)}, true
+	return edge{site, callee, call.Callee.Func.Name(), instance(call.Caller.Func), instance(call.Callee.Func), literalEnd(fset, call.Callee.Func)}, true
 }
 
 // underRoot reports whether a file, with symbolic links resolved, is under
@@ -659,7 +671,7 @@ func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, want map[edge]bool) 
 							to = at(prog.Fset, real.Pos())
 							places[real] = to
 						}
-						if e := (edge{from, to, real.Name(), instance(fn), instance(real)}); want[e] {
+						if e := (edge{from, to, real.Name(), instance(fn), instance(real), literalEnd(prog.Fset, real)}); want[e] {
 							edges[e] = true
 						}
 					}

@@ -308,12 +308,12 @@ def bind_points_to_calls(result, calls, root, linked=frozenset()):
 
 
 def literal_points_to_calls(result, calls, root, linked=frozenset()):
-    """{call site id: sorted declaration ids} for the edges
-    ``bind_points_to_calls`` drops because no declaration is the callee: a
-    function literal (an anonymous callback or arrow function). Each names
-    the innermost parsed function or method holding the literal, whose code
-    the literal's is part of; a literal outside every declaration (a
-    module's top level) gives none."""
+    """{call site id: sorted (declaration id, first line, last line)} for
+    the edges ``bind_points_to_calls`` drops because no declaration is the
+    callee: a function literal (an anonymous callback or arrow function).
+    Each names the innermost parsed function or method holding the literal,
+    whose code the literal's is part of, and the lines the literal spans; a
+    literal outside every declaration (a module's top level) gives none."""
     from deepthought.analysis.tools.scip.calls import _Lines, _to_utf8
 
     lines = _Lines(Path(root).resolve())
@@ -360,8 +360,9 @@ def literal_points_to_calls(result, calls, root, linked=frozenset()):
             and (call.callee_end_line, end) <= (d.end_line, d.end_column)
         ]
         if holding:
-            found[site].add(max(holding, key=lambda d: (d.line, d.column)).id)
-    return {site: tuple(sorted(ids)) for site, ids in sorted(found.items())}
+            inner = max(holding, key=lambda d: (d.line, d.column))
+            found[site].add((inner.id, call.callee_line, call.callee_end_line))
+    return {site: tuple(sorted(held)) for site, held in sorted(found.items())}
 
 
 @dataclass(frozen=True)

@@ -96,7 +96,8 @@ _FACTS = (
     "r.stops_with AS stops_with, r.payload_keys AS payload_keys, "
     "r.catch_handling AS handling, "
     "coalesce(x.callee, x.name) AS target, x.reason AS reason, "
-    "x.literal_in AS literal_in, x.call_id AS call_id, "
+    "x.literal_in AS literal_in, x.literal_lines AS literal_lines, "
+    "x.call_id AS call_id, "
     "[l IN labels(x) WHERE NOT l IN ['GraphNode', 'Contract']] AS kinds"
 )
 
@@ -290,6 +291,20 @@ def build_cards(entries, roots, reach, facts, carries, users, truncated, left=No
                 kind = _kind_of(row)
                 if kind is None:
                     continue
+                if kind == "blind" and row.get("literal_in"):
+                    if any(holder in depth for holder in row["literal_in"]):
+                        # Code this flow runs (see below).
+                        continue
+                    if row.get("literal_facts") is not None:
+                        # It runs literals written in code the flow does not
+                        # otherwise run (a callback set up at startup): their
+                        # own lines' facts go on the card instead.
+                        for fact in row["literal_facts"]:
+                            more = _kind_of(fact)
+                            if more is not None:
+                                element = _element(more, fact)
+                                seen[more].setdefault(_key(more, element), element)
+                        continue
                 if (
                     kind == "blind"
                     and row.get("literal_in")
@@ -410,9 +425,31 @@ _KEYED = (
 )
 
 
-async def _literal_holders(read, facts):
+_HOLDER_CALLS = (
+    "MATCH (d)-[r:CALLS|DISPATCHES_TO]->(x) WHERE elementId(d) IN $ids "
+    "RETURN elementId(d) AS id, r.line AS line, elementId(x) AS callee"
+)
+
+
+async def _facts_of(read, ids):
+    found = defaultdict(list)
+    ids = sorted(ids)
+    for at in range(0, len(ids), 500):
+        for row in await read(
+            _FACTS, ids=ids[at : at + 500], links=_FACT_LINKS, checks=list(CHECK_LINKS)
+        ):
+            found[row["id"]].append(row)
+    return found
+
+
+async def _literal_holders(read, facts, max_depth, max_nodes):
     """Turn each unlinked call's ``literal_in`` (keys of the declarations
-    holding the function literals it runs) into those declarations' ids."""
+    holding the function literals it runs) into those declarations' ids,
+    and give it ``literal_facts``: what its literals do, for a flow that
+    does not run the declarations holding them (a callback set up at
+    startup): the facts on the literals' own lines, and those of the code
+    the literals call, walked as a flow's is. None where a literal's lines
+    are unknown."""
     keys = sorted(
         {k for rows in facts.values() for r in rows for k in r.get("literal_in") or ()}
     )
@@ -420,10 +457,75 @@ async def _literal_holders(read, facts):
     for at in range(0, len(keys), 500):
         for row in await read(_KEYED, keys=keys[at : at + 500]):
             ids[row["key"]] = row["id"]
+    holders = set()
     for rows in facts.values():
         for r in rows:
             if r.get("literal_in"):
                 r["literal_in"] = [ids.get(k, k) for k in r["literal_in"]]
+                holders.update(r["literal_in"])
+    if not holders:
+        return
+    held = await _facts_of(read, holders)
+    calls = defaultdict(list)
+    ask = sorted(holders)
+    for at in range(0, len(ask), 500):
+        for row in await read(_HOLDER_CALLS, ids=ask[at : at + 500]):
+            if row["line"] is not None:
+                calls[row["id"]].append((row["line"], row["callee"]))
+    spans = {}
+    starts = set()
+    for rows in facts.values():
+        for r in rows:
+            if r.get("literal_in"):
+                spans[id(r)] = _spans(r)
+                for holder, first, last in spans[id(r)] or ():
+                    starts.update(
+                        c for line, c in calls[holder] if first <= line <= last
+                    )
+    walked, more = {}, {}
+    if starts:
+        callees, info = await hops(read, sorted(starts), max_depth)
+        bounds = await processes(read, {i[1] for i in info.values()})
+        walked, _, _ = reach(
+            sorted(starts), callees, info, bounds, max_depth, max_nodes
+        )
+        more = await _facts_of(read, {n for order in walked.values() for n in order})
+    for rows in facts.values():
+        for r in rows:
+            if not r.get("literal_in"):
+                continue
+            found = spans[id(r)]
+            if found is None:
+                r["literal_facts"] = None
+                continue
+            out = []
+            for holder, first, last in found:
+                out += [
+                    f
+                    for f in held.get(holder, ())
+                    if f["line"] is not None and first <= f["line"] <= last
+                ]
+                for line, callee in calls[holder]:
+                    if first <= line <= last:
+                        for node in walked.get(callee, {callee: []}):
+                            out += more.get(node, ())
+            r["literal_facts"] = out
+
+
+def _spans(row):
+    """[(holder, first line, last line)] of an unlinked call's literals;
+    None where any literal's lines are unknown."""
+    lines = row.get("literal_lines") or ()
+    if len(lines) != len(row["literal_in"]):
+        return None
+    out = []
+    for holder, span in zip(row["literal_in"], lines):
+        first, _, last = span.partition("-")
+        first, last = int(first or 0), int(last or 0)
+        if not first or last < first:
+            return None
+        out.append((holder, first, last))
+    return out
 
 
 async def flow_cards(
@@ -481,7 +583,7 @@ async def flow_cards(
         ):
             facts[row["id"]].append(row)
     await _drop_linked(read, ids, facts)
-    await _literal_holders(read, facts)
+    await _literal_holders(read, facts, max_depth, max_nodes)
     contracts = sorted({e["contract_id"] for e in entries})
     carries, users = defaultdict(list), defaultdict(list)
     for row in await read(_CONTRACT_USERS, ids=contracts):

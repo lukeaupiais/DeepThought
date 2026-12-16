@@ -915,7 +915,11 @@ the chat model. The port answers from stored edges only:
   running a function literal records the declarations holding the literals
   it can run (`UnresolvedCall.literal_in`): when the flow runs one of them,
   the literal's facts are already on the card and the call is not blind;
-  JavaScript and TypeScript calls get the same from Jelly's call graph. An
+  JavaScript and TypeScript calls get the same from Jelly's call graph.
+  Each literal's lines are recorded too (`literal_lines`): a flow that does
+  not run the holding declaration (a callback set up at startup) shows the
+  facts on the literal's own lines and those of the code it calls instead
+  of a blind call. An
   unlinked call whose site a call graph linked after all (a CALLS link with
   the same `call_id`) is not blind either: the walk follows that link. Flows join across services: a send
   continues in the flows serving its contract, and a write is shared with

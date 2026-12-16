@@ -1376,6 +1376,26 @@ def _points_to_calls(result, root, linked, early=None):
     }
 
 
+def _literal_facts(unlinked_calls, literals, qualified):
+    """Record on each unlinked call that a call graph shows running function
+    literals where they are written: ``literal_in`` names each literal's
+    holding declaration and ``literal_lines`` ("first-last", the same
+    order) the lines it spans there."""
+    for site_id, held in literals.items():
+        node = unlinked_calls.get(site_id)
+        if node is None:
+            continue
+        pairs = set(
+            zip(
+                node.properties.get("literal_in", ()),
+                node.properties.get("literal_lines", ()),
+            )
+        ) | {(qualified[h], f"{first}-{last}") for h, first, last in held}
+        pairs = sorted(pairs)
+        node.properties["literal_in"] = [p[0] for p in pairs]
+        node.properties["literal_lines"] = [p[1] for p in pairs]
+
+
 def _call_name(callee):
     """The name a call site calls: the last name of its callee
     (``c.req.param`` calls ``param``)."""
@@ -2655,11 +2675,7 @@ class TreeSitterTool(AnalysisTool):
         # A call that runs a function literal runs code of the declaration
         # the literal is written in; a flow through that declaration holds
         # it, so the call is no blind spot there.
-        for site_id, holders in go_dynamic["literals"].items():
-            if site_id in unlinked_calls:
-                unlinked_calls[site_id].properties["literal_in"] = [
-                    qualified[h] for h in holders
-                ]
+        _literal_facts(unlinked_calls, go_dynamic["literals"], qualified)
         for site_id, targets in go_dynamic["targets"].items():
             site = sites[site_id]
             source = (
@@ -2776,12 +2792,7 @@ class TreeSitterTool(AnalysisTool):
                 if r.status == "linked" or r.reason in js_callgraph.DECIDED_REASONS
             },
         )
-        for site_id, holders in points_to["literals"].items():
-            if site_id in unlinked_calls:
-                unlinked_calls[site_id].properties["literal_in"] = sorted(
-                    set(unlinked_calls[site_id].properties.get("literal_in", ()))
-                    | {qualified[h] for h in holders}
-                )
+        _literal_facts(unlinked_calls, points_to["literals"], qualified)
         for site_id, targets in points_to["targets"].items():
             site = sites[site_id]
             source = (
