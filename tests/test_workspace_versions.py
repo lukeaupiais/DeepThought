@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
 FILES = {
     "public/go.mod": "module example.com/mm/public\n\ngo 1.21\n",

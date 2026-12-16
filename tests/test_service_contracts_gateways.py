@@ -6,9 +6,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
-from deepthought.service_contracts.gateways import (
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.core.tools.evidence import get_rule
+from deepthought.analysis.tools.service_contracts.gateways import (
     GatewayRoute,
     caddy_routes,
     forward,
@@ -17,9 +17,9 @@ from deepthought.service_contracts.gateways import (
     spring_gateway_routes,
     yarp_routes,
 )
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.model import HttpRequest, HttpRoute
-from deepthought.service_contracts.resolve import (
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.model import HttpRequest, HttpRoute
+from deepthought.analysis.tools.service_contracts.resolve import (
     HTTP_GATEWAY,
     HTTP_PATH,
     resolve_requests,

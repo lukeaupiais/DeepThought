@@ -9,20 +9,20 @@ import tempfile
 import unittest
 
 from deepthought import AnalysisResult, analyze_repository
-from deepthought.analysis_tools import TreeSitterTool
-from deepthought.calls import (
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_LEXICAL_NAME,
     CALL_MODULE_ATTRIBUTE,
     CALL_PACKAGE_NAME,
     GO_CALL_TYPED_RECEIVER,
     resolve_calls,
 )
-from deepthought.imports import (
+from deepthought.analysis.tools.tree_sitter.imports import (
     GO_MODULE_PACKAGE,
     GO_REPOSITORY_MODULE_PACKAGE,
     resolve_imports,
 )
-from deepthought.syntax import extract_go_module
+from deepthought.analysis.tools.tree_sitter.syntax import extract_go_module
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_go"

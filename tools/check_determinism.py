@@ -44,12 +44,17 @@ def _strip_timing(value):
 def dump(workspace, languages, repository_id="determinism"):
     """The canonical bytes of everything the engine derives from WORKSPACE."""
     import deepthought
-    from deepthought.analysis_tools import TreeSitterTool
-    from deepthought.calls import resolve_calls
-    from deepthought.imports import resolve_imports
-    from deepthought.inheritance import resolve_rust_impls, resolve_supertypes
+    from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+    from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
+    from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
+    from deepthought.analysis.tools.tree_sitter.inheritance import (
+        resolve_rust_impls,
+        resolve_supertypes,
+    )
 
-    from deepthought.ts_modules import with_compiler_modules
+    from deepthought.analysis.adapters.languages.typescript.modules import (
+        with_compiler_modules,
+    )
 
     result = with_compiler_modules(
         deepthought.analyze_repository(
@@ -57,7 +62,7 @@ def dump(workspace, languages, repository_id="determinism"):
         ),
         Path(workspace),
     )
-    from deepthought.indexers import required_indexes
+    from deepthought.analysis.tools.scip.indexers import required_indexes
 
     tool = TreeSitterTool(Path(workspace))
     with tempfile.TemporaryDirectory() as scratch:

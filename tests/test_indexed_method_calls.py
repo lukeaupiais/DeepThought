@@ -5,8 +5,8 @@ it from outside its class (``client.get(...)``), not only through its own
 import types
 import unittest
 
-from deepthought.service_contracts.indexed_calls import IndexedCalls
-from deepthought.service_contracts.script_constants import (
+from deepthought.analysis.tools.service_contracts.indexed_calls import IndexedCalls
+from deepthought.analysis.tools.service_contracts.script_constants import (
     ScriptCalls,
     ScriptConstants,
 )
@@ -62,7 +62,7 @@ class _Index:
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class IndexedMethodCallTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         parser = make_parser("typescript", ".ts")
         files = {"client.ts": CLIENT, "page.ts": PAGE, "client.test.ts": TEST}

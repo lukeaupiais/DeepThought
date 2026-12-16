@@ -8,10 +8,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import indexers
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts import nats
-from deepthought.service_contracts.messaging import MessageEndpoint
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts import nats
+from deepthought.analysis.tools.service_contracts.messaging import MessageEndpoint
 from go_stubs import go_mod, go_stub_files, needs_go
 
 PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -208,7 +208,10 @@ class SubjectTests(unittest.TestCase):
 @unittest.skipUnless(PYTHON, "tree-sitter Python grammar is not installed")
 class PythonNatsTests(unittest.TestCase):
     def test_python_endpoints(self):
-        from deepthought.syntax import make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            make_parser,
+            parse_source,
+        )
 
         tree = parse_source(make_parser("python", ".py"), "python", ".py", PY_SOURCE)
         lines = {

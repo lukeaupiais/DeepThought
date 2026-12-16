@@ -6,8 +6,10 @@ import tempfile
 import unittest
 
 from deepthought import analyze_repository
-from deepthought.calls import resolve_calls
-from deepthought.ts_modules import with_compiler_modules
+from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    with_compiler_modules,
+)
 
 READY = all(
     importlib.util.find_spec(m)

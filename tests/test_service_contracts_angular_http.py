@@ -9,10 +9,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought import ts_facts
-from deepthought.service_contracts.script_constants import angular_defines
-from deepthought.syntax import make_parser
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
+from deepthought.analysis.tools.service_contracts.script_constants import (
+    angular_defines,
+)
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 from typescript_ready import needs_typescript
 
 READY = (
@@ -340,8 +342,8 @@ class Sub extends Use {
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ThisFieldTests(unittest.TestCase):
     def test_this_fields(self):
-        from deepthought.service_contracts.folding import Folder
-        from deepthought.service_contracts.http import PLACEHOLDER
+        from deepthought.analysis.tools.service_contracts.folding import Folder
+        from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 
         content = THIS_FIELDS.encode()
         tree = make_parser("typescript", ".ts").parse(content)

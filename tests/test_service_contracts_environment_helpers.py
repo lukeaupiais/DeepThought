@@ -11,7 +11,7 @@ from pathlib import Path
 
 from typescript_ready import needs_typescript
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 READY = all(
     importlib.util.find_spec(name)
@@ -93,7 +93,7 @@ export const api = env("API_BASE");
 
 def scip_index(directory):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-python"

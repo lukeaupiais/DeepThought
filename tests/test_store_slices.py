@@ -4,7 +4,7 @@ combineReducers calls and reducers maps, and the selectors reading it."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts import store_slices
+from deepthought.analysis.tools.service_contracts import store_slices
 from test_python_jobs import READY, _Index
 
 ROOT = b"""import { combineReducers } from 'redux';
@@ -50,7 +50,7 @@ SCRIPT_READY = READY and importlib.util.find_spec("tree_sitter_typescript")
 @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
 class StoreSliceTests(unittest.TestCase):
     def test_reducers_write_slice_paths_selectors_read(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         sources = {
             "src/reducers/index.ts": ROOT,

@@ -1,4 +1,5 @@
 import importlib.util
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -7,11 +8,13 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 from unittest import mock
 
-from deepthought import indexers
-from deepthought._scip import scip_pb2
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.scip.proto import scip_pb2
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -22,7 +25,7 @@ FAKE = textwrap.dedent(
     #!{python}
     import json, os, sys, time
     sys.path.insert(0, {src!r})
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
     argv = sys.argv[1:]
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     if os.environ.get("FAKE_ADJUST"):
@@ -33,6 +36,17 @@ FAKE = textwrap.dedent(
         open(os.environ["FAKE_KILLED_ONCE"], "w").close()
         import signal
         os.kill(os.getpid(), signal.SIGKILL)
+    if os.environ.get("FAKE_HEAP_WHOLE") and "--target-only" not in argv:
+        # A workspace-wide run too large for any heap this machine has.
+        sys.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n")
+        sys.exit(134)
+    if os.environ.get("FAKE_HEAP_MB") and "--max-old-space-size" not in os.environ.get("NODE_OPTIONS", ""):
+        # As Node stops when the workspace needs more than V8's own heap limit.
+        sys.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n")
+        sys.exit(134)
+    if os.environ.get("FAKE_HEAP_LOG"):
+        with open(os.environ["FAKE_HEAP_LOG"], "a") as log:
+            log.write(os.environ.get("NODE_OPTIONS", "") + "\\n")
     output = argv[argv.index("--output") + 1]
     if "--infer-tsconfig" in argv:
         # As scip-typescript does: the inferred config lands in the workspace.
@@ -49,6 +63,15 @@ FAKE = textwrap.dedent(
         documents = [os.path.relpath(f) for f in project.get("files", [])] + documents
     # Only files under the directory it runs in, as a real indexer.
     documents = [path for path in documents if os.path.isfile(path)]
+    if "--target-only" in argv:
+        # As scip-python: only files whose path starts with the target
+        # (as a string), relative to it.
+        target = os.path.normpath(argv[argv.index("--target-only") + 1])
+        documents = [
+            os.path.relpath(path, target) if path != target else ""
+            for path in documents
+            if path.startswith(target)
+        ]
     # As scip-go: a file for another platform builds only there.
     documents = [
         path
@@ -182,8 +205,163 @@ class IndexersTest(unittest.TestCase):
         # Files inside a virtual environment are not workspace sources.
         self.assertNotIn("env/site.py", report["coverage"])
 
+    def test_an_indexer_out_of_node_heap_runs_again_alone_with_more(self):
+        self.fake("scip-python")
+        log = Path(self.out) / "heap"
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=4096),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=9000),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("python",),
+                environ=self.environ(
+                    FAKE_HEAP_MB="1", FAKE_HEAP_LOG=str(log), NODE_OPTIONS="--x"
+                ),
+            )
+        run = report["runs"][0]
+        self.assertEqual(run["status"], "indexed", run)
+        self.assertEqual(run["dependencies"]["rerun_with_heap_mb"], 9000)
+        self.assertEqual(
+            log.read_text().split("\n")[0], "--x --max-old-space-size=9000"
+        )
+        # No more memory free than the heap it had: it fails, saying so.
+        (Path(self.out) / "again").mkdir()
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                Path(self.out) / "again",
+                languages=("python",),
+                environ=self.environ(FAKE_HEAP_MB="1"),
+            )
+        run = report["runs"][0]
+        self.assertEqual(run["reason"], "indexer_failed", run)
+        self.assertIn("heap limit (8192 MB) was too small", run["detail"])
+
+    def test_parts_are_the_shortest_prefixes_that_fit(self):
+        files = [f"a/x/{n}.py" for n in range(3)] + ["a/y/1.py", "a/1.py", "b/1.py"]
+        files += ["top.py", ".hidden/1.py", ".hidden/2.py"]
+        parts = indexers._parts(files, 3, True)
+        self.assertEqual(
+            parts,
+            [
+                (".hidden/", [".hidden/1.py", ".hidden/2.py"]),
+                ("a/1", ["a/1.py"]),
+                ("a/x", ["a/x/0.py", "a/x/1.py", "a/x/2.py"]),
+                ("a/y", ["a/y/1.py"]),
+                ("b", ["b/1.py"]),
+                ("t", ["top.py"]),
+            ],
+        )
+        # Each part holds exactly the files that start with it.
+        for prefix, chosen in parts:
+            self.assertEqual(chosen, [f for f in sorted(files) if f.startswith(prefix)])
+        # Chosen files need no prefix: even groups of the sorted files.
+        self.assertEqual(
+            [len(chosen) for _, chosen in indexers._parts(files, 3, False)],
+            [3, 3, 3],
+        )
+
+    def test_a_workspace_package_part_compiles_with_its_own_tsconfig(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "pkg/a/src").mkdir(parents=True)
+            (root / "pkg/a/tsconfig.json").write_text("{}")
+            (root / "tsconfig.json").write_text("{}")
+            files = ["pkg/a/src/x.ts", "pkg/b/y.ts", "z.ts"]
+            # Not a workspace: the root project compiles everything.
+            self.assertEqual(
+                set(indexers._project_directories(root, files).values()), {"."}
+            )
+            (root / "pnpm-workspace.yaml").write_text("packages:\n  - pkg/*\n")
+            self.assertEqual(
+                indexers._project_directories(root, files),
+                {"pkg/a/src/x.ts": "pkg/a", "pkg/b/y.ts": ".", "z.ts": "."},
+            )
+            self.assertEqual(
+                indexers._part_project(root, ["pkg/a/src/x.ts"], "pkg/a"),
+                {
+                    "extends": "pkg/a/tsconfig.json",
+                    "files": ["pkg/a/src/x.ts"],
+                    "include": [],
+                },
+            )
+            (root / "tsconfig.json").unlink()
+            project = indexers._part_project(root, ["z.ts"])
+            self.assertTrue(project["compilerOptions"]["allowJs"])
+            self.assertEqual(project["include"], [])
+
+    def test_a_workspace_run_no_heap_holds_is_indexed_in_parts(self):
+        from deepthought.analysis.adapters.languages.python import (
+            dependencies as python_dependencies,
+        )
+
+        self.fake("scip-python")
+        (self.root / "top.py").write_text("x = 1\n")
+        install = mock.Mock(wraps=python_dependencies.install)
+        with (
+            mock.patch.object(python_dependencies, "install", install),
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
+            mock.patch.object(indexers, "PART_FLOOR", 1),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("python",),
+                environ=self.environ(
+                    FAKE_HEAP_WHOLE="1",
+                    FAKE_DOCUMENTS="src/pkg/a.py,src/pkg/b.py,top.py",
+                ),
+            )
+        first = report["runs"][0]
+        self.assertTrue(first["heap_exhausted"], first)
+        parts = [r for r in report["runs"][1:] if r["status"] == "indexed"]
+        self.assertGreater(len(parts), 1)
+        for path in ("src/pkg/a.py", "src/pkg/b.py", "top.py"):
+            entry = report["coverage"][path]
+            self.assertEqual(entry["status"], "covered", (path, entry))
+            self.assertEqual(entry["pass"], "part")
+        self.assertEqual(indexers.failed_files(report), {})
+        # The workspace-wide run and its parts share one install.
+        self.assertEqual(install.call_count, 1)
+
+    def test_heap_limit_set_replaces_one_already_given(self):
+        env = indexers._with_heap({"NODE_OPTIONS": "--a --max-old-space-size=100"}, 7)
+        self.assertEqual(env["NODE_OPTIONS"], "--a --max-old-space-size=7")
+        self.assertEqual(indexers._node_heap_limit_mb(env), 7)
+
+    def test_a_run_alone_waits_for_the_others_and_holds_them_off(self):
+        order = []
+        beside = threading.Event()
+        done = threading.Event()
+
+        def other():
+            with indexers._running_beside_others():
+                beside.set()
+                time.sleep(0.3)
+                order.append("other")
+            done.wait()
+            with indexers._running_beside_others():
+                order.append("later")
+
+        thread = threading.Thread(target=other)
+        thread.start()
+        beside.wait()
+        with indexers._running_alone():
+            order.append("alone")
+            done.set()
+            time.sleep(0.2)
+            order.append("alone end")
+        thread.join()
+        self.assertEqual(order, ["other", "alone", "alone end", "later"])
+
     def test_an_indexer_killed_beside_the_call_graph_runs_again_after_it(self):
-        from deepthought import go_callgraph
+        from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
 
         self.fake("scip-python")
         killed = Path(self.out) / "killed"
@@ -446,7 +624,7 @@ class IndexersTest(unittest.TestCase):
         # The passes cover disjoint files, so the scip tool reads both.
         import asyncio
 
-        from deepthought.analysis_tools.scip import ScipAnalysisTool
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
         tool = ScipAnalysisTool(
             self.root, index_paths=[first["index"], second["index"]]
@@ -532,9 +710,13 @@ class IndexersTest(unittest.TestCase):
         self.assertTrue(ran)
         self.assertNotEqual(changed["receipt_sha256"], first["receipt_sha256"])
         indexers.validate_receipt(self.root, changed["index"])
+        # The facts' stamp names the run, not its inputs: a changed source
+        # file leaves the facts it does not change as they were.
+        self.assertEqual(changed["stamp_sha256"], first["stamp_sha256"])
         with (self.bin / "scip-go").open("a") as stream:
             stream.write("# another build\n")
-        _, _, ran = index(self.out / "4")
+        rebuilt, _, ran = index(self.out / "4")
+        self.assertNotEqual(rebuilt["stamp_sha256"], first["stamp_sha256"])
         self.assertTrue(ran)
 
     def test_an_index_built_while_dependencies_failed_is_never_reused(self):
@@ -622,6 +804,27 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(receipt["producer"]["platform"], "windows/amd64")
         self.assertEqual(receipt["producer"]["go_version"], "go1.24.7")
 
+    def test_platform_listings_come_in_order_and_stop_with_the_caller(self):
+        started = []
+        lock = threading.Lock()
+
+        def listed(root, module, platform, environ=None):
+            with lock:
+                started.append(platform)
+            time.sleep(0.05 if platform == "a/1" else 0.01)
+            return {platform}, set()
+
+        platforms = [f"p/{n}" for n in range(200)]
+        platforms[0] = "a/1"
+        with mock.patch.object(indexers, "go_package_files", side_effect=listed):
+            with closing(
+                indexers._files_by_platform(self.root, ".", platforms)
+            ) as listings:
+                seen = [next(listings), next(listings)]
+        self.assertEqual(seen, [("a/1", ({"a/1"}, set())), ("p/1", ({"p/1"}, set()))])
+        # The rest were not all listed once the caller stopped.
+        self.assertLess(len(started), len(platforms))
+
     def test_go_files_behind_a_custom_build_tag_get_a_pass_with_it(self):
         (self.root / "go.mod").write_text("module example.com/m\n")
         (self.root / "main.go").write_text("package main\n")
@@ -680,7 +883,7 @@ class IndexersTest(unittest.TestCase):
     def test_own_indexes_are_read_whole_and_checked_against_their_receipts(self):
         from unittest import mock
 
-        from deepthought import scip
+        from deepthought.analysis.tools.scip import ingest as scip
 
         self.fake("scip-python")
         report = indexers.index_workspace(
@@ -693,7 +896,7 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(
             ingest.call_args.kwargs["max_index_bytes"], index.stat().st_size
         )
-        self.assertEqual(receipt, report["runs"][0]["receipt_sha256"])
+        self.assertEqual(receipt, report["runs"][0]["stamp_sha256"])
         self.assertEqual([c.file for c in source.coverage], ["src/pkg/a.py"])
         (self.root / "src" / "pkg" / "a.py").write_text("def f():\n    return 2\n")
         with self.assertRaisesRegex(ValueError, "inputs changed"):
@@ -732,7 +935,7 @@ class IndexersTest(unittest.TestCase):
     def test_scip_tool_composes_indexes_of_several_languages(self):
         import asyncio
 
-        from deepthought.analysis_tools.scip import ScipAnalysisTool
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
         (self.root / "go.mod").write_text("module example.com/m\n")
         (self.root / "main.go").write_text("package main\n\nfunc main() {}\n")
@@ -778,9 +981,9 @@ class IndexersTest(unittest.TestCase):
         import asyncio
         from unittest import mock
 
-        from deepthought import scip
-        from deepthought.analysis_tools import scip as tool_module
-        from deepthought.analysis_tools.scip import ScipAnalysisTool
+        from deepthought.analysis.tools.scip import ingest as scip
+        from deepthought.analysis.tools.scip import tool as tool_module
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
         self.fake("scip-python")
         self.out.mkdir()
@@ -850,7 +1053,7 @@ class IndexersTest(unittest.TestCase):
         from contextlib import redirect_stderr
         from io import StringIO
 
-        from deepthought.graph_cli import index_scip
+        from deepthought.apps.graph_cli import index_scip
 
         old = os.environ.copy()
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(old)))
@@ -892,8 +1095,8 @@ class DefaultIndexTest(unittest.TestCase):
         import asyncio
         from argparse import Namespace
 
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
-        from deepthought.graph_cli import index_scip
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+        from deepthought.apps.graph_cli import index_scip
 
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch) / "work"
@@ -912,6 +1115,7 @@ class DefaultIndexTest(unittest.TestCase):
             )
             report, scip_indexes = index_scip(args, Path(scratch) / "out")
             self.assertEqual(report["uncovered"], 0)
+            stamp = report["runs"][0]["stamp_sha256"]
             output = asyncio.run(
                 TreeSitterTool(root).analyze(
                     "repo", languages={"python"}, scip_indexes=scip_indexes
@@ -925,9 +1129,7 @@ class DefaultIndexTest(unittest.TestCase):
             .startswith("repo::pkg/a.py::helper::")
         )
         self.assertEqual(calls[0].properties["producer"], "scip-python@0.6.8")
-        self.assertEqual(
-            calls[0].properties["receipt"], report["runs"][0]["receipt_sha256"]
-        )
+        self.assertEqual(calls[0].properties["receipt"], stamp)
 
     def test_a_file_scip_python_crashes_on_is_left_out_of_the_index(self):
         # scip-python 0.6.8 stops on a multi-line f-string that nests the
@@ -957,6 +1159,34 @@ class DefaultIndexTest(unittest.TestCase):
                 "pkg/crash.py": "indexer_crashed",
             },
         )
+        self.assertEqual(indexers.failed_files(report), {})
+
+    def test_every_file_scip_python_crashes_on_is_left_out_in_turn(self):
+        # After the first crash the run is on a copy of the workspace: the
+        # second crash is found, and its copy made, from there.
+        crash = (
+            "from urllib.parse import urlencode\n\n\n"
+            "class T:\n"
+            '    url = f"https://x/?{urlencode({\n'
+            '        "a": ",".join(["b", "c"])\n'
+            '    })}"\n'
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            (root / "pkg").mkdir(parents=True)
+            (root / "pkg" / "__init__.py").write_text("")
+            (root / "pkg" / "a.py").write_text("def helper():\n    return 1\n")
+            (root / "pkg" / "crash.py").write_text(crash)
+            (root / "pkg" / "crash_too.py").write_text(crash)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+        self.assertEqual(report["runs"][0]["status"], "indexed")
+        self.assertEqual(
+            sorted(report["runs"][0]["crashed"]),
+            ["pkg/crash.py", "pkg/crash_too.py"],
+        )
+        self.assertEqual(report["coverage"]["pkg/a.py"].get("reason"), None)
         self.assertEqual(indexers.failed_files(report), {})
 
 

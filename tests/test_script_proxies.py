@@ -5,10 +5,10 @@ from dataclasses import replace
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.gateways import GatewayRoute
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.model import HttpRequest, HttpRoute
-from deepthought.service_contracts.resolve import resolve_requests
+from deepthought.analysis.tools.service_contracts.gateways import GatewayRoute
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.model import HttpRequest, HttpRoute
+from deepthought.analysis.tools.service_contracts.resolve import resolve_requests
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"
@@ -73,7 +73,7 @@ class _Index:
 
 
 def _sources(files):
-    from deepthought.syntax import make_parser
+    from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
     found = {}
     for file, text in files.items():
@@ -85,7 +85,9 @@ def _sources(files):
 @unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
 class ProxyRouteTests(unittest.TestCase):
     def read(self, files, names):
-        from deepthought.service_contracts.script_proxies import ProxyRoutes
+        from deepthought.analysis.tools.service_contracts.script_proxies import (
+            ProxyRoutes,
+        )
 
         sources = _sources(files)
 
@@ -203,7 +205,9 @@ app.use("/api/fn", proxy(() => "http://fn:1"));
 @unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
 class ExpressProxyTests(unittest.TestCase):
     def test_mounted_proxies_forward_the_path_after_the_mount(self):
-        from deepthought.service_contracts.script_proxies import ProxyRoutes
+        from deepthought.analysis.tools.service_contracts.script_proxies import (
+            ProxyRoutes,
+        )
 
         sources = _sources({"gateway.js": EXPRESS})
         routes, unread = ProxyRoutes(
@@ -244,8 +248,10 @@ class FastifyProxyTests(unittest.TestCase):
     def test_registered_proxies_forward_with_the_prefix_replaced(self):
         from types import SimpleNamespace
 
-        from deepthought.service_contracts.fastify import FastifyPlugins
-        from deepthought.service_contracts.script_proxies import ProxyRoutes
+        from deepthought.analysis.tools.service_contracts.fastify import FastifyPlugins
+        from deepthought.analysis.tools.service_contracts.script_proxies import (
+            ProxyRoutes,
+        )
 
         sources = _sources({"gateway.js": FASTIFY})
         index = _Index(sources, {})

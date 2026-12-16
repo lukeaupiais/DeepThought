@@ -1,0 +1,883 @@
+---
+title: 'The DeepThought graph: what it holds and how code becomes it'
+description: 'Every layer of the DeepThought graph, every node label and link type, and which tool and rule extracts each from Python, Go, TypeScript and JavaScript code.'
+tableOfContents: false
+sidebar:
+  label: Graph design
+  order: 1
+---
+
+import '../../../styles/design-document.css';
+import { CodeGrid, SectionNav, StatGrid, Stat } from '../../../components/design';
+import {
+	LayerStack,
+	EvidenceKinds,
+	SnapshotPipeline,
+	NodeIdentity,
+	CoverageGrid,
+	ImportResolution,
+	ScipReferences,
+	GoDeclarations,
+	PythonTypeUses,
+	InterfaceDispatch,
+	TestFixtures,
+	ArgumentFlow,
+	ModuleRegistry,
+	FieldCopies,
+	SqlTables,
+	OrmMapping,
+	ForeignKeys,
+	DatastoreClients,
+	TableNameText,
+	HttpAndTopicContracts,
+	GrpcContracts,
+	GraphqlAndErrorCodes,
+	ResponseTypes,
+	ComposeServices,
+	ConfigReads,
+	KubernetesObjects,
+	MetadataKeys,
+	PackageComponents,
+	CodeownerAreas,
+	PlanLayerSheets,
+	PlanDecisions,
+	GroupingFacts,
+	InterfaceSeam,
+	WiringVersusCalls,
+	RouteDeduplication,
+	TableOwners,
+	LinkAccuracy,
+	MissedLinks,
+	WorkedExampleGraph,
+} from '../../../components/design/graph';
+
+*Design document · canonical · version 7 (15 December 2026) · describes `main` at 64761a2 (15 December 2026)*
+
+DeepThought turns a repository into one immutable graph snapshot: ten layers from files up to deployments, with plans stacked on top. Every link records **how** it was made, never how likely it is: <span class="ev r">resolved</span>, <span class="ev p">pattern_matched</span> or <span class="ev n">name_matched</span>.
+
+:::note
+Read from the code on `main`. Each layer opens with a picture of real code becoming graph; its full list of labels, links and rules is folded underneath.
+:::
+
+<SectionNav
+	links={[
+		{"href": "#principles-every-fact-obeys", "label": "Principles"},
+		{"href": "#how-a-snapshot-is-built", "label": "Pipeline"},
+		{"href": "#identity-and-scope-of-every-node", "label": "Identity"},
+		{"href": "#layer-0--snapshot-the-immutable-base", "label": "Snapshot"},
+		{"href": "#layer-1--files-imports-and-outside-packages", "label": "Files"},
+		{"href": "#layer-2--declarations", "label": "Declarations"},
+		{"href": "#layer-3--behaviour-calls-dispatch-and-uses", "label": "Behaviour"},
+		{"href": "#layer-4--data-and-values-in-code", "label": "Data and values"},
+		{"href": "#layer-5--data-stores-tables-columns-collections", "label": "Data stores"},
+		{"href": "#layer-6--contracts-between-services", "label": "Contracts"},
+		{"href": "#layer-7--deploy-and-configuration-settings", "label": "Deploy and config"},
+		{"href": "#layer-8--components-packages-and-deploy-units", "label": "Components"},
+		{"href": "#layer-9--areas-above-components", "label": "Areas"},
+		{"href": "#on-top--plan-layers-and-architecture-rules", "label": "Plan layers"},
+		{"href": "#structural-facts-for-grouping-a-change", "label": "Grouping facts"},
+		{"href": "#how-far-the-links-can-be-trusted", "label": "Link accuracy"},
+		{"href": "#facts-a-plans-statements-read", "label": "Statement facts"},
+		{"href": "#the-same-facts-in-four-languages", "label": "Four languages"},
+		{"href": "#worked-example-three-languages-one-system", "label": "Worked example"},
+		{"href": "#reading-the-graph", "label": "Reading it"},
+		{"href": "#what-the-graph-does-not-hold-honest-limits", "label": "Limits"},
+		{"href": "#catalogue-every-link-type", "label": "Catalogue"},
+		{"href": "#how-this-document-changes", "label": "Changing this doc"},
+	]}
+/>
+
+<LayerStack>The ten layers. Each section below takes one band.</LayerStack>
+
+## Principles every fact obeys
+
+<EvidenceKinds>Every link says **how** it was made. Green: a compiler or indexer named the exact target. Indigo: a documented pattern matched. Red: only equal names join the two, so a reader can drop these when certainty matters.</EvidenceKinds>
+
+<StatGrid>
+	<Stat value="205" tone="green">**resolved** rules: a compiler, indexer, type checker or deploy tool decided</Stat>
+	<Stat value="396" tone="indigo">**pattern_matched** rules: a documented pattern matched</Stat>
+	<Stat value="54" tone="red">**name_matched** rules: equal names only, the last resort</Stat>
+</StatGrid>
+
+1. **Evidence, not scores.** Every link carries `evidence_type` and `rule_id`; `confidence` is rejected.
+2. **Compiler-grade tools first, and required.** If one is missing, analysis says so; it never falls back to guessing.
+3. **Never overfit.** No rule keys on one codebase's names; only documented language, library and protocol facts on resolved symbols.
+4. **Snapshots never change.** New commits, local edits and plans are new snapshots or layers beside them.
+5. **Silence is stated.** Unlinked calls are stored with a reason; coverage nodes say per language whether every site was decided.
+
+## How a snapshot is built
+
+Pinned indexers run once per checkout; four tools then read the code in parallel, each in its own process, and their outputs are combined and published in one step.
+
+<SnapshotPipeline>The four tools never read each other's output; links that need two tools' facts are made when outputs are combined.</SnapshotPipeline>
+
+<details>
+<summary>Incremental runs and commit links</summary>
+
+**Incremental re-indexing.** With `--previous`, files whose bytes are unchanged reuse an earlier analysis's facts; the result is a new snapshot equal to a full run, not an in-place update. **Commit links:** the snapshot records every commit it was analyzed at in `source_commits`, and only when HEAD did not move during the run, every analyzed file is tracked and none differs from that commit.
+
+</details>
+
+### Very large workspaces: indexing in parts
+
+A workspace-wide indexer run (scip-python, scip-typescript) that stops on Node's heap limit, on a machine with no room for a larger heap, is run again in parts instead of failing every file of the language. Parts are directories, split until each holds at most an eighth of the files (at least 200), split again if a part still runs out, three times at most. Each part is checked with the whole run's import path and project options and keeps only its own files; coverage marks them as indexed in a part. Checked by forcing parts on a mid-size repository: coverage identical for all 2,546 source files.
+
+## Identity and scope of every node
+
+A node is its repository, snapshot and qualified name.
+
+<NodeIdentity>A node is identified by repository, snapshot and qualified name together. A snapshot is written once and published atomically; a new commit gives a new snapshot, never an edit.</NodeIdentity>
+
+<details>
+<summary>Identity properties</summary>
+
+Every node written by an analysis tool also carries the `GraphNode` label and three identity properties. Two snapshots of one repository live side by side in one database without touching.
+
+| Property | Meaning | Enforced by |
+| --- | --- | --- |
+| `repo_url` | Repository id the index was run for | Constraint `deepthought_node_identity` on `(repo_url, snapshot_id, qualified_name)` |
+| `snapshot_id` | The revision; layer copies use `layer:<layer id>` | Same constraint; every query is scoped to one complete snapshot |
+| `qualified_name` | Stable key inside the snapshot: `repo::path::name::definition_id` for declarations, `repo::path::file` for files, `repo::kafka::message-destination::topic`, `repo::grpc::pkg.Service/Method`, `repo::environment-variable::NAME`, `repo::<scope>::db-table::name` … | Writer; plans and layers address code by this key |
+
+Indexes cover what agents ask first: symbols by name and by file, files by path, unresolved calls by name and status, `CALLS.name`, and a full-text index `code_search` over symbol names, qualified names and docstrings (`storage/graph/schema.py`).
+
+</details>
+
+## Layer 0 · Snapshot: the immutable base
+
+One snapshot per analysed checkout, plus a coverage record for every link family and language.
+
+<CoverageGrid>Every snapshot stores, per language and link family, whether a deterministic resolver decided every site. A reader knows where the graph is complete and where it is silent before asking anything.</CoverageGrid>
+
+<details>
+<summary>Snapshot and coverage properties</summary>
+
+A snapshot is one analysis of one repository revision. Reads only ever see a snapshot whose marker says it is complete; a failed write removes its own content. Re-indexing the same source with a newer engine publishes beside the old snapshot under its own identity (the revision plus the facts' fingerprint), and the newest complete snapshot is what reads pick by default.
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `AnalysisSnapshot` | `repo_url`, `snapshot_id`, `status` (writing / complete), `content_hash` (fingerprint of every fact, evidence included), `source_commits`, writer lease | The writer (`storage/graph/writer.py`); reserved: no tool may emit it |
+| `EdgeCoverage` | `family` (CALLS, IMPORTS, HANDLES, REQUESTS, PUBLISHES, CONSUMES), `language`, `protocol`, `status` (linked / partial / not_linked / no_sites), `resolver`, `files`, `files_linked`, `linked`, `ambiguous`, `unresolved`, `external`, `unresolved_reasons`, `sites`, `unread` | tree-sitter tool (calls, imports) and service-contracts tool (contract families); one node per family × language |
+
+**What coverage means.** `linked` means a deterministic resolver (a SCIP index, pyright, the TypeScript compiler) decided every site of that family in every file of that language, so an agent need not search the text for more. Contract families are always `not_linked` with reason `parser_rules`: their sites are found by the engine's own readers, which cannot prove there are no others. The startup map an agent sees first is built from these nodes.
+
+</details>
+
+## Layer 1 · Files, imports and outside packages
+
+Repositories, files and the packages they import.
+
+<ImportResolution>The compiler, not the text, decides what an import points to: `paths`, `exports`, workspaces and `go.work` are honoured. A package outside the repository becomes one `ExternalPackage` node, and every use of it is linked.</ImportResolution>
+
+<ScipReferences>The optional `scip` tool keeps every indexer occurrence as a `Reference`, for raw navigation. The default analysis does not need it: the facts above are built from the same index directly.</ScipReferences>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+Every analyzed file is a node, with its language, its digest and whether a generator wrote it. Imports are resolved the way each language's own tooling resolves them; an import of something outside the repository names the outside package instead of a file.
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `Repository` | `name`, `url` | tree-sitter tool |
+| `File` | `path`, `language`, `coverage_status` (analyzed / partial / failed), `file_sha256`, `generated_by` (`linguist` via go-enry, or `gitattributes`), declared package or module, lists of unresolved and external import specifiers | tree-sitter tool; manifests, compose and SQL files are Files too |
+| `ExternalPackage` | `name`, `version`, `ecosystem` (pypi, npm, go …) | SCIP symbols' package (manager, name, version) |
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `CONTAINS` | Repository → File | `tree-sitter.repository-contains-file` | <span class="ev r">resolved</span> | The file was selected and analyzed under the repository root |
+| `IMPORTS` | File → File | `scip.python-import-module`, `scip.typescript-import-module`, `scip.go-import-module` | <span class="ev r">resolved</span> | The indexer's own module resolution: pyright's search path for Python; the TypeScript compiler through `tsconfig`, `paths`, `package.json` `exports` and workspaces; the go command through `go.mod` and `replace`. Edge has `specifier`, `names`, `import_kind`, `line` |
+| `IMPORTS` | File → File | `typescript.compiler-module`, `tree-sitter.python-relative-module`, `tree-sitter.go-module-package`, `tree-sitter.go-repository-module-package` | <span class="ev r">resolved</span> | Where no index covers the file: the TypeScript compiler (pinned 6.0.3, the one scip-typescript installs) asked per import; a relative Python import; a Go import path below the nearest `go.mod` |
+| `IMPORTS` | File → File | `tree-sitter.python-absolute-module-path`, `tree-sitter.python-from-import-submodule` | <span class="ev n">name</span> | Last resort for Python files no index covers: a dotted name equal to a file path |
+| `IMPORTS_PACKAGE` | File → ExternalPackage | `scip.python-import-package`, `scip.typescript-import-package`, `scip.go-import-package` | <span class="ev r">resolved</span> | The indexer resolves the import to an installed distribution, npm package or Go module (standard libraries included) |
+| `USES_PACKAGE` | Symbol or File → ExternalPackage | `scip.use-external-symbol` | <span class="ev r">resolved</span> | A reference (calls included) to a symbol no index of the workspace defines, outside standard libraries. One edge per declaration and package with `symbols` (the short names used, up to 20), `sites`, first line. This is how a library swap reaches every declaration that uses it |
+| `DEPENDS_ON` | File → File | `scip.reference-dependency` | <span class="ev r">resolved</span> | Optional `scip` tool only: a file names a symbol declared only in the other |
+
+The optional `scip` tool (not in the default four) also writes raw `Reference` nodes with `REFERENCES` and `CONTAINS_REFERENCE` (`scip.native-symbol-reference`, `scip.file-contains-reference`) and `DEFINES` for SCIP symbols (`scip.file-defines-symbol`). The default index folds the same occurrences into the typed links of layers 2 to 4 instead.
+
+</details>
+
+## Layer 2 · Declarations
+
+Every function, method, class, interface, struct, field and module value, with exact line spans.
+
+<GoDeclarations>Tree-sitter cuts the file into declarations with exact spans (black). The indexer and the type checker add what text cannot prove (green): which struct implements which interface, and which indexer symbol is which parsed declaration.</GoDeclarations>
+
+<PythonTypeUses>Types couple code that never calls each other. The index records inheritance, every type named in a signature (`SIGNATURE_USES`) or a body (`USES_TYPE`), and every field read or written, so changing a type reaches every user.</PythonTypeUses>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+A declaration is a `Symbol` node with a second label for its kind. Tree-sitter finds the declarations and their exact spans in every supported language. The SCIP index then adds what the parser cannot see as a declaration (struct fields, class attributes, module-level values) and binds each indexer symbol to the parsed declaration whose name it covers.
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `Symbol + kind` | `name` (members as `Owner.member`), `kind`, `file_path`, `start_line`, `end_line`, columns, `signature` (head as written, ≤5 lines/400 chars), `source_code` and `source_sha256`, `name_range_utf8/16/32`, `definition_id`, `function_value`; value facts `parameter_lines`, `parameter_part_lines`, `return_sources`, `field_store_lines` | tree-sitter parse tree (grammars pinned at tree-sitter 0.25.2) |
+| `Kinds` | `Function`, `Method`, `Class`, `Interface`, `Struct`, `Enum`, `TypeAlias`, `Type` (a Go named type), `Constructor`, `Namespace`, `Module`, `Trait`; JS/TS test runner blocks as `Test` and `TestSuite`; named function literals | Mapped from grammar node types in `syntax.py`; the same names in every language |
+| `Field:Symbol` | Field of a type (struct field, class attribute, TS property, Python `self.x`), plus `native_id`, `producer`, `receipt` | SCIP: a term the index defines on a type (`T#name.`) inside a parsed class, struct, interface or enum |
+| `Value:Symbol` | A module-level value: a TS/JS `const`/`let`/`var` that is not a function, a Python module assignment, a Go package `var`/`const` | SCIP: a term defined directly in a package, module or file namespace where no parsed declaration stands |
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `DEFINES` | File → Symbol | `tree-sitter.file-defines-declaration` | <span class="ev r">resolved</span> | The parse tree of the file contains the declaration |
+| `DEFINES` | File → Value | `scip.value-definition` | <span class="ev r">resolved</span> | As above, for module-level values |
+| `CONTAINS` | Symbol → Symbol | `tree-sitter.declaration-contains-declaration` | <span class="ev r">resolved</span> | Innermost enclosing declaration span in the same file (class → method, function → nested function) |
+| `CONTAINS` | type → Field | `scip.field-definition` | <span class="ev r">resolved</span> | The index defines a term on the type |
+| `CONTAINS` | Go type → Method | `tree-sitter.go-method-receiver` | <span class="ev r">resolved</span> | A Go method belongs to the type its receiver names, declared in the same package (same directory and package clause), as the language requires; a type declared once per build constraint contains it in each |
+| `HAS_AST_DECLARATION` | SCIP symbol → Symbol | `graph.indexer-symbol-declaration-name` | <span class="ev r">resolved</span> | Made when outputs are combined: the definition occurrence covers exactly the parsed name range, same file digest |
+| `INHERITS_FROM` | Symbol → Symbol | `scip.python-base`, `scip.typescript-base` | <span class="ev r">resolved</span> | The index's reference at the base name written in the class statement |
+| `INHERITS_FROM` | Symbol → Symbol | `tree-sitter.base-imported-name`, `-base-lexical-name`, `-base-module-attribute` | <span class="ev n">name</span> | Files no index covers: base name bound by an import or the enclosing scope |
+| `IMPLEMENTS` | type → interface (and method → method) | `gofacts.go-types-implementation`, `scip.go-implementation`, `scip.python-implementation`, `scip.typescript-implementation`, `scip.symbol-implementation` | <span class="ev r">resolved</span> | Go: `types.Implements` from go/types over the module's packages, test variants and replaces; Python and TS: the indexer's `is_implementation` relationships (pyright / TypeScript checker) |
+| `IMPLEMENTS` | class → interface | `typescript.checker-implementation`, `typescript.checker-conversion`, `typescript.checker-di-provider` | <span class="ev r">resolved</span> | TypeScript checker: an `implements` clause through aliases and mapped types; a class value converted to an interface at a checked site (structural typing); a DI provider `{provide, useClass}` |
+| `IMPLEMENTS` | Go type → interface | `tree-sitter.go-interface-method-set` | <span class="ev n">name</span> | Only for files the type checker could not check, and function-local interfaces: method names cover the interface's method set |
+
+Python `Protocol`s are satisfied structurally: pyright is asked whether each class satisfies each Protocol of the index, and satisfied pairs become implementations (`python_protocols.py`). Generated files keep their declarations; `generated_by` on the File lets answers set them apart.
+
+</details>
+
+## Layer 3 · Behaviour: calls, dispatch and uses
+
+Every call site is kept. An index decides its target first, a second compiler-grade tool where the index is silent, and a call nothing links stays visible with its reason.
+
+<InterfaceDispatch>One call site, several facts. The index links `s.store.Load` to the interface method; the Go call graph adds the implementation it can really run (dashed). The orange lines are stored on the CALLS link itself: the caller stops when the call fails. Calls into libraries are kept with the reason they could not be followed.</InterfaceDispatch>
+
+<TestFixtures>Tests are ordinary code in the graph. Fixtures are linked as pytest finds them. Whether a file is a test, mock or example is read from its path by each language's convention when an answer is built, so impact can be split into code and tests.</TestFixtures>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+Every call site the parser sees is recorded. In files a SCIP index covers, the index decides its target at the start of the callee's last name; where the index is known to be wrong or silent, a second deterministic tool answers (pyright for Python, the TypeScript compiler, the Go call graph, Jelly's points-to analysis). Parser name rules only decide files no index covers, and a call nothing links stays visible as an `UnresolvedCall` with the reason.
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `CALLS` | Symbol or File → Symbol | `scip.call-occurrence`, `scip.call-local-symbol`, `scip.call-constructor`, `scip.call-overload-implementation` | <span class="ev r">resolved</span> | SCIP reference at the callee's last name, read back to the innermost parsed declaration whose name it is. All four languages |
+| `CALLS` | Python | `pyright.call-definition`, `pyright.call-alias`, `pyright.call-class-parameter`, `python.call-parameter-value` | <span class="ev r">resolved</span> | Pinned pyright 1.1.409 go-to-definition where scip-python 0.6.8 is known to be wrong or silent; a local assigned once from a name (≤3 hops); `cls(...)`; a parameter called as a function linked to each function passed for it |
+| `CALLS` | TypeScript / JavaScript | `typescript.call-compiler-export`, `-declaration-file`, `-export-conflict`, `-nest-injected-provider`, `typescript.checker-property-call`, `jelly.call-points-to` | <span class="ev r">resolved</span> | The TypeScript compiler binds imports the index leaves external; a call through a property typed by mapped or generic types; a provider a DI framework injects; Jelly 0.13.0 points-to for callbacks, function tables and hooks |
+| `CALLS` | Go | `go.call-vta`, `tree-sitter.go-call-typed-receiver` | <span class="ev r">resolved</span> | Calls through an interface method or a function value: each function the x/tools variable-type-analysis call graph says may run (edge has `dispatch: vta`); a receiver whose declared type is written in the function |
+| `CALLS` | files no index covers | `tree-sitter.call-imported-name`, `-call-lexical-name`, `-call-module-attribute`, `-call-package-name`, `-call-self-method`, `python-call-*`, `js-call-*`, `go-call-conversion` | <span class="ev n">name</span> | Name binding by import, lexical scope, package clause, `self`/`this`, a declared receiver type; inheritance and dynamic dispatch are not checked |
+| `DISPATCHES_TO` | interface method → implementation | `gofacts.go-types-implementation`, `scip.go-implementation`, `scip.python-implementation`, `scip.typescript-implementation`, `typescript.checker-*` | <span class="ev r">resolved</span> | Same facts as IMPLEMENTS, at method level: a call of the interface method can run each implementation, test doubles included |
+| `DISPATCHES_TO` | member → function | `scip.callback-member` | <span class="ev r">resolved</span> | A function value that is the whole value of a keyed entry (`onSubmit={save}`, `{onSubmit: save}`, `Hooks{OnSave: save}`, `on_click=save`) whose key the index resolves to a member: calling the member runs the function |
+| `HAS_UNRESOLVED_CALL` | Symbol or File → UnresolvedCall | `tree-sitter.call-site-unlinked` | <span class="ev r">resolved</span> | Structural: the call is inside the declaration; the node keeps `callee`, `name`, `status` (unresolved / ambiguous), `resolver`, `reason`, `candidates` and the same flow facts as CALLS |
+| `REFERENCES_FUNCTION` | Symbol or File → Symbol | `scip.use-function-value`, `tree-sitter.function-literal-value` | <span class="ev r">resolved</span> | A function named without being called: passed as a handler or callback, stored in a table, returned; also a named function literal held by the code around it. Edge has `line`, `sites` |
+| `USES_TYPE` | Symbol, Field or File → type | `scip.use-type` | <span class="ev r">resolved</span> | Any reference to a parsed class, struct, interface, alias or enum that is not a call, an import or a base (annotations, conversions, `isinstance`, generic arguments) |
+| `SIGNATURE_USES` | Symbol → type | `scip.signature-type-reference` | <span class="ev r">resolved</span> | A reference inside the declaration's head, with `roles` (parameter, returns, receiver, type parameter) |
+| `USES_FIXTURE` | test → fixture | `pytest.fixture-parameter`, `-autouse`, `-usefixtures` | <span class="ev p">pattern</span> | pytest's own lookup order: class, module, then `conftest.py` upward |
+| `USES_DEPENDENCY` | function → dependency | `fastapi.depends` | <span class="ev r">resolved</span> | The index resolves FastAPI's own `Depends`/`Security` and the dependency written in it |
+
+### Facts on every call: the start of data flow
+
+The parser reads what happens to each call's value and arguments in the caller, and stores it on the `CALLS` link (and on `HAS_UNRESOLVED_CALL`), so a walk can tell a caller that only passes a value on from one that acts on it:
+
+| Property | Meaning | Example |
+| --- | --- | --- |
+| `result_use` | What the caller does with the result | `returned`, `stored`, `assigned`, `passed`, `dropped`, `used` |
+| `decides` | A branch tests the result's answer or failure; `:stops` when that branch returns | `failure:stops` for `if err != nil { return }` |
+| `forwards` | The caller's own parameters passed on as arguments | `0:id`, `key=opts` |
+| `value_from` | Per argument, the lines and parameters its value comes from | `0:32,p1` (argument 0 comes from line 32 and parameter 1) |
+| `receiver_from` | Where the receiver object came from | `p0` |
+| `caught`, `catch_handling` | An error the caller catches, and what it does with it | `err`, `returns nothing (silent)` |
+| `runs_in` | Calls that run this one through a function literal | a callback passed to a framework |
+
+Declarations add `parameter_lines` and `parameter_part_lines` (where each parameter, or a part of it, is used), `return_sources` (where each returned value comes from) and `field_store_lines` (whose object each field store goes into). Per-variable data-flow nodes are deliberately not stored: these facts give the same answers for the walks the engine runs at a fraction of the size.
+
+</details>
+
+## Layer 4 · Data and values in code
+
+Code also couples through data it does not call: fields, module values, types, values passed along.
+
+<ArgumentFlow>Values are not separate nodes. Each CALLS link records where every argument comes from (`forwards 0:id`, `value_from`), each function records which parameters it hands on and what it returns. A change walk joins those facts into value hops such as `PASSES_VALUE` (grey, dashed), which exist only while the walk runs.</ArgumentFlow>
+
+<ModuleRegistry>Module-level values (a Python assignment, a TS `const`, a Go package `var`) are nodes. Passing a function as a value is `REFERENCES_FUNCTION`, not a call; when it is stored into a container, the container holds it, so whoever looks it up by key reaches it.</ModuleRegistry>
+
+<FieldCopies>When code copies one record's field into another's, the two fields are linked. Renaming the source field reaches the copy, the DTO and everything that reads it.</FieldCopies>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+Code also couples through data it does not call: a field one service writes and another reads, a module-level registry, a value copied from one record into another. These links come from the SCIP index (every reference to a field or value) and the syntax around the reference (is it the target of an assignment?).
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `READS_FIELD` | Symbol or File → Field | `scip.use-field-read` | <span class="ev r">resolved</span> | A reference to a field the index defines on a parsed type, not assigned to. Calling what a field holds is a read too |
+| `WRITES_FIELD` | Symbol or File → Field | `scip.use-field-write` | <span class="ev r">resolved</span> | Target of an assignment, augmented assignment, `++`/`--`, `del`, a Go composite-literal key (`T{Field: v}`), and a Go channel send on a field (`h.queue <- v`) |
+| `COPIES_FIELD` | Field → Field | `scip.use-field-copy` | <span class="ev r">resolved</span> | A field write whose value is a field read (`dto.Name = row.Name`, `View{Name: r.Name}`): both fields hold one datum. A call's result is never a copy |
+| `READS_VALUE` | Symbol or File → Value | `scip.use-value-read` | <span class="ev r">resolved</span> | A reference to a module-level value; calling what it holds counts |
+| `WRITES_VALUE` | Symbol or File → Value | `scip.use-value-write` | <span class="ev r">resolved</span> | Target of an assignment; storing a function or type into a module-level container (`x[k] = f`, `append`, `Map.set`, `dict.update`) makes the container a source of REFERENCES_FUNCTION / USES_TYPE, which is the general rule for string-keyed registries |
+
+### Derived at query time, never stored
+
+The impact walk (`getBlastRadius`) builds value hops from the facts above and the contract layer. They are named in answers but are not relationship types in the database:
+
+| Hop | Built from |
+| --- | --- |
+| `PASSES_VALUE` | A reader passes what it derived from a changed value as an argument (`value_from` on CALLS) |
+| `STORES_VALUE`, `FILLS_VALUE` | A reader stores the value into a field on the line it reads it; a callee stores it into an object its caller handed it |
+| `SENDS_VALUE`, `RECEIVES_VALUE` | A request carrying the value reaches its contract; the contract's handlers receive it |
+| `RESPONDS_VALUE`, `RECEIVES_RESPONSE` | A handler answers its contract with the value; the clients get it back on the line of their request |
+| `COPIED_FROM`, `COPIED_TO`, `SAME_FIELD` | One datum in two fields (COPIES_FIELD); a generated protobuf accessor's field in other generated code |
+| `PUBLISHES_ON`, `DELIVERS` | A publisher on a channel of a reached datastore; the other methods of a class that subscribes to a destination |
+
+"Ways out" for a changed check (data that leaves through a reply, request, message or write without passing the check) are also computed at query time from these hops and the `decides` facts.
+
+</details>
+
+## Layer 5 · Data stores: tables, columns, collections
+
+Tables and columns from schema files, migrations and ORM models; reads and writes from parsed SQL and resolved ORM calls.
+
+<SqlTables>SQL text is parsed, never searched: sqlglot (or the PostgreSQL parser) reads the CREATE TABLE and the query, so the method reads `items` and the exact columns it selects. ORM models join the same table through the library's documented mapping on resolved classes.</SqlTables>
+
+<OrmMapping>ORM models are linked through each library's documented mapping on resolved types: the table a model maps to, and the column each field maps to. A query through the model reads or writes that table. The same holds for Django, SQLAlchemy, Prisma, TypeORM, Drizzle and others.</OrmMapping>
+
+<ForeignKeys>Foreign keys, read by the SQL parser (or the ORM's schema), join tables to each other, so a change to one table reaches the tables that point at it.</ForeignKeys>
+
+<DatastoreClients>Key-value and document stores are datastores: calls the type checker resolves to a client library are uses, the address the client is built from is linked, and channels published through it sit on it.</DatastoreClients>
+
+<TableNameText>A table named as text is followed to the library call that takes it, through any number of the project's own helpers, each call resolved by the index. The method called on the result says read or write. The same pass serves TypeORM (an entity name or table name given where TypeORM takes an entity) and Go's xorm and GORM (`Table("name")`).</TableNameText>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+Tables and columns are contracts too (labels `DbTable`/`DbColumn` plus `Contract`), so they join impact and the component view like routes and topics. Schema comes from the declarations themselves (SQL DDL replayed through each migration set, ORM models, schema engines); code is linked to tables through the SQL text it runs and through ORM calls the type checker or index resolves.
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `DbTable:Contract` | `name`, `scope` (namespace), `protocol` sql, `columns_read` (every column known), `possibly_shared`, `creator_unresolved` | DDL, migrations, ORM models, schema engines; a MongoDB / Firestore collection is a DbTable too |
+| `DbColumn:Contract` | `name` (`table.column`), `table`, `column` | Column definitions replayed through each migration set (`ALTER TABLE ADD/DROP/RENAME`), ORM fields |
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `DECLARES` | File → DbTable / DbColumn | `data-contracts.sql-create-table`, `-sql-column`, `-alembic-create-table`, `-alembic-column`, `-prisma-model`, `-rails-schema-table` | <span class="ev r">resolved</span> | sqlglot (PostgreSQL, MySQL, SQLite, T-SQL, Oracle, ClickHouse, then generic), PostgreSQL's own parser (pglast / libpg_query) where no dialect parses; Prisma's schema engine (`get_dmmf` of the wasm build the project pins) |
+| `DECLARES` | File → DbTable | `-sqlalchemy-table`, `-knex-create-table`, `-sequelize-migration-table`, `-laravel-migration-table`, `-drizzle-table` | <span class="ev p">pattern</span> | A library's documented table declaration call with a literal name |
+| `HAS_COLUMN` | DbTable → DbColumn | `data-contracts.table-has-column` and each ORM's column rule | <span class="ev r">resolved</span> | Columns known for the table |
+| `REFERENCES_TABLE` | DbTable → DbTable | `data-contracts.sql-foreign-key`, `-drizzle-foreign-key`, `-prisma-foreign-key` | <span class="ev r">resolved</span> | Foreign keys, with `columns`, `referenced_columns`, `on_delete` |
+| `MAPS_TO` | Symbol → DbTable | `-sqlc-model`, `-gorm-table-name-types`, `-typeorm-scip`, `-xorm-table-name` … | <span class="ev r">resolved</span> | Generated or declared models matched by resolved symbols (sqlc's models file by column set; GORM `TableName()` through go/types; TypeORM `@Entity` resolved by the index) |
+| `MAPS_TO` | Symbol → DbTable | `-django-db-table`, `-sqlalchemy-tablename`, `-jpa-table-annotation`, `-typeorm-entity-name`, `-sequelize-table-name`, `-mongoose-collection` … | <span class="ev p">pattern</span> | An explicit table name written on the model |
+| `MAPS_TO` | Symbol → DbTable | `-gorm-default-table-name`, `-typeorm-default-table-name`, `-sequelize-default-table-name`, `-mongoose-default-collection`, `-jpa-default-table-name` … | <span class="ev n">name</span> | A framework's documented default naming, computed by the framework's own code where possible (GORM's `NamingStrategy`, Django's `get_attname_column`) |
+| `MAPS_COLUMN` | Symbol → DbColumn | `-django-column`, `-sqlalchemy-column`, `-gorm-column`, `-typeorm-column`, `-prisma-column` … | <span class="ev r">resolved</span> <span class="ev p">pattern</span> | The class or struct that declares the field mapped to the column (edge has `field`, `line`) |
+| `READS / WRITES` | Symbol or File → DbTable | `-go-sql-types`, `-python-sql`, `-script-sql`, `-sql-file-query`, `-query-library-call` | <span class="ev p">pattern</span> | SQL text the code fixes (constants, followed locals, `+` joins, sqlx `Rebind`), read by sqlglot. Go: the type checker resolves the call to a database/sql, sqlx, pgx, GORM or bun method |
+| `READS / WRITES` | Symbol or File → DbTable | `-django-scip-manager-call`, `-sqlalchemy-scip-*`, `-drizzle-scip`, `-kysely-scip`, `-typeorm-scip`, `-gorm-generic-binding`, `-document-collection` … | <span class="ev r">resolved</span> | ORM calls whose model the SCIP index or go/types resolves (`Model.objects.filter`, `select(User)`, `session.add(x)`, `repo.find()`, a MongoDB or Firestore driver method) |
+| `READS / WRITES` | Symbol or File → DbTable | `-prisma-client`, `-sequelize-call`, `-mongoose-call`, `-knex-query`, `-gorm-call`, `-sqlalchemy-session-query` … | <span class="ev p">pattern</span> | Documented ORM call shapes where no index resolves the model |
+| `READS_COLUMN / WRITES_COLUMN` | Symbol or File → DbColumn | the statement's SQL rule; `-*-scip-column-access`; `-*-column-key` | <span class="ev r">resolved</span> <span class="ev p">pattern</span> | sqlglot's optimizer (`qualify`) attributes each column through aliases, joins, subqueries and CTEs; ORM attribute access resolved by the index (`user.email = …` writes); keyword lookups (`filter(email=…)`) |
+| `POSSIBLY_SHARED` | DbTable ↔ DbTable | `data-contracts.possibly-shared-table` | <span class="ev n">name</span> | A package uses a table it does not declare while other packages use or declare one of the same name: linked both ways through a `?` node, shown as a possible effect. When exactly one table of that name is declared anywhere (for example a schema file at the repository top), the `?` node joins it too, so the reader reaches its columns |
+| `DECLARES` | File → DbTable (database scope) | `data-contracts.sql-create-table` | <span class="ev r">resolved</span> | SQL scripts a Compose database service mounts into its initialization directory (`/docker-entrypoint-initdb.d`) create that database's tables, so they share a scope with the code that connects to it |
+| `READS` / `WRITES` | Symbol → DbTable | `data-contracts.typeorm-entity-text`, `-typeorm-named-entity`, `-table-name-text` | <span class="ev r">resolved</span> | A table named as text where the library takes an entity or table (TypeORM `getRepository` or a parameter typed `EntityTarget`; xorm and GORM `Table`), directly or through project helpers that pass the parameter on, every call resolved by the index. Read or write follows the methods called on the result (both when unknown). A class given as the call's type argument with no table of its own also `MAPS_TO` that table |
+| `READS` / `WRITES` | Symbol → DbTable | `data-contracts.typeorm-scip` (overrides) | <span class="ev r">resolved</span> | A call to the project's own override of a TypeORM repository method links like the library method, when the index records the override; a repository kept in a variable is read or written as its later calls say. TypeORM's naming strategy is read only from a class built on typeorm, outside comments and tests |
+
+All four focus languages are covered: Python (raw SQL, Django, SQLAlchemy / SQLModel / Flask-SQLAlchemy, Alembic, aiosql / PugSQL, pymongo, motor, Firestore), Go (database/sql, sqlx, pgx, bun, sqlc, GORM, xorm, query builders, MongoDB and Firestore drivers), TypeScript and JavaScript (Prisma, TypeORM, Sequelize, Drizzle, Knex, Kysely, Mongoose, the MongoDB driver, raw SQL). Java, Ruby and PHP readers exist too but are outside the focus set.
+
+</details>
+
+## Layer 6 · Contracts between services
+
+Where services meet: routes, RPC methods, GraphQL fields, message destinations, error codes, datastores.
+
+<HttpAndTopicContracts>Contracts are the meeting points between services. The server and the client never reference each other; both point at the same route node, and the route carries the payload type the type checker reads from the handler. Queues, gRPC methods, GraphQL fields, error codes and databases work the same way.</HttpAndTopicContracts>
+
+<GrpcContracts>protoc compiles the `.proto` files, so methods, messages and fields come from the compiler's descriptor. Server registrations and client stubs in each language point at the same method node; generated types point back at their message, so a field change reaches every generated copy.</GrpcContracts>
+
+<GraphqlAndErrorCodes>GraphQL root fields and JSON-RPC methods are contracts like routes. Error codes are too: a constant the index resolves, raised on one side and compared on the other, so changing what an error means reaches the code that reacts to it.</GraphqlAndErrorCodes>
+
+<ResponseTypes>Both ends of a request carry a type. The server's comes from the handler; the client's from what it takes the reply as: a type argument, a written return type or cast (TypeScript), a return annotation or built class (Python), a JSON decode target (Go). A server field rename now reaches the client fields that read it.</ResponseTypes>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+A contract is anything two pieces of code agree on without calling each other: an HTTP route, an RPC method, a GraphQL field, a JSON-RPC method, a message destination or job queue, an error code, a datastore, a protobuf type. Each is one node with the `Contract` label, and both sides link to it, so a server and its clients meet on one node even across languages and repositories. Sites are found by readers of documented framework and client APIs; payload types and protobuf facts come from compilers.
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `HttpRoute:Contract` | `name` (`GET /items/{id}`), `methods`, `path`, `framework`, `service`, `file_path`, `line`; WebSocket endpoints too | Route registrations of the framework (decorators, router calls, file-based routes) |
+| `GrpcMethod:Contract` | `repo::grpc::pkg.Service/Method`, `streaming` (unary / client / server / bidi), `declared_in` | protoc (grpcio-tools 1.85.4) compiling every `.proto` to a descriptor set |
+| `GraphqlField:Contract` | root fields of Query / Mutation / Subscription | Schema documents (graphql-core) and resolver registrations |
+| `JsonRpcMethod:Contract` | `repo::jsonrpc::name` | Handler maps and client calls of JSON-RPC libraries |
+| `MessageDestination:Contract` | `protocol` / broker (kafka, amqp, redis, redis-list, redis-stream, nats, mqtt, sqs, sns, eventbridge, dapr, temporal, socket.io, stomp, pg-notify, a job library's name, wire-value …), `destination` | Publish and consume calls of each client library; job declarations and enqueue calls |
+| `ErrorCode:Contract` | `repo::error-code::Owner.CODE` | SCIP symbol of the member raised and compared |
+| `Datastore:Contract` | `redis`, or `redis <address key>` per address | Client calls the type checker or index resolves to a datastore client library |
+| `ProtoMessage, ProtoEnum, ProtoField` | full protobuf name; fields with `number`, `type`, `type_kind`, `label`, `map_key`, `oneof`, `json_name` | protoc descriptors |
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `HANDLES` | Symbol or File → contract | `service-contracts.fastapi-route`, `-flask-route`, `-django-urlconf-route`, `-gin-route`, `-chi-route`, `-echo-route`, `-go-handle-func`, `-express-route`, `-nestjs-route`, `-nextjs-route`, `-trpc-procedure`, `-grpc-go-register`, `-grpc-python-servicer`, `-strawberry-resolver`, `-jsonrpc-go-handler` … (about 60) | <span class="ev p">pattern</span> | The framework's documented registration, with router prefixes and mounts followed; the Go and TS readers use the type checker to confirm the router type. Edge has `line`, `route_id` |
+| `REQUESTS` | Symbol or File → contract | `service-contracts.http-path`, `-http-service-path`, `-http-gateway`, `-http-static-origin`, `-http-local-port`, `-http-path-unknown-base`, generated-client variants (`openapi-*`, `orval-*`, `hey-api-*`, `oapi-codegen-*`), `-grpc-go-typed-client-call`, `-grpc-stub-call`, `-graphql-client-operation` … | <span class="ev p">pattern</span> | The URL the code fixes (literals, constants, template literals, followed locals) compared segment by segment with each route template; the host narrows candidates to one service when it names one (deployment names, gateways). One best route or nothing: ties and misses are recorded on the File, not linked |
+| `PUBLISHES / CONSUMES` | Symbol or File → MessageDestination | `-kafkajs-send`, `-kafka-go-writer`, `-sarama-*`, `-confluent-kafka-*`, `-amqplib-*`, `-go-amqp-*`, `-pika-*`, `-celery-enqueue` / `-celery-job`, `-bullmq-*`, `-asynq-*`, `-river-*`, `-nats-*`, `-go-redis-*`, `-ioredis-*`, `-aws-sdk-*`, `-temporal-*`, `-socket-io-*` … (about 150) | <span class="ev p">pattern</span> | Destination text folded from literals, constants, config documents and wrapper arguments; job libraries pair a task's declaration with its enqueue calls. AMQP is `exchange/routing-key` |
+| `CARRIES` | contract → Symbol | `-go-request-body-type`, `-go-response-body-type`, `-fastapi-body-type`, `-fastapi-response-type`, `-nestjs-body-type`, `-nestjs-response-type`, `-kafkajs-message-value-type`, `-go-kafka-message-value-type`, `-go-field-type`, `-ts-field-type`, `-python-field-type` | <span class="ev r">resolved</span> | The type the handler decodes or encodes, read by go/types, the scip-python index or the TypeScript compiler (`direction`: request / response), followed into nested field types (`via`) |
+| `CARRIES` | route → client type (`side: client`) | `service-contracts.client-reply-type-argument` | <span class="ev r">resolved</span> | A JS or TS request linked to the route written with a type argument (`get<T>(url)`); the TypeScript compiler resolves `T`, through `Promise`, arrays and unions |
+| `CARRIES` | route → client type (`side: client`) | `-client-reply-return-type`, `-client-reply-python-return`, `-client-reply-go-decode` | <span class="ev p">pattern</span> | The function holding the request names the type as its return type or return cast (TS), return annotation or constructed return (Python), or decodes the reply into it with encoding/json (Go); that it returns the reply is assumed |
+| `CARRIES` | GrpcMethod → ProtoMessage | `service-contracts.grpc-method-message` | <span class="ev r">resolved</span> | Request and response messages from the descriptor |
+| `CARRIES_MESSAGE` | Symbol → GrpcMethod | `service-contracts.go-signature-carries-message` | <span class="ev r">resolved</span> | A declaration whose signature names the method's generated message types builds or reads them |
+| `GENERATED_FROM` | generated type or File → Proto type | `-go-generated-proto-type`, `-ts-generated-proto-type`, `-python-generated-proto-module`, `-js-generated-proto-module`, `-generated-proto-field` | <span class="ev r">resolved</span> | protoc-gen-go's embedded descriptor read by go/types; protobuf-es / ts-proto output; `_pb2` modules |
+| `HAS_FIELD, CONTAINS, USES_TYPE, DECLARES` | proto types | `service-contracts.proto-type`, `-proto-field-type`, `-proto-file` | <span class="ev r">resolved</span> | Descriptor structure; vendored copies are one node with every copy in `declared_in` |
+| `RAISES / CATCHES` | Symbol or File → ErrorCode | `service-contracts.error-code-raise`, `-error-code-catch` | <span class="ev r">resolved</span> | JS/TS: a member passed to `new` (raise) and compared with an error's `.code` (catch), identified by the SCIP symbol, never by name |
+| `USES_DATASTORE` | Symbol or File → Datastore | `-datastore-go-redis`, `-go-redsync`, `-ioredis`, `-node-redis`, `-redlock`, `-redis-py` | <span class="ev r">resolved</span> | Every client command, resolved by go/types or the index to a Redis client library |
+| `ON_DATASTORE, INSTANCE_OF` | channel → Datastore; per-address store → store | `-datastore-channel`, `-datastore-instance` | <span class="ev r">resolved</span> | A pub/sub channel lives on its store; separate deployments' stores stay apart |
+| `ADDRESSED_BY` | Datastore → ConfigKey or EnvironmentVariable | `-datastore-address-env`, `-datastore-address-python-env`, `-datastore-address-config`, `-datastore-address-script-*` | <span class="ev r">resolved</span> <span class="ev n">name</span> | Where the client is built, the address option's value traced to a variable or a config key |
+
+Contract coverage: every contract site rule is pattern_matched, so the `EdgeCoverage` nodes for HANDLES, REQUESTS, PUBLISHES and CONSUMES say `not_linked` with the number of sites found and the sites seen but not readable (`unread`). Requests that match no route, or more than one, stay as `unresolved_http_requests` and `ambiguous_http_requests` on their File.
+
+</details>
+
+## Layer 7 · Deploy and configuration settings
+
+What deployment sets (environment, config files, metadata) and the code that reads it.
+
+<ComposeServices>Deployment files are rendered by their own tools (compose-go, helm template, kustomize build) before reading, so what the graph holds is what would really be deployed. The variable joins the line that sets it to the code that reads it; a value that names another service becomes a connection.</ComposeServices>
+
+<ConfigReads>A configuration key is the path of tags through a type the code decodes from a file. The workload that mounts the file sets it. Changing the key in the file reaches the code that reads it.</ConfigReads>
+
+<KubernetesObjects>Helm charts and kustomizations are rendered first (helm template, kustomize build), so these facts are what would really be applied. Services select workloads by labels; env values that name another Service connect the two.</KubernetesObjects>
+
+<MetadataKeys>Annotations, labels and status conditions are contracts between controllers. A key written in one place and read in another becomes one node with both links.</MetadataKeys>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+Settings join the place that sets a value (a Compose file, a Kubernetes manifest, a Helm values default, a kustomize patch, a Go installer building objects) to the code that reads it. Values are always the deployment tools' own: compose-go loads Compose files with their interpolation, `helm template` renders charts, `kustomize build` renders kustomizations; the engine never re-implements them.
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `EnvironmentVariable` | `name`; one node per name in the repository | Deploy files and code reads |
+| `ConfigKey` | key path with list positions as `[]` (`redis.address`, `workspaceClasses[].id`) | Scalars of JSON or YAML files a ConfigMap carries and a workload mounts; Go configuration types the repository decodes from files |
+| `MetadataKey` | `kind` (annotation / label / condition), `constants` | Kubernetes metadata maps and status conditions read by go/types |
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `SETS_ENV` | Component → EnvironmentVariable | `components.env-compose-environment`, `-env-compose-env-file`, `-env-kubernetes-env`, `-env-helm-values`, `-env-helm-template`, `-env-kustomize-env` | <span class="ev r">resolved</span> | compose-go v2.9.0, helm v3.19.0 (values provenance: defaults wrapped in markers and traced through rendering), kustomize api v0.20.1 |
+| `SETS_ENV` | Component or Symbol → EnvironmentVariable | `components.env-go-kubernetes-env`, `service-contracts.env-go-set-corev1-envvar` | <span class="ev r">resolved</span> <span class="ev p">pattern</span> | Kubernetes objects a Go program builds as typed literals, evaluated by gofacts on go/types; a `corev1.EnvVar` literal in code |
+| `READS_ENV` | Symbol, Field or File → EnvironmentVariable | `service-contracts.env-go-os-getenv`, `-env-go-os-lookupenv`, `-env-go-syscall-getenv`, `-env-python-pydantic-settings` | <span class="ev r">resolved</span> | Go: go/types resolves the standard library call and folds the name; Python settings classes whose bases the index resolves to pydantic `BaseSettings` |
+| `READS_ENV` | Symbol, Field or File → EnvironmentVariable | `-env-python-os-environ*`, `-env-python-os-getenv`, `-env-script-process-env`, `-env-script-import-meta-env`, `tree-sitter.env-go-struct-tag`, `-env-*-library` | <span class="ev p">pattern</span> | `os.environ[…]`, `process.env.X`, `import.meta.env.X`, Go `env:"NAME"` tags; a library whose own code reads the variable. Helpers that pass a parameter to a lookup are read at each call (`via`) |
+| `SETS_CONFIG` | Component → ConfigKey | `components.config-kubernetes-mounted-config` | <span class="ev r">resolved</span> | A ConfigMap file a workload mounts, rendered by Helm or kustomize or built by a Go installer |
+| `READS_CONFIG` | Symbol → ConfigKey | `service-contracts.config-read-go` | <span class="ev r">resolved</span> | Go: a chain of struct fields through a type the repository decodes from a file (json, yaml, toml, xml decoders; viper, koanf, cleanenv, go-zero), keyed by the decoder's tag |
+| `SETS_METADATA / READS_METADATA` | Symbol → MetadataKey | `service-contracts.k8s-metadata-key`, `-k8s-status-condition` | <span class="ev p">pattern</span> | gofacts over apimachinery's metadata maps and condition helpers |
+| `NAMES_SERVICE` | EnvironmentVariable or ConfigKey → Component | `components.compose-service-name`, `-kubernetes-service-name`, `-kubernetes-config-service-name` | <span class="ev r">resolved</span> | The value's host (URL, host:port, dotted name) is another service of the same Compose project or a Kubernetes Service in reach |
+| `CONNECTS_TO` | Component → Component | the same rules, plus `-compose-argument-service-name`, `-kubernetes-argument-service-name` (r), `-compose-code-service-name`, `-kubernetes-code-service-name` (p), `-compose-bare-service-name`, `-kubernetes-bare-service-name` (n) | <span class="ev r">resolved</span> <span class="ev p">pattern</span> <span class="ev n">name</span> | An environment value, mounted config string, command-line argument or address literal in the unit's code names another service. A value one shared line sets for several units is kept only for units whose code reads it |
+
+Not linked: JavaScript and TypeScript reads of configuration objects (no rule can find where a script's configuration object comes from without matching on what it is called). Environment reads are linked in all four languages.
+
+</details>
+
+## Layer 8 · Components: packages and deploy units
+
+Packages and deploy units, read from the files the build and deploy tools themselves read.
+
+<PackageComponents>Components come from the files the build tools themselves read. Every file belongs to its nearest package. Links between packages are derived from the code below them: a package that calls a route another package serves uses that package's contract.</PackageComponents>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+A component is something a manifest declares: a package (`pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `pom.xml`) or a deploy unit (a Compose service, a Kubernetes workload or Service, rendered by Helm or kustomize or built by Go code). No score, port guess, directory-name rule or clustering decides what a service is.
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `Component` | `kind` (python_project, node_package, go_module, cargo_package, maven_module, compose_service, k8s_workload, k8s_service), `name`, `root`, `manifest`, `dockerfile`, images, selector, pod labels | Manifests, compose-go, Kubernetes YAML, Helm and kustomize renderings, Go-built objects (gofacts) |
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `DECLARES` | File → Component | `components.manifest-declares` | <span class="ev r">resolved</span> | The manifest declares it (project name, `package.json` object, `module` directive, compose service, rendered object) |
+| `PART_OF` | File → Component | `components.nearest-root` | <span class="ev r">resolved</span> | Made when outputs are combined: nearest enclosing root of each kind, so a file belongs to its Go module and to the Compose service that builds that directory |
+| `OWNS` | Component → DbTable | `components.table-owner`, `-table-owner-pattern` | <span class="ev r">resolved</span> <span class="ev p">pattern</span> | The package (else the deploy unit whose build context is nearest above) holding the code that declares the table: a schema or migration that creates it, or a model class mapped to it. As strong as that declaring link; several declarers give several owners; a table only used stays unowned |
+| `REQUIRES` | Component → Component | `components.go-replace-directory`, `-npm-file-dependency`, `-npm-workspace-protocol`, `-python-path-source`, `-python-workspace-source`, `-cargo-*`, `-compose-depends-on` | <span class="ev r">resolved</span> | A declared dependency that a path, workspace or replace directive points at the component; Compose `depends_on` |
+| `REQUIRES` | Component → Component | `components.dependency-name` | <span class="ev n">name</span> | A declared dependency whose name equals exactly one in-repository component of the same kind (a registry may supply it instead) |
+| `DEPLOYS` | deploy unit → package | `components.compose-build-context`, `-compose-dockerfile-copies`, `-compose-mounted-run`, `-k8s-skaffold-context` | <span class="ev r">resolved</span> | Only a build: a build context, a Dockerfile `COPY` of the package's files, a bind-mounted `go run` / `python -m`, a Skaffold artifact context. An image or service named like a package is never linked |
+| `SELECTS` | k8s Service → workload | `components.k8s-service-selector` | <span class="ev r">resolved</span> | Non-empty selector is a subset of the pod template labels, same namespace, same directory |
+| `USES_CONTRACT_OF` | package → package | `components.contract-consumer`, `-contract-consumer-build-context` | <span class="ev p">pattern</span> | Code in one package REQUESTS a route, or CONSUMES a destination, that code in the other HANDLES or PUBLISHES to (edge names the contract) |
+| `CONNECTS_TO` | unit → unit | see layer 7 | <span class="ev r">resolved</span> <span class="ev p">pattern</span> <span class="ev n">name</span> | A setting, argument or address literal names the other service |
+
+</details>
+
+## Layer 9 · Areas above components
+
+Groups the repository declares about itself.
+
+<CodeownerAreas>Areas are groups the repository declares about itself: owners, Kubernetes namespaces, Compose profiles. An owner groups a package when it owns more than half of its files.</CodeownerAreas>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+Areas are groups the repository itself declares. They are read from declarations only, never from names, and they group deploy units (follow `GROUPS` then `DEPLOYS` to reach code).
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `Area` | `grouped_by` (owner / namespace / profile), `name`, `declared_in` | CODEOWNERS, Kubernetes namespaces, Compose profiles |
+
+| Link | From → to | Rule (rule_id) | Evidence | How it is extracted |
+| --- | --- | --- | --- | --- |
+| `GROUPS` | owner Area → package | `areas.codeowners-owner` | <span class="ev p">pattern</span> | One owner set owns more than half of the package's files by the last matching CODEOWNERS rule (gitignore patterns, as GitHub, GitLab and Bitbucket read them); edge has `owned_files`, `files` |
+| `GROUPS` | namespace Area → workload or Service | `areas.kubernetes-namespace` | <span class="ev r">resolved</span> | `metadata.namespace` as written or rendered; `default` groups nothing |
+| `GROUPS` | profile Area → Compose service | `areas.compose-profile` | <span class="ev r">resolved</span> | The service lists the profile |
+
+</details>
+
+## On top · Plan layers and architecture rules
+
+Plans never write into a snapshot. A plan is a layer that holds only what it changes.
+
+<PlanLayerSheets>A plan is a thin sheet over the snapshot, like a branch over a commit. It holds only the nodes the plan changes, adds or removes. Every read takes the nearest sheet per node key, then the snapshot. Layers can stack on other layers, be shared, pulled and rebased; decisions sit on the layer with the code they are about.</PlanLayerSheets>
+
+<PlanDecisions>What a person or an agent adds on top of extraction: decisions about code, places judged not affected (with the reason), and architecture rules checked on every snapshot and plan. None of it is ever written into a snapshot.</PlanDecisions>
+
+<details>
+<summary>Every label, link and rule in this layer</summary>
+
+Plans never write into a snapshot. A plan is a **layer**: like a git branch over the shared snapshot, it holds only the nodes that change. This section covers only how plans are stored in the graph.
+
+| Node label | Key properties | Made from |
+| --- | --- | --- |
+| `Layer` | `layer_id`, `repo_url`, `name`, `owner`, `shared`, `version`, `notes`, `base`, `on`; for plans also `plan_id`, `branch` (draft / @main), `log` (one JSON commit per edit), `head` | `layers.py`, `plan_layer.py`: the plan tools |
+| `Decision` | `layer_id`, `decision_id`, `title`, `markdown`, `status`, `version`, `stale` | A design note in a plan, flagged stale when the code it is ABOUT changes |
+| `layer code nodes` | the source's labels and key, `snapshot_id` `layer:<id>`, `reason`, `deleted`, plan facts `plan_verdict`, `plan_steps` | A changed copy, a new node or a tombstone |
+| `ArchitectureRule, ArchitectureCheck` | rule: `rules_repo`, `rule_id`, `description`, `rule` (JSON: from/to selectors by path, component, label, name; forbidden `via` link types; `hops`); check: `checked_snapshot`, `violations`, `count` | `arch_rules.py`: a person's rules, checked on snapshots and plans; drift is the difference between two checks |
+
+Plan relationship types: `ON`, `ABOUT`, `CLEARS` and the `LAYER_*` copies. They are written by plan tools, not by extraction, so they carry plan facts (reason, verdict) rather than evidence rules.
+
+</details>
+
+## Structural facts for grouping a change
+
+A change is planned in batches a developer would recognise (the grouping itself happens per change, in planning). The graph holds these facts, made once per snapshot.
+
+<GroupingFacts>What grouping needs from the graph, made once per snapshot with no plan involved.</GroupingFacts>
+
+### Interfaces: one seam per type
+
+<InterfaceSeam>`IMPLEMENTS` and `DISPATCHES_TO` come from the type checkers. The grouping reads the type each method belongs to (its `CONTAINS` parent), so everything reached through `Store` forms one group instead of one per method. Go methods join their type through the receiver (`tree-sitter.go-method-receiver`), so this holds in Go too.</InterfaceSeam>
+
+### Wiring is not a use
+
+<WiringVersusCalls>Passing a function as a value and calling it are already different link types. The rule is that grouping never counts a wiring link as a use.</WiringVersusCalls>
+
+### One node per endpoint
+
+<RouteDeduplication>The duplicates came from one registration read twice: a router taken from the caller, or else created, has two possible prefixes (unknown, and none). When the same registration is read again under the other prefix, the reading with the known prefix is kept, so each endpoint has one node.</RouteDeduplication>
+
+### An owner for every table
+
+<TableOwners>`OWNS` links each table to the package whose code declares it (schema, migration or mapped model); several declarers give several owners. A table that is only used, or declared outside every package, stays unowned.</TableOwners>
+
+## How far the links can be trusted
+
+The planner now lets the graph decide what a change reaches, so the graph's errors become the plan's errors. Links were checked by hand against the code on two applications nobody tuned on, and real commits were replayed to find impact the graph never reached.
+
+<LinkAccuracy>**Precision.** What the graph says is almost always so. Every wrong link found is listed beside its bar.</LinkAccuracy>
+
+<MissedLinks>**Recall.** Each miss became one general rule, checked on code nobody tuned on. What the graph still cannot see is listed with every green plan rather than hidden.</MissedLinks>
+
+### Code reached through indirection
+
+| Indirection | How the graph links it |
+| --- | --- |
+| A function handed to another call, which calls it | The call is linked from where the function is passed (call passes), not only where it is written. |
+| A generic repository bound to one model | Calls on the bound repository read and write that model's table; an update or delete on a row fetched by another method writes the same table. |
+| Tables listed in the database's own catalogue | Catalogue queries and schema dumps give the table and its columns their own nodes, so code that names them reaches them. |
+| Go code generated from uncommitted .proto files | Generated in a scratch folder with the project's own generator settings and laid over the Go call graph, so clients and servers of a service link. |
+| Route arguments handed to a base constructor | A subclass passing its route or client to `super(...)` gives the base-class requests that route; a helper taking the client method is read as that method. |
+| A field set only in a reply | Writing a field into a response, without storing it, is a reply field write, not a column write. |
+| Routes behind middleware | A check in shared middleware reaches the clients of every route it guards. |
+
+Where the graph cannot see, it says so: a green plan lists the calls the index could not place that are named like the code the plan changes, and the languages of the changed files whose calls are not all linked. These read two facts every snapshot already holds: `UnresolvedCall` (with its reason; calls placed outside the repository are decided and left out) and `EdgeCoverage` per link family and language.
+
+## Facts a plan's statements read
+
+A plan step that changes code other files use says what exactly changes there. Each kind of statement reads a fixed set of links from this graph and nothing else, the same in every language.
+
+| Statement | Links it reads |
+| --- | --- |
+| Users of changed code (the graph's own, on every behaviour step) | CALLS, REFERENCES_FUNCTION, READS\_\* / WRITES\_\* (field, column, configuration) from another file; contract clients; readers of what it writes. Sorted by what each caller does with the result, read from its syntax: ignores it, returns it (followed to its callers, three deep), or acts on it |
+| What the graph cannot see for a plan | UnresolvedCall named like a changed declaration (not placed outside the repository); EdgeCoverage of CALLS for the changed files' languages |
+| Same seam (the graph's own, on every step) | Other writers of the same data (WRITES_FIELD / WRITES_COLUMN / WRITES / SETS_CONFIG); other readers of the same table or column (READS / READS_COLUMN); the interface member it implements and that member's other implementations (DISPATCHES_TO); other handlers or publishers of the same contract; the handler of a contract it requests or consumes |
+| Shared code (is it a seam?) | CALLS, READS_FIELD, WRITES_FIELD, REFERENCES_FUNCTION, SIGNATURE_USES, USES_TYPE from another file |
+| Shape: a record gains a member | CONTAINS members; member-by-member copies (COPIES_FIELD, member copy facts) |
+| Range: what it answers changes | CALLS up to two hops to a handler; HANDLES / PUBLISHES to a contract; REQUESTS / CONSUMES from its clients |
+| Check: a check moves or goes | WRITES_FIELD / WRITES_COLUMN / SETS_CONFIG, then READS_FIELD / READS_COLUMN / READS_CONFIG of the same thing |
+| Input: it needs more from its input | CALLS with `value_from` naming a parameter (pN): a caller that only passes the value on |
+| Every user of one shared declaration | CALLS, REFERENCES_FUNCTION, READS\_\* and WRITES\_\* into it |
+| A client that calls an endpoint directly, with no contract link | REQUESTS from code that builds its request without a generated client: inline HTTP client instances and browser page loads |
+
+## The same facts in four languages
+
+Same facts, same rules in all four focus languages; only the tool that answers differs.
+
+<table>
+<thead>
+<tr><th>Fact</th><th>Python</th><th>Go</th><th>TypeScript</th><th>JavaScript</th></tr>
+</thead>
+<tbody>
+<tr><td>Declarations, spans, text</td><td colspan="4">tree-sitter 0.25.2 grammars (one rule set: `tree-sitter.file-defines-declaration`)</td></tr>
+<tr><td>Symbol identity, fields, values, uses</td><td>scip-python 0.6.8</td><td>scip-go 0.2.7</td><td colspan="2">scip-typescript 0.6.2</td></tr>
+<tr><td>Imports</td><td>scip-python (pyright search path)</td><td>scip-go (go command, `replace`, `go.work`)</td><td colspan="2">scip-typescript + TypeScript compiler module resolution (`paths`, `exports`, workspaces)</td></tr>
+<tr><td>Direct calls</td><td>SCIP, then pyright 1.1.409</td><td>SCIP</td><td colspan="2">SCIP, then the TypeScript compiler</td></tr>
+<tr><td>Calls through interfaces and function values</td><td>SCIP implementations; parameter values (`python.call-parameter-value`)</td><td>x/tools VTA call graph (`go.call-vta`)</td><td colspan="2">Jelly 0.13.0 points-to; TS checker property calls, DI providers</td></tr>
+<tr><td>Implements / dispatch</td><td>scip-python `is_implementation`; Protocols checked by pyright</td><td>go/types `types.Implements` (gofacts)</td><td>scip-typescript; TS checker (structural conversions, aliases, DI)</td><td>scip-typescript</td></tr>
+</tbody>
+</table>
+
+<details>
+<summary>Frameworks and libraries read per language</summary>
+
+<table>
+<thead>
+<tr><th>Fact</th><th>Python</th><th>Go</th><th>TypeScript</th><th>JavaScript</th></tr>
+</thead>
+<tbody>
+<tr><td>HTTP routes</td><td>FastAPI, Flask (+RESTful, RESTX, AppBuilder), Django URLconf, DRF routers, Django Ninja, Starlette, Litestar, aiohttp, Sanic, Quart, Tornado, Falcon</td><td>net/http, chi, gin, echo, fiber, gorilla/mux, httprouter, huma, connect-go, own routers</td><td colspan="2">Express, Fastify, Koa, hapi, Hono, NestJS, Next.js, Nitro, SvelteKit, tRPC, ts-rest</td></tr>
+<tr><td>HTTP clients</td><td colspan="4">literal and folded URLs in any client call; generated OpenAPI clients (orval, hey-api, openapi-fetch, oapi-codegen, any generator from the repository's document); gateways (Spring Cloud Gateway, nginx-style rewrites, http-proxy-middleware)</td></tr>
+<tr><td>gRPC</td><td colspan="4">protoc descriptors for methods and types; servicer and stub registrations per language; generated types GENERATED_FROM messages</td></tr>
+<tr><td>Messages and jobs</td><td>kafka-python, confluent-kafka, aiokafka, pika, aio-pika, FastStream, Faust, NATS, MQTT, Redis, Celery, RQ, Dramatiq, Huey, arq, SAQ, taskiq, procrastinate, Django-Q, signals, boto3</td><td>kafka-go, sarama, confluent-kafka-go, amqp, NATS, paho, go-redis, Watermill, asynq, machinery, River, Temporal, AWS SDK, pgx listen</td><td colspan="2">kafkajs, amqplib, ioredis, node-redis, NATS, mqtt.js, Bull, BullMQ, Agenda, pg-boss, Graphile Worker, Inngest, Socket.IO, STOMP, EventEmitter2, AWS SDK, NestJS microservices, GraphQL pubsub, Temporal, Redux actions</td></tr>
+<tr><td>Payload types (CARRIES)</td><td>FastAPI bodies and responses (index)</td><td>gin, echo, fiber, net/http encode/decode, Kafka values (go/types)</td><td>NestJS bodies, responses, message payloads; kafkajs values (TS compiler)</td><td>—</td></tr>
+<tr><td>Client reply types (CARRIES side client)</td><td>return annotation or built class (index)</td><td>encoding/json decode target (go/types)</td><td>type argument, return type or cast (TS compiler)</td><td>none (no types)</td></tr>
+<tr><td>Table named as text</td><td>— (not followed through helpers)</td><td>xorm and GORM `Table`, through helpers</td><td>TypeORM entity or table name, through helpers</td><td>—</td></tr>
+<tr><td>Tables and columns</td><td>raw SQL, Django, SQLAlchemy, SQLModel, Alembic, aiosql, pymongo, Firestore</td><td>database/sql, sqlx, pgx, bun, sqlc, GORM, xorm, MongoDB, Firestore</td><td colspan="2">Prisma, TypeORM, Sequelize, Drizzle, Knex, Kysely, Mongoose, MongoDB, raw SQL</td></tr>
+<tr><td>Environment reads</td><td>`os.environ`, `getenv`, pydantic settings, libraries</td><td>`os.Getenv` / `LookupEnv` (go/types), `env:` tags, libraries</td><td colspan="2">`process.env`, `import.meta.env`, libraries</td></tr>
+<tr><td>Config file reads</td><td>—</td><td>decoded configuration types (READS_CONFIG)</td><td colspan="2">not linked (no general rule)</td></tr>
+<tr><td>Error codes</td><td>—</td><td>—</td><td colspan="2">RAISES / CATCHES on SCIP symbols</td></tr>
+<tr><td>Tests and fixtures</td><td>pytest fixtures (USES_FIXTURE)</td><td>test files by role</td><td colspan="2">test runner blocks as `Test` / `TestSuite` declarations</td></tr>
+</tbody>
+</table>
+
+</details>
+
+Java, C#, Ruby, PHP, Rust, C and C++ readers exist in the engine (mostly from before the focus was set) and follow the same evidence rules, but are not part of the focus set and do not block a snapshot from publishing.
+
+## Worked example: three languages, one system
+
+The code used in the pictures above, run through the real extractors on `main`: a Go service, a TypeScript client, a Python worker, a SQL schema and a Compose file. This is the engine's actual output.
+
+<details>
+<summary>The example's source code</summary>
+
+<CodeGrid>
+<div>
+
+```go title="catalog/main.go (Go service, abridged)"
+type Store interface { Load(id string) (Item, error) }
+type Item struct { ID string `json:"id"`; Name …; Price … }
+type sqlStore struct{ db *sql.DB }
+
+func (s sqlStore) Load(id string) (Item, error) {
+  … s.db.QueryRow("SELECT id, name, price FROM items
+                   WHERE id = $1", id).Scan(…)
+}
+func (srv server) getItem(w, r) {
+  it, err := srv.store.Load(r.PathValue("id"))
+  if err != nil { http.Error(…); return }
+  json.NewEncoder(w).Encode(it)
+}
+func main() {
+  db, _ := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+  …
+  mux.HandleFunc("GET /items/{id}", srv.getItem)
+}
+```
+
+</div>
+<div>
+
+```ts title="web/src (TypeScript client)"
+// api.ts
+export interface Item { id: string; name: string; price: number }
+export async function fetchItem(id: string): Promise<Item> {
+  const res = await fetch(`/items/${id}`);
+  return (await res.json()) as Item;
+}
+// page.ts
+import { fetchItem, Item } from "./api";
+export async function showItem(id: string) {
+  const item: Item = await fetchItem(id);
+  return `${item.name}: ${item.price}`;
+}
+```
+
+```text title="worker/reprice.py, db/schema.sql, compose.yaml"
+producer = KafkaProducer(bootstrap_servers=os.environ["KAFKA_ADDR"])
+def announce(item_id): producer.send("price-changed", …)
+def listen(): consumer = KafkaConsumer("price-changed", …)
+
+CREATE TABLE items (id text PRIMARY KEY, name text, price integer);
+
+services: catalog (build ./catalog, DATABASE_URL: postgres://db:5432/app,
+          depends_on db) · web (build ./web) · worker (build ./worker,
+          KAFKA_ADDR: kafka:9092) · db (postgres) · kafka
+```
+
+</div>
+</CodeGrid>
+
+</details>
+
+<WorkedExampleGraph>The whole example as extracted: 142 links, 134 resolved (green), 8 pattern_matched (indigo), none name_matched.</WorkedExampleGraph>
+
+<details>
+<summary>Every link in the example, with its rule</summary>
+
+| What the graph says | Link and properties | Rule | Evidence |
+| --- | --- | --- | --- |
+| The page calls the client and passes its own parameter on | `showItem -[CALLS {line 4, result_use assigned, forwards ["0:id"], value_from ["0:4,p0"]}]-> fetchItem` | `scip.call-occurrence` (scip-typescript 0.6.2) | <span class="ev r">resolved</span> |
+| The client calls the Go route, across languages | `fetchItem -[REQUESTS {client fetch, request "GET /items/{?}", line 8}]-> HttpRoute GET /items/{id}` | `service-contracts.http-path` | <span class="ev p">pattern</span> |
+| The Go handler serves it and returns the Item struct | `server.getItem -[HANDLES {line 44}]-> route`; `route -[CARRIES {direction response}]-> Item` | `go-handle-func`; `go-response-body-type` (go/types) | <span class="ev p">pattern</span> <span class="ev r">resolved</span> |
+| The handler stops when the load fails | `getItem -[CALLS {decides "failure:stops", caught "err", catch_handling "returns nothing (silent)"}]-> Store.Load` | `scip.call-occurrence` (scip-go 0.2.7) | <span class="ev r">resolved</span> |
+| The interface call can run the SQL store | `Store.Load -[DISPATCHES_TO]-> sqlStore.Load`; `sqlStore -[IMPLEMENTS]-> Store`; `getItem -[CALLS {dispatch vta}]-> sqlStore.Load` | `scip.go-implementation`; `go.call-vta` | <span class="ev r">resolved</span> |
+| The store reads the table | `sqlStore.Load -[READS {line 25}]-> DbTable items (scope compose:.#db/app)` | `data-contracts.go-sql-types` (go/types + sqlglot) | <span class="ev p">pattern</span> |
+| Fields read and written | `sqlStore.Load -[READS_FIELD]-> Item.ID, Item.Name, Item.Price, sqlStore.db`; `main -[WRITES_FIELD]-> server.store`; `showItem -[READS_FIELD]-> Item.name, Item.price` (TS) | `scip.use-field-read`, `scip.use-field-write` | <span class="ev r">resolved</span> |
+| The handler is registered as a value | `main -[REFERENCES_FUNCTION {line 44}]-> server.getItem` | `scip.use-function-value` | <span class="ev r">resolved</span> |
+| Deployment sets the database address, code reads it, it names a service | `compose catalog -[SETS_ENV {name_at ["compose.yaml:5"], value "postgres://db:5432/app"}]-> DATABASE_URL`; `main -[READS_ENV {line 41, function os.Getenv}]-> DATABASE_URL`; `DATABASE_URL -[NAMES_SERVICE {host db}]-> compose db`; `catalog -[CONNECTS_TO]-> db` | `components.env-compose-environment`; `service-contracts.env-go-os-getenv`; `components.compose-service-name` | <span class="ev r">resolved</span> |
+| The worker publishes and consumes the same topic | `announce -[PUBLISHES]-> kafka price-changed <-[CONSUMES]- listen`; both read `KAFKA_ADDR` | `kafka-python-send`, `kafka-python-consumer`, `env-python-os-environ` | <span class="ev p">pattern</span> |
+| Which package uses which | `node_package web -[USES_CONTRACT_OF {contract route}]-> go_module example.com/catalog`; `compose catalog -[DEPLOYS]-> go_module`; `-[REQUIRES]-> db` | `components.contract-consumer`; `compose-build-context`; `compose-depends-on` | <span class="ev p">pattern</span> <span class="ev r">resolved</span> |
+| Calls into libraries are kept, with the reason | 18 `UnresolvedCall` nodes: `fetch`, `QueryRow`, `KafkaProducer` … reason `scip_external`; `producer.send` reason `pyright_no_definition` (kafka not installed) | `tree-sitter.call-site-unlinked` | <span class="ev r">resolved</span> |
+| Completeness per language | `EdgeCoverage CALLS go: linked (scip-go), python: linked, typescript: linked`; contract families `not_linked`, reason `parser_rules` | tool metrics | — |
+
+</details>
+
+### What it shows
+
+- **Change the Go `Item` struct**: the route, its TypeScript client and the web package are reached with no cross-language name matching.
+- **Change `DATABASE_URL`**: the Compose line that sets it, the code that reads it and the `db` service it names are reached.
+- **Schema outside the services.** The code's table sits under the Compose database its service names; the schema file sits at the repository top. Because it is the only declaration of that table, the two are joined as possibly shared, so the read reaches the columns (version 2 of this document listed this as a gap).
+- **Client reply type.** `fetch` then `as Item` now links the route to the client's own `Item` (`CARRIES`, side client), so a server field rename reaches each client field that reads it (also a gap in version 2).
+
+## Reading the graph
+
+Agents and people read the graph three ways. All three see the same nodes and links; plan layers are folded in by the checkout rewrite so a reader never has to know which layer a node came from.
+
+| Way in | What it gives | Where |
+| --- | --- | --- |
+| **Startup map** | Languages, Components and the contracts between them, with each link family's coverage (`EdgeCoverage`: linked / partly linked / not linked and why). An agent reads it first to know what the graph can and cannot answer. | served with the agent's tools |
+| **queryGraph** (raw Cypher) | Any question over the labels and links in this document. Every link carries `rule_id` and `evidence_type`, so a reader can keep only resolved links when it needs certainty. | read-only session; plan checkouts add visibility predicates |
+| **getBlastRadius** | The walk from a changed declaration, table, column, contract, env var or value: callers, implementers, contract handlers and clients, value hops (see Data and values), deploy links, grouped by Component and labelled must-change / re-test, with the ways data leaves without passing a changed check. | `blast_radius.py` |
+
+<details>
+<summary>Three example queries</summary>
+
+```cypher title="Every client of a route, with the rule that linked it"
+MATCH (r:HttpRoute {method:'GET', path:'/items/{id}'})<-[q:REQUESTS]-(caller)
+RETURN caller.qualified_name, q.rule_id, q.evidence_type, q.line
+```
+
+```cypher title="Resolved callers only (two hops)"
+MATCH (t:Symbol {qualified_name:$name})<-[c:CALLS*1..2]-(caller)
+WHERE all(x IN c WHERE x.evidence_type = 'resolved')
+RETURN DISTINCT caller.qualified_name
+```
+
+```cypher title="Who writes a column, and in which deployed service"
+MATCH (col:DbColumn {name:$column})<-[w:WRITES_COLUMN]-(fn)<-[:DECLARES]-(f:File)-[:PART_OF]->(c:Component)
+RETURN c.name, fn.qualified_name, w.line, w.rule_id
+```
+
+</details>
+
+## What the graph does not hold (honest limits)
+
+In each case the graph is silent, not wrong.
+
+| Limit | Effect |
+| --- | --- |
+| **Name-matched links (54 rules)** | Marked `name_matched`; filter them out when certainty matters. |
+| **Contracts found by pattern** | A client or route shape no rule knows is not linked; coverage nodes say where. |
+| **No per-variable data-flow nodes** | Value facts sit on links; flow through callbacks, channels and deep containers is not followed. |
+| **Value hops exist only during a walk** | Raw Cypher cannot match `PASSES_VALUE` and its siblings. |
+| **Tables in two namespaces** | A schema file outside any service and the table code reads stay apart, so reads reach no columns. |
+| **Untyped client payloads** | A request whose reply is never given a type (plain JavaScript, or a TS call with no type argument, return type or cast) is linked to the route, not to the reply's fields. |
+| **Tables named by text through the project's own interfaces** | A table name followed through helpers stops where a helper calls the library through the project's own interface, and at TypeORM forks published under another package name. |
+| **JS/TS scripts that read config files** | Not linked; Go and Python config types are. |
+| **Library internals** | Calls into libraries stay as unresolved calls with a reason. |
+| **Other languages** | Rust, Java, C#, Ruby, PHP, C/C++: files and declarations only. |
+| Requests built with no client library | A request assembled by hand (raw sockets, string-built URLs passed to an unknown function) is not linked to its route. |
+| Which arguments a call sends | No per-argument fact on requests or calls, so a change that matters only to callers sending (or omitting) one argument reaches every caller. |
+| Row writes through `super()` in a repository override | An overriding repository method that calls its base class to save is not followed to the table write. |
+| What code means | Links prove who uses the code, not that code which still compiles does what was meant. |
+
+## Catalogue: every link type
+
+All 63 link types the schema names, with the commonest node pairs and the rules that write them, as recorded across the whole test suite (516 rule/link pairs seen; the ten rules added in version 4 are counted from their tests).
+
+<details>
+<summary>Open the catalogue (63 link types)</summary>
+
+| Link | Reads as | Commonest node pairs | Rules | Examples of rules | Evidence seen |
+| --- | --- | --- | --- | --- | --- |
+| `CALLS` | calls | Function → Function, Function → Method, Method → Method | 18 | `go.call-vta`, `jelly.call-points-to`, `python.call-parameter-value`, `scip.call-constructor` and 14 more | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `DISPATCHES_TO` | can dispatch to | Method → Method, Method → Function, Field → Function | 9 | `gofacts.go-types-implementation`, `scip.callback-member`, `scip.go-implementation`, `scip.python-implementation` and 5 more | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `HAS_UNRESOLVED_CALL` | makes | Function → UnresolvedCall, File → UnresolvedCall, Method → UnresolvedCall | 1 | `tree-sitter.call-site-unlinked` | <span class="ev r">resolved</span> |
+| `IMPORTS` | imports | File → File | 14 | `scip.go-import-module`, `scip.python-import-module`, `scip.typescript-import-module`, `tree-sitter.go-module-package` and 10 more | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `INHERITS_FROM` | inherits from | Class → Class, Struct → Trait, Class → Interface | 6 | `scip.python-base`, `scip.typescript-base`, `tree-sitter.base-imported-name`, `tree-sitter.base-lexical-name` and 2 more | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `IMPLEMENTS` | implements | Struct → Interface, GraphNode → GraphNode, Type → Interface | 4 | `gofacts.go-types-implementation`, `scip.go-implementation`, `scip.symbol-implementation`, `tree-sitter.go-interface-method-set` | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `REFERENCES` | refers to | GraphNode → GraphNode | 1 | `scip.native-symbol-reference` | <span class="ev r">resolved</span> |
+| `CONTAINS` | contains | Repository → File, Class → Method, Struct → Field | 11 | `components.repository-contains-manifest`, `data-contracts.repository-contains-sql`, `scip.field-definition`, `scip.repository-contains-file` and 6 more | <span class="ev r">resolved</span> |
+| `CONTAINS_REFERENCE` | contains the reference | GraphNode → GraphNode | 1 | `scip.file-contains-reference` | <span class="ev r">resolved</span> |
+| `DEFINES` | defines | File → Method, File → Function, File → Class | 3 | `scip.file-defines-symbol`, `scip.value-definition`, `tree-sitter.file-defines-declaration` | <span class="ev r">resolved</span> |
+| `DECLARES` | declares | File → ProtoMessage, File → DbColumn, File → Component | 19 | `components.manifest-declares`, `data-contracts.alembic-column`, `data-contracts.alembic-create-table`, `data-contracts.django-column` and 15 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `HAS_AST_DECLARATION` | has the syntax-tree declaration | Function → Function, Symbol → Function | 1 | `graph.indexer-symbol-declaration-name` | <span class="ev r">resolved</span> |
+| `DEPENDS_ON` | depends on | GraphNode → GraphNode | 1 | `scip.reference-dependency` | <span class="ev r">resolved</span> |
+| `PART_OF` | is part of | File → Component | 1 | `components.nearest-root` | <span class="ev r">resolved</span> |
+| `OWNS` | owns the table its code declares | Component → DbTable | 2 | `components.table-owner`, `components.table-owner-pattern` | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `REQUIRES` | requires | Component → Component | 10 | `components.cargo-patch-path`, `components.cargo-path-dependency`, `components.cargo-workspace-dependency`, `components.compose-depends-on` and 6 more | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `DEPLOYS` | deploys | Component → Component | 4 | `components.compose-build-context`, `components.compose-dockerfile-copies`, `components.compose-mounted-run`, `components.k8s-skaffold-context` | <span class="ev r">resolved</span> |
+| `REQUESTS` | sends a request to | Method → HttpRoute, Function → HttpRoute, Method → GrpcMethod | 22 | `service-contracts.example-environment-value`, `service-contracts.graphql-client-operation`, `service-contracts.grpc-connect-client-call`, `service-contracts.grpc-go-typed-client-call` and 18 more | <span class="ev p">pattern_matched</span> |
+| `HANDLES` | handles | Method → HttpRoute, Function → HttpRoute, File → HttpRoute | 70 | `service-contracts.aiohttp-route`, `service-contracts.ariadne-resolver`, `service-contracts.aspnet-controller-route`, `service-contracts.aspnet-minimal-api-route` and 66 more | <span class="ev p">pattern_matched</span> |
+| `PUBLISHES` | publishes to | Function → MessageDestination, Method → MessageDestination, File → MessageDestination | 48 | `service-contracts.aio-pika-publish`, `service-contracts.aiokafka-send`, `service-contracts.amqplib-publish`, `service-contracts.amqplib-publish-access-path` and 44 more | <span class="ev p">pattern_matched</span> <span class="ev n">name_matched</span> |
+| `CONSUMES` | consumes from | Function → MessageDestination, Method → MessageDestination, File → MessageDestination | 46 | `service-contracts.aio-pika-consume`, `service-contracts.aiokafka-consumer`, `service-contracts.amqplib-consume`, `service-contracts.amqplib-consume-access-path` and 42 more | <span class="ev p">pattern_matched</span> <span class="ev n">name_matched</span> |
+| `USES_CONTRACT_OF` | uses the contract of | Component → Component | 2 | `components.contract-consumer`, `components.contract-consumer-build-context` | <span class="ev p">pattern_matched</span> |
+| `READS` | reads | Function → DbTable, Method → DbTable, Interface → DbTable | 48 | `data-contracts.active-record-call`, `data-contracts.django-historical-manager-call`, `data-contracts.django-scip-manager-call`, `data-contracts.doctrine-call` and 41 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `WRITES` | writes | Function → DbTable, Method → DbTable, File → DbTable | 43 | `data-contracts.active-record-call`, `data-contracts.django-historical-manager-call`, `data-contracts.django-scip-manager-call`, `data-contracts.doctrine-call` and 36 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `SELECTS` | selects from | Component → Component | 1 | `components.k8s-service-selector` | <span class="ev r">resolved</span> |
+| `GROUPS` | groups | Area → Component | 3 | `areas.codeowners-owner`, `areas.compose-profile`, `areas.kubernetes-namespace` | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `SETS_ENV` | sets the environment variable | Component → EnvironmentVariable, Function → EnvironmentVariable | 3 | `components.env-compose-env-file`, `components.env-compose-environment`, `service-contracts.env-go-set-corev1-envvar` | <span class="ev r">resolved</span> |
+| `READS_ENV` | reads the environment variable | Function → EnvironmentVariable, File → EnvironmentVariable, Field → EnvironmentVariable | 10 | `service-contracts.env-go-library`, `service-contracts.env-go-os-getenv`, `service-contracts.env-go-os-lookupenv`, `service-contracts.env-go-syscall-getenv` and 6 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `SETS_METADATA` | sets the Kubernetes metadata key | Function → MetadataKey | 2 | `service-contracts.k8s-metadata-key`, `service-contracts.k8s-status-condition` | <span class="ev p">pattern_matched</span> |
+| `READS_METADATA` | reads the Kubernetes metadata key | Function → MetadataKey | 2 | `service-contracts.k8s-metadata-key`, `service-contracts.k8s-status-condition` | <span class="ev p">pattern_matched</span> |
+| `CONNECTS_TO` | connects to | Component → Component | 4 | `components.compose-argument-service-name`, `components.compose-service-name`, `components.kubernetes-argument-service-name`, `components.kubernetes-config-service-name` | <span class="ev r">resolved</span> |
+| `USES_DATASTORE` | uses the datastore | Method → Datastore, Function → Datastore | 3 | `service-contracts.datastore-go-redis`, `service-contracts.datastore-ioredis`, `service-contracts.datastore-script-declared-client` | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `ON_DATASTORE` | is a channel on the datastore | MessageDestination → Datastore | 1 | `service-contracts.datastore-channel` | <span class="ev r">resolved</span> |
+| `INSTANCE_OF` | is an instance of | Datastore → Datastore | 1 | `service-contracts.datastore-instance` | <span class="ev r">resolved</span> |
+| `POSSIBLY_SHARED` | may be the same table as | DbTable → DbTable | 1 | `data-contracts.possibly-shared-table` | <span class="ev n">name_matched</span> |
+| `RAISES` | raises the error code |  | — | structural (writer) |  |
+| `CATCHES` | reacts to the error code |  | — | structural (writer) |  |
+| `ADDRESSED_BY` | is addressed by | Datastore → EnvironmentVariable, Datastore → ConfigKey | 2 | `service-contracts.datastore-address-config`, `service-contracts.datastore-address-env` | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `NAMES_SERVICE` | names the service | EnvironmentVariable → Component, ConfigKey → Component | 3 | `components.compose-bare-service-name`, `components.compose-service-name`, `components.kubernetes-config-service-name` | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `SETS_CONFIG` | sets the configuration key | Component → ConfigKey | 1 | `components.config-kubernetes-mounted-config` | <span class="ev r">resolved</span> |
+| `READS_CONFIG` | reads the configuration key | Function → ConfigKey | 1 | `service-contracts.config-read-go` | <span class="ev r">resolved</span> |
+| `MAPS_TO` | maps to | Class → DbTable, Struct → DbTable, File → DbTable | 27 | `data-contracts.active-record-default-table-name`, `data-contracts.active-record-table-name`, `data-contracts.django-db-table`, `data-contracts.django-default-table-name` and 22 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> <span class="ev n">name_matched</span> |
+| `REFERENCES_TABLE` | references the table | DbTable → DbTable | 3 | `data-contracts.drizzle-foreign-key`, `data-contracts.prisma-foreign-key`, `data-contracts.sql-foreign-key` | <span class="ev r">resolved</span> |
+| `USES_TYPE` | uses the type | Method → Struct, Method → Interface, Method → Type | 2 | `scip.use-type`, `service-contracts.proto-field-type` | <span class="ev r">resolved</span> |
+| `USES_FIXTURE` | uses the pytest fixture | Function → Function, Method → Function, Class → Function | 3 | `pytest.fixture-autouse`, `pytest.fixture-parameter`, `pytest.fixture-usefixtures` | <span class="ev p">pattern_matched</span> |
+| `USES_DEPENDENCY` | uses the FastAPI dependency | Function → Function, Function → Class, File → Function | 1 | `fastapi.depends` | <span class="ev r">resolved</span> |
+| `REFERENCES_FUNCTION` | refers to the function | Function → Function, File → Function, Value → Function | 2 | `scip.use-function-value`, `tree-sitter.function-literal-value` | <span class="ev r">resolved</span> |
+| `READS_FIELD` | reads the field | Method → Field, Function → Field | 1 | `scip.use-field-read` | <span class="ev r">resolved</span> |
+| `WRITES_FIELD` | writes the field | Function → Field, Method → Field, Value → Field | 1 | `scip.use-field-write` | <span class="ev r">resolved</span> |
+| `READS_VALUE` | reads the module-level value | Function → Value, File → Value, Value → Value | 1 | `scip.use-value-read` | <span class="ev r">resolved</span> |
+| `WRITES_VALUE` | assigns the module-level value | Function → Value, File → Value | 1 | `scip.use-value-write` | <span class="ev r">resolved</span> |
+| `COPIES_FIELD` | is copied into the field | Field → Field | 1 | `scip.use-field-copy` | <span class="ev r">resolved</span> |
+| `IMPORTS_PACKAGE` | imports the package | File → ExternalPackage | 3 | `scip.go-import-package`, `scip.python-import-package`, `scip.typescript-import-package` | <span class="ev r">resolved</span> |
+| `USES_PACKAGE` | uses the external package | Function → ExternalPackage, Value → ExternalPackage, Field → ExternalPackage | 1 | `scip.use-external-symbol` | <span class="ev r">resolved</span> |
+| `CARRIES_MESSAGE` | is a message type of |  | — | structural (writer) |  |
+| `CARRIES` | carries the payload type | GrpcMethod → ProtoMessage, HttpRoute → Struct, HttpRoute → Class, HttpRoute → Interface (client) | 21 | `service-contracts.fastapi-body-type`, `service-contracts.fastapi-response-type`, `service-contracts.go-field-type`, `service-contracts.go-kafka-message-value-type` and 17 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `HAS_COLUMN` | has the column | DbTable → DbColumn | 6 | `data-contracts.django-column`, `data-contracts.gorm-column`, `data-contracts.prisma-column`, `data-contracts.sqlalchemy-column` and 2 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `HAS_FIELD` | has the field | ProtoMessage → ProtoField | 1 | `service-contracts.proto-type` | <span class="ev r">resolved</span> |
+| `GENERATED_FROM` | is generated from | Method → ProtoField, File → ProtoMessage, File → ProtoEnum | 6 | `service-contracts.generated-proto-field`, `service-contracts.go-generated-proto-type`, `service-contracts.js-generated-proto-module`, `service-contracts.python-generated-proto-module` and 2 more | <span class="ev r">resolved</span> <span class="ev n">name_matched</span> |
+| `READS_COLUMN` | reads the column | Function → DbColumn, Method → DbColumn | 12 | `data-contracts.django-column-key`, `data-contracts.django-scip-column-access`, `data-contracts.drizzle-scip-column-read`, `data-contracts.go-sql-types` and 8 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `WRITES_COLUMN` | writes the column | Function → DbColumn | 10 | `data-contracts.django-column-key`, `data-contracts.django-scip-column-access`, `data-contracts.drizzle-column-key`, `data-contracts.gorm-column-key` and 6 more | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `MAPS_COLUMN` | has a field mapped to the column | Class → DbColumn, Struct → DbColumn | 3 | `data-contracts.django-column`, `data-contracts.gorm-column`, `data-contracts.sqlalchemy-column` | <span class="ev r">resolved</span> <span class="ev p">pattern_matched</span> |
+| `SIGNATURE_USES` | names in its signature the type | Method → Struct, Method → Interface, Method → Type | 1 | `scip.signature-type-reference` | <span class="ev r">resolved</span> |
+
+A link type with no rule listed is written by the snapshot writer itself or exists only on a live graph (plan layers, architecture checks).
+
+</details>
+
+## How this document changes
+
+:::note
+**This is a canonical document.** It describes the graph on main at commit `15b90c6` (16 December 2026).
+:::
+
+### Document history
+
+| Version | Date | Change |
+| --- | --- | --- |
+| 8 | 16 Dec 2026 | Written as the graph is, without built, in-review or gap markers. New: the same-seam facts a plan step reaches; code reached through indirection (call passes, bound generic repositories and fetched rows, catalogue tables, Go generated from uncommitted .proto, base-constructor routes, reply-only field writes, middleware clients). Limits updated. Main at 15b90c6. |
+| 7 | 15 Dec 2026 | New section: how far the links can be trusted (hand-checked precision per link kind, impact missed on replayed commits and the fixes it led to). Statement facts: the graph's own users statement, what a green plan lists as not seen. Indexing very large workspaces in parts. |
+| 6 | 15 Dec 2026 | New section: the facts a plan's statements read, built and missing (planning's "refine until green"). |
+| 5 | 13 Dec 2026 | The optional used-by count (card 8) is removed: nothing reads it, and the planner counts users from the links when it needs them. The listed limits stay as limits. |
+| 4 | 13 Dec 2026 | Brought up to main at 940efaf. New: tables named as text (followed through helpers, TypeORM and xorm/GORM), project overrides of ORM repository methods, client reply types on routes, schema scripts a database container loads, table owners (`OWNS`, card 7 now built), Go methods owned by their receiver type. The worked example's two gaps are closed. 655 rules, 63 link types. |
+| 3 | 12 Dec 2026 | Card 6, one node per endpoint: built; picture redrawn to the real cause (one registration read twice under a router that may be given or new). |
+| 2 | 12 Dec 2026 | A code-to-graph picture for every extracted kind; new section on the structural facts grouping needs. |
+| 1 | 12 Dec 2026 | First canonical version, main at 2ca58b3. |

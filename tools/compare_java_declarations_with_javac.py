@@ -19,7 +19,7 @@ from pathlib import Path
 import subprocess
 
 import deepthought
-from deepthought.analysis_tools.tree_sitter import _declaration_sources
+from deepthought.analysis.tools.tree_sitter.tool import _declaration_sources
 
 ORACLE = Path(__file__).with_name("JavaDeclarationOracle.java")
 

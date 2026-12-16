@@ -8,7 +8,10 @@ import stat
 import tempfile
 import unittest
 
-from deepthought import go_callgraph, js_callgraph, tool_provisioning, vue_sfc
+from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
+from deepthought.analysis.adapters.languages.typescript import callgraph as js_callgraph
+from deepthought.analysis.adapters.frameworks.vue import sfc as vue_sfc
+from deepthought.common import tool_provisioning
 
 # A stand-in npm: installs "<package>@<version>" under --prefix, and a jelly
 # executable for Jelly; each run is logged. NPM_FAIL makes it fail.

@@ -7,7 +7,7 @@ import re
 import unittest
 
 import deepthought
-from deepthought import result_text
+from deepthought.query import result_text
 from deepthought.storage.graph.schema import RELATIONSHIP_SENTENCES
 
 # The package under test, installed or from src: acceptance runs the tests
@@ -114,7 +114,7 @@ class ResultTextTests(unittest.TestCase):
             )
         )
         self.assertIn("Dispatcher/Listen", text)
-        from deepthought.result_text import _languages
+        from deepthought.query.result_text import _languages
 
         rows = [{"labels": ["Contract"], "properties": ["name"], "file": "a.go"}]
         self.assertEqual(_languages(rows, {}), {"go"})

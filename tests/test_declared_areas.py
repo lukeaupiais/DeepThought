@@ -5,9 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import codeowners
-from deepthought.components import Component
-from deepthought.declared_areas import declared_areas, package_owners
+from deepthought.analysis.tools.components import codeowners
+from deepthought.analysis.tools.components.manifests import Component
+from deepthought.analysis.tools.components.declared_areas import (
+    declared_areas,
+    package_owners,
+)
 
 
 class Patterns(unittest.TestCase):

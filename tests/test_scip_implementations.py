@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import ScipAnalysisTool
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 import test_scip_tool as fixtures
 
 FIXTURE = Path(__file__).parent / "fixtures" / "scip_implementations"
@@ -180,7 +180,7 @@ class ScipImplementationCommandTests(unittest.TestCase):
             shutil.copytree(FIXTURE, root)
 
             def command(*arguments, ok=True):
-                result = run_module("deepthought.graph_cli", *arguments)
+                result = run_module("deepthought.apps.graph_cli", *arguments)
                 if not ok:
                     self.assertNotEqual(result.returncode, 0)
                     return result.stderr

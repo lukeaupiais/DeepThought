@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.generated_files import generated_files
+from deepthought.analysis.engine.generated_files import generated_files
 
 
 def _write(root, files):
@@ -55,6 +55,28 @@ class GeneratedFilesTests(unittest.TestCase):
                 "linguist-vendored",
             )
 
+    def test_the_package_manager_release_its_configuration_runs(self):
+        # Yarn runs the release .yarnrc.yml names as yarnPath, wherever the
+        # repository keeps it: third-party code, like Linguist's
+        # .yarn/releases/. A path no configuration names stays the
+        # project's own.
+        files = {
+            **FILES,
+            "web/.yarnrc.yml": "nodeLinker: node-modules\nyarnPath: yarn/releases/yarn-4.12.0.cjs\n",
+            "web/yarn/releases/yarn-4.12.0.cjs": "module.exports = 1;\n",
+            "web/yarn/releases/other.cjs": "module.exports = 2;\n",
+        }
+        with tempfile.TemporaryDirectory() as root:
+            _write(root, files)
+            found = generated_files(root, list(files), vendored=True)
+            self.assertEqual(
+                found["web/yarn/releases/yarn-4.12.0.cjs"], "package-manager-release"
+            )
+            self.assertNotIn("web/yarn/releases/other.cjs", found)
+            self.assertNotIn(
+                "web/yarn/releases/yarn-4.12.0.cjs", generated_files(root, list(files))
+            )
+
     def test_an_unreadable_path_is_refused(self):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaises(ValueError):
@@ -89,7 +111,9 @@ class GeneratedFilesTests(unittest.TestCase):
 
 class TreeSitterGeneratedFileTests(unittest.TestCase):
     def test_file_nodes_say_which_generator_rule_marked_them(self):
-        from deepthought.analysis_tools import tool_registry
+        from deepthought.analysis.engine.tools import load_tools
+
+        tool_registry = load_tools()
 
         with tempfile.TemporaryDirectory() as root:
             _write(

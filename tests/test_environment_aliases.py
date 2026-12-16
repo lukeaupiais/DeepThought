@@ -32,8 +32,8 @@ OTHER = twice.get("NOT_READ")
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class EnvironmentAliasTests(unittest.TestCase):
     def test_reads_through_an_alias_here_and_where_it_is_imported(self):
-        from deepthought.service_contracts import environment_reads as er
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.service_contracts import environment_reads as er
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         parser = make_parser("python", ".py")
         files = {"app/config.py": CONFIG, "app/api.py": API}

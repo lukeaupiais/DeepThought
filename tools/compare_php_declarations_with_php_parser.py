@@ -2,13 +2,13 @@
 
 Every ``.php`` file under ROOT is parsed by PHP-Parser
 (tools/php_declarations_php_parser.php, run with ``php``), and the scoping
-rules of deepthought.syntax.extract_php are applied to its tree: classes,
-interfaces, traits, enums, functions and methods, with symbols joining the
-namespace and the enclosing class-like declaration. A declaration matches
-when PHP-Parser reports one of the same kind, name and symbol at the same
-line and byte column of its name in the same file. A difference on a line
-where PHP-Parser reported a syntax error, or after one in the same file, is
-put down to it; every other difference is unexplained.
+rules of deepthought.analysis.tools.tree_sitter.syntax.extract_php are applied
+to its tree: classes, interfaces, traits, enums, functions and methods, with
+symbols joining the namespace and the enclosing class-like declaration. A
+declaration matches when PHP-Parser reports one of the same kind, name and
+symbol at the same line and byte column of its name in the same file. A
+difference on a line where PHP-Parser reported a syntax error, or after one in
+the same file, is put down to it; every other difference is unexplained.
 
 Usage:
   python tools/compare_php_declarations_with_php_parser.py PHP_PARSER_DIR ROOT
@@ -24,7 +24,7 @@ from pathlib import Path
 import subprocess
 
 import deepthought
-from deepthought.syntax import extract_php, make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import extract_php, make_parser
 
 SCRIPT = Path(__file__).with_name("php_declarations_php_parser.php")
 

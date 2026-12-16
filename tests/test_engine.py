@@ -16,6 +16,41 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class EngineTests(unittest.TestCase):
+    def test_reading_files_in_worker_processes_gives_the_serial_result(self):
+        def write(workspace):
+            for index in range(150):
+                (Path(workspace) / f"m{index}.py").write_text(
+                    f"import m{(index + 1) % 150}\n\n"
+                    f"def f{index}(value):\n"
+                    f"    return m{(index + 1) % 150}.f{(index + 1) % 150}(value)\n"
+                )
+            (Path(workspace) / "broken.py").write_text("def (:\n")
+
+        results = []
+        for workers in ("1", "3"):
+            with tempfile.TemporaryDirectory() as workspace:
+                write(workspace)
+                previous = os.environ.get("DEEPTHOUGHT_PARSE_WORKERS")
+                os.environ["DEEPTHOUGHT_PARSE_WORKERS"] = workers
+                try:
+                    results.append(
+                        analyze_repository(
+                            workspace,
+                            repository_id="fixture",
+                            languages=("python",),
+                        )
+                    )
+                finally:
+                    if previous is None:
+                        os.environ.pop("DEEPTHOUGHT_PARSE_WORKERS")
+                    else:
+                        os.environ["DEEPTHOUGHT_PARSE_WORKERS"] = previous
+
+        serial, parallel = results
+        self.assertEqual(len(serial.coverage), 151)
+        self.assertTrue(serial.call_sites)
+        self.assertEqual(serial, parallel)
+
     def test_oversized_files_consume_the_aggregate_read_budget(self):
         with tempfile.TemporaryDirectory() as workspace:
             for name in ("a.py", "b.py", "c.py"):
@@ -217,8 +252,8 @@ class EngineTests(unittest.TestCase):
             )
 
     def test_link_out_of_the_repository_is_noted_and_settled(self):
-        from deepthought.grammar_gaps import settled
-        from deepthought.repo_files import LINK_OUTSIDE
+        from deepthought.analysis.engine.grammar_gaps import settled
+        from deepthought.common.repo_files import LINK_OUTSIDE
 
         with tempfile.TemporaryDirectory() as directory:
             outer = Path(directory)

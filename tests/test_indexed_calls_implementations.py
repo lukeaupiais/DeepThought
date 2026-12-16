@@ -3,7 +3,7 @@ the code the index records as implementing it."""
 
 import unittest
 
-from deepthought.service_contracts.indexed_calls import IndexedCalls
+from deepthought.analysis.tools.service_contracts.indexed_calls import IndexedCalls
 from test_python_jobs import READY
 
 SOURCE = b"""interface Connection {
@@ -65,7 +65,7 @@ class _Index:
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ImplementationCallTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         parser = make_parser("typescript", ".ts")
         self.sources = {

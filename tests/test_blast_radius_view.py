@@ -1,9 +1,9 @@
 """How a blast radius answer picks the groups it lists
-(``deepthought.blast_radius._View``)."""
+(``deepthought.query.blast_radius._View``)."""
 
 import unittest
 
-from deepthought.blast_radius import _View
+from deepthought.query.blast_radius import _View
 
 
 def view_and_entries():

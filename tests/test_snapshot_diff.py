@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.graph_queries import GraphQueryService
+from deepthought.query.service import GraphQueryService
 from deepthought.storage.graph.writer import _prepare
 
 TREE_SITTER_READY = importlib.util.find_spec(
@@ -84,11 +84,8 @@ class DiffContractTests(unittest.TestCase):
 )
 class SnapshotDiffNeo4jTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.repo = "https://github.com/deepthought-integration/" + uuid4().hex
         self.manager = Neo4jConnectionManager(
@@ -124,7 +121,7 @@ class SnapshotDiffNeo4jTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.close()
 
     async def analyze(self, files):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as directory:
             for name, text in files.items():

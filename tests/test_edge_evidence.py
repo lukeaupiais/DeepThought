@@ -9,14 +9,14 @@ from pathlib import Path
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import (
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
-    TreeSitterTool,
 )
-from deepthought.analysis_tools.evidence import (
+from deepthought.core.tools.evidence import (
     EVIDENCE_TYPES,
     EvidenceRule,
     get_rule,
@@ -198,11 +198,8 @@ class TreeSitterEvidenceTests(unittest.TestCase):
 )
 class EvidenceNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.repo = "https://github.com/deepthought-integration/" + uuid4().hex
         self.manager = Neo4jConnectionManager(

@@ -7,15 +7,20 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.service_contracts.deployed import Deployed, Deployments
-from deepthought.service_contracts.dotenv_files import (
+from deepthought.analysis.tools.service_contracts.deployed import Deployed, Deployments
+from deepthought.analysis.tools.service_contracts.dotenv_files import (
     UNSEEN,
     dotenv_units,
     with_dotenv,
 )
-from deepthought.service_contracts.environment_reads import environment_value
-from deepthought.service_contracts.folding import ALTERNATIVES, alternatives_fold
-from deepthought.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.environment_reads import (
+    environment_value,
+)
+from deepthought.analysis.tools.service_contracts.folding import (
+    ALTERNATIVES,
+    alternatives_fold,
+)
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 
 
 def _write(root, files):

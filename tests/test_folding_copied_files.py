@@ -5,7 +5,7 @@ content object, and equal contents would be one key of a mapping."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.folding import (
     PLACEHOLDER,
     Folder,
     compiler_values,
@@ -26,7 +26,7 @@ def _copy():
 @unittest.skipUnless(READY, "tree-sitter-typescript is not installed")
 class CopiedFileTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.parser = make_parser("typescript", ".ts")
         self.start = SOURCE.index(b"TOPICS.ORDERS")

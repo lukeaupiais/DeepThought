@@ -11,15 +11,18 @@ from uuid import uuid4
 
 import deepthought
 from deepthought import analyze_repository
-from deepthought.imports import (
+from deepthought.analysis.tools.tree_sitter.imports import (
     PYTHON_ABSOLUTE_MODULE,
     PYTHON_FROM_IMPORT_SUBMODULE,
     PYTHON_RELATIVE_MODULE,
     TypeScriptModulesRequired,
     resolve_imports,
 )
-from deepthought.ts_modules import TYPESCRIPT_COMPILER_MODULE, with_compiler_modules
-from deepthought.models import AnalysisResult, Import
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    TYPESCRIPT_COMPILER_MODULE,
+    with_compiler_modules,
+)
+from deepthought.core.models import AnalysisResult, Import
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PYTHON_READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -396,7 +399,9 @@ class ImportSchemaTests(unittest.TestCase):
             snapshot_id="s",
             status="succeeded",
             definitions=(),
-            coverage=(deepthought.models.FileCoverage("a.py", "python", "analyzed"),),
+            coverage=(
+                deepthought.core.models.FileCoverage("a.py", "python", "analyzed"),
+            ),
             diagnostics=(),
             analyzer="tree-sitter",
             analyzer_versions=(),
@@ -474,7 +479,7 @@ class ImportSchemaTests(unittest.TestCase):
 class ImportDifferentialTests(unittest.TestCase):
     def test_tree_sitter_import_edges_match_scip_witnessed_file_dependencies(self):
         """Independent check: compiler-backed SCIP indexes of the same fixtures."""
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         for language in ("python", "typescript"):
             with self.subTest(language=language):
@@ -524,11 +529,8 @@ class ImportDifferentialTests(unittest.TestCase):
 )
 class ImportNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.repo = "https://github.com/deepthought-integration/" + uuid4().hex
         self.manager = Neo4jConnectionManager(
@@ -553,8 +555,8 @@ class ImportNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.close()
 
     async def test_file_imports_query_returns_stored_edges_with_evidence(self):
-        from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

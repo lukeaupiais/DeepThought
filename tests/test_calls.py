@@ -10,8 +10,8 @@ from uuid import uuid4
 
 import deepthought
 from deepthought import analyze_repository
-from deepthought.analysis_tools.evidence import registered_rules
-from deepthought.calls import (
+from deepthought.core.tools.evidence import registered_rules
+from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_IMPORTED_NAME,
     CALL_JS_MEMBER_CHAIN,
     CALL_JS_STATIC_METHOD,
@@ -30,8 +30,10 @@ from deepthought.calls import (
     PYTHON_CALL_SUPER,
     resolve_calls,
 )
-from deepthought.models import AnalysisResult, CallSite, FileCoverage
-from deepthought.ts_modules import with_compiler_modules
+from deepthought.core.models import AnalysisResult, CallSite, FileCoverage
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    with_compiler_modules,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PYTHON_READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -2030,11 +2032,8 @@ class CallDifferentialTests(unittest.TestCase):
 )
 class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.repo = "https://github.com/deepthought-integration/" + uuid4().hex
         self.manager = Neo4jConnectionManager(
@@ -2059,8 +2058,8 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.close()
 
     async def test_callers_and_callees_queries_return_name_matched_edges(self):
-        from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2134,8 +2133,8 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("calls", callees["capabilities"])
 
     async def test_call_sites_of_a_snapshot_without_unlinked_calls_are_unknown(self):
-        from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "main.py").write_text("def f(): pass\nf()\n")
@@ -2153,8 +2152,8 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sites["counts"]["linked"], 1)
 
     async def test_queries_anchor_on_a_declaration_by_place(self):
-        from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2267,8 +2266,8 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
         importlib.util.find_spec("tree_sitter_go"), "Provision the go extra"
     )
     async def test_call_sites_of_a_go_method_include_calls_through_its_interface(self):
-        from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2317,8 +2316,8 @@ class CallNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(i["via"] is None for i in everything["items"]))
 
     async def test_call_sites_count_linked_and_unlinked_calls_of_a_name(self):
-        from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2459,7 +2458,7 @@ class CallEdgePositionTests(unittest.TestCase):
     def test_call_edges_sit_where_the_callee_name_is_written(self):
         import asyncio
 
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "main.py").write_text(

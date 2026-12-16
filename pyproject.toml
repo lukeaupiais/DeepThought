@@ -14,10 +14,16 @@ license-files = ["LICENSE", "licenses/*"]
 dependencies = ["pglast==8.9", "protobuf==7.35.1", "sqlglot==30.35.0"]
 
 [project.optional-dependencies]
-neo4j = ["neo4j==5.28.8"]
-mcp = ["mcp>=1.6,<2", "neo4j==5.28.8"]
+# The Rust extension decodes query results several times faster (it has no
+# wheels for newer Pythons yet; the driver works the same without it).
+neo4j = ["neo4j==5.28.8", "neo4j-rust-ext==5.28.8.0; python_version < '3.14'"]
+mcp = [
+  "mcp>=1.6,<2",
+  "neo4j==5.28.8",
+  "neo4j-rust-ext==5.28.8.0; python_version < '3.14'",
+]
 # uv provides the Python a project declares, so its sources are read by the
-# syntax they are written in (deepthought.python_runtime).
+# syntax they are written in (deepthought.analysis.adapters.languages.python.runtime).
 python = [
   "tree-sitter==0.25.2",
   "tree-sitter-python==0.25.0",
@@ -73,10 +79,10 @@ grpc = ["grpcio-tools==1.85.4", "googleapis-common-protos==1.76.0"]
 graphql = ["graphql-core==3.2.14"]
 
 [project.scripts]
-deepthought = "deepthought.cli:main"
+deepthought = "deepthought.apps.cli:main"
 deepthought-eval = "deepthought.evaluation.__main__:main"
-deepthought-graph = "deepthought.graph_cli:main"
-deepthought-mcp = "deepthought.graph_mcp:main"
+deepthought-graph = "deepthought.apps.graph_cli:main"
+deepthought-mcp = "deepthought.apps.mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/deepthought"]
@@ -88,4 +94,4 @@ NOTICE = "deepthought/NOTICE"
 include = ["src", "tests", "tools", "evals", "docs/evaluation.md", "docs/evaluation-validation.md", "docs/graph-port.md", "docs/verification.md", "pyproject.toml", "README.md", "LICENSE", "NOTICE", "licenses"]
 
 [tool.ruff]
-extend-exclude = ["src/deepthought/_scip/scip_pb2.py", "tests/fixtures"]
+extend-exclude = ["src/deepthought/analysis/tools/scip/proto/scip_pb2.py", "tests/fixtures"]

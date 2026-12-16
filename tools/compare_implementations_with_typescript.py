@@ -19,7 +19,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
-from deepthought.analysis_tools import ScipAnalysisTool
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
 
 def main():

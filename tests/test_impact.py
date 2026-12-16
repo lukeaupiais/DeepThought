@@ -9,19 +9,17 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
-from deepthought.analysis_tools.contracts import (
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.graph_queries import GraphQueryService
-from deepthought.storage.graph import (
-    Neo4jConnectionManager,
-    WriteCoordinator,
-    setup_schema,
-)
+from deepthought.query.service import GraphQueryService
+from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 from go_stubs import go_mod, go_stub_files, needs_go
@@ -774,7 +772,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _publishers(self, files, language):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -888,7 +888,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(JAVA_READY, "Provision the java grammar")
     async def test_impact_crosses_http_contracts(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -1395,7 +1397,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(JAVA_READY, "Provision the java grammar")
     async def test_blast_radius_crosses_services_to_their_entry_points(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -1463,7 +1467,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(JAVA_READY, "Provision the java grammar")
     async def test_contract_impact_reaches_providers_clients_and_callers(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -1601,7 +1607,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
     async def test_router_middleware_guards_the_routes_it_runs_before(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
 
         repo = "impact-" + uuid4().hex
@@ -1668,7 +1676,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
     async def test_a_datastore_failure_stops_where_go_code_handles_the_error(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
 
         repo = "impact-" + uuid4().hex
@@ -1718,8 +1728,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
     async def test_blast_radius_reaches_redis_users_from_the_deployed_service(self):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
 
         repo = "impact-" + uuid4().hex
@@ -1797,7 +1809,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("shared_resources", store)
         # The startup map names it as a subject too.
-        from deepthought.graph_map import snapshot_facts
+        from deepthought.query.graph_map import snapshot_facts
 
         async with self.service.driver.session(
             database=self.service.database
@@ -1815,11 +1827,66 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @needs_go
     @unittest.skipUnless(SCIP_READY, "Provision the scip extra")
+    async def test_a_changed_functions_result_reaches_the_field_it_is_stored_in(
+        self,
+    ):
+        # load stores total's result in a field: the field holds the changed
+        # value, so show, reading it, changes too; fetch hands the result
+        # back to its callers.
+        from deepthought.analysis.tools.scip import indexers
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "app.py": "def total():\n    return 3\n\n\n"
+            "class Report:\n"
+            "    def __init__(self):\n        self.count = 0\n\n"
+            "    def load(self):\n        self.count = total()\n\n"
+            "    def show(self):\n"
+            '        return "count: %d" % self.count\n\n\n'
+            "def fetch():\n    return total()\n\n\n"
+            "def page():\n    return fetch() + 1\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).write_text(content)
+            report = indexers.index_workspace(
+                Path(directory), Path(directory) / ".out", languages=("python",)
+            )
+            indexes = indexers.ingest_indexed(report, repo, Path(directory))
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages=("python",), scip_indexes=indexes
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (subject,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("name") == "total"
+        ]
+        radius = await self.service.get_blast_radius(
+            subject, repo, snapshot_id=snapshot, failure=False
+        )
+        reached = {
+            place.split(" ")[1].rstrip(":")
+            for component in radius["by_component"]
+            for place in component["places"]
+        }
+        self.assertEqual(
+            reached, {"Report.load", "Report.count", "Report.show", "fetch", "page"}
+        )
+
+    @unittest.skipUnless(SCIP_READY, "Provision the scip extra")
     async def test_blast_radius_follows_a_variable_from_its_setter_to_its_readers(
         self,
     ):
-        from deepthought import indexers
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.scip import indexers
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
 
         if not indexers.locate(indexers.INDEXERS["scip-go"]):
@@ -1895,7 +1962,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @needs_go
     async def test_blast_radius_reaches_json_rpc_clients_in_other_languages(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
 
         repo = "impact-" + uuid4().hex
@@ -1951,13 +2020,15 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 if "chain" in e
             ),
             [
-                "Run > API.GetWorkspace > [JsonRpcMethod getWorkspace] > "
-                "Server.getWorkspace",
+                "Run > API.GetWorkspace (receives value from) "
+                "[JsonRpcMethod getWorkspace] > Server.getWorkspace",
             ],
         )
 
     async def test_a_changed_value_comes_back_to_the_clients_of_a_route(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2023,8 +2094,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("check" in c for c in chains), chains)
 
     async def test_a_guarded_walk_says_where_the_data_goes_once_read(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2112,9 +2185,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # longer path. post_hook checks it and sends it to a webhook through
         # the same client: the route is served through the web framework,
         # so that is no answer to the caller the check asked about.
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.data_contracts import DataContractTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2288,8 +2363,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # something else: no reply with it, the post is listed. show returns
         # it: a counted reply. audit logs it through a logging library
         # without the check: listed as written to logging.
-        from deepthought.analysis_tools.data_contracts import DataContractTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2418,8 +2495,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1 replies after the check", out["says"])
 
     async def test_blast_radius_follows_a_changed_value_downstream(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2510,7 +2589,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @needs_go
     async def test_blast_radius_crosses_kubernetes_annotations(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2578,7 +2659,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @needs_go
     async def test_blast_radius_crosses_status_conditions(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2665,7 +2748,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Timeout", by_constant["subject"])
 
     async def test_a_field_written_into_a_stored_record_reaches_its_readers(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2719,12 +2802,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             tables = await DataContractTool(Path(directory)).analyze(
                 repo, languages=["python"]
             )
-            from deepthought.analysis_tools.service_contracts import (
+            from deepthought.analysis.tools.service_contracts.tool import (
                 ServiceContractTool,
             )
 
             contracts = await ServiceContractTool(Path(directory)).analyze(repo)
-            from deepthought.analysis_tools.components import ComponentsTool
+            from deepthought.analysis.tools.components.tool import ComponentsTool
 
             components = await ComponentsTool(Path(directory)).analyze(repo)
         snapshot = trees.metadata.custom_metrics["snapshot_id"]
@@ -2824,8 +2907,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_stopped_deployment_reaches_what_its_code_writes_through_helpers(
         self,
     ):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2944,8 +3027,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_a_stopped_service_reaches_the_readers_of_what_it_writes(self):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2999,8 +3082,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_table_no_package_creates_reaches_a_siblings_readers_as_possible(
         self,
     ):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -3058,7 +3141,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @needs_typescript
     async def test_receivers_that_only_log_a_value_or_are_mocks_are_counted(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -3170,7 +3255,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
                 (Path(directory) / path).write_text(content)
             trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
-            from deepthought.analysis_tools.service_contracts import (
+            from deepthought.analysis.tools.service_contracts.tool import (
                 ServiceContractTool,
             )
 
@@ -3242,7 +3327,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
                 (Path(directory) / path).write_text(content)
             trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
-            from deepthought.analysis_tools.service_contracts import (
+            from deepthought.analysis.tools.service_contracts.tool import (
                 ServiceContractTool,
             )
 
@@ -3269,8 +3354,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("tag" in c or "label" in c for c in chains), chains)
 
     async def test_a_value_in_memory_stays_in_its_process(self):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -3329,8 +3416,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("report" in c for c in chains), chains)
 
     async def test_a_value_set_on_a_request_message_reaches_its_go_readers(self):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
         from test_service_contracts_proto_generated import _descriptor, _generated
 
@@ -3381,8 +3470,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("label" in c for c in chains), chains)
 
     async def test_a_value_a_go_service_stores_in_a_message_reaches_ts_getters(self):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
         from test_service_contracts_proto_generated import _descriptor, _generated
 
@@ -3466,7 +3557,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             for path, content in files.items():
                 (Path(directory) / path).write_text(content)
             trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
-            from deepthought.analysis_tools.service_contracts import (
+            from deepthought.analysis.tools.service_contracts.tool import (
                 ServiceContractTool,
             )
 
@@ -3519,7 +3610,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             trees = await TreeSitterTool(directory).analyze(
                 repo, languages={"typescript"}
             )
-            from deepthought.analysis_tools.service_contracts import (
+            from deepthought.analysis.tools.service_contracts.tool import (
                 ServiceContractTool,
             )
 
@@ -3544,8 +3635,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_a_message_received_whole_carries_the_value_in_its_fields(self):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
         from test_service_contracts_proto_generated import _descriptor, _generated
 
@@ -3608,7 +3701,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(c.startswith("count ") for c in chains), chains)
 
     async def test_a_config_key_resolves_as_a_config_file_writes_it(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -3658,8 +3753,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_datastores_at_different_addresses_are_told_apart(self):
-        from deepthought.analysis_tools.components import ComponentsTool
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         from go_stubs import go_mod, go_stub_files
 
         repo = "impact-" + uuid4().hex
@@ -3739,7 +3836,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(TS_READY and SCIP_READY, "Provision typescript and protobuf")
     async def test_blast_radius_reaches_channels_on_a_datastore(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
         import test_redis_pubsub as pubsub
 
         repo = "impact-" + uuid4().hex
@@ -3982,7 +4081,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_reaches_code_reacting_to_an_error_code(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4120,7 +4221,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
     async def test_contract_impact_separates_message_carriers_from_wrappers(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4172,7 +4275,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_typescript_contract_messages_come_from_the_stub_signature(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4454,7 +4559,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(reached, text)
 
     async def test_contract_impact_follows_foreign_keys(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4501,7 +4606,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_blast_radius_follows_data_written_through_a_helper(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4579,7 +4684,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("audit_count" in chain for chain in chains), chains)
 
     async def test_column_impact_separates_readers_writers_and_unknown(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4842,7 +4947,7 @@ if __name__ == "__main__":
 
 class ReachedThroughTests(unittest.TestCase):
     def test_what_is_reached_only_through_a_left_out_node_goes_with_it(self):
-        from deepthought.blast_radius import _reached_through
+        from deepthought.query.blast_radius import _reached_through
 
         # seed <- fake <- table <- reader; seed <- real; a <-> b loop.
         parent = {

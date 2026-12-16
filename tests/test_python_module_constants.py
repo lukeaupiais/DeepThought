@@ -3,17 +3,19 @@
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.environment_reads import (
+from deepthought.analysis.tools.service_contracts.environment_reads import (
     EnvironmentValues,
     environment_value,
 )
-from deepthought.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.folding import (
     Folder,
     environment_values,
     module_constants,
 )
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.python_constants import ModuleConstants
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.python_constants import (
+    ModuleConstants,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"

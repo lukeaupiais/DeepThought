@@ -5,7 +5,7 @@ them (service_contracts.python_jobs)."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts import python_jobs
+from deepthought.analysis.tools.service_contracts import python_jobs
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -100,7 +100,7 @@ class _Index:
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class PythonJobTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {"tasks.py": TASKS, "calls.py": CALLS}
         self.trees = {
@@ -271,7 +271,7 @@ HUEY_OWN = "scip-python python workspace 0 jobs/{}()."
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class HueyTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {"jobs.py": HUEY_TASKS, "calls.py": HUEY_CALLS}
         self.trees = {
@@ -376,7 +376,7 @@ ARQ_OWN = "scip-python python workspace 0 worker/{}()."
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ArqJobTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {"worker.py": ARQ_WORKER, "api.py": ARQ_API}
         self.trees = {
@@ -500,7 +500,7 @@ TASKIQ_OWN = "scip-python python workspace 0 broker/{}()."
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class TaskiqJobTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {"broker.py": TASKIQ_BROKER, "app.py": TASKIQ_APP}
         self.trees = {
@@ -620,7 +620,7 @@ SAQ_PKG = "scip-python python saq 0.22.5 `saq.{}`/{}"
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ProcrastinateAndSaqTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {"tasks.py": PROCRASTINATE, "sq.py": SAQ}
         self.trees = {
@@ -743,7 +743,7 @@ beat_schedule = build()
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class CeleryBeatTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {"proj/celery.py": CELERY_APP, "proj/settings.py": SETTINGS}
         self.trees = {
@@ -849,7 +849,7 @@ class _Definition:
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class DjangoQTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {"app/tasks.py": DQ_TASKS, "app/views.py": DQ_CALLS}
         self.trees = {
@@ -922,7 +922,7 @@ class DjangoQTests(unittest.TestCase):
         self.assertEqual(unread, [(10, "publish", "destination_not_literal")])
 
     def test_a_function_a_module_imports_is_named_by_that_module_too(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         reexport = b"from .tasks import archive as cleanup\n\ndef own():\n    pass\n"
         tree = make_parser("python", ".py").parse(reexport)

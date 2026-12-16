@@ -551,7 +551,7 @@ def derive_inherits(workspace, index):
     direct ones, so the relation is reduced to its direct edges first: a
     supertype also reachable through another listed supertype is dropped.
     """
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
 
     index_data = scip_pb2.Index()
     index_data.ParseFromString(Path(index).read_bytes())
@@ -632,7 +632,10 @@ DISAGREEMENT_COLUMNS = (
 def score(result, truth, examples=10, resolutions=None):
     """Judge every engine call resolution (``resolutions``, by default the
     parser's) against expected calls."""
-    from deepthought.calls import CALL_TS_DECLARATION_FILE, resolve_calls
+    from deepthought.analysis.tools.tree_sitter.calls import (
+        CALL_TS_DECLARATION_FILE,
+        resolve_calls,
+    )
 
     positions, indexed = truth
     expected = {
@@ -742,7 +745,9 @@ def score(result, truth, examples=10, resolutions=None):
 
 def analyze(workspace, languages, exclude=()):
     import deepthought
-    from deepthought.ts_modules import with_compiler_modules
+    from deepthought.analysis.adapters.languages.typescript.modules import (
+        with_compiler_modules,
+    )
 
     result = deepthought.analyze_repository(
         Path(workspace).resolve(),
@@ -894,7 +899,7 @@ def score_routes(corpus, workspace, examples=10):
     """
     import asyncio
 
-    from deepthought.analysis_tools import ServiceContractTool
+    from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
     labels = json.loads((CORPUS / corpus["labels"]).read_text("utf-8"))
     tool = ServiceContractTool(Path(workspace))
@@ -980,7 +985,7 @@ def score_tables(corpus, workspace, examples=10, cache=None):
     """
     import asyncio
 
-    from deepthought.analysis_tools.data_contracts import DataContractTool
+    from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
     labels = json.loads((CORPUS / corpus["labels"]).read_text("utf-8"))
     language = corpus.get("language", "ruby")
@@ -1086,7 +1091,7 @@ def score_driver_collections(labels, workspace, examples=10):
     """
     import asyncio
 
-    from deepthought.analysis_tools.data_contracts import DataContractTool
+    from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
     output = asyncio.run(
         DataContractTool(Path(workspace)).analyze(
@@ -1143,7 +1148,10 @@ def score_sql_statements(labels, examples=10):
     planner drops (an unused LEFT JOIN), so for SQLite a read the labels do
     not name is not judged.
     """
-    from deepthought.data_contracts import statement_tables, table_key
+    from deepthought.analysis.tools.data_contracts.tables import (
+        statement_tables,
+        table_key,
+    )
 
     found = wrong = missed = 0
     samples = {"wrong": [], "missed": [], "extra": []}
@@ -1213,7 +1221,7 @@ def engine_indexes(corpus, workspace, cache, languages, repository_id="ground-tr
     checked against their receipts when reused. A missing or failing indexer
     stops the check: scores would otherwise drop as if the engine had
     regressed."""
-    from deepthought.indexers import (
+    from deepthought.analysis.tools.scip.indexers import (
         LANGUAGE_INDEXERS,
         failed_files,
         index_workspace,
@@ -1252,7 +1260,7 @@ def engine_indexes(corpus, workspace, cache, languages, repository_id="ground-tr
 
 def scip_languages(corpus):
     """The languages of a calls corpus that the engine indexes with SCIP."""
-    from deepthought.indexers import LANGUAGE_INDEXERS
+    from deepthought.analysis.tools.scip.indexers import LANGUAGE_INDEXERS
 
     return tuple(lang for lang in corpus["languages"] if lang in LANGUAGE_INDEXERS)
 
@@ -1285,7 +1293,7 @@ def score_line_tables(
     """
     import asyncio
 
-    from deepthought.analysis_tools.data_contracts import DataContractTool
+    from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
     output = asyncio.run(
         DataContractTool(Path(workspace)).analyze(
@@ -1354,7 +1362,7 @@ def score_messages(corpus, workspace, examples=10):
     """
     import asyncio
 
-    from deepthought.analysis_tools import ServiceContractTool
+    from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
     tool = ServiceContractTool(Path(workspace))
     asyncio.run(tool.analyze("messages"))
@@ -1478,7 +1486,7 @@ def missing_requirements(manifest, names=(), scip=False):
     """
     import importlib.util
 
-    from deepthought.syntax import LANGUAGES
+    from deepthought.analysis.tools.tree_sitter.syntax import LANGUAGES
 
     def selected(corpus):
         return not names or corpus["name"] in names
@@ -1517,7 +1525,7 @@ def missing_requirements(manifest, names=(), scip=False):
                 else (language,)
             ):
                 modules.add(LANGUAGES[lang][1])
-    from deepthought.indexers import LANGUAGE_INDEXERS, locate
+    from deepthought.analysis.tools.scip.indexers import LANGUAGE_INDEXERS, locate
 
     indexers = {
         LANGUAGE_INDEXERS[lang]
@@ -1567,7 +1575,7 @@ def score_scip_calls(corpus, workspace, cache, result, expected, examples=10):
     py_check_truth.py) judge the indexer."""
     # As TreeSitterTool binds them: pyright answers the Python calls the
     # index gets wrong.
-    from deepthought.analysis_tools.tree_sitter import _bind
+    from deepthought.analysis.tools.tree_sitter.tool import _bind
 
     indexes = engine_indexes(corpus, workspace, cache, scip_languages(corpus))
     binding = _bind(result, indexes, workspace)
@@ -1901,7 +1909,7 @@ def derive_imports(workspace, index, language, directory=False):
 
     Returns calls-format truth keyed by ``(file, line, "import")``.
     """
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
 
     workspace = Path(workspace)
     index_data = scip_pb2.Index()
@@ -1982,11 +1990,11 @@ def score_imports(result, truth, workspace, directory=False, examples=10):
     outside the repository. Recall is over truth lines with a repository
     target: found when an import spanning the line links to one of them.
     """
-    from deepthought.imports import resolve_imports
+    from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
 
     expected, indexed = truth
     # JavaScript and TypeScript imports as the engine resolves them: by the
-    # TypeScript compiler (deepthought.ts_modules).
+    # TypeScript compiler (deepthought.analysis.adapters.languages.typescript.modules).
     resolutions = resolve_imports(result)
     imports = {i.id: i for i in result.imports}
     counts = Counter()
@@ -2054,7 +2062,7 @@ def score_inherits(result, truth, examples=10):
     otherwise. Recall is the share of in-repository truth edges the links
     reach.
     """
-    from deepthought.inheritance import resolve_supertypes
+    from deepthought.analysis.tools.tree_sitter.inheritance import resolve_supertypes
 
     positions, _ = truth
     by_id = {d.id: d for d in result.definitions}
@@ -2146,8 +2154,8 @@ def score_inherits(result, truth, examples=10):
 
 def call_rules():
     """The evidence rules call resolution can name."""
-    from deepthought import calls
-    from deepthought.analysis_tools.evidence import registered_rules
+    from deepthought.analysis.tools.tree_sitter import calls
+    from deepthought.core.tools.evidence import registered_rules
 
     rules = registered_rules()
     return sorted(
@@ -2381,7 +2389,7 @@ def main(argv=None):
             # Calls bound from SCIP indexes of the workspace. Truth derived
             # from the same indexer checks the binding, not the indexer.
             import deepthought
-            from deepthought.analysis_tools.tree_sitter import _bind
+            from deepthought.analysis.tools.tree_sitter.tool import _bind
 
             binding = _bind(
                 result,

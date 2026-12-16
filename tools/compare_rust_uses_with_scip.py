@@ -23,7 +23,7 @@ from pathlib import Path
 import re
 
 import deepthought
-from deepthought.imports import (
+from deepthought.analysis.tools.tree_sitter.imports import (
     RUST_USE_DECLARED,
     RUST_USE_EXPORTED_MACRO,
     RUST_USE_MODULE,

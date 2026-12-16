@@ -12,7 +12,7 @@ import re
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from go_stubs import needs_go
 from typescript_ready import needs_typescript
 
@@ -254,7 +254,7 @@ def python_index(directory, files):
     """A scip-python index of ``files`` recording every written name of
     PY_SYMBOLS; a class statement's name is its definition."""
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     built = wire.Index()
     built.metadata.tool_info.name = "scip-python"

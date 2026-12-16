@@ -2,12 +2,13 @@
 
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 import unittest.mock
 
-from deepthought import deploy_facts
-from deepthought.service_contracts.compose import compose_units
-from deepthought.service_contracts.deployed import kubernetes_units
+from deepthought.analysis.tools.components import deploy_facts
+from deepthought.analysis.tools.service_contracts.compose import compose_units
+from deepthought.analysis.tools.service_contracts.deployed import kubernetes_units
 from deploy_tools_ready import needs_deploy_tools
 
 COMPOSE = {
@@ -622,6 +623,30 @@ class MissingToolTests(unittest.TestCase):
                 deploy_facts._collect.cache_clear()
                 with self.assertRaises(deploy_facts.DeployToolsMissing):
                     deploy_facts.collect(root)
+
+
+class BuildOnceTests(unittest.TestCase):
+    def test_a_build_already_running_is_waited_for(self):
+        order = []
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                unittest.mock.patch.object(
+                    deploy_facts, "cache_directory", return_value=Path(directory)
+                ),
+                unittest.mock.patch.object(
+                    deploy_facts,
+                    "_build",
+                    side_effect=lambda timeout: order.append("built"),
+                ),
+            ):
+                with deploy_facts._building():
+                    waiting = threading.Thread(target=deploy_facts.build)
+                    waiting.start()
+                    waiting.join(0.3)
+                    self.assertTrue(waiting.is_alive())
+                    order.append("released")
+                waiting.join()
+        self.assertEqual(order, ["released", "built"])
 
 
 if __name__ == "__main__":

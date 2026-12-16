@@ -11,8 +11,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import ts_facts
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 from deploy_tools_ready import needs_deploy_tools
 from typescript_ready import needs_typescript

@@ -7,7 +7,7 @@ property it reads, and the property to the function."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.indexed_calls import IndexedCalls
+from deepthought.analysis.tools.service_contracts.indexed_calls import IndexedCalls
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"
@@ -63,7 +63,7 @@ class _Index:
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ReturnedHelperTests(unittest.TestCase):
     def test_calls_reach_the_returned_functions(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         files = {"make.ts": MAKE, "use.ts": USE}
         index = _Index(files)

@@ -1,5 +1,5 @@
 """Python calls through a parameter link to the functions passed to it
-(deepthought.python_value_calls)."""
+(deepthought.analysis.adapters.languages.python.value_calls)."""
 
 import asyncio
 import importlib.util
@@ -9,9 +9,11 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought import indexers
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
-from deepthought.python_parameter_calls import parameter_facts
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.adapters.languages.python.parameter_calls import (
+    parameter_facts,
+)
 
 SOURCE = """\
 import functools
@@ -203,12 +205,9 @@ class ParameterCallTests(unittest.TestCase):
 )
 class CallerQueryTests(unittest.IsolatedAsyncioTestCase):
     async def test_callers_include_calls_through_parameters_and_values(self):
-        from deepthought.graph_queries import GraphQueryService
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.query.service import GraphQueryService
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         repo = "https://github.com/deepthought-integration/" + uuid4().hex
         manager = Neo4jConnectionManager(

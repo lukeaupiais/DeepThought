@@ -13,15 +13,13 @@ import unittest
 from unittest import mock
 from uuid import uuid4
 
-from deepthought.analysis_tools import (
-    ComponentsTool,
-    DataContractTool,
-    TreeSitterTool,
-)
-from deepthought.analysis_tools.evidence import get_rule
-from deepthought import indexers
-from deepthought.go_facts import GoFacts, GoMissing
-from deepthought.data_contracts import (
+from deepthought.analysis.tools.components.tool import ComponentsTool
+from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.evidence import get_rule
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.adapters.languages.go.facts import GoFacts, GoMissing
+from deepthought.analysis.tools.data_contracts.tables import (
     extract_sql_queries,
     statement_columns,
     UNKNOWN,
@@ -36,8 +34,8 @@ from deepthought.data_contracts import (
     mongoose_pluralize,
     statement_tables,
 )
-from deepthought.service_contracts.spring import _text_block
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.tools.service_contracts.spring import _text_block
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )
@@ -285,6 +283,35 @@ class DdlTests(unittest.TestCase):
             ["mixed case"],
         )
         self.assertIsNone(extract_ddl("bad.sql", b"\xff\xfe"))
+
+    def test_a_file_only_another_warehouse_tokenizes(self):
+        # Snowflake's stage names (@stage, file:// URLs) are no token of the
+        # DDL dialects; another sqlglot dialect splits the file, and its
+        # CREATE TABLE statements are read as usual.
+        text = b"""CREATE TABLE pages (user_id VARCHAR(8), path VARCHAR(32));
+PUT file:///tmp/csv/*.csv @csv_staging auto_compress=true;
+COPY INTO pages from @csv_staging/pages.csv.gz on_error = 'skip_file';
+remove @csv_staging pattern='.*.csv.gz';
+"""
+        found = extract_ddl("load.sql", text)
+        self.assertEqual([(d.line, d.name) for d in found], [(1, "pages")])
+
+    def test_an_unreadable_sql_file_is_named_and_the_run_completes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, {"db/schema.sql": "CREATE TABLE orders (id INT);\n"})
+            (Path(directory) / "db/latin1.sql").write_bytes(b"-- caf\xe9\n")
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        metrics = output.metadata.custom_metrics
+        self.assertEqual(metrics["analysis_status"], "succeeded")
+        self.assertIn(
+            "sql_file_unread: db/latin1.sql: not UTF-8 text, or no sqlglot "
+            "dialect tokenizes it",
+            output.metadata.warnings,
+        )
+        # Publishing takes the run; the warning stays on it.
+        _combine([output], "r", None, WriteCoordinatorConfig())
 
     def test_a_database_dump_reads_around_its_copied_rows(self):
         # pg_dump writes each table's rows after a psql COPY ... FROM stdin,
@@ -1280,7 +1307,7 @@ class DjangoTests(unittest.TestCase):
         """A scip-python index of DJANGO's model names, ingested. Urgent is
         not imported in views.py, so the index records no reference there."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         orders = "scip-python python site 0 `shop.models.orders`/"
         documents = {
@@ -1453,7 +1480,7 @@ class SqlAlchemyTests(unittest.TestCase):
         """A scip-python index of SQLALCHEMY_CORE's table variables; the
         parameter users of shadow.py is a local of its own."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         tables = "scip-python python app 0 `app.tables`/"
         documents = {
@@ -1574,6 +1601,8 @@ class SqlAlchemyTests(unittest.TestCase):
                     "lookups_unbound": 0,
                     "classes": 0,
                     "calls": 0,
+                    "values": 0,
+                    "row_writes": 0,
                 },
             },
         )
@@ -1667,7 +1696,7 @@ class SqlModelTests(unittest.TestCase):
     def index(self, directory):
         """A scip-python index of SQLMODEL's names, ingested."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         package = "scip-python python app 0 "
         models = package + "`app.models`/"
@@ -1786,6 +1815,8 @@ class SqlModelTests(unittest.TestCase):
                     "lookups_unbound": 0,
                     "classes": 0,
                     "calls": 0,
+                    "values": 0,
+                    "row_writes": 0,
                 },
             },
         )
@@ -1833,6 +1864,8 @@ class SqlModelTests(unittest.TestCase):
                     "lookups_unbound": 0,
                     "classes": 0,
                     "calls": 0,
+                    "values": 0,
+                    "row_writes": 0,
                 },
             },
         )
@@ -1939,8 +1972,242 @@ class SqlAlchemyGenericTests(unittest.TestCase):
         )
         self.assertEqual(
             output.metadata.custom_metrics["sqlalchemy_access_resolution"]["generic"],
-            {"lookups": 4, "lookups_unbound": 0, "classes": 4, "calls": 2},
+            {
+                "lookups": 4,
+                "lookups_unbound": 0,
+                "classes": 4,
+                "calls": 2,
+                "values": 0,
+                "row_writes": 0,
+            },
         )
+
+
+SQLALCHEMY_GENERIC_VALUES = {
+    "pyproject.toml": '[project]\nname = "app"\n',
+    "app/__init__.py": "",
+    "app/models.py": "from sqlalchemy.orm import DeclarativeBase\n"
+    "class Base(DeclarativeBase):\n"
+    "    pass\n"
+    "class User(Base):\n"
+    '    __tablename__ = "users"\n'
+    "class Note(Base):\n"
+    '    __tablename__ = "notes"\n',
+    "app/repo.py": "from sqlalchemy import delete, select\n"
+    "from .models import User\n"
+    "class Repo[M]:\n"
+    "    def __init__(self, session, model: type[M]):\n"
+    "        self.session = session\n"
+    "        self.model = model\n"
+    "    def all(self):\n"
+    "        return self.session.scalars(select(self.model))\n"
+    "    def purge(self):\n"
+    "        self.session.execute(delete(self.model))\n"
+    "    def count(self):\n"
+    "        return len(list(self.all()))\n"
+    "    def add(self, data):\n"
+    "        row = self.model(**data)\n"
+    "        self.session.add(row)\n"
+    "        return row\n"
+    "class Users(Repo[User]):\n"
+    "    pass\n",
+    # Properties returning bound repositories.
+    "app/factory.py": "from .models import Note, User\n"
+    "from .repo import Repo, Users\n"
+    "class Repos:\n"
+    "    def __init__(self, session):\n"
+    "        self.session = session\n"
+    "    @property\n"
+    "    def notes(self):\n"
+    "        return Repo(self.session, Note)\n"
+    "    @property\n"
+    "    def users(self):\n"
+    "        return Users(self.session, User)\n",
+    # An object handed a repository, calling it through a field.
+    "app/crud.py": "class Crud[C]:\n"
+    "    def __init__(self, repo, logger):\n"
+    "        self.repo = repo\n"
+    "        self.logger = logger\n"
+    "    def remove(self):\n"
+    "        return self.repo.purge()\n"
+    "    def create(self, data):\n"
+    "        return self.repo.add(data)\n",
+    "app/handlers.py": "from .crud import Crud\n"
+    "from .factory import Repos\n"
+    "class NoteHandler:\n"
+    "    def __init__(self, session):\n"
+    "        self.repos = Repos(session)\n"
+    "    @property\n"
+    "    def repo(self):\n"
+    "        return self.repos.notes\n"
+    "    @property\n"
+    "    def mixins(self):\n"
+    "        return Crud[int](self.repo, None)\n"
+    "    def list_notes(self):\n"
+    "        return self.repo.all()\n"
+    "    def count_notes(self):\n"
+    "        return self.repo.count()\n"
+    "    def delete_note(self):\n"
+    "        return self.mixins.remove()\n"
+    "    def create_note(self, data):\n"
+    "        return self.mixins.create(data)\n"
+    "def users_listing(session):\n"
+    "    return Repos(session).users.all()\n"
+    "def unbound(repo):\n"
+    "    return repo.all()\n",
+}
+
+
+SQLALCHEMY_GENERIC_ROWS = {
+    "pyproject.toml": '[project]\nname = "app"\n',
+    "app/__init__.py": "",
+    "app/models.py": "from sqlalchemy.orm import DeclarativeBase\n"
+    "class Base(DeclarativeBase):\n"
+    "    def apply(self, **values):\n"
+    "        for key, value in values.items():\n"
+    "            setattr(self, key, value)\n"
+    "    def describe(self):\n"
+    "        return repr(self)\n"
+    "class Note(Base):\n"
+    '    __tablename__ = "notes"\n',
+    # Rows fetched by one method and changed or deleted by another.
+    "app/repo.py": "from sqlalchemy import select\n"
+    "from .models import Base\n"
+    "class Repo[M: Base]:\n"
+    "    def __init__(self, session, model: type[M]):\n"
+    "        self.session = session\n"
+    "        self.model = model\n"
+    "    def _query(self):\n"
+    "        return select(self.model)\n"
+    "    def _one(self, key) -> M:\n"
+    "        return self.session.execute(self._query()).scalars().one()\n"
+    "    def rename(self, key, name):\n"
+    "        row = self._one(key)\n"
+    "        row.name = name\n"
+    "    def remove(self, key):\n"
+    "        row = self._one(key)\n"
+    "        self.session.delete(row)\n"
+    "    def change(self, key, values):\n"
+    "        row = self._one(key)\n"
+    "        row.apply(**values)\n"
+    "    def describe(self, key):\n"
+    "        row = self._one(key)\n"
+    "        return row.describe()\n"
+    "    def save(self, row: M):\n"
+    '        setattr(row, "seen", True)\n'
+    "    def touch_all(self):\n"
+    "        for row in self.session.scalars(self._query()):\n"
+    "            row.seen = True\n",
+    "app/handlers.py": "from .models import Note\n"
+    "from .repo import Repo\n"
+    "def do_rename(session):\n"
+    '    Repo(session, Note).rename(1, "a")\n'
+    "def do_remove(session):\n"
+    "    Repo(session, Note).remove(1)\n"
+    "def do_change(session):\n"
+    "    Repo(session, Note).change(1, {})\n"
+    "def do_describe(session):\n"
+    "    Repo(session, Note).describe(1)\n"
+    "def do_save(session, row):\n"
+    "    Repo(session, Note).save(row)\n"
+    "def do_touch(session):\n"
+    "    Repo(session, Note).touch_all()\n",
+}
+
+
+@unittest.skipUnless(
+    PYTHON
+    and indexers.locate(indexers.INDEXERS["scip-python"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-python, the python grammar and the scip extra",
+)
+class SqlAlchemyGenericValueTests(unittest.TestCase):
+    def test_bound_repositories_followed_to_the_calls_using_them(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            write(root, SQLALCHEMY_GENERIC_VALUES)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+            ingested = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                DataContractTool(str(root)).analyze(
+                    "r", languages=["python"], scip_indexes=ingested
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        edges = sorted(
+            (
+                r.type,
+                names.get(r.source_match["qualified_name"]),
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.sqlalchemy-generic-binding"
+            and r.properties["bound_by"] == "value"
+        )
+        # unbound() is handed a repository nobody binds here: no link.
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "NoteHandler.count_notes", "notes"),
+                ("READS", "NoteHandler.list_notes", "notes"),
+                ("READS", "users_listing", "users"),
+                ("WRITES", "NoteHandler.create_note", "notes"),
+                ("WRITES", "NoteHandler.delete_note", "notes"),
+            ],
+        )
+
+
+@unittest.skipUnless(
+    PYTHON
+    and indexers.locate(indexers.INDEXERS["scip-python"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-python, the python grammar and the scip extra",
+)
+class SqlAlchemyGenericRowTests(unittest.TestCase):
+    def test_rows_fetched_elsewhere_written_where_changed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            write(root, SQLALCHEMY_GENERIC_ROWS)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+            ingested = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                DataContractTool(str(root)).analyze(
+                    "r", languages=["python"], scip_indexes=ingested
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        edges = {
+            (
+                r.type,
+                names.get(r.source_match["qualified_name"]),
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.sqlalchemy-generic-binding"
+            and r.properties["bound_by"] == "value"
+        }
+        # describe() only reads the row it fetches: no write.
+        self.assertEqual(
+            sorted(e for e in edges if e[0] == "WRITES"),
+            [
+                ("WRITES", "do_change", "notes"),
+                ("WRITES", "do_remove", "notes"),
+                ("WRITES", "do_rename", "notes"),
+                ("WRITES", "do_save", "notes"),
+                ("WRITES", "do_touch", "notes"),
+            ],
+        )
+        self.assertIn(("READS", "do_describe", "notes"), edges)
 
 
 TYPEORM_SCIP = {
@@ -2144,7 +2411,7 @@ class DrizzleColumnTests(unittest.TestCase):
         import re
 
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         drizzle = "scip-typescript npm drizzle-orm 0.45.3 pg-core/"
         database = drizzle + "`db.d.ts`/PgDatabase#"
@@ -2291,7 +2558,7 @@ class DrizzleScipTests(unittest.TestCase):
         import re
 
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         drizzle = "scip-typescript npm drizzle-orm 0.45.3 pg-core/"
         database = drizzle + "`db.d.ts`/PgDatabase#"
@@ -2420,7 +2687,7 @@ class TypeormScipTests(unittest.TestCase):
         import re
 
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         typeorm = "scip-typescript npm typeorm 0.3.28 "
         repository = typeorm + "repository/`Repository.d.ts`/Repository#"
@@ -2607,7 +2874,7 @@ class TypeormScipTests(unittest.TestCase):
         # nothing is linked through the index from the repositories, so the
         # name rule's links stay; the query builders still link.
         with mock.patch(
-            "deepthought.analysis_tools.data_contracts._receiver_facts",
+            "deepthought.analysis.tools.data_contracts.tool._receiver_facts",
             return_value=([], "failed"),
         ):
             edges, counts, orm = self.analyze(True)
@@ -2705,7 +2972,7 @@ class KyselyTests(unittest.TestCase):
         """A scip-typescript index whose method references are Kysely's,
         except add()'s insertInto and other.ts's selectFrom."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         kysely = "scip-typescript npm kysely 0.29.8 dist/`query-creator.d.ts`/"
         builder = (
@@ -2865,6 +3132,28 @@ class StatementTests(unittest.TestCase):
             with self.subTest(text=text):
                 statement = statement_tables(text)
                 self.assertEqual((statement.reads, statement.writes), (reads, writes))
+
+    def test_system_catalogs_are_listed_apart(self):
+        # Read by sqlglot, and by the token reader (text the code does not fix).
+        for text, catalogs in {
+            "SELECT table_name FROM INFORMATION_SCHEMA.TABLES t "
+            "JOIN pg_catalog.pg_class c ON true JOIN pg_attribute a ON true "
+            "JOIN users u ON true": (
+                "information_schema.tables",
+                "pg_catalog.pg_class",
+                "pg_catalog.pg_attribute",
+            ),
+            "SELECT name FROM sqlite_master UNION SELECT name FROM sys.databases": (
+                "sqlite_master",
+                "sys.databases",
+            ),
+            "SELECT reltuples FROM pg_class WHERE relname = '\x00'": (
+                "pg_catalog.pg_class",
+            ),
+            "SELECT * FROM users": (),
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(statement_tables(text).catalogs, catalogs)
 
     def test_jpql_names_entities_not_paths(self):
         statement = statement_tables(
@@ -3325,7 +3614,7 @@ class ScriptOrmTests(unittest.TestCase):
         of the prisma-client-js generator (namespace Prisma in index.d.ts),
         or of the prisma-client generator (a file per model)."""
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         client = (
             "scip-typescript npm app 1.0.0 src/generated/prisma/models/`User.ts`/"
@@ -3565,8 +3854,9 @@ class ScriptOrmTests(unittest.TestCase):
             self.assertIsNotNone(get_rule(relationship.properties["rule_id"]))
 
     def test_typeorm_entity_schema(self):
-        # An entity in a schema maps to the schema's table, the one raw SQL
-        # names the same way.
+        # An entity in a schema maps to the schema's table. SQL keys a table
+        # by its name alone, as every SQL reader does, so the raw SQL here
+        # (read as whole SQL text) names its own table.
         files = {
             "src/workflow-version.entity.ts": (
                 "import { Entity, PrimaryColumn } from 'typeorm';\n\n"
@@ -3594,10 +3884,12 @@ class ScriptOrmTests(unittest.TestCase):
         tables = sorted(
             n.properties["name"] for n in output.nodes if "DbTable" in n.labels
         )
-        self.assertEqual(tables, ["core.workflowversion"])
+        self.assertEqual(tables, ["core.workflowversion", "workflowversion"])
 
     def test_typeorm_release_of_an_entity(self):
-        from deepthought.typeorm_naming import project_release
+        from deepthought.analysis.adapters.frameworks.typeorm.naming import (
+            project_release,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             write(
@@ -3650,7 +3942,9 @@ class ScriptOrmTests(unittest.TestCase):
             )
 
     def test_typeorm_project_strategy_is_a_typeorm_class(self):
-        from deepthought.typeorm_naming import project_strategy
+        from deepthought.analysis.adapters.frameworks.typeorm.naming import (
+            project_strategy,
+        )
 
         asset = (
             "import { AssetNaming } from './asset-naming';\n"
@@ -3706,7 +4000,7 @@ class ScriptOrmTests(unittest.TestCase):
         NODE, "TypeORM's naming strategy is installed with npm from its registry"
     )
     def test_typeorm_project_naming_strategy(self):
-        from deepthought.typeorm_naming import (
+        from deepthought.analysis.adapters.frameworks.typeorm.naming import (
             _indexer_typescript,
             column_names,
             project_strategy,
@@ -3877,7 +4171,9 @@ model Peer {
 
 class PrismaVersionTests(unittest.TestCase):
     def test_installed_and_locked_versions_win_over_declared_ranges(self):
-        from deepthought.prisma_schema import project_version
+        from deepthought.analysis.adapters.frameworks.prisma.schema import (
+            project_version,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             write(directory, PRISMA_FOLDER)
@@ -3957,7 +4253,7 @@ class PrismaSchemaTests(unittest.TestCase):
         )
 
     def test_folders_rejections_and_missing_versions(self):
-        from deepthought.prisma_schema import read_schemas
+        from deepthought.analysis.adapters.frameworks.prisma.schema import read_schemas
 
         with tempfile.TemporaryDirectory() as directory:
             files = {k: v for k, v in PRISMA_FOLDER.items() if k.endswith(".prisma")}
@@ -4200,10 +4496,13 @@ export class Users {
   fragment() {
     return sql`, `;
   }
+  columns(table: string) {
+    return this.pool.any(sql`SELECT attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relname = ${table}`);
+  }
 }
 """,
     "other/package.json": "{}",
-    "other/map.js": """// No SQL driver: a query method here is not read.
+    "other/map.js": """// No SQL driver: the query call is not read, its whole SQL text is.
 export const run = (db) => db.query('SELECT * FROM votes');
 """,
 }
@@ -4227,14 +4526,18 @@ class ScriptSqlTests(unittest.TestCase):
                 r.properties["rule_id"],
             )
             for r in output.relationships
-            if r.type != "CONTAINS"
+            if r.type not in ("CONTAINS", "POSSIBLY_SHARED")
         )
         rule = "data-contracts.script-sql"
         self.assertEqual(
             rows,
             [
                 ("READS", "Users.byEmail", "users", rule),
+                # Catalogs read with text the code does not fix are kept.
+                ("READS", "Users.columns", "pg_catalog.pg_attribute", rule),
+                ("READS", "Users.columns", "pg_catalog.pg_class", rule),
                 ("READS", "getVotes", "votes", rule),
+                ("READS", "run", "votes", "data-contracts.sql-text"),
                 ("WRITES", "Users.remove", "wallets", rule),
                 ("WRITES", "record", "audit", rule),
                 ("WRITES", "record", "votes", rule),
@@ -4266,7 +4569,10 @@ class GoSqlTests(unittest.TestCase):
     def test_missing_go_fails_loudly(self):
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch("deepthought.go_facts.toolchain", return_value=None),
+            mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.toolchain",
+                return_value=None,
+            ),
         ):
             write(directory, GO_SQL)
             with self.assertRaises(GoMissing):
@@ -4316,7 +4622,10 @@ class GoSqlTests(unittest.TestCase):
         }
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch("deepthought.go_facts.collect", side_effect=unchecked),
+            mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.collect",
+                side_effect=unchecked,
+            ),
         ):
             write(directory, files)
             output = asyncio.run(
@@ -4349,7 +4658,10 @@ class GoSqlTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch("deepthought.go_facts.collect", side_effect=unchecked),
+            mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.collect",
+                side_effect=unchecked,
+            ),
         ):
             write(directory, GO_SQL)
             output = asyncio.run(
@@ -4369,6 +4681,8 @@ class GoSqlTests(unittest.TestCase):
             edges,
             [
                 ("MAPS_TO", "User", "accounts", "gorm-table-name"),
+                # Not run by a SQL package, but whole SQL text all the same.
+                ("READS", "Get", "nothing", "sql-text"),
                 ("READS", "Store.Find", "accounts", "go-sql"),
                 ("WRITES", "Store.Purge", "sessions", "go-sql"),
             ],
@@ -4413,7 +4727,10 @@ class GoSqlTests(unittest.TestCase):
         files["other/schema.sql"] = "CREATE TABLE accounts (id int);\n"
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch("deepthought.go_facts.collect", side_effect=unchecked),
+            mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.collect",
+                side_effect=unchecked,
+            ),
         ):
             write(directory, files)
             output = asyncio.run(
@@ -4428,6 +4745,8 @@ class GoSqlTests(unittest.TestCase):
         self.assertEqual(
             tables,
             [
+                # The SQL text of a file running no SQL package.
+                ("db/go/go.mod", "nothing"),
                 ("db/package.json", "accounts"),
                 ("db/package.json", "sessions"),
                 ("db/tools/package.json", "accounts"),
@@ -4443,6 +4762,7 @@ class GoSqlTests(unittest.TestCase):
             edges,
             [
                 ("MAPS_TO", "r::db/package.json::db-table::accounts"),
+                ("READS", "r::db/go/go.mod::db-table::nothing"),
                 ("READS", "r::db/package.json::db-table::accounts"),
                 ("WRITES", "r::db/package.json::db-table::sessions"),
             ],
@@ -4723,9 +5043,14 @@ class GoTypeFactsTests(unittest.TestCase):
             go_edges(output),
             [
                 ("MAPS_TO", "User", "users", "gorm-table-name-types"),
+                # Whole SQL text whoever runs it: a method of the code's own
+                # type, and a package constant (no declaration here, so its
+                # file) that a typed call also runs.
+                ("READS", "Lookup", "cached", "sql-text"),
                 ("READS", "Queries.GetAccount", "accounts", "go-sql-types"),
                 ("READS", "Queries.Steps", "categories", "go-sql-types"),
                 ("READS", "Queries.Steps", "jobs", "go-sql-types"),
+                ("READS", "store/queries.go", "accounts", "sql-text"),
                 ("WRITES", "Purge", "tokens", "go-sql-types"),
                 ("WRITES", "Queries.Archive", "archive", "go-sql-types"),
                 ("WRITES", "Queries.Steps", "feeds", "go-sql-types"),
@@ -4736,6 +5061,9 @@ class GoTypeFactsTests(unittest.TestCase):
             ],
         )
         metrics = output.metadata.custom_metrics
+        self.assertEqual(
+            metrics["sql_text_anywhere"], {"linked": 2, "linked_already": 8}
+        )
         # The loop's query is assigned in the loop: not known. Two calls
         # may run text the code does not fix (on one path or all), which
         # the token reader reads.
@@ -4983,15 +5311,32 @@ func use() { _ = tagTable }
         )
 
     def test_same_calls_unchecked(self):
-        # In files go/types did not check none of these is read: the files
+        # In files go/types did not check no SQL call is read (the files
         # that run SQL do not import a SQL package, and the TableName is a
-        # constant.
+        # constant), but each whole SQL text is, from its declaration.
         def unchecked(root, files, modules):
             return GoFacts(uncovered=dict.fromkeys(files, "not_checked"))
 
-        with mock.patch("deepthought.go_facts.collect", side_effect=unchecked):
+        with mock.patch(
+            "deepthought.analysis.adapters.languages.go.facts.collect",
+            side_effect=unchecked,
+        ):
             output = self.analyze(GO_TYPED)
-        self.assertEqual(go_edges(output), [])
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Lookup", "cached", "sql-text"),
+                ("READS", "Queries.Steps", "categories", "sql-text"),
+                ("READS", "Queries.Steps", "jobs", "sql-text"),
+                ("READS", "store/queries.go", "accounts", "sql-text"),
+                ("WRITES", "Purge", "tokens", "sql-text"),
+                ("WRITES", "Queries.Archive", "archive", "sql-text"),
+                ("WRITES", "Queries.Steps", "feeds", "sql-text"),
+                ("WRITES", "Queries.Twice", "audit", "sql-text"),
+                ("WRITES", "Queries.Twice", "sessions", "sql-text"),
+                ("WRITES", "store/migrations.go", "schema_version", "sql-text"),
+            ],
+        )
 
     def test_untyped_calls_fall_back_to_tree_sitter(self):
         files = {
@@ -5102,7 +5447,7 @@ def _module_proxy(directory, path, version, sources):
 
 class GoToolchainTests(unittest.TestCase):
     def test_wanted_toolchain(self):
-        from deepthought.go_facts import wanted_toolchain
+        from deepthought.analysis.adapters.languages.go.facts import wanted_toolchain
 
         for text, wanted in (
             ("module m\n\ngo 1.26.0\n", "go1.26.0"),
@@ -5114,7 +5459,7 @@ class GoToolchainTests(unittest.TestCase):
             self.assertEqual(wanted_toolchain(text), wanted)
 
     def test_module_cache_toolchain_only_when_newer_and_present(self):
-        from deepthought.go_facts import module_toolchain
+        from deepthought.analysis.adapters.languages.go.facts import module_toolchain
 
         with tempfile.TemporaryDirectory() as cache:
             info = {
@@ -5135,7 +5480,7 @@ class GoToolchainTests(unittest.TestCase):
             self.assertEqual(module_toolchain("go", info, older), "go")
 
     def test_declared_toolchain_older_or_newer_when_present(self):
-        from deepthought.go_facts import declared_toolchain
+        from deepthought.analysis.adapters.languages.go.facts import declared_toolchain
 
         with tempfile.TemporaryDirectory() as cache:
             info = {
@@ -5159,7 +5504,7 @@ class GoToolchainTests(unittest.TestCase):
             self.assertEqual(declared_toolchain("go", info, "module m\n"), "go")
 
     def test_installed_go_experiment_build_and_unreadable_version(self):
-        from deepthought.go_facts import (
+        from deepthought.analysis.adapters.languages.go.facts import (
             GoVersionUnreadable,
             installed_version,
             module_toolchain,
@@ -5626,7 +5971,7 @@ class SourceLimitTests(unittest.TestCase):
 
 class RailsTests(unittest.TestCase):
     def test_inflector_matches_active_support(self):
-        from deepthought.data_contracts import (
+        from deepthought.analysis.tools.data_contracts.tables import (
             rails_pluralize,
             rails_singularize,
             rails_table_name,
@@ -6160,6 +6505,106 @@ class GormGenericTests(unittest.TestCase):
         self.assertEqual(metrics["generic_bindings"], 6)
 
 
+GORM_PARAMETER = {
+    "go.mod": "module example.com/app\n\ngo 1.22\n\nrequire gorm.io/gorm v1.25.12\n",
+    "models/models.go": """package models
+
+type User struct{ ID int }
+
+func (User) TableName() string { return "users" }
+
+type Note struct{ ID int }
+
+func (Note) TableName() string { return "notes" }
+""",
+    # A save helper takes any value: each caller's argument names the model.
+    "store/store.go": """package store
+
+import (
+	"example.com/app/models"
+	"gorm.io/gorm"
+)
+
+type DB struct{ db *gorm.DB }
+
+func (d *DB) save(value any) error {
+	return d.db.Select("*").Updates(value).Error
+}
+
+func (d *DB) UpdateUser(user *models.User) error {
+	return d.save(user)
+}
+
+func (d *DB) UpdateNote(note models.Note) error {
+	return d.save(&note)
+}
+
+// An argument of an interface type names no model.
+func (d *DB) UpdateAny(v any) error {
+	return d.save(v)
+}
+
+// Updates with no Model takes its argument as the model.
+func (d *DB) Rename(note *models.Note) error {
+	return d.db.Updates(note).Error
+}
+
+// With a Model, the Model names it.
+func (d *DB) Touch(user *models.User) error {
+	return d.db.Model(user).Updates(map[string]any{"id": 1}).Error
+}
+
+// A call through an interface reaches the method that runs it.
+type Saver interface{ Keep(v any) error }
+
+func (d *DB) Keep(v any) error {
+	return d.db.Save(v).Error
+}
+
+func Archive(s Saver, note *models.Note) error {
+	return s.Keep(note)
+}
+
+// A parameter of a concrete type is the call's own model.
+func (d *DB) Create(user *models.User) error {
+	return d.db.Create(user).Error
+}
+""",
+}
+
+
+class GormParameterTests(unittest.TestCase):
+    @needs_go
+    @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
+    def test_a_helper_saving_any_value_writes_each_callers_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, GORM_PARAMETER)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["rule_id"].split(".", 1)[1],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("WRITES", "Archive", "notes", "gorm-parameter-binding"),
+                ("WRITES", "DB.Create", "users", "gorm-call"),
+                ("WRITES", "DB.Rename", "notes", "gorm-call"),
+                ("WRITES", "DB.Touch", "users", "gorm-call"),
+                ("WRITES", "DB.UpdateNote", "notes", "gorm-parameter-binding"),
+                ("WRITES", "DB.UpdateUser", "users", "gorm-parameter-binding"),
+            ],
+        )
+
+
 class XormTests(unittest.TestCase):
     @needs_go
     @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
@@ -6201,7 +6646,7 @@ class GormTests(unittest.TestCase):
     @needs_go
     @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
     def test_default_names_come_from_gorm(self):
-        from deepthought.gorm_naming import table_names
+        from deepthought.analysis.adapters.frameworks.gorm.naming import table_names
 
         # GORM's NamingStrategy at the version the module selects; these are
         # gorm.io/gorm 1.25.12's answers.
@@ -6285,7 +6730,8 @@ class GormTests(unittest.TestCase):
         metrics = output.metadata.custom_metrics
         self.assertEqual(metrics["gorm_default_table_names"], 2)
         self.assertEqual(
-            metrics["gorm_access_resolution"], {"linked": 6, "not_a_model": 1}
+            metrics["gorm_access_resolution"],
+            {"linked": 6, "not_a_model": 1, "parameter": 1},
         )
 
     @needs_go
@@ -6325,8 +6771,8 @@ class GormTests(unittest.TestCase):
         )
 
     def test_chains_through_table_and_variables(self):
-        from deepthought.data_contracts import extract_gorm
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.data_contracts.tables import extract_gorm
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         source = b"""package db
 
@@ -6358,8 +6804,8 @@ func Summary(conn *gorm.DB, id string) {
         )
 
     def test_variadic_records_and_their_range_elements_name_the_model(self):
-        from deepthought.data_contracts import extract_gorm
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.data_contracts.tables import extract_gorm
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         source = b"""package db
 
@@ -6389,7 +6835,7 @@ func UpdateUsage(conn *gorm.DB, records ...Usage) {
     @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
     def test_columns_and_field_accesses(self):
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         m = "scip-go gomod example.com/shop v0 `example.com/shop/models`/"
         documents = {
@@ -6948,7 +7394,7 @@ export const buildUser = () => User.create({});
 
 class SequelizeTests(unittest.TestCase):
     def test_default_names_match_sequelize(self):
-        from deepthought.data_contracts import (
+        from deepthought.analysis.tools.data_contracts.tables import (
             inflection_pluralize,
             inflection_underscore,
             sequelize_table_name,
@@ -7099,7 +7545,7 @@ class PhpSqlTests(unittest.TestCase):
 
 class LaravelTests(unittest.TestCase):
     def test_default_names_match_laravel(self):
-        from deepthought.data_contracts import laravel_table_name
+        from deepthought.analysis.tools.data_contracts.tables import laravel_table_name
 
         for name, table in (
             ("UserProfile", "user_profiles"),
@@ -7196,12 +7642,9 @@ class GraphCase(unittest.IsolatedAsyncioTestCase):
     files = WORKSPACE
 
     async def asyncSetUp(self):
-        from deepthought.graph_queries import GraphQueryService
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.query.service import GraphQueryService
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],
@@ -8027,7 +8470,10 @@ $this->em->find(App\\Entity\\Invoice::class, 1);
 
 class DoctrineTests(unittest.TestCase):
     def test_default_names_follow_the_naming_strategy(self):
-        from deepthought.data_contracts import doctrine_strategies, doctrine_table_name
+        from deepthought.analysis.tools.data_contracts.tables import (
+            doctrine_strategies,
+            doctrine_table_name,
+        )
 
         self.assertEqual(
             doctrine_table_name("App\\Entity\\BlogPost", "default"), "BlogPost"
@@ -8157,7 +8603,7 @@ class TypeormColumnTests(unittest.TestCase):
         import re
 
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         typeorm = "scip-typescript npm typeorm 0.3.28 "
         repository = typeorm + "repository/`Repository.d.ts`/Repository#"
@@ -8414,7 +8860,7 @@ class DjangoColumnTests(unittest.TestCase):
 
     def index(self, directory):
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         models = "scip-python python site 0 `blog.models`/"
         documents = {
@@ -8588,7 +9034,7 @@ class SqlalchemyColumnTests(unittest.TestCase):
 
     def index(self, directory):
         import deepthought
-        from deepthought._scip import scip_pb2 as wire
+        from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
         m = "scip-python python site 0 `app.models`/"
         documents = {
@@ -8778,7 +9224,7 @@ class TypedRepositoryAcrossLanguagesTests(unittest.TestCase):
         # into a copy it removes; the checker typing this.repo's
         # Repository<User> installs its own. The Go module inside the
         # package reads the same table node.
-        from deepthought.indexers import index_for_analysis
+        from deepthought.analysis.tools.scip.indexers import index_for_analysis
 
         def unchecked(root, files, modules):
             return GoFacts(uncovered=dict.fromkeys(files, "not_checked"))
@@ -8792,7 +9238,10 @@ class TypedRepositoryAcrossLanguagesTests(unittest.TestCase):
                 directory, scratch, repository_id="r", languages=["typescript"]
             )
             self.assertFalse((Path(directory) / "db/node_modules").exists())
-            with mock.patch("deepthought.go_facts.collect", side_effect=unchecked):
+            with mock.patch(
+                "deepthought.analysis.adapters.languages.go.facts.collect",
+                side_effect=unchecked,
+            ):
                 output = asyncio.run(
                     DataContractTool(directory).analyze(
                         "r", languages=["typescript", "go"], scip_indexes=indexes
@@ -8918,6 +9367,14 @@ TYPEORM_NAMED = {
         "  keep(a: any) { return this.ds.getRepository('accounts').save(a); }\n"
         "  unknown() { return this.ds.getRepository('Nothing').find(); }\n"
         "  lone(scope: string) { return this.manager.label<LoneEntity>(scope, 'lone'); }\n"
+        "  async held(scope: string) {\n"
+        "    const repo = await this.manager.getRepository(scope, 'Account');\n"
+        "    return repo.find();\n"
+        "  }\n"
+        "  async passed(scope: string) {\n"
+        "    const repo = await this.manager.getRepository(scope, 'Account');\n"
+        "    return this.keep(repo);\n"
+        "  }\n"
         "  async drafts(repo: AuditedRepository<NoteEntity>) {\n"
         "    await repo.find();\n"
         "    await repo.label();\n"
@@ -8943,8 +9400,10 @@ class TypeormNamedEntityTests(unittest.TestCase):
         # at TypeORM's own getRepository. Without a type argument the text
         # is looked up as TypeORM does: an entity's class name or table.
         # Text given to a parameter that reaches no target (label) names
-        # nothing.
-        from deepthought.indexers import index_for_analysis
+        # nothing. A repository kept in a variable is read or written as the
+        # methods later called on it say (held: find reads); one handed on
+        # (passed) is used in a way not seen here: both.
+        from deepthought.analysis.tools.scip.indexers import index_for_analysis
 
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -8978,18 +9437,21 @@ class TypeormNamedEntityTests(unittest.TestCase):
                 ("MAPS_TO", "User", "users", "typeorm-entity-name"),
                 ("READS", "ItemService.accounts", "accounts", "typeorm-entity-text"),
                 ("READS", "ItemService.drafts", "note_record", "typeorm-scip"),
+                ("READS", "ItemService.held", "accounts", "typeorm-entity-text"),
                 ("READS", "ItemService.list", "item", "typeorm-scip"),
                 ("READS", "ItemService.notes", "note_record", "typeorm-scip"),
+                ("READS", "ItemService.passed", "accounts", "typeorm-entity-text"),
                 ("WRITES", "ItemService.add", "item", "typeorm-scip"),
                 ("WRITES", "ItemService.drafts", "note_record", "typeorm-scip"),
                 ("WRITES", "ItemService.keep", "accounts", "typeorm-entity-text"),
+                ("WRITES", "ItemService.passed", "accounts", "typeorm-entity-text"),
             ],
         )
         named = output.metadata.custom_metrics["name_texts"]
         self.assertEqual(named["classes"], 2)
         self.assertEqual(named["linked"], 2)
         # A text no entity has (Nothing) links nothing.
-        self.assertEqual(named["text_linked"], 2)
+        self.assertEqual(named["text_linked"], 4)
         self.assertEqual(named["text_not_an_entity"], 1)
 
 
@@ -9139,8 +9601,8 @@ class GoTableTextTests(unittest.TestCase):
         # callers' texts on to it (through two helpers for star), and the
         # chain after Table says whether the table is read or written. A
         # text that reaches no Table (Label) names nothing.
-        from deepthought import indexers
-        from deepthought.indexers import index_for_analysis
+        from deepthought.analysis.tools.scip import indexers
+        from deepthought.analysis.tools.scip.indexers import index_for_analysis
 
         if not indexers.locate(indexers.INDEXERS["scip-go"]):
             self.skipTest("Install scip-go")

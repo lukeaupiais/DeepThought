@@ -182,7 +182,7 @@ OCCURRENCES = {
 def scip_index(sources, occurrences, directory):
     """A scip-python index of ``occurrences`` in ``sources``, ingested."""
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-python"
@@ -205,7 +205,7 @@ def scip_index(sources, occurrences, directory):
 
 
 def analyze(sources, occurrences):
-    from deepthought.analysis_tools import TreeSitterTool
+    from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
     with (
         tempfile.TemporaryDirectory() as directory,
@@ -248,7 +248,9 @@ class FactTests(unittest.TestCase):
     def test_only_calls_that_may_be_depends_or_security_are_kept(self):
         import ast
 
-        from deepthought.fastapi_dependencies import dependency_facts
+        from deepthought.analysis.adapters.frameworks.fastapi.dependencies import (
+            dependency_facts,
+        )
 
         tree = ast.parse(
             "from fastapi import Depends as Inject, Query as Q\n"

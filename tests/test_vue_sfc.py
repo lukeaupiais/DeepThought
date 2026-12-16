@@ -1,5 +1,5 @@
 """Vue single-file components read as their script blocks
-(deepthought.vue_sfc)."""
+(deepthought.analysis.adapters.frameworks.vue.sfc)."""
 
 import asyncio
 import hashlib
@@ -10,12 +10,15 @@ import shutil
 import tempfile
 import unittest
 
-from deepthought import vue_sfc
-from deepthought.analysis_tools.data_contracts import DataContractTool
-from deepthought.analysis_tools.service_contracts import ServiceContractTool
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
-from deepthought.engine import analyze_repository
-from deepthought.ts_modules import with_compiler_modules
+from deepthought.analysis.adapters.frameworks.vue import sfc as vue_sfc
+from deepthought.analysis.tools.tree_sitter import embedded_scripts
+from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.engine.orchestrator import analyze_repository
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    with_compiler_modules,
+)
 
 from typescript_ready import needs_typescript
 
@@ -94,9 +97,11 @@ class ScriptSourceTests(unittest.TestCase):
         source = "<t>é</t>\r\n<script>\nlet x = 1;\n</script>\n".encode()
         start = source.index(b"\nlet")
         end = source.index(b"</script>")
-        masked = vue_sfc.script_source(
+        masked = embedded_scripts.script_source(
             source,
-            vue_sfc.Component((vue_sfc.ScriptBlock(start, end, None, False),), ()),
+            embedded_scripts.Component(
+                (embedded_scripts.ScriptBlock(start, end, None, False),), ()
+            ),
         )
         self.assertEqual(len(masked), len(source))
         self.assertEqual(masked[start:end], source[start:end])

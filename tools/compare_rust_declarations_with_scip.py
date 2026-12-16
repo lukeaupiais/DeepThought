@@ -28,8 +28,8 @@ import tree_sitter
 import tree_sitter_rust
 
 import deepthought
-from deepthought.engine import RUST_ITEM_MACROS
-from deepthought.syntax import RustExpander
+from deepthought.analysis.engine.orchestrator import RUST_ITEM_MACROS
+from deepthought.analysis.tools.tree_sitter.syntax import RustExpander
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Descriptor endings of the declarations compared: functions and methods

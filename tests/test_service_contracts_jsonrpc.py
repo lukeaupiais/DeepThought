@@ -9,7 +9,7 @@ import unittest
 
 from go_stubs import go_mod, go_stub_files, needs_go
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from typescript_ready import needs_typescript
 
 READY = all(

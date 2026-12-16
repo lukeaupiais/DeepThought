@@ -5,9 +5,13 @@ asks for them (lists_fold); elsewhere a list stays unknown text."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.folding import ITEMS, Folder, lists_fold
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.syntax import make_parser
+from deepthought.analysis.tools.service_contracts.folding import (
+    ITEMS,
+    Folder,
+    lists_fold,
+)
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_go"

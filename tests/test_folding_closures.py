@@ -6,8 +6,8 @@ function's callers in Python, JavaScript/TypeScript and Go alike."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.folding import Folder
-from deepthought.syntax import make_parser
+from deepthought.analysis.tools.service_contracts.folding import Folder
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
 READY = (
     importlib.util.find_spec("tree_sitter")

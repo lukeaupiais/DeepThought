@@ -66,8 +66,8 @@ class Neo4jEvaluationTests(unittest.TestCase):
         self.response = asyncio.run(self.query())
 
     async def query(self):
-        from deepthought.graph_cli import connection_settings
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.apps.graph_cli import connection_settings
+        from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager
 
         manager = Neo4jConnectionManager(**connection_settings())
@@ -86,7 +86,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
         asyncio.run(self.clean())
 
     async def clean(self):
-        from deepthought.graph_cli import connection_settings
+        from deepthought.apps.graph_cli import connection_settings
         from deepthought.storage.graph import Neo4jConnectionManager
 
         manager = Neo4jConnectionManager(**connection_settings())
@@ -259,7 +259,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-m",
-                    "deepthought.graph_cli",
+                    "deepthought.apps.graph_cli",
                     "search",
                     "--repository-id",
                     self.graph["repo_url"],
@@ -284,7 +284,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
 
                     parameters = StdioServerParameters(
                         command=sys.executable,
-                        args=["-m", "deepthought.graph_mcp"],
+                        args=["-m", "deepthought.apps.mcp_server"],
                         env=env,
                     )
                     async with stdio_client(parameters) as streams:
@@ -309,7 +309,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
                 self.assertEqual(event["run_id"], "transport-run")
                 self.assertEqual(event["content_hash"], self.graph["content_hash"])
                 self.assertEqual(
-                    event["interface"], "deepthought.graph_queries.GraphQueryService"
+                    event["interface"], "deepthought.query.service.GraphQueryService"
                 )
 
     def test_contaminated_or_reused_baseline_is_not_accepted(self):
@@ -331,7 +331,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
 
     def test_foreign_graph_is_rejected_before_import(self):
         async def foreign(create):
-            from deepthought.graph_cli import connection_settings
+            from deepthought.apps.graph_cli import connection_settings
             from deepthought.storage.graph import Neo4jConnectionManager
 
             async with Neo4jConnectionManager(**connection_settings()) as manager:
@@ -351,9 +351,55 @@ class Neo4jEvaluationTests(unittest.TestCase):
         finally:
             asyncio.run(foreign(False))
 
+    async def _run(self, query):
+        from deepthought.apps.graph_cli import connection_settings
+        from deepthought.storage.graph import Neo4jConnectionManager
+
+        async with Neo4jConnectionManager(**connection_settings()) as manager:
+            async with manager.driver.session(database=manager.database) as session:
+                result = await session.run(query, repo=self.graph["repo_url"])
+                return [dict(r) async for r in result]
+
+    def test_another_graph_of_the_snapshot_is_replaced(self):
+        # As other engine code would have written it: other facts, another hash.
+        asyncio.run(
+            self._run(
+                'MATCH (n:Symbol {repo_url:$repo}) SET n.name="older"'
+                " WITH count(*) AS c MATCH (s:AnalysisSnapshot {repo_url:$repo})"
+                ' SET s.content_hash="older"'
+            )
+        )
+        again = prepare_neo4j(PACK, SOURCE)
+        self.assertEqual(again["neo4j"]["content_hash"], self.graph["content_hash"])
+        older = asyncio.run(
+            self._run('MATCH (n {repo_url:$repo}) WHERE n.name="older" RETURN n')
+        )
+        self.assertEqual(older, [])
+
+    def test_a_verified_graph_is_read_back_again_unless_trusted(self):
+        from deepthought.evaluation import neo4j as evaluation_neo4j
+        from deepthought.evaluation import readback
+
+        read = readback.read_digests
+        calls = []
+
+        def counted(*args):
+            calls.append(args)
+            return read(*args)
+
+        with patch.object(readback, "read_digests", side_effect=counted):
+            prepare_neo4j(PACK, SOURCE)
+            self.assertEqual(len(calls), 1)
+            with patch.dict(
+                os.environ, {evaluation_neo4j.TRUST_VERIFIED_VARIABLE: "1"}
+            ):
+                trusted = prepare_neo4j(PACK, SOURCE)
+            self.assertEqual(len(calls), 1)
+        self.assertEqual(trusted["neo4j"]["content_hash"], self.graph["content_hash"])
+
     def test_readback_rejects_actual_database_corruption(self):
         async def corrupt():
-            from deepthought.graph_cli import connection_settings
+            from deepthought.apps.graph_cli import connection_settings
             from deepthought.storage.graph import Neo4jConnectionManager
 
             async with Neo4jConnectionManager(**connection_settings()) as manager:

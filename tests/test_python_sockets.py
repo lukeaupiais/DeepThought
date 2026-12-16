@@ -3,7 +3,7 @@ Flask-SocketIO), as scip-python resolves the libraries' methods."""
 
 import unittest
 
-from deepthought.service_contracts import python_sockets
+from deepthought.analysis.tools.service_contracts import python_sockets
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""import socketio
@@ -46,7 +46,7 @@ FLASK = "scip-python python Flask-SocketIO 5.4.1 flask_socketio/{}"
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class PythonSocketTests(unittest.TestCase):
     def test_emits_and_handlers_name_their_events(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("python", ".py").parse(SOURCE)
         references = {
@@ -89,7 +89,7 @@ class PythonSocketTests(unittest.TestCase):
         )
 
     def test_a_helper_takes_the_events_its_callers_pass(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("python", ".py").parse(SOURCE)
         references = {

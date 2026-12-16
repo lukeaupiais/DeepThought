@@ -9,8 +9,8 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from deepthought import indexers
-from deepthought.go_dependencies import download
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.adapters.languages.go.dependencies import download
 
 
 def write(root, files):
@@ -197,7 +197,7 @@ class IndexedModulesTest(_ProxyTest):
         (run,) = report["runs"]
         if run["index"] is None:
             return root, report, run, set()
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(run["index"]).read_bytes())
@@ -210,7 +210,9 @@ class IndexedModulesTest(_ProxyTest):
         self.module(root / "sub", "example.com/dep")
         # Built only on Windows: a platform pass of its own.
         write(root, {"win_windows.go": "package main\n\nfunc win() {}\n"})
-        from deepthought import go_dependencies
+        from deepthought.analysis.adapters.languages.go import (
+            dependencies as go_dependencies,
+        )
 
         with patch.object(
             go_dependencies, "download", wraps=go_dependencies.download
@@ -298,7 +300,7 @@ class IndexedModulesTest(_ProxyTest):
         self.assertTrue(runs["."]["dependencies"]["joined"])
         self.assertNotIn("joined", runs["lib"]["dependencies"])
         self.assertNotIn("warning", report["coverage"]["main.go"])
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(runs["."]["index"]).read_bytes())
@@ -346,7 +348,10 @@ if __name__ == "__main__":
 
 class ModuleCacheTest(unittest.TestCase):
     def test_one_engine_module_cache_for_every_go_command(self):
-        from deepthought.go_facts import _environment, module_cache
+        from deepthought.analysis.adapters.languages.go.facts import (
+            _environment,
+            module_cache,
+        )
 
         self.assertEqual(
             module_cache({"DEEPTHOUGHT_GO_MODCACHE": "/m", "DEEPTHOUGHT_CACHE": "/c"}),

@@ -8,8 +8,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.django_urls import _regex_path
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.django_urls import _regex_path
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -88,7 +88,7 @@ HANDLERS = []
 
 def scip_index(directory, files=FILES, occurrences=OCCURRENCES):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-python"
@@ -132,7 +132,11 @@ def analyze(indexed, files=FILES, occurrences=OCCURRENCES):
             for r in output.relationships
             if r.type == "HANDLES"
         )
-        from deepthought.syntax import extract, make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            extract,
+            make_parser,
+            parse_source,
+        )
 
         names = {}
         for path, text in files.items():

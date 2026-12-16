@@ -9,7 +9,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from deepthought.plan_view import (  # noqa: E402
+from deepthought.apps.viewer.plan_view import (
     plan_notes,
     planned_boxes,
     graph_plan_entry,
@@ -273,12 +273,9 @@ class ReviewTests(unittest.TestCase):
 )
 class StoredPlanTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
-        from deepthought.system_view import SystemViews
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
+        from deepthought.apps.viewer.system_view import SystemViews
         from test_components import contract_outputs
 
         self.manager = Neo4jConnectionManager(
@@ -456,7 +453,11 @@ class OverlayPlacesTests(unittest.TestCase):
         self.assertIsNone(added["line"])
 
     def test_a_plan_layer_reads_as_places(self):
-        from deepthought.plan_view import layer_places, plan_decisions, plan_notes
+        from deepthought.apps.viewer.plan_view import (
+            layer_places,
+            plan_decisions,
+            plan_notes,
+        )
 
         node = lambda key, role, file, line, **kw: {  # noqa: E731
             "key": key,
@@ -537,7 +538,7 @@ class OverlayPlacesTests(unittest.TestCase):
         )
 
     def test_a_decision_and_an_edit_of_the_same_code_count_once(self):
-        from deepthought.plan_view import one_change_each
+        from deepthought.apps.viewer.plan_view import one_change_each
 
         places = [
             {"role": "change", "file": "a/x.py", "line": 3, "name": "m.f"},
@@ -726,7 +727,7 @@ class FieldPlanTests(unittest.TestCase):
     def test_a_plan_sits_on_the_field_or_the_part_its_code_is_in(self):
         import asyncio
 
-        from deepthought.system_view import SystemViews
+        from deepthought.apps.viewer.system_view import SystemViews
 
         views = SystemViews(None)
 
@@ -759,8 +760,8 @@ class FieldPlanTests(unittest.TestCase):
         import asyncio
         from unittest import mock
 
-        from deepthought import plan_loop
-        from deepthought.system_view import SystemViews
+        from deepthought.planning import loop as plan_loop
+        from deepthought.apps.viewer.system_view import SystemViews
 
         views = SystemViews(None)
         export = {

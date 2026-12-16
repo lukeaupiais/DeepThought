@@ -6,18 +6,25 @@ when reporting model performance. Scripted controls validate the harness only.
 """
 
 import asyncio
+import atexit
+import gc
 import json
+import logging
 import math
+import posixpath
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
-from ..canonical_json import json_sha256
+from ..common.canonical_json import json_sha256
+
+logger = logging.getLogger(__name__)
 
 FACT_KEYS = ("file", "symbol", "kind", "line")
 USAGE_KEYS = (
@@ -218,18 +225,7 @@ def _verify_source(scenario, workspace):
         if revision != scenario["source"]["revision"]:
             raise ValueError("Public checkout revision differs from pinned scenario")
         try:
-            committed_bytes = 0
-            for name, expected in scenario["source"]["files"].items():
-                object_name = revision + ":" + name
-                size = int(git("cat-file", "-s", object_name))
-                committed_bytes += size
-                if size > 4_000_000 or committed_bytes > 100_000_000:
-                    raise ValueError("Pinned source exceeds file or aggregate budget")
-                content = git("cat-file", "blob", object_name, binary=True)
-                if len(content) != size or sha256(content).hexdigest() != expected:
-                    raise ValueError(
-                        "Public source bytes differ from pinned commit: " + name
-                    )
+            _verify_committed(root, revision, scenario["source"]["files"])
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError(
                 "Selected public file is not a blob in the pinned commit"
@@ -239,6 +235,55 @@ def _verify_source(scenario, workspace):
         "files_sha256": _digest(scenario["source"]["files"]),
         "revision": revision,
     }
+
+
+def _verify_committed(root, revision, files):
+    """Check each manifest file's bytes against the blob the pinned commit
+    holds, through one ``git cat-file --batch`` (one process for the whole
+    manifest instead of two per file). Raises ValueError for a budget or
+    byte mismatch and SubprocessError when a name is not a blob there."""
+    names = list(files)
+    if any("\n" in name for name in names):
+        # The batch protocol is line based: such a name cannot be asked.
+        raise subprocess.SubprocessError("Manifest name holds a line break")
+    process = subprocess.Popen(
+        ["git", "--no-optional-locks", "-C", str(root), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    asked = "".join(revision + ":" + name + "\n" for name in names).encode()
+    writer = threading.Thread(target=_write_all, args=(process.stdin, asked))
+    writer.start()
+    try:
+        committed_bytes = 0
+        for name in names:
+            header = process.stdout.readline().split()
+            if len(header) != 3 or header[1] != b"blob":
+                raise subprocess.SubprocessError("Not a blob: " + name)
+            size = int(header[2])
+            committed_bytes += size
+            if size > 4_000_000 or committed_bytes > 100_000_000:
+                raise ValueError("Pinned source exceeds file or aggregate budget")
+            content = process.stdout.read(size)
+            process.stdout.read(1)  # the line break after each object
+            if len(content) != size or sha256(content).hexdigest() != files[name]:
+                raise ValueError(
+                    "Public source bytes differ from pinned commit: " + name
+                )
+    finally:
+        process.kill()
+        writer.join()
+        process.stdout.close()
+        process.wait()
+
+
+def _write_all(stream, data):
+    try:
+        stream.write(data)
+        stream.close()
+    except (BrokenPipeError, ValueError):
+        pass  # The reader stopped early; it reports why.
 
 
 def _tool_access(value):
@@ -261,7 +306,7 @@ def _index_scip(scenario, workspace, directory, repository):
     receipt of each run and the ingested indexes. A scenario file left
     without an index by a missing, failing or wrong-version indexer stops
     the preparation."""
-    from deepthought.indexers import required_indexes
+    from deepthought.analysis.tools.scip.indexers import required_indexes
 
     report, indexes = required_indexes(
         workspace,
@@ -279,6 +324,8 @@ def _index_scip(scenario, workspace, directory, repository):
                 "version": run["version"],
                 "status": run["status"],
                 "receipt_sha256": run.get("receipt_sha256"),
+                # What the facts read from the index carry as ``receipt``.
+                "stamp_sha256": run.get("stamp_sha256"),
             }
             for run in report["runs"]
         ],
@@ -288,6 +335,14 @@ def _index_scip(scenario, workspace, directory, repository):
             if entry["status"] != "covered"
         ),
     }
+    from deepthought.analysis.tools.scip.indexers import _dependencies_complete
+
+    while len(_INDEXED_COMPLETE) >= 8:
+        _INDEXED_COMPLETE.pop(next(iter(_INDEXED_COMPLETE)))
+    _INDEXED_COMPLETE[id(receipts)] = (
+        receipts,
+        all(_dependencies_complete(run.get("dependencies")) for run in report["runs"]),
+    )
     return receipts, indexes
 
 
@@ -296,7 +351,128 @@ def _index_scip(scenario, workspace, directory, repository):
 SCIP_TOOLS = frozenset({"tree-sitter", "data-contracts", "service-contracts"})
 
 
-def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
+# Tools that take the Go call graph (go_callgraph.analyzed_calls).
+CALL_GRAPH_TOOLS = frozenset({"tree-sitter", "service-contracts"})
+
+
+def _check_go_early(scenario, workspace):
+    """Start what the Go tools need from the scenario's Go modules, beside
+    the indexers instead of after them: the call graph (for a tool in
+    CALL_GRAPH_TOOLS), in a process of its own, and the type checker's
+    facts (go_facts), in a thread whose runs this process keeps for every
+    tool that asks for them. Both start once the modules' requirements are
+    in the module cache (downloaded in that thread first). Returns the
+    thread, to join before a tool runs; a failure is left for the tool that
+    asks to meet."""
+    from deepthought.analysis.adapters.languages.go import (
+        callgraph as go_callgraph,
+        facts as go_facts,
+    )
+
+    files = tuple(scenario["source"]["files"])
+    go_files = [name for name in files if name.endswith(".go")]
+    declared = sorted(
+        {
+            posixpath.dirname(name)
+            for name in files
+            if posixpath.basename(name) == "go.mod"
+        },
+        key=len,
+        reverse=True,
+    )
+    # The modules holding Go files, each file in its innermost module.
+    modules = sorted(
+        {
+            next(
+                (m for m in declared if not m or name.startswith(m + "/")),
+                None,
+            )
+            for name in go_files
+        }
+        - {None}
+    )
+    if not modules:
+        return None
+
+    def check():
+        # The modules' requirements first: on a box whose module cache does
+        # not hold them yet, the call graph and the type checker would load
+        # none of the packages that import them, and keep those failures.
+        # The indexers' own download then finds them in the cache.
+        from deepthought.analysis.adapters.languages.go.dependencies import download
+        from deepthought.analysis.tools.scip.indexers import go_modules
+
+        with tempfile.TemporaryDirectory(prefix="deepthought-go-early-") as scratch:
+            try:
+                download(workspace, go_modules(workspace) or ["."], Path(scratch))
+            except Exception:
+                logger.debug("downloading Go modules early failed", exc_info=True)
+        if scenario["tool"] in CALL_GRAPH_TOOLS:
+            go_callgraph.start_early(workspace, files)
+        try:
+            go_facts.collect(workspace, go_files, modules)
+        except Exception:
+            logger.debug("checking Go modules early failed", exc_info=True)
+
+    thread = threading.Thread(target=check, name="go-facts-early", daemon=True)
+    thread.start()
+    return thread
+
+
+def _read_early(scenario, tool, repository):
+    """Read and parse the workspace in a thread beside the SCIP indexers, for
+    a tool that reads it as its first step (``read_sources``): the tool's own
+    read then reuses every unchanged file. Returns the thread, to join before
+    the tool runs; a failure is left for the tool's own read to meet."""
+    read_sources = getattr(tool, "read_sources", None)
+    if read_sources is None:
+        return None
+
+    def read():
+        try:
+            read_sources(
+                repository,
+                languages=set(scenario["languages"]),
+                file_patterns=list(scenario["source"]["files"]),
+            )
+        except Exception:
+            logger.debug("reading the workspace early failed", exc_info=True)
+
+    thread = threading.Thread(target=read, name="read-early", daemon=True)
+    thread.start()
+    return thread
+
+
+def _shared_dict(output):
+    """``output.to_dict()`` without copying the records: the dict holds the
+    output's own labels, properties and matches. Nothing here changes them,
+    and copying a large graph took longer than every check made on it."""
+    # Fresh acyclic dicts only: a collection pass would walk the whole output.
+    paused = gc.isenabled()
+    gc.disable()
+    try:
+        return {
+            "nodes": [vars(node).copy() for node in output.nodes],
+            "relationships": [vars(rel).copy() for rel in output.relationships],
+            "metadata": output.metadata.to_dict(),
+        }
+    finally:
+        if paused:
+            gc.enable()
+
+
+def prepare(
+    scenario,
+    workspace,
+    *,
+    registry=None,
+    tool_access=None,
+    scip=None,
+    outputs=None,
+    digest_output=True,
+    on_analysed=None,
+    verified=None,
+):
     """Run a registered tool and prepare separate actor contexts plus private oracle.
 
     The returned preparation contains private grading material. Give actors ONLY
@@ -306,6 +482,15 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
     this harness neither executes the descriptor nor verifies service contents.
     ``scip``, a dict, keeps the ingested SCIP indexes for later calls on the
     same scenario: tools contributing to one graph are indexed once.
+    ``outputs``, a list, receives the tool's StandardizedOutput (it shares its
+    records with ``private_tool_output``). ``digest_output=False`` leaves
+    ``tool_output_sha256`` None for a caller that combines several outputs
+    and digests the combination instead. ``on_analysed`` is called once the
+    tool's source analysis is in memory for later tools to reuse
+    (engine.AFTER_ANALYSIS), or before returning if the tool made none.
+    ``verified``, a source check (``_verify_source``) the caller made on this
+    scenario's workspace, stands in for this call's checks: the caller checks
+    the source again after its last call.
     """
     scenario = (
         load_scenario(scenario)
@@ -313,11 +498,18 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
         else validate_scenario(scenario)
     )
     access = None if tool_access is None else _tool_access(tool_access)
-    before = _verify_source(scenario, workspace)
+    if verified is None:
+        before = _verify_source(scenario, workspace)
+    elif verified.get("files_sha256") == _digest(
+        scenario["source"]["files"]
+    ) and verified.get("workspace") == str(Path(workspace).resolve(strict=True)):
+        before = verified
+    else:
+        raise ValueError("Verified source is not this scenario's workspace")
     if registry is None:
-        from deepthought.analysis_tools import tool_registry
+        from deepthought.analysis.engine.tools import load_tools
 
-        registry = tool_registry
+        registry = load_tools()
     tool = registry.get_tool(scenario["tool"], Path(before["workspace"]))
     if tool is None:
         raise ValueError("Unknown analysis tool: " + scenario["tool"])
@@ -325,6 +517,39 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
         raise ValueError("Scenario requests an unsupported tool language")
     started = time.monotonic()
     repository = scenario["source"].get("repository", "synthetic://" + scenario["id"])
+    kept_key = _kept_key(scenario, before, tool)
+    kept = _kept_output(kept_key)
+    if kept is not None:
+        indexed, output = kept
+        data = _shared_dict(output)
+    else:
+        indexed, output, recorded = _run_prepared_tool(
+            scenario, before, tool, repository, scip, on_analysed
+        )
+        on_analysed = None
+        data = _shared_dict(output)
+        _keep_output(kept_key, indexed, output, data, recorded)
+    if on_analysed is not None:
+        on_analysed()
+    if outputs is not None:
+        outputs.append(output)
+    del output
+    # Refuses what is not canonical JSON, as _json would, without its text.
+    data_sha256 = _digest(data) if digest_output else None
+    if verified is None and _verify_source(scenario, workspace) != before:
+        raise ValueError("Source changed during tool preparation")
+    return _prepared(
+        scenario, before, tool, access, indexed, data, data_sha256, started
+    )
+
+
+def _run_prepared_tool(scenario, before, tool, repository, scip, on_analysed=None):
+    """(SCIP receipts, tool output, what code produced them) for one tool's
+    run on the verified workspace."""
+    from ..analysis.engine.code_trace import Trace, trace
+
+    recorded = Trace()
+    recorded.complete = True
     scratch = tempfile.mkdtemp(prefix="deepthought-scip-")
     try:
         # The tree-sitter tool binds calls from the pinned SCIP indexers, as
@@ -333,12 +558,29 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
             indexed, scip_indexes = None, []
         elif scip is not None and "indexes" in scip:
             indexed, scip_indexes = scip["indexes"]
+            # The code that made the shared indexes made this output too.
+            _merge_trace(recorded, scip.get("trace"))
         else:
-            indexed, scip_indexes = _index_scip(
-                scenario, before["workspace"], scratch, repository
-            )
+            checking = None
+            if "go" in scenario["languages"]:
+                checking = _check_go_early(scenario, before["workspace"])
+            try:
+                with trace() as indexing:
+                    reading = _read_early(scenario, tool, repository)
+                    try:
+                        indexed, scip_indexes = _index_scip(
+                            scenario, before["workspace"], scratch, repository
+                        )
+                    finally:
+                        if reading is not None:
+                            reading.join()
+            finally:
+                if checking is not None:
+                    checking.join()
+            _merge_trace(recorded, indexing)
             if scip is not None:
                 scip["indexes"] = (indexed, scip_indexes)
+                scip["trace"] = indexing
 
         async def run_tool():
             try:
@@ -353,16 +595,274 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
             finally:
                 await tool.cleanup()
 
-        output = asyncio.run(run_tool())
+        from ..analysis.engine import orchestrator as engine
+
+        called = []
+
+        def analysed():
+            called.append(True)
+            on_analysed()
+
+        if on_analysed is not None:
+            engine.AFTER_ANALYSIS.append(analysed)
+        try:
+            with trace() as running:
+                output = asyncio.run(run_tool())
+        finally:
+            if on_analysed is not None and analysed in engine.AFTER_ANALYSIS:
+                engine.AFTER_ANALYSIS.remove(analysed)
+        if on_analysed is not None and not called:
+            on_analysed()
+        _merge_trace(recorded, running)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    data = output.to_dict()
-    del output
-    # Refuses what is not canonical JSON, as _json would, without its text.
-    data_sha256 = _digest(data)
-    after = _verify_source(scenario, workspace)
-    if before != after:
-        raise ValueError("Source changed during tool preparation")
+    return indexed, output, recorded
+
+
+def _merge_trace(into, recorded):
+    if recorded is None or not recorded.complete:
+        into.complete = False
+        return
+    into.functions |= recorded.functions
+    into.programs |= recorded.programs
+
+
+# A tool's kept output is reused when nothing that decides it changed
+# (``_kept_key``, ``deepthought.analysis.engine.code_trace``); set to 0 to
+# always run tools.
+REUSE_VARIABLE = "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS"
+# The most bytes kept outputs take; the least recently used go first.
+KEPT_BYTES_VARIABLE = "DEEPTHOUGHT_KEPT_OUTPUT_BYTES"
+KEPT_BYTES = 4 * 1024**3
+# Bumped when what a kept output means changes.
+KEPT_OUTPUT_VERSION = 2
+# The environment variables a tool's output can depend on: the engine's own
+# settings and those of the toolchains it runs (Go, Python and pip, Node and
+# its package managers, the JVM, Rust) and the locale. The rest of the
+# environment (credentials, proxies, terminal and session variables, which
+# change from one shell to the next) only decides whether a download
+# succeeds, and an output made from a failed one is not kept. Which program
+# a name on PATH ran is recorded with the code (``code_trace``), so PATH
+# itself is left out.
+_DECIDING = (
+    "DEEPTHOUGHT_",
+    "GO",
+    "CGO_",
+    "PIP_",
+    "PYTHON",
+    "UV_",
+    "VIRTUAL_ENV",
+    "NODE_",
+    "NPM_CONFIG_",
+    "YARN_",
+    "PNPM_",
+    "COREPACK_",
+    "BUN_",
+    "JAVA_",
+    "MAVEN_",
+    "GRADLE_",
+    "CARGO_",
+    "RUSTUP_",
+    "LANG",
+    "LC_",
+    "TZ",
+)
+# Engine settings that do not change what a tool produces.
+_UNDECIDING = ("DEEPTHOUGHT_CODE_TRACE", "DEEPTHOUGHT_NEO4J_")
+
+
+def _kept_key(scenario, before, tool):
+    """The name of a tool's kept output for this scenario and workspace
+    state, or None when outputs are not reused here: the scenario, the
+    pinned revision and the files outside it the workspace holds (changed or
+    untracked, ignored files aside), the tool and the environment. Which
+    code ran is checked when the output is read (``code_trace``)."""
+    import os
+
+    if os.environ.get(REUSE_VARIABLE, "1") == "0" or before.get("revision") is None:
+        return None
+    try:
+        status = subprocess.run(
+            [
+                "git",
+                "--no-optional-locks",
+                "-C",
+                before["workspace"],
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
+            capture_output=True,
+            timeout=300,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    local = []
+    for entry in status.split(b"\0"):
+        if len(entry) > 3:
+            path = Path(before["workspace"]) / os.fsdecode(entry[3:])
+            try:
+                content = sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                content = None
+            local.append([os.fsdecode(entry), content])
+    environment = sorted(
+        [name, value]
+        for name, value in os.environ.items()
+        if name.upper().startswith(_DECIDING) and not name.startswith(_UNDECIDING)
+    )
+    return _digest(
+        {
+            "version": KEPT_OUTPUT_VERSION,
+            "scenario": _digest(scenario),
+            "source": before,
+            "local": local,
+            "tool": [tool.metadata.name, tool.metadata.version],
+            "environment": _digest(environment),
+        }
+    )
+
+
+def _kept_path(key):
+    from ..common.cache import cache_directory
+
+    return cache_directory() / "tool-outputs" / key[:2] / key
+
+
+def _kept_output(key):
+    """(SCIP receipts, tool output) kept under ``key`` by a run of the same
+    code, or None."""
+    import os
+    import pickle
+
+    from ..analysis.engine.code_trace import unchanged
+
+    if key is None:
+        return None
+    _wait_for_writers()
+    directory = _kept_path(key)
+    try:
+        if not unchanged(json.loads((directory / "code.json").read_text())):
+            return None
+        with open(directory / "output.pickle", "rb") as stream:
+            kept = pickle.load(stream)
+        # Most recently used: kept longest (``_prune_kept``).
+        os.utime(directory / "output.pickle")
+        return kept
+    except (OSError, ValueError, EOFError, pickle.UnpicklingError):
+        return None
+
+
+def _keep_output(key, indexed, output, data, recorded):
+    """Keep a successful output whose code was fully traced, made from
+    indexes whose dependencies were all installed."""
+    import os
+
+    if key is None or not recorded.complete:
+        return
+    metrics = data.get("metadata", {}).get("custom_metrics", {})
+    if metrics.get("analysis_status") != "succeeded" or data["metadata"].get("errors"):
+        return
+    if not _scip_dependencies_complete(indexed):
+        return
+    directory = _kept_path(key)
+    # Writing pays off only on a later run: a child process writes it while
+    # this one goes on, when memory holds a copy of this process.
+    from ..common.tool_processes import affordable_children
+
+    _wait_for_writers()
+    if affordable_children(1):
+        pid = os.fork()
+        if pid:
+            _WRITERS.append(pid)
+            return
+        try:
+            # The collector would visit every object, copying its page.
+            gc.disable()
+            _write_kept(directory, indexed, output, recorded)
+        finally:
+            os._exit(0)
+    _write_kept(directory, indexed, output, recorded)
+
+
+# Processes writing kept outputs (_keep_output); waited for before a kept
+# output is read, and before this process exits.
+_WRITERS = []
+atexit.register(lambda: _wait_for_writers())
+
+
+def _wait_for_writers():
+    import os
+
+    while _WRITERS:
+        try:
+            os.waitpid(_WRITERS.pop(), 0)
+        except ChildProcessError:
+            pass
+
+
+def _write_kept(directory, indexed, output, recorded):
+    import os
+    import pickle
+
+    from ..analysis.engine.code_trace import fingerprint
+
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        staged = directory / f".output.{os.getpid()}"
+        with open(staged, "wb") as stream:
+            pickle.dump((indexed, output), stream, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(staged, directory / "output.pickle")
+        staged = directory / f".code.{os.getpid()}"
+        staged.write_text(json.dumps(fingerprint(recorded)))
+        os.replace(staged, directory / "code.json")
+    except OSError:
+        return
+    _prune_kept(directory.parent.parent)
+
+
+def _prune_kept(root):
+    """Delete the least recently used kept outputs past the byte budget."""
+    import os
+
+    try:
+        budget = int(os.environ.get(KEPT_BYTES_VARIABLE, KEPT_BYTES))
+    except ValueError:
+        budget = KEPT_BYTES
+    entries = []
+    for directory in root.glob("*/*"):
+        try:
+            used = (directory / "output.pickle").stat().st_mtime
+            size = sum(f.stat().st_size for f in directory.iterdir())
+        except OSError:
+            continue
+        entries.append((used, size, directory))
+    total = sum(size for _, size, _ in entries)
+    for _, size, directory in sorted(entries, key=lambda entry: entry[0]):
+        if total <= budget:
+            break
+        shutil.rmtree(directory, ignore_errors=True)
+        total -= size
+
+
+def _scip_dependencies_complete(indexed):
+    """Whether every SCIP run behind these receipts installed all it needed
+    (``indexers._dependencies_complete``): an output made while an install
+    failed is made again next time."""
+    if indexed is None:
+        return True
+    found = _INDEXED_COMPLETE.get(id(indexed))
+    return found is not None and found[0] is indexed and found[1]
+
+
+# {id(receipts): (receipts, whether their runs' installs were complete)} for
+# the last indexes ``_index_scip`` made.
+_INDEXED_COMPLETE = {}
+
+
+def _prepared(scenario, before, tool, access, indexed, data, data_sha256, started):
     metrics = data.get("metadata", {}).get("custom_metrics", {})
     status = metrics.get("analysis_status", "unknown")
     model_tokens = metrics.get("model_tokens")

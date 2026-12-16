@@ -9,10 +9,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
-from deepthought.service_contracts import openapi_specs
-from deepthought.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.core.tools.evidence import get_rule
+from deepthought.analysis.tools.service_contracts import openapi_specs
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 from typescript_ready import needs_typescript
 
 READY = (

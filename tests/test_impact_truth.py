@@ -42,7 +42,7 @@ CALLS = (
 
 
 def index_bytes():
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
 
     index = scip_pb2.Index()
     for path, definitions in DEFINITIONS.items():
@@ -308,7 +308,9 @@ class NestedFunctionTests(unittest.TestCase):
             "})\n",
             "utf-8",
         )
-        from deepthought.ts_modules import with_compiler_modules
+        from deepthought.analysis.adapters.languages.typescript.modules import (
+            with_compiler_modules,
+        )
 
         # TypeScript imports are the compiler's.
         result = with_compiler_modules(

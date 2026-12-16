@@ -68,9 +68,12 @@ def edges(result):
 
     Locations are ``("@", file, line)`` so a transformation can map them.
     """
-    from deepthought.calls import resolve_calls
-    from deepthought.imports import resolve_imports
-    from deepthought.inheritance import resolve_rust_impls, resolve_supertypes
+    from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
+    from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
+    from deepthought.analysis.tools.tree_sitter.inheritance import (
+        resolve_rust_impls,
+        resolve_supertypes,
+    )
 
     defs = {d.id: ("@", d.file, d.line, d.symbol, d.kind) for d in result.definitions}
 
@@ -137,7 +140,9 @@ def source_files(root, languages):
 
 def analyze(root, languages):
     import deepthought
-    from deepthought.ts_modules import with_compiler_modules
+    from deepthought.analysis.adapters.languages.typescript.modules import (
+        with_compiler_modules,
+    )
 
     return with_compiler_modules(
         deepthought.analyze_repository(

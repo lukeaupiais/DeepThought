@@ -5,7 +5,7 @@ to its own callers."""
 import types
 import unittest
 
-from deepthought.service_contracts.script_constants import (
+from deepthought.analysis.tools.service_contracts.script_constants import (
     _NEEDED,
     ScriptCalls,
     ScriptConstants,
@@ -30,7 +30,7 @@ export function main() {
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class NeededArgumentTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("javascript", ".js").parse(SOURCE)
         self.calls = ScriptCalls(

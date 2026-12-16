@@ -1,0 +1,13 @@
+---
+/** A row of `Stat` cards that wraps on narrow screens. */
+---
+
+<div class="stat-grid"><slot /></div>
+
+<style>
+	.stat-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+		gap: 1.375rem;
+	}
+</style>

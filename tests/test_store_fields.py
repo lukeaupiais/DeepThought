@@ -4,8 +4,8 @@ handled action leads to, and whole-slice sites standing for every field."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts import store_actions, store_slices
-from deepthought.service_contracts.messaging import MessageEndpoint
+from deepthought.analysis.tools.service_contracts import store_actions, store_slices
+from deepthought.analysis.tools.service_contracts.messaging import MessageEndpoint
 from test_python_jobs import READY
 
 SCRIPT_READY = READY and importlib.util.find_spec("tree_sitter_typescript")
@@ -47,7 +47,7 @@ IF = b"""function ui(state, action) {
 
 
 def _parse(content):
-    from deepthought.syntax import make_parser
+    from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
     return make_parser("typescript", ".ts").parse(content)
 

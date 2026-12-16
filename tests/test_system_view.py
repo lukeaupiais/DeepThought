@@ -8,14 +8,14 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.system_view import (
+from deepthought.apps.viewer.system_view import (
     VIEW_FORMAT,
     SystemViews,
     assemble_service_map,
     line_id,
     strongest,
 )
-from deepthought.view_server import ViewServer
+from deepthought.apps.viewer.server import ViewServer
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec("neo4j")
 JAVA = importlib.util.find_spec("tree_sitter_java")
@@ -189,7 +189,7 @@ class ImpactCacheTests(unittest.IsolatedAsyncioTestCase):
                 return {"id": f"{path}#{line}", "name": "f", "file": path, "line": line}
 
         views = Here(driver=None)
-        with mock.patch("deepthought.blast_radius.blast_radius", walk):
+        with mock.patch("deepthought.query.blast_radius.blast_radius", walk):
             first = await views.lens_impact("r", "s", "a.go", 3)
             again = await views.lens_impact("r", "s", "a.go", 3)
             await views.lens_impact("r", "s", "a.go", 9)
@@ -429,13 +429,10 @@ class ServerTests(unittest.TestCase):
 )
 class StoredViewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.analysis_tools import ComponentsTool
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
-        from deepthought.system_view import SystemViews
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
+        from deepthought.apps.viewer.system_view import SystemViews
         from test_components import DEPENDENCIES, contract_outputs, write
 
         self.manager = Neo4jConnectionManager(

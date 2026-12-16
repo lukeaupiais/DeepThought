@@ -9,8 +9,8 @@ import unittest
 
 import deepthought
 from deepthought import analyze_repository
-from deepthought.models import AnalysisResult
-from deepthought.calls import (
+from deepthought.core.models import AnalysisResult
+from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_IMPORTED_NAME,
     CALL_TS_COMPILER_EXPORT,
     CALL_TS_EXPORT_CONFLICT,
@@ -18,11 +18,12 @@ from deepthought.calls import (
     CALL_SELF_METHOD,
     resolve_calls,
 )
-from deepthought.imports import (
-    resolve_imports,
+from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    TYPESCRIPT_COMPILER_MODULE,
+    with_compiler_modules,
 )
-from deepthought.syntax import identifier
-from deepthought.ts_modules import TYPESCRIPT_COMPILER_MODULE, with_compiler_modules
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_javascript"
@@ -727,7 +728,7 @@ class JavaScriptDifferentialTests(unittest.TestCase):
         )
 
     def test_import_edges_match_scip_witnessed_file_dependencies(self):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         output = asyncio.run(
             TreeSitterTool(FIXTURE).analyze("r", languages=["javascript"])

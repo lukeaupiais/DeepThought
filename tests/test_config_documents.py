@@ -10,9 +10,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import indexers
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.config_documents import ConfigDocuments
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.config_documents import (
+    ConfigDocuments,
+)
 
 from go_stubs import go_mod, go_stub_files, needs_go
 

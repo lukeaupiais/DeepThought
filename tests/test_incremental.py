@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought._version import __version__
-from deepthought.engine import analyze_repository, reusable_files
+from deepthought.analysis.engine.orchestrator import analyze_repository, reusable_files
 
 READY = all(
     importlib.util.find_spec(name)
@@ -255,7 +255,9 @@ class IncrementalIndexTests(unittest.TestCase):
             scope = [str(root), "--repository-id", repo, "--language", "python"]
 
             def index(*extra):
-                result = run_module("deepthought.graph_cli", "index", *scope, *extra)
+                result = run_module(
+                    "deepthought.apps.graph_cli", "index", *scope, *extra
+                )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout)
 

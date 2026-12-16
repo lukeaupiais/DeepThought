@@ -8,8 +8,8 @@ import unittest
 
 import test_plan_check
 from test_plan_check import READY, SERVICES, SOURCES
-from deepthought.plan_check import parse_plan
-from deepthought.plan_review import _owners
+from deepthought.planning.check import parse_plan
+from deepthought.planning.review import _owners
 
 
 class ReplaceTests(unittest.TestCase):

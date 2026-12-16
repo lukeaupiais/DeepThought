@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 READY = (
     importlib.util.find_spec("tree_sitter")
@@ -121,8 +121,8 @@ class ContractCoverageTests(unittest.TestCase):
         # must come with linked or partial coverage for its files. Rules of
         # edges that are not sites (NON_SITE_RULES: what a site carries) are
         # not coverage's.
-        import deepthought.analysis_tools.service_contracts as contracts
-        from deepthought.analysis_tools.evidence import _RULES
+        import deepthought.analysis.tools.service_contracts.tool as contracts
+        from deepthought.core.tools.evidence import _RULES
 
         self.assertTrue(contracts.CONTRACT_READERS)
         resolved = sorted(

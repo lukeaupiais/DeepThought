@@ -1,7 +1,7 @@
 import unittest
 
-from deepthought import answer_format as fmt
-from deepthought import plan_loop
+from deepthought.query import answer_format as fmt
+from deepthought.planning import loop as plan_loop
 
 
 def _row(file, name, kind, auto=None, test=False):
@@ -104,6 +104,19 @@ EXPORT = {
             "keeps its signature and behaviour",
         ),
         _place("svc/far.go", "Far", "retest", "open"),
+        # Open, in a file no step changes, but its only way in is code
+        # step e1 changes: e1 keeps or removes it.
+        dict(_place("svc/hook.go", "Hook.Run", "retest", "open"), only=["e1"]),
+        # Decided covered by that step: named with it too.
+        dict(
+            _place("svc/hook3.go", "Hook3.Run", "retest", "covered", True),
+            only=["e1"],
+        ),
+        # The same tag on a place a note cleared stays out.
+        dict(
+            _place("svc/hook2.go", "Hook2.Run", "retest", "not_affected", True),
+            only=["e1"],
+        ),
         _place("svc/caller.go", "useIt", "forced", "open"),
         _place("svc/check_test.go", "TestCheck", "retest", "change", True),
     ],
@@ -142,7 +155,14 @@ class AnswerDecisionsTests(unittest.TestCase):
 class FinalAnswerTests(unittest.TestCase):
     def test_the_answer_is_written_from_the_plan(self):
         out = plan_loop.final_answer(EXPORT)
-        changes, _, left = out.partition("## Reached by the change")
+        # The second section lists what the change reaches without a step;
+        # its heading depends on whether the exact rules are on.
+        head = (
+            "## Uses what the change changes"
+            if plan_loop._exact()
+            else "## Reached by the change"
+        )
+        changes, _, left = out.partition(head)
         self.assertIn("`svc/check.go`: `Check` (1): Check tightens", changes)
         self.assertIn(
             "`svc/api.go`: `API.getThing` (1): getThing checks first", changes
@@ -152,7 +172,24 @@ class FinalAnswerTests(unittest.TestCase):
         # it does not change, held code nobody named, places decided covered
         # or not affected, and test code are left out.
         self.assertIn("`svc/api.go`: `API.listThings` (1)", left)
-        for gone in ("Far", "helperInside", "health", "stillWorks", "TestCheck"):
+        self.assertIn(
+            "`svc/hook.go`: `Hook.Run` (1): only code e1 changes uses it: "
+            "kept or removed with that step (Check tightens)",
+            left,
+        )
+        self.assertIn(
+            "`svc/hook3.go`: `Hook3.Run` (1): only code e1 changes uses it: "
+            "kept or removed with that step (Check tightens)",
+            changes,
+        )
+        for gone in (
+            "Far",
+            "helperInside",
+            "health",
+            "stillWorks",
+            "TestCheck",
+            "Hook2",
+        ):
             self.assertNotIn(gone, out)
 
 

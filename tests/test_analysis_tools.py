@@ -11,19 +11,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools import (
-    AnalysisTool,
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.base import AnalysisTool, ToolCapability
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
-    ToolCapability,
     ToolExecutionMetadata,
-    ToolRegistry,
-    TreeSitterTool,
-    tool_registry,
 )
+from deepthought.analysis.engine.tools import load_tools
+from deepthought.core.tools.registry import ToolRegistry
 
 from evidence_fixtures import FIXTURE_EVIDENCE
+
+tool_registry = load_tools()
 
 GRAMMARS = all(
     importlib.util.find_spec(name) is not None
@@ -124,12 +125,12 @@ class RegistryTests(unittest.TestCase):
     def test_import_does_not_load_optional_analyzer_or_storage_dependencies(self):
         code = """
 import sys
-import deepthought.analysis_tools as tools
+from deepthought.analysis.engine.tools import load_tools
 import deepthought.storage.graph
-import deepthought.graph_queries
-import deepthought.graph_cli
-import deepthought.graph_mcp
-assert [m.name for m in tools.tool_registry.list_tools()] == ['components', 'data-contracts', 'scip', 'service-contracts', 'tree-sitter']
+import deepthought.query.service
+import deepthought.apps.graph_cli
+import deepthought.apps.mcp_server
+assert [m.name for m in load_tools().list_tools()] == ['components', 'data-contracts', 'scip', 'service-contracts', 'tree-sitter']
 for module in ('tree_sitter', 'tree_sitter_python', 'tree_sitter_typescript', 'neo4j', 'mcp', 'torch'):
     assert module not in sys.modules, module
 """
@@ -146,7 +147,7 @@ for module in ('tree_sitter', 'tree_sitter_python', 'tree_sitter_typescript', 'n
         with self.assertRaises(ValueError):
             tool.get_performance_estimate(-1)
         with patch(
-            "deepthought.analysis_tools.tree_sitter.importlib.util.find_spec",
+            "deepthought.analysis.tools.tree_sitter.tool.importlib.util.find_spec",
             return_value=None,
         ):
             self.assertFalse(asyncio.run(tool.check_availability()))
@@ -196,7 +197,10 @@ class ContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "sample.py").write_text("class Available: pass\n")
             tool = TreeSitterTool(Path(root))
-            with patch("deepthought.engine.make_parser", side_effect=ImportError):
+            with patch(
+                "deepthought.analysis.engine.orchestrator.make_parser",
+                side_effect=ImportError,
+            ):
                 result = asyncio.run(tool.analyze("fixture", {"python"}))
             self.assertEqual(
                 result.metadata.custom_metrics["analysis_status"], "failed"

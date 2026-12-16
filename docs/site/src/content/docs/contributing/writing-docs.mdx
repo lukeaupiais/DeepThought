@@ -1,0 +1,126 @@
+---
+title: Writing documentation
+description: Where pages live, which format to use and how to add figures to a page.
+sidebar:
+  order: 1
+---
+
+import { FileTree } from '@astrojs/starlight/components';
+
+The site is built with [Astro Starlight](https://starlight.astro.build) from
+`docs/site/` in the repository.
+
+<FileTree>
+- docs/site/
+  - astro.config.mjs sidebar and site settings
+  - public/ files served as they are
+  - src/
+    - components/design/ figures and layout pieces for design documents
+      - graph/ one component per figure of the graph design document
+      - planning/ one component per figure of the planning design document
+    - content/docs/ Markdown and MDX pages
+      - getting-started/
+      - architecture/
+      - design/ the design documents, as MDX
+      - guides/
+      - reference/
+      - research/
+      - contributing/
+    - styles/design-document.css styles shared by the design documents
+</FileTree>
+
+## Run the site
+
+```sh
+cd docs/site
+npm ci
+npm run dev
+```
+
+The site reloads on every save. Before opening a pull request, run both
+checks:
+
+```sh
+npm run check   # type-checks Astro components and page front matter
+npm run build   # builds the static site in dist/ and fails on broken links
+```
+
+The build fails on a link to a page or heading that does not exist.
+
+## Pick a format
+
+| Format | Use it for | Where |
+| --- | --- | --- |
+| Markdown (`.md`) | Most pages: guides, reference, explanations | `src/content/docs/` |
+| MDX (`.mdx`) | A page that needs components such as tabs, cards or a file tree | `src/content/docs/` |
+| Custom Astro page (`.astro`) | A page that cannot be written as Markdown at all | `src/pages/` |
+
+### Markdown and MDX pages
+
+A file in `src/content/docs/` becomes a page at the same path:
+`src/content/docs/guides/tracing-impact.md` is served at `/guides/tracing-impact/`.
+Each page starts with front matter:
+
+```md
+---
+title: Tracing the impact of a change
+description: Find every place across services that a change reaches.
+sidebar:
+  order: 2
+---
+```
+
+The sections for guides, reference and research list their pages
+automatically; `sidebar.order` sets the order. Getting started and
+architecture are listed the same way. Starlight's
+[components](https://starlight.astro.build/components/using-components/) can be
+used in MDX pages.
+
+### Design documents and figures
+
+The design documents are MDX pages in `src/content/docs/design/`. Their text,
+tables and code are Markdown; each drawing is an Astro component that wraps an
+SVG in the shared `Figure` frame, and its caption is written in the page:
+
+```mdx
+import '../../../styles/design-document.css';
+import { LayerStack } from '../../../components/design/graph';
+
+## The layers
+
+<LayerStack>The ten layers. Each section below takes one band.</LayerStack>
+```
+
+A figure component lives next to the others of its document, for example
+`src/components/design/graph/LayerStack.astro`, and is exported from that
+folder's `index.ts`:
+
+```astro
+---
+import Figure from '../Figure.astro';
+---
+
+<Figure>
+	<svg viewBox="0 0 1200 400" role="img" aria-label="What the drawing shows.">…</svg>
+	<slot slot="caption" />
+</Figure>
+```
+
+Draw with `currentColor` for ink, `var(--bg)` for box fills and `var(--soft)`
+for shaded areas, so the figure follows the light and dark themes. In an
+`.astro` file a `{` or `}` in SVG text starts an expression: write `&#123;`
+and `&#125;` instead.
+
+`src/components/design/` also holds `SectionNav` (a row of section links),
+`StatGrid` with `Stat` (large numbers with a line of text) and `CodeGrid`
+(code blocks side by side). Importing `design-document.css` gives the page a
+wider content column and the small evidence labels
+(`<span class="ev r">resolved</span>`, `ev p`, `ev n`, `ev s`).
+
+### Custom Astro pages
+
+A page that cannot be written as Markdown can be any Astro page in
+`src/pages/`, using Starlight's `StarlightPage` component to keep the site's
+header, sidebar and search. A custom page is not listed in the sidebar by
+itself: add a `link` entry for it in `astro.config.mjs`. Links to it are not
+checked by the build.

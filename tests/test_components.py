@@ -9,20 +9,21 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought import deploy_facts
-from deepthought.analysis_tools import ComponentsTool, TreeSitterTool
-from deepthought.analysis_tools.evidence import get_rule
-from deepthought.components import (
+from deepthought.analysis.tools.components import deploy_facts
+from deepthought.analysis.tools.components.tool import ComponentsTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.evidence import get_rule
+from deepthought.analysis.tools.components.manifests import (
     Component,
     enclosing_components,
     extract_components,
     scan_components,
 )
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )
-from deepthought.deployments import compose_declarations
+from deepthought.analysis.tools.components.deployments import compose_declarations
 from deploy_tools_ready import needs_deploy_tools
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -291,11 +292,11 @@ class DependencyTests(unittest.TestCase):
         # A Go program that builds Kubernetes objects gives them its go.mod
         # as their manifest and no root; the module's replace directories
         # and requirements are the module's, not theirs.
-        from deepthought.component_dependencies import (
+        from deepthought.analysis.tools.components.dependencies import (
             Dependency,
             resolve_dependencies,
         )
-        from deepthought.components import Component
+        from deepthought.analysis.tools.components.manifests import Component
 
         app = Component("go_module", "install/installer/go.mod", "example/installer")
         lib = Component("go_module", "common/go.mod", "example/common")
@@ -497,7 +498,7 @@ JAVA = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
 
 
 async def contract_outputs(directory, repo):
-    from deepthought.analysis_tools.service_contracts import ServiceContractTool
+    from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
     write(directory, CONTRACTS)
     return [
@@ -567,7 +568,9 @@ SHARED_ENV = {
 class SharedSettingTests(unittest.TestCase):
     @needs_deploy_tools
     def test_a_shared_env_file_links_only_the_units_reading_it(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             write(directory, SHARED_ENV)
@@ -650,7 +653,9 @@ class SharedClientTests(unittest.TestCase):
     )
     @needs_deploy_tools
     def test_a_shared_client_package_counts_only_the_clients_a_unit_calls(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             write(directory, SHARED_CLIENTS)
@@ -677,8 +682,8 @@ class SharedClientTests(unittest.TestCase):
 
 class MessagingContractTests(unittest.TestCase):
     def test_consumers_use_the_publishers_package(self):
-        from deepthought.analysis_tools.components import bind_contract_users
-        from deepthought.analysis_tools.contracts import NodeData, RelationshipData
+        from deepthought.analysis.tools.components.tool import bind_contract_users
+        from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def package(root):
             manifest = root + "/go.mod"
@@ -748,8 +753,8 @@ class MessagingContractTests(unittest.TestCase):
         self.assertEqual(counts, {"contract_links": 2})
 
     def test_code_in_no_package_counts_in_its_build_context_units(self):
-        from deepthought.analysis_tools.components import bind_contract_users
-        from deepthought.analysis_tools.contracts import NodeData, RelationshipData
+        from deepthought.analysis.tools.components.tool import bind_contract_users
+        from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def component(kind, manifest, name, root=None):
             properties = {
@@ -1310,12 +1315,9 @@ class KubernetesTests(unittest.TestCase):
 )
 class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.graph_queries import GraphQueryService
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
+        from deepthought.query.service import GraphQueryService
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],
@@ -1412,7 +1414,7 @@ class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([i["path"] for i in rest["items"]], ["web/src/index.ts"])
 
     async def test_dependencies_and_component_impact(self):
-        from deepthought.storage.graph import WriteCoordinator
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         repo = self.repo + "-deps"
         self.addAsyncCleanup(self.remove_repo, repo)
@@ -1460,7 +1462,7 @@ class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(JAVA, "Provision the java grammar")
     async def test_component_impact_crosses_http_contracts(self):
-        from deepthought.storage.graph import WriteCoordinator
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         repo = self.repo + "-contracts"
         self.addAsyncCleanup(self.remove_repo, repo)
@@ -1500,7 +1502,7 @@ class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(YAML, "Provision PyYAML")
     async def test_component_impact_reaches_deployments(self):
-        from deepthought.storage.graph import WriteCoordinator
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         found = {}
         for name, files in (("k8s", KUBERNETES), ("compose", COMPOSE)):
@@ -1607,8 +1609,10 @@ if __name__ == "__main__":
 
 class WorkloadPackageTests(unittest.TestCase):
     def _resolve(self, *workloads):
-        from deepthought.components import Component
-        from deepthought.deployments import resolve_workload_deployments
+        from deepthought.analysis.tools.components.manifests import Component
+        from deepthought.analysis.tools.components.deployments import (
+            resolve_workload_deployments,
+        )
 
         packages = [
             Component("node_package", "bridge/package.json", "@acme/bridge"),
@@ -1622,7 +1626,7 @@ class WorkloadPackageTests(unittest.TestCase):
     def test_a_workload_is_not_linked_by_its_names(self):
         # An image or workload named like a package is a naming convention,
         # not a build: without a build context nothing links them.
-        from deepthought.components import Component
+        from deepthought.analysis.tools.components.manifests import Component
 
         by_image = Component(
             "k8s_workload",
@@ -1641,8 +1645,8 @@ class WorkloadPackageTests(unittest.TestCase):
 
 class TableOwnerTests(unittest.TestCase):
     def test_the_declaring_code_owns_the_table(self):
-        from deepthought.analysis_tools.components import bind_table_owners
-        from deepthought.analysis_tools.contracts import NodeData, RelationshipData
+        from deepthought.analysis.tools.components.tool import bind_table_owners
+        from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def component(kind, manifest, name, root=None):
             properties = {

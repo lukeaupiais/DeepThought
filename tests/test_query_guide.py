@@ -8,19 +8,19 @@ import re
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools.contracts import (
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.graph_queries import (
+from deepthought.query.service import (
     BUILTIN_PARAMETERS,
     _check_cypher,
     _named_anchor_pairs,
     _with_builtin_parameters,
 )
-from deepthought.query_guide import GUIDE, RECIPES
+from deepthought.query.query_guide import GUIDE, RECIPES
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 
@@ -112,7 +112,8 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
 
     async def exercise(self):
         from neo4j import AsyncGraphDatabase
-        from deepthought.storage.graph import setup_schema, WriteCoordinator
+        from deepthought.storage.graph import setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

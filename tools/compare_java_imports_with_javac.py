@@ -28,7 +28,7 @@ from pathlib import Path
 import subprocess
 
 import deepthought
-from deepthought.imports import _java_index, resolve_imports
+from deepthought.analysis.tools.tree_sitter.imports import _java_index, resolve_imports
 
 ORACLE = Path(__file__).with_name("JavaImportOracle.java")
 

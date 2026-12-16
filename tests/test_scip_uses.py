@@ -1,4 +1,5 @@
-"""Uses other than calls, from SCIP references (deepthought.scip_uses)."""
+"""Uses other than calls, from SCIP references
+(deepthought.analysis.tools.scip.uses)."""
 
 import asyncio
 import importlib.util
@@ -7,8 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
 PYTHON = """\
 class Item:
@@ -966,6 +967,107 @@ class GoEnvironmentTagTest(unittest.TestCase):
         self.assertIn(("describe", "Config.Class"), edges("READS_FIELD"))
 
 
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-typescript"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-typescript and the scip extra",
+)
+class PutValueTest(unittest.TestCase):
+    FILES = {
+        "package.json": '{"name": "app", "dependencies": {"streams": "1.0.0"}}',
+        "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+        "node_modules/streams/package.json": (
+            '{"name": "streams", "version": "1.0.0", "types": "index.d.ts"}'
+        ),
+        "node_modules/streams/index.d.ts": (
+            "export declare class Stream<T> {\n"
+            "  constructor(initial: T);\n"
+            "  emit(value: T): void;\n"
+            "  find(value: T): boolean;\n"
+            "  watch(listener: (value: T) => void): void;\n"
+            "}\n"
+        ),
+        "app.ts": (
+            'import { Stream } from "streams";\n'
+            "export class Store {\n"
+            "  public items: Stream<string[]> = new Stream<string[]>([]);\n"
+            "  public load(found: string[]): void {\n"
+            "    this.items.emit(found);\n"
+            "  }\n"
+            "  public has(name: string[]): boolean {\n"
+            "    return this.items.find(name);\n"
+            "  }\n"
+            "}\n"
+            "export class View {\n"
+            "  constructor(private readonly store: Store) {}\n"
+            "  public show(): void {\n"
+            "    this.store.items.watch((v) => console.log(v));\n"
+            "  }\n"
+            "}\n"
+        ),
+    }
+
+    def test_a_value_put_into_a_held_object_writes_the_field(self):
+        files = self.FILES
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            _, edges = _edges(root, ("typescript",))
+        kinds = {
+            (kind, source)
+            for kind, source, target in edges
+            if target == "Store.items" and kind in ("READS_FIELD", "WRITES_FIELD")
+        }
+        self.assertIn(("WRITES_FIELD", "Store.load"), kinds)
+        self.assertIn(("READS_FIELD", "Store.has"), kinds)
+        self.assertNotIn(("WRITES_FIELD", "Store.has"), kinds)
+        # A listener is not a value of the held type.
+        self.assertIn(("READS_FIELD", "View.show"), kinds)
+        self.assertNotIn(("WRITES_FIELD", "View.show"), kinds)
+
+    def test_the_answer_is_kept_when_the_packages_are_gone(self):
+        # A workspace without node_modules has its packages installed into
+        # a copy that is gone when the uses are bound: the index's receipt
+        # keeps what the declarations said.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in self.FILES.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("typescript",)
+            )
+            assert not indexers.failed_files(report), report
+            indexes = indexers.ingest_indexed(report, "r", root)
+            shutil.rmtree(root / "node_modules")
+            self.assertEqual(
+                [sorted(index.put_methods) for index, _ in indexes],
+                [["scip-typescript npm streams 1.0.0 `index.d.ts`/Stream#emit()."]],
+            )
+            output = asyncio.run(
+                TreeSitterTool(root).analyze(
+                    "r", languages=["typescript"], scip_indexes=indexes
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        self.assertIn(
+            ("WRITES_FIELD", "Store.load", "Store.items"),
+            {
+                (
+                    r.type,
+                    names.get(r.source_match["qualified_name"]),
+                    names.get(r.target_match["qualified_name"]),
+                )
+                for r in output.relationships
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1066,7 +1168,7 @@ class GoChannelSendTest(unittest.TestCase):
     field, so the code taking from the channel (a read) gets the value."""
 
     def test_a_send_writes_the_channel_field_and_a_receive_reads_it(self):
-        from deepthought.scip_uses import _Writes
+        from deepthought.analysis.tools.scip.uses import _Writes
 
         source = (
             "package hub\n\n"
@@ -1106,7 +1208,7 @@ class ScriptKeyedWritesTest(unittest.TestCase):
     element does; a destructuring pattern reads it."""
 
     def test_object_keys_and_jsx_attributes_write_their_field(self):
-        from deepthought.scip_uses import _Writes
+        from deepthought.analysis.tools.scip.uses import _Writes
 
         source = (
             "type Props = {postId: string; list: string[]};\n"

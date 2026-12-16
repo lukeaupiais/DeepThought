@@ -2,11 +2,13 @@
 // running JDK's own classes (nothing outside the JDK is loaded), as JSON: each
 // type's canonical name mapped to the simple names of the type and of every
 // class and interface it extends or implements, Object included. The call
-// resolver reads src/deepthought/java_platform.json, this tool's output, to
-// know that a java.io.Writer is an Appendable and a java.io.Closeable is not
-// when it chooses among overloads (docs/graph-port.md).
+// resolver reads
+// src/deepthought/analysis/adapters/languages/java/platform_types.json, this
+// tool's output, to know that a java.io.Writer is an Appendable and a
+// java.io.Closeable is not when it chooses among overloads
+// (docs/graph-port.md).
 //
-// Usage: java tools/JavaPlatformTypes.java > src/deepthought/java_platform.json
+// Usage: java tools/JavaPlatformTypes.java > src/deepthought/analysis/adapters/languages/java/platform_types.json
 
 import java.lang.reflect.Modifier;
 import java.net.URI;

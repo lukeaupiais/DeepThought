@@ -45,8 +45,10 @@ ADD_ROUTE = "scip-python python workspace 0 `falcon.app`/App#add_route()."
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class FalconRouteTests(unittest.TestCase):
     def test_add_route_names_the_resource_responders(self):
-        from deepthought.service_contracts.falcon_routes import falcon_routes
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.service_contracts.falcon_routes import (
+            falcon_routes,
+        )
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         sources = {"resources.py": RESOURCES, "app.py": APP}
         parser = make_parser("python", ".py")

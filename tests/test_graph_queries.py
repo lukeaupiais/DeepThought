@@ -10,13 +10,13 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 
-from deepthought.analysis_tools.contracts import (
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.graph_queries import (
+from deepthought.query.service import (
     GraphQueryService,
     _bounds,
     _cypher_code,
@@ -248,7 +248,8 @@ class GraphQueryIntegrationTests(unittest.TestCase):
 
     async def exercise(self):
         from neo4j import AsyncGraphDatabase
-        from deepthought.storage.graph import setup_schema, WriteCoordinator
+        from deepthought.storage.graph import setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

@@ -10,14 +10,9 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from deepthought.analysis_tools import (
-    AnalysisTool,
-    ToolCapability,
-    ToolMetadata,
-    ToolRegistry,
-    StandardizedOutput,
-    ToolExecutionMetadata,
-)
+from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from deepthought.core.tools.contracts import StandardizedOutput, ToolExecutionMetadata
+from deepthought.core.tools.registry import ToolRegistry
 from deepthought.evaluation import (
     Grader,
     compare,
@@ -226,7 +221,7 @@ class EvaluationTests(unittest.TestCase):
             ]
             self.assertEqual(
                 [(c["callee"], c["rule_id"], c["receipt"]) for c in calls],
-                [("f", "scip.call-occurrence", receipt["receipt_sha256"])],
+                [("f", "scip.call-occurrence", receipt["stamp_sha256"])],
             )
             # A missing indexer stops the preparation.
             with patch.dict(

@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 READY = all(
     importlib.util.find_spec(name)

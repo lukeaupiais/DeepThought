@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from deepthought import AnalysisResult, check_source_consistency
-from deepthought.engine import DEFAULT_MAX_TOTAL_BYTES
-from deepthought.models import FileCoverage
+from deepthought.analysis.engine.orchestrator import DEFAULT_MAX_TOTAL_BYTES
+from deepthought.core.models import FileCoverage
 
 
 def artifact(files, *, analyzer="tree-sitter"):
@@ -172,7 +172,7 @@ class ConsistencyTests(unittest.TestCase):
                         check_source_consistency(root, source, **{key: value})
 
     def test_mutation_and_path_replacement_during_read_are_unverified(self):
-        import deepthought.consistency as implementation
+        import deepthought.analysis.engine.consistency as implementation
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -200,7 +200,7 @@ class ConsistencyTests(unittest.TestCase):
                 self.assertEqual(result.checks[0].reason, "changed_during_check")
 
     def test_cancellation_between_files_and_no_descriptor_leaks(self):
-        import deepthought.consistency as implementation
+        import deepthought.analysis.engine.consistency as implementation
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -267,7 +267,7 @@ class ConsistencyTests(unittest.TestCase):
                 (root / "same.py").chmod(0o600)
 
     def test_growth_uses_at_most_one_byte_beyond_total_budget(self):
-        import deepthought.consistency as implementation
+        import deepthought.analysis.engine.consistency as implementation
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -292,7 +292,7 @@ class ConsistencyTests(unittest.TestCase):
             self.assertEqual(checked.bytes_read, 5)
 
     def test_parent_replacement_does_not_hide_the_race(self):
-        import deepthought.consistency as implementation
+        import deepthought.analysis.engine.consistency as implementation
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

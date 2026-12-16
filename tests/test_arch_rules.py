@@ -9,10 +9,10 @@ from uuid import uuid4
 import test_plan_check
 from test_plan_check import READY
 
-from deepthought import arch_rules, plan_loop
-from deepthought.analysis_tools import TreeSitterTool
-from deepthought.analysis_tools.data_contracts import DataContractTool
-from deepthought.storage.graph import WriteCoordinator
+from deepthought.planning import arch_rules, loop as plan_loop
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 RULES = """
 rules:

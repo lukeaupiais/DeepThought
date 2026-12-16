@@ -1,7 +1,8 @@
-# Ruby declarations as Prism (Ruby's own parser) reads them, one JSON
-# object per line: file, line and column of the name, name, kind, symbol.
-# The scoping rules are those of deepthought.syntax.extract_ruby, applied
-# to Prism's tree; see tools/compare_ruby_declarations_with_prism.py.
+# Ruby declarations as Prism (Ruby's own parser) reads them, one JSON object
+# per line: file, line and column of the name, name, kind, symbol. The scoping
+# rules are those of
+# deepthought.analysis.tools.tree_sitter.syntax.extract_ruby, applied to
+# Prism's tree; see tools/compare_ruby_declarations_with_prism.py.
 #
 # Usage: ruby tools/ruby_declarations_prism.rb ROOT FILE...
 require "json"

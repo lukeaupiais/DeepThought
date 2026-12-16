@@ -7,8 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts import pg_notify
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts import pg_notify
 from go_stubs import go_mod, go_stub_files, needs_go
 from test_python_jobs import READY, _Index
 
@@ -120,7 +120,7 @@ func publish(ctx context.Context, pool *pgxpool.Pool, payload string) {
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class CodeTests(unittest.TestCase):
     def _found(self, language, suffix, source, index=None):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser(language, suffix).parse(source)
         return pg_notify.endpoints(

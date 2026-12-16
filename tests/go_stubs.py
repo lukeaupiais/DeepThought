@@ -12,7 +12,7 @@ PATH carries it (#323, #344).
 
 import unittest
 
-from deepthought import go_facts
+from deepthought.analysis.adapters.languages.go import facts as go_facts
 
 needs_go = unittest.skipUnless(
     go_facts.toolchain(), "the Go toolchain is not installed"
@@ -1341,6 +1341,7 @@ func (r *Router) HandleFunc(path string, f func(http.ResponseWriter, *http.Reque
 }
 func (r *Router) PathPrefix(tpl string) *Route { return &Route{} }
 func (r *Router) Path(tpl string) *Route { return &Route{} }
+func (r *Router) NewRoute() *Route { return &Route{} }
 func (r *Router) Methods(methods ...string) *Route { return &Route{} }
 func (r *Router) Use(mwf ...func(http.Handler) http.Handler) {}
 

@@ -10,7 +10,11 @@ import threading
 import time
 import unittest
 
-from deepthought import ts_facts, ts_modules, vue_sfc
+from deepthought.analysis.adapters.languages.typescript import (
+    facts as ts_facts,
+    modules as ts_modules,
+)
+from deepthought.analysis.adapters.frameworks.vue import sfc as vue_sfc
 
 PACKAGE = Path(ts_modules.__file__).parent
 

@@ -1,8 +1,8 @@
 <?php
-// PHP declarations as nikic/PHP-Parser reads them, one JSON object per
-// file: the file, the lines of syntax errors, and each declaration's file,
-// line and byte column of its name, name, kind and symbol. The scoping
-// rules are those of deepthought.syntax.extract_php, applied to
+// PHP declarations as nikic/PHP-Parser reads them, one JSON object per file:
+// the file, the lines of syntax errors, and each declaration's file, line and
+// byte column of its name, name, kind and symbol. The scoping rules are those
+// of deepthought.analysis.tools.tree_sitter.syntax.extract_php, applied to
 // PHP-Parser's tree; see tools/compare_php_declarations_with_php_parser.py.
 //
 // Usage: php tools/php_declarations_php_parser.php PHP_PARSER_DIR ROOT FILE...

@@ -120,7 +120,7 @@ class ConditionInterfaceTests(unittest.TestCase):
 
     @unittest.skipUnless(HAVE("mcp"), "Provision the mcp extra")
     def test_every_listed_tool_exists_in_the_served_mcp(self):
-        from deepthought.graph_mcp import create_server
+        from deepthought.apps.mcp_server import create_server
 
         with patch.dict(os.environ, {"DEEPTHOUGHT_ALLOW_DATABASE_SCOPE_CYPHER": "1"}):
             server = create_server()
@@ -163,7 +163,7 @@ class CombinedPreparationTests(unittest.TestCase):
         self.clean()
 
     def clean(self):
-        from deepthought.graph_cli import connection_settings
+        from deepthought.apps.graph_cli import connection_settings
         from deepthought.storage.graph import Neo4jConnectionManager
 
         async def clean():
@@ -213,7 +213,7 @@ class CombinedPreparationTests(unittest.TestCase):
 
     def test_contributing_tools_resolve_names_through_the_same_indexes(self):
         import deepthought.evaluation as evaluation
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
         from deepthought.evaluation.neo4j import prepare_neo4j
 
         runs, given = [], []
@@ -232,6 +232,8 @@ class CombinedPreparationTests(unittest.TestCase):
         with (
             patch.object(evaluation, "_index_scip", counted),
             patch.object(DataContractTool, "analyze", recorded),
+            # One process, so the recorded calls are this process's.
+            patch.dict(os.environ, {"DEEPTHOUGHT_TOOL_PROCESSES": "1"}),
         ):
             prepared = prepare_neo4j(
                 self.scenario(),
@@ -244,6 +246,127 @@ class CombinedPreparationTests(unittest.TestCase):
         self.assertEqual(runs, ["tree-sitter"])
         self.assertEqual(len(given), 1)
         self.assertTrue(given[0])
+
+
+class SideBySideToolTests(unittest.TestCase):
+    def test_additional_tools_beside_the_first_prepare_what_one_by_one_does(self):
+        from deepthought.analysis.engine import orchestrator as engine
+        from deepthought.common import tool_processes
+        from deepthought.evaluation.neo4j import _prepare_tools
+
+        scenario = CombinedPreparationTests.scenario(self)
+        access = reference_tool_access("tree")
+        tools = ("data-contracts", "components")
+
+        def outputs(processes):
+            forks = []
+            fork = tool_processes.fork_analysis
+
+            def counted(analyze):
+                # Forked once the first tool's analysis is kept for reuse.
+                forks.append(bool(engine._LAST_ANALYSIS))
+                return fork(analyze)
+
+            with (
+                patch.dict(os.environ, {"DEEPTHOUGHT_TOOL_PROCESSES": processes}),
+                patch.object(tool_processes, "fork_analysis", counted),
+                # Room for every child, whatever this machine has free.
+                patch.object(
+                    tool_processes, "affordable_children", lambda wanted: wanted
+                ),
+            ):
+                engine._LAST_ANALYSIS.clear()
+                first, extras, kept = _prepare_tools(
+                    scenario, FIXTURE, None, access, tools
+                )
+            prepared = [first, *extras]
+            for item in prepared:
+                item.pop("preparation")
+                metadata = item["private_tool_output"]["metadata"]
+                metadata.pop("timestamp")
+                metadata.pop("execution_time_seconds")
+                item["provenance"].pop("tool_output_sha256")
+                item.pop("input_id")
+            names = [output.metadata.tool_name for output in kept]
+            return prepared, names, forks
+
+        serial, serial_names, serial_forks = outputs("1")
+        side_by_side, names, forks = outputs("3")
+        self.assertEqual((serial_forks, forks), ([], [True, True]))
+        self.assertEqual(names, serial_names)
+        self.assertEqual(
+            [p["provenance"]["tool"]["name"] for p in side_by_side],
+            ["tree-sitter", "data-contracts", "components"],
+        )
+        self.assertEqual(serial, side_by_side)
+
+
+class ReadEarlyTests(unittest.TestCase):
+    def test_a_tool_that_reads_sources_reads_them_beside_the_indexers(self):
+        from deepthought.evaluation import _read_early
+
+        calls = []
+
+        class Reads:
+            def read_sources(self, repo_url, languages=None, file_patterns=None):
+                calls.append((repo_url, languages, file_patterns))
+
+        scenario = {"languages": ["go", "typescript"], "source": {"files": ["a.go"]}}
+        _read_early(scenario, Reads(), "repo").join()
+        self.assertEqual(calls, [("repo", {"go", "typescript"}, ["a.go"])])
+        # A tool without the step, or one whose read fails, is left alone.
+        self.assertIsNone(_read_early(scenario, object(), "repo"))
+
+        class Fails:
+            def read_sources(self, *args, **kwargs):
+                raise OSError("unreadable")
+
+        _read_early(scenario, Fails(), "repo").join()
+
+
+class GoEarlyTests(unittest.TestCase):
+    def test_go_modules_are_checked_beside_the_indexers(self):
+        from deepthought import evaluation
+        from deepthought.analysis.tools.scip import indexers
+        from deepthought.analysis.adapters.languages.go import (
+            callgraph as go_callgraph,
+            dependencies as go_dependencies,
+            facts as go_facts,
+        )
+
+        files = ["go.mod", "a.go", "sub/go.mod", "sub/b.go", "empty/go.mod", "x.ts"]
+        scenario = {"tool": "tree-sitter", "source": {"files": dict.fromkeys(files)}}
+        order = []
+        with (
+            patch.object(indexers, "go_modules", return_value=[".", "sub"]),
+            patch.object(
+                go_dependencies,
+                "download",
+                side_effect=lambda *a, **k: order.append("download"),
+            ) as download,
+            patch.object(
+                go_facts, "collect", side_effect=lambda *a: order.append("collect")
+            ) as collect,
+            patch.object(
+                go_callgraph,
+                "start_early",
+                side_effect=lambda *a: order.append("start"),
+            ) as start,
+        ):
+            evaluation._check_go_early(scenario, "/w").join()
+            # A tool that takes no call graph starts none.
+            evaluation._check_go_early(
+                {**scenario, "tool": "data-contracts"}, "/w"
+            ).join()
+        start.assert_called_once_with("/w", tuple(files))
+        # The modules' requirements are downloaded before either loads them.
+        self.assertEqual(download.call_args.args[:2], ("/w", [".", "sub"]))
+        self.assertEqual(order, ["download", "start", "collect", "download", "collect"])
+        # The modules holding Go files, checked once each time.
+        self.assertEqual(
+            [c.args for c in collect.call_args_list],
+            [("/w", ["a.go", "sub/b.go"], ["", "sub"])] * 2,
+        )
 
 
 if __name__ == "__main__":

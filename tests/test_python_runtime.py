@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepthought import python_runtime
-from deepthought.python_ast_facts import ast_facts
-from deepthought.python_runtime import (
+from deepthought.analysis.adapters.languages.python import runtime as python_runtime
+from deepthought.analysis.adapters.languages.python.ast_facts import ast_facts
+from deepthought.analysis.adapters.languages.python.runtime import (
     Interpreter,
     _minimum,
     declared_pythons,
@@ -235,7 +235,7 @@ class AnalysisTests(unittest.TestCase):
     def analyze(self, files):
         import asyncio
 
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as root:
             write(root, files)

@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from deepthought.edit_check import (
+from deepthought.planning.edit_check import (
     TOP_LEVEL,
     check_edit,
     check_working_copy,
@@ -136,7 +136,7 @@ class GoEditTest(unittest.TestCase):
         import io
         import json
 
-        from deepthought.cli import main
+        from deepthought.apps.cli import main
 
         lib = "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
         use = "package calc\n\nfunc Twice(a int) int {\n\treturn Add(a, a)\n}\n"
@@ -594,7 +594,7 @@ class WorkingCopyTest(unittest.TestCase):
         import json
         from unittest.mock import patch
 
-        from deepthought.graph_mcp import create_server
+        from deepthought.apps.mcp_server import create_server
 
         with tempfile.TemporaryDirectory() as root:
             _write(root, self.files)
@@ -643,7 +643,7 @@ if __name__ == "__main__":
 
 class PyrightRangelessErrorTests(unittest.TestCase):
     def test_an_error_without_a_range_is_kept_at_line_zero(self):
-        from deepthought.edit_check import _pyright_files
+        from deepthought.planning.edit_check import _pyright_files
 
         report = (
             '{"generalDiagnostics": ['

@@ -4,7 +4,7 @@ resolves their calls and option properties to the libraries' declarations."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts import script_queues
+from deepthought.analysis.tools.service_contracts import script_queues
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""import { boss } from './boss';
@@ -34,7 +34,7 @@ SCRIPT_READY = READY and importlib.util.find_spec("tree_sitter_typescript")
 class ScriptQueueTests(unittest.TestCase):
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_library_calls_and_properties_name_their_jobs(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(SOURCE)
         references = {
@@ -105,7 +105,7 @@ CLIENT = "scip-typescript npm inngest 3.27.0 components/`Inngest.d.ts`/Inngest#"
 class InngestTests(unittest.TestCase):
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_functions_consume_their_events_and_sends_publish_them(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(INNGEST)
         references = {
@@ -151,7 +151,7 @@ export async function main(client, name) {
 class GraphileSqlTests(unittest.TestCase):
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_sql_add_job_names_its_task(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(GRAPHILE)
         index = _Index({"worker.ts": GRAPHILE}, {}, {})
@@ -197,7 +197,7 @@ ON_EVENT = (
 class EventEmitterTests(unittest.TestCase):
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_emits_and_listeners_name_their_events(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(EVENTS)
         references = {
@@ -248,7 +248,7 @@ SIO_EMITTER = "scip-typescript npm @socket.io/component-emitter 3.1.2 lib/esm/"
 class SocketIoTests(unittest.TestCase):
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_emits_meet_listeners_across_server_and_client(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(SOCKETS)
         on = SIO_SERVER + "`typed-events.d.ts`/StrictEventEmitter#on()."
@@ -290,7 +290,7 @@ client.emit(joining ? 'room.join' : 'room.leave', 'hi');
 class AlternativeNameTests(unittest.TestCase):
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_an_event_named_by_a_conditional_is_each_branch(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(CHOSEN)
         references = {

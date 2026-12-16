@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 
 import deepthought
-from deepthought.imports import resolve_imports
+from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
 
 
 def main():

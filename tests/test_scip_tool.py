@@ -9,10 +9,18 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from deepthought.analysis_tools import ScipAnalysisTool, ToolCapability, tool_registry
-from deepthought.scip import ingest_scip
-from deepthought.scip_indexing import capture_inputs, index_typescript, validate_index
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+from deepthought.core.tools.base import ToolCapability
+from deepthought.analysis.engine.tools import load_tools
+from deepthought.analysis.tools.scip.ingest import ingest_scip
+from deepthought.analysis.tools.scip.indexing import (
+    capture_inputs,
+    index_typescript,
+    validate_index,
+)
 from deepthought.storage.graph.writer import _prepare
+
+tool_registry = load_tools()
 
 PROTOBUF = (
     importlib.util.find_spec("google") is not None
@@ -53,7 +61,7 @@ class ScipToolTests(unittest.TestCase):
         self.assertNotIn("reference_verification", output.metadata.custom_metrics)
 
     def setUp(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         self.wire = scip_pb2
         self.directory = tempfile.TemporaryDirectory()
@@ -260,7 +268,7 @@ class ScipToolTests(unittest.TestCase):
 
     def test_indexer_failure_preserves_existing_artifact(self):
         before = self.index.read_bytes()
-        with patch("deepthought.scip_indexing.subprocess.run") as run:
+        with patch("deepthought.analysis.tools.scip.indexing.subprocess.run") as run:
             run.return_value.returncode = 1
             run.return_value.stdout = "index failed"
             run.return_value.stderr = ""

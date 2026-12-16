@@ -1,10 +1,10 @@
-"""Edge coverage per language and family (deepthought.edge_coverage)."""
+"""Edge coverage per language and family (deepthought.analysis.engine.edge_coverage)."""
 
 from types import SimpleNamespace
 import unittest
 
-from deepthought.edge_coverage import edge_coverage
-from deepthought.models import FileCoverage
+from deepthought.analysis.engine.edge_coverage import edge_coverage
+from deepthought.core.models import FileCoverage
 
 PARSER = "tree-sitter@1"
 

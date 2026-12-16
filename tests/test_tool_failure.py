@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepthought.graph_map import render
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.query.graph_map import render
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )
@@ -20,7 +20,7 @@ FAILED = [{"tool": "components", "error": "AttributeError: 'NoneType' object"}]
 
 class FailedToolTests(unittest.TestCase):
     def test_the_snapshot_records_failed_tools(self):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "a.py").write_text("def f():\n    return 1\n")
@@ -65,8 +65,10 @@ class IndexToolFailureTests(unittest.TestCase):
     def test_a_crashing_tool_does_not_abort_the_index(self):
         from uuid import uuid4
 
-        from deepthought import graph_cli
-        from deepthought.analysis_tools import tool_registry
+        from deepthought.apps import graph_cli
+        from deepthought.analysis.engine.tools import load_tools
+
+        tool_registry = load_tools()
 
         repo = "https://github.com/deepthought-tool-failure/" + uuid4().hex
         self.addCleanup(lambda: asyncio.run(self.cleanup(repo)))
@@ -104,7 +106,7 @@ class IndexToolFailureTests(unittest.TestCase):
         )
 
         async def read():
-            from deepthought.graph_map import snapshot_facts
+            from deepthought.query.graph_map import snapshot_facts
             from neo4j import AsyncGraphDatabase
 
             driver = AsyncGraphDatabase.driver(

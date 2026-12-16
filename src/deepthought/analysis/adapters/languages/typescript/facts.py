@@ -1,0 +1,255 @@
+"""String values of JavaScript/TypeScript names from the TypeScript compiler.
+
+``native/tsfacts/main.js`` builds the repository's programs with the TypeScript
+compiler (one per tsconfig.json or jsconfig.json, which the compiler parses
+with ``extends``, ``paths`` and ``baseUrl``, and one inferred program for the
+other files) and prints, for each name or member access in the analyzed
+files, the string value the checker resolves it to: an enum member's
+constant, a const's initializer, a property of a const object literal, or a
+single string literal type, through imports, re-exports, path aliases and
+namespace imports. Module resolution, enum evaluation and symbol lookup are
+the compiler's.
+
+The compiler is a required dependency: ``typescript`` at the pinned
+``TYPESCRIPT_VERSION`` is installed with npm into the cache directory on
+first use (or taken from ``DEEPTHOUGHT_TYPESCRIPT``, a path to its package
+directory), and Node.js is ``node`` on ``PATH`` (or ``DEEPTHOUGHT_NODE``).
+Without them ``collect`` raises ``TypeScriptMissing``. Nothing of the
+analyzed repository is built or run.
+"""
+
+from dataclasses import dataclass, field
+from importlib import resources
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+from deepthought.common.cache import cache_directory
+
+TYPESCRIPT_VERSION = "5.9.3"
+
+
+class TypeScriptMissing(RuntimeError):
+    """Node.js or the TypeScript compiler is not available."""
+
+
+@dataclass
+class TsFacts:
+    # {file: {(start byte, end byte): value}}; a tuple of the string
+    # literals a name holds where the checker narrowed it to several.
+    values: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte): (variable, fallback or None)}}: names,
+    # member accesses and calls whose value an environment variable gives
+    # (a const or a getter of a config module reading process.env).
+    environment: dict = field(default_factory=dict)
+    programs: dict = field(default_factory=dict)  # file -> tsconfig ("" inferred)
+    modules: dict = field(default_factory=dict)  # (file, specifier) -> file
+    failures: dict = field(default_factory=dict)  # file -> names not resolved
+    rejected_configs: list = field(default_factory=list)
+    # {file: {(start byte, end byte): ((file, name, line, column), ...)}}: the
+    # repository's declarations of the named types a parameter or return
+    # type written on a decorated method carries.
+    types: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte): names}}: the names written in such a
+    # type that the compiler resolves to no declaration.
+    unresolved_types: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a function: ((file, name, line,
+    # column), ...)}}: the repository's declarations of the named types a
+    # function returns, by its written return type, else the types its
+    # return statements cast their value to.
+    returns: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a call: ((file, name, line, column),
+    # ...)}}: the repository's declarations of the named types a call's
+    # type arguments name (``get<Order>(url)``).
+    typed_calls: dict = field(default_factory=dict)
+    # {(file, type name, line of the name): ((field name or None, line,
+    # ((file, name, line, column), ...), unresolved), ...)}: the fields of
+    # a class, interface or object type alias and the repository's
+    # declarations of the named types each carries; None names the classes
+    # and interfaces it extends or implements.
+    fields: dict = field(default_factory=dict)
+    # [(file, {generator, ...})]: the protobuf types generated code
+    # declares (``protoFacts`` in native/tsfacts/main.js).
+    protos: list = field(default_factory=list)
+    # {file: {(start byte, end byte): (file, line)}}: members written there
+    # that another file declares by assignment (CommonJS ``exports.name =
+    # ...``), with the line of that assignment.
+    assigned: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte): Setting}}: reads of a configuration
+    # package's setting by key path (node-config, convict).
+    settings: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Setting:
+    """A read of a configuration package's setting: ``package`` "config"
+    (node-config, whose documents give the value), "convict", whose
+    schema gives ``variable`` (its env) and ``fallback`` (its default),
+    in the file ``declared``, or "@nestjs/config" (ConfigService.get), whose
+    registerAs factory gives them the same way (``declared`` None for a
+    key that is an environment variable's name)."""
+
+    package: str
+    key: str
+    variable: str = None
+    fallback: str = None
+    declared: str = None
+
+
+def node():
+    found = os.environ.get("DEEPTHOUGHT_NODE") or shutil.which("node")
+    if not found:
+        raise TypeScriptMissing("Node.js is required to read JavaScript/TypeScript")
+    return found
+
+
+def typescript(timeout=600):
+    """The directory of the pinned typescript package, installed with npm
+    into the cache directory when missing."""
+    configured = os.environ.get("DEEPTHOUGHT_TYPESCRIPT")
+    if configured:
+        return Path(configured)
+    prefix = cache_directory() / f"typescript-{TYPESCRIPT_VERSION}"
+    package = prefix / "node_modules" / "typescript"
+    if (package / "package.json").is_file():
+        return package
+    npm = shutil.which("npm")
+    if npm is None:
+        raise TypeScriptMissing("npm is required to install the TypeScript compiler")
+    prefix.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(
+            [
+                npm,
+                "install",
+                "--prefix",
+                str(prefix),
+                "--no-save",
+                "--no-audit",
+                "--no-fund",
+                "--ignore-scripts",
+                f"typescript@{TYPESCRIPT_VERSION}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise TypeScriptMissing(
+            f"could not install typescript@{TYPESCRIPT_VERSION}: {error}"
+        ) from error
+    if not (package / "package.json").is_file():
+        raise TypeScriptMissing(f"typescript@{TYPESCRIPT_VERSION} was not installed")
+    return package
+
+
+def collect(root, files, defines=(), *, timeout=1800, unbuilt=None):
+    """TsFacts of the JavaScript/TypeScript ``files`` (relative paths) of
+    ``root``; ``defines`` is [(directory, {global: string value})] of the
+    globals a build defines (``script_constants.angular_defines``)."""
+    facts = TsFacts()
+    files = sorted(files)
+    if not files:
+        return facts
+    script = resources.files(__package__).joinpath("native/tsfacts/main.js")
+    with resources.as_file(script) as path:
+        run = subprocess.run(
+            [
+                node(),
+                str(path),
+                str(typescript()),
+                str(Path(root).resolve()),
+                json.dumps([[d, dict(v)] for d, v in defines]),
+                json.dumps(unbuilt or {}),
+            ],
+            input="\n".join(files) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True,
+        )
+    for line in run.stdout.splitlines():
+        item = json.loads(line)
+        if "proto" in item:
+            facts.protos.append((item["file"], item["proto"]))
+            continue
+        if "error" in item:
+            facts.rejected_configs.append(item["error"])
+        elif "failures" in item:
+            facts.failures[item["file"]] = item["failures"]
+        elif "module" in item:
+            facts.modules[(item["file"], item["module"])] = item["resolved"]
+        elif "fields" in item:
+            facts.fields[(item["file"], item["name"], item["line"])] = tuple(
+                (
+                    f["name"],
+                    f["line"],
+                    tuple(
+                        (t["file"], t["name"], t["line"], t["column"])
+                        for t in f["types"]
+                    ),
+                    f["unresolved"],
+                )
+                for f in item["fields"]
+            )
+        elif "typed_call" in item:
+            facts.typed_calls.setdefault(item["file"], {})[
+                (item["typed_call"]["start"], item["typed_call"]["end"])
+            ] = tuple(
+                (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
+            )
+        elif "returns" in item:
+            facts.returns.setdefault(item["file"], {})[
+                (item["returns"]["start"], item["returns"]["end"])
+            ] = tuple(
+                (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
+            )
+        elif "types" in item:
+            if item.get("unresolved"):
+                facts.unresolved_types.setdefault(item["file"], {})[
+                    (item["start"], item["end"])
+                ] = item["unresolved"]
+            facts.types.setdefault(item["file"], {})[(item["start"], item["end"])] = (
+                tuple(
+                    (t["file"], t["name"], t["line"], t["column"])
+                    for t in item["types"]
+                )
+            )
+        elif "assigned" in item:
+            facts.assigned.setdefault(item["file"], {})[
+                (item["start"], item["end"])
+            ] = (
+                item["assigned"]["file"],
+                item["assigned"]["line"],
+            )
+        elif "setting" in item:
+            facts.settings.setdefault(item["file"], {})[
+                (item["start"], item["end"])
+            ] = Setting(
+                item["package"],
+                item["setting"],
+                item.get("variable"),
+                item.get("fallback"),
+                item.get("declared"),
+            )
+        elif "program" in item:
+            facts.programs[item["file"]] = item["program"]
+        elif "alternatives" in item:
+            # The string literals the checker narrowed a name to: a tuple,
+            # which a folder takes only where a value may be one of several
+            # (``folding.alternatives_fold``).
+            facts.values.setdefault(item["file"], {})[(item["start"], item["end"])] = (
+                tuple(item["alternatives"])
+            )
+        elif "env" in item:
+            facts.environment.setdefault(item["file"], {})[
+                (item["start"], item["end"])
+            ] = (item["env"], item.get("fallback"))
+        else:
+            facts.values.setdefault(item["file"], {})[(item["start"], item["end"])] = (
+                item["value"]
+            )
+    return facts

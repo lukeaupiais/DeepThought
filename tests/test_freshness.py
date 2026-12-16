@@ -15,7 +15,7 @@ from deepthought import (
     ingest_scip,
     query_graph,
 )
-from deepthought._scip import scip_pb2 as wire
+from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
 
 class FreshnessTests(unittest.TestCase):

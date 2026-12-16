@@ -7,36 +7,129 @@ reads to the prepared graph; they are not signed remote attestations.
 
 import asyncio
 from copy import deepcopy
-from datetime import datetime
 import json
+import logging
 import math
 import re
 from pathlib import Path
 from threading import Lock
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
-from . import _digest, prepare
+from . import _digest, _shared_dict, _verify_source, prepare
+
+logger = logging.getLogger(__name__)
 
 
-INTERFACE = "deepthought.graph_queries.GraphQueryService"
+INTERFACE = "deepthought.query.service.GraphQueryService"
 
 
-def _output(data):
-    from ..analysis_tools import (
-        NodeData,
-        RelationshipData,
-        StandardizedOutput,
-        ToolExecutionMetadata,
+def _prepare_tools(scenario, workspace, registry, access, additional_tools):
+    """``prepare`` the scenario's tool and each additional tool for the same
+    scenario: (the tool's preparation, [each additional one's], [each tool's
+    StandardizedOutput, the scenario's tool first]), as running them one
+    after another gives.
+
+    Every contributing tool resolves names through the same SCIP indexes,
+    ingested once. The additional tools read the workspace and those
+    indexes, and reuse the source analysis the scenario's tool keeps in
+    memory (engine.AFTER_ANALYSIS), never its facts: once that analysis is
+    in, each runs in a process of its own beside the rest of the scenario's
+    tool (as many as ``$DEEPTHOUGHT_TOOL_PROCESSES`` and the memory available
+    allow; the rest run here afterwards, as does one stopped by a signal)."""
+    from . import load_scenario, validate_scenario
+
+    scenario = (
+        load_scenario(scenario)
+        if isinstance(scenario, (str, Path))
+        else validate_scenario(scenario)
     )
+    if (
+        len(set(additional_tools)) != len(additional_tools)
+        or scenario["tool"] in additional_tools
+    ):
+        raise ValueError("Each evaluation tool may contribute once")
+    # One check of the source before the first tool and one after the last
+    # cover every tool in between.
+    before = _verify_source(scenario, workspace)
+    scip, kept, forked = {}, [], {}
 
-    metadata = deepcopy(data["metadata"])
-    metadata["timestamp"] = datetime.fromisoformat(metadata["timestamp"])
-    return StandardizedOutput(
-        [NodeData(**row) for row in data["nodes"]],
-        [RelationshipData(**row) for row in data["relationships"]],
-        ToolExecutionMetadata(**metadata),
-    )
+    def supplemental(name, into):
+        supplemental_scenario = deepcopy(scenario)
+        supplemental_scenario["tool"] = name
+        return prepare(
+            supplemental_scenario,
+            workspace,
+            registry=registry,
+            tool_access=access,
+            scip=scip,
+            outputs=into,
+            digest_output=False,
+            verified=before,
+        )
+
+    def start_others():
+        import gc
+
+        from ..common.tool_processes import (
+            affordable_children,
+            fork_analysis,
+            tool_processes,
+        )
+
+        later = list(additional_tools[: max(0, tool_processes() - 1)])
+        for name in later[: affordable_children(len(later))]:
+
+            async def run(name=name):
+                from ..analysis.engine import code_trace
+
+                code_trace.forked()
+                own = []
+                extra = await asyncio.to_thread(supplemental, name, own)
+                return extra, own[0]
+
+            forked[name] = fork_analysis(run)
+        if forked:
+            gc.unfreeze()
+
+    from ..analysis.adapters.languages.typescript import modules as ts_modules
+
+    # The tools ask the TypeScript compiler the same question of one tree:
+    # the forked ones take the first tool's answer.
+    with ts_modules.sharing():
+        try:
+            prepared = prepare(
+                scenario,
+                workspace,
+                registry=registry,
+                tool_access=access,
+                scip=scip,
+                # The tools' own outputs are written; private_tool_output holds
+                # the same records (rebuilding outputs from it took as long as
+                # the write).
+                outputs=kept,
+                # Combined outputs are digested once, as a whole.
+                digest_output=not additional_tools,
+                on_analysed=start_others if additional_tools else None,
+                verified=before,
+            )
+            extras = []
+            for name in additional_tools:
+                found = forked[name].result() if name in forked else None
+                if found is None:
+                    # Not forked, or stopped by a signal (most likely the
+                    # kernel, for memory): run here, alone.
+                    extras.append(supplemental(name, kept))
+                else:
+                    extras.append(found[0])
+                    kept.append(found[1])
+            if _verify_source(scenario, workspace) != before:
+                raise ValueError("Source changed during tool preparation")
+        finally:
+            for child in forked.values():
+                child.stop()
+    return prepared, extras, kept
 
 
 def prepare_neo4j(
@@ -54,8 +147,22 @@ def prepare_neo4j(
     settings contains explicit connection configuration or comes from the normal
     DEEPTHOUGHT_NEO4J_* environment. Credentials never enter the handoff/receipt.
     Caller supplies the actual agent transport and isolates the private oracle.
+
+    A database holding another graph of the same snapshot (from other engine
+    code) is emptied and written afresh. With ``$DEEPTHOUGHT_NEO4J_TRUST_VERIFIED``
+    set to 1, a database already holding exactly this graph, written and read
+    back in full by an earlier preparation, is not read back again: nothing
+    detects a change made to it in between, so it is off by default.
+
+    A database holding another snapshot of the same repository, stored and
+    verified by an earlier preparation that kept its record keys (beside the
+    kept tool outputs), is changed into this snapshot in place: only the
+    records that differ are deleted and written (``GraphWriter.replace``), and
+    the result is read back in full as after a full write. With the setting
+    above, only the records written are read back, with the counts. If the
+    change fails, the database is emptied and the graph written in full.
     """
-    from ..graph_cli import connection_settings
+    from ..apps.graph_cli import connection_settings
 
     if (
         type(verification_timeout) not in (int, float)
@@ -78,40 +185,22 @@ def prepare_neo4j(
             "snapshot_id. queryGraph is optional for a dedicated snapshot database.",
         }
     )
-    # Every contributing tool resolves names through the same SCIP indexes.
-    scip = {}
-    prepared = prepare(
-        scenario, workspace, registry=registry, tool_access=access, scip=scip
-    )
     if not isinstance(additional_tools, (list, tuple)) or any(
         not isinstance(name, str) or not name for name in additional_tools
     ):
         raise ValueError("Additional evaluation tools require a sequence of names")
-    output = _output(prepared["private_tool_output"])
-    outputs = [output]
+    prepared, extras, outputs = _prepare_tools(
+        scenario, workspace, registry, access, additional_tools
+    )
+    output = outputs[0]
     if additional_tools:
-        from ..storage.graph.write_coordinator import _combine, WriteCoordinatorConfig
+        from ..analysis.engine.write_coordinator import _combine, WriteCoordinatorConfig
 
-        if (
-            len(set(additional_tools)) != len(additional_tools)
-            or prepared["scenario"]["tool"] in additional_tools
-        ):
-            raise ValueError("Each evaluation tool may contribute once")
-        for name in additional_tools:
-            supplemental_scenario = deepcopy(prepared["scenario"])
-            supplemental_scenario["tool"] = name
-            extra = prepare(
-                supplemental_scenario,
-                workspace,
-                registry=registry,
-                tool_access=access,
-                scip=scip,
-            )
+        for extra in extras:
             if extra["provenance"]["source"] != prepared["provenance"]["source"]:
                 raise ValueError(
                     "Evaluation tool contributions have different source inputs"
                 )
-            outputs.append(_output(extra["private_tool_output"]))
             prepared["preparation"]["wall_seconds"] += extra["preparation"][
                 "wall_seconds"
             ]
@@ -126,7 +215,7 @@ def prepare_neo4j(
             revision,
             WriteCoordinatorConfig(),
         )
-        prepared["private_tool_output"] = output.to_dict()
+        prepared["private_tool_output"] = _shared_dict(output)
         prepared["provenance"].update(
             tool_output_sha256=_digest(prepared["private_tool_output"]),
             tool_status=output.metadata.custom_metrics["analysis_status"],
@@ -148,110 +237,193 @@ def prepare_neo4j(
     snapshot = output.metadata.custom_metrics.get("snapshot_id")
 
     async def store_and_verify():
-        from ..storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
-        from ..storage.graph.writer import _prepare
+        from ..analysis.engine.write_coordinator import WriteCoordinator
+        from ..storage.graph import Neo4jConnectionManager, setup_schema
+
+        from ..storage.graph.writer import record_keys
+
+        from .readback import ranges, read_digests
 
         started = time.monotonic()
-        expected, fingerprint = _prepare(output, repo, snapshot)
-        # Only the digests are kept for the readback check, not a second
-        # copy of the graph beside the one the writer prepares.
-        expected_nodes = sorted(_digest(row) for row in expected["nodes"])
-        expected_edges = sorted(
-            _digest(
-                {
-                    "source": row["source"],
-                    "target": row["target"],
-                    "type": row["type"],
-                    "properties": {**row["properties"], "_dt_edge_id": row["edge_id"]},
-                }
+        expected = {}
+
+        def keep_digests(payload, fingerprint):
+            # Only the digests are kept for the readback check, not a second
+            # copy of the graph beside the one the writer prepares.
+            expected["fingerprint"] = fingerprint
+            if _keep_records():
+                expected["keys"] = record_keys(payload)
+                if previous is not None:
+                    expected["changed"] = _changed_digests(
+                        payload, expected["keys"], previous
+                    )
+            expected["counts"] = (len(payload["nodes"]), len(payload["relationships"]))
+            if "changed" in expected and _trust_verified() and previous["verified"]:
+                # Only the records written are read back (see below): the
+                # digests of the rest are not needed.
+                return
+            # The prepared nodes are sorted by qualified_name.
+            expected["ranges"] = ranges(
+                [row["properties"]["qualified_name"] for row in payload["nodes"]],
+                len(payload["nodes"]) + len(payload["relationships"]),
             )
-            for row in expected["relationships"]
-        )
-        del expected
+            expected["nodes"] = sorted(_digest(row) for row in payload["nodes"])
+            expected["edges"] = sorted(
+                _digest(
+                    {
+                        "source": row["source"],
+                        "target": row["target"],
+                        "type": row["type"],
+                        "properties": {
+                            **row["properties"],
+                            "_dt_edge_id": row["edge_id"],
+                        },
+                    }
+                )
+                for row in payload["relationships"]
+            )
+
         manager = Neo4jConnectionManager(**settings)
         database = manager.database
+        scope = {"repo_url": repo, "snapshot_id": snapshot}
+        previous = None
         async with manager:
             async with manager.driver.session(database=database) as session:
                 rows = await session.run(
                     "MATCH (n) WHERE n.repo_url IS NULL OR n.snapshot_id IS NULL "
                     "OR n.repo_url<>$repo_url OR n.snapshot_id<>$snapshot_id "
-                    "RETURN count(n) AS other_nodes",
+                    "RETURN n.repo_url AS repo_url,n.snapshot_id AS snapshot_id,"
+                    "count(n) AS nodes",
                     repo_url=repo,
                     snapshot_id=snapshot,
                 )
-                if (await rows.single(strict=True))["other_nodes"]:
-                    raise ValueError(
-                        "Neo4j evaluations require a dedicated repository/snapshot database"
-                    )
+                others = [dict(row) async for row in rows]
+                if others:
+                    # Another snapshot of this repository alone, whose
+                    # records an earlier preparation kept: it is changed into
+                    # this one in place (only changed records are written).
+                    previous = await _previous_snapshot(session, repo, snapshot, others)
+                    if previous is None:
+                        if not await _abandoned(session, repo, others):
+                            raise ValueError(
+                                "Neo4j evaluations require a dedicated "
+                                "repository/snapshot database"
+                            )
+                        # What an interrupted write of this repository left:
+                        # no snapshot of it is complete.
+                        await _empty(manager.driver, database)
+                held = await _stored_marker(session, scope)
             await setup_schema(manager.driver, database=database)
             coordinator = WriteCoordinator(manager.driver, database=database)
-            result = (
-                await coordinator.write_outputs(outputs, repo, snapshot_id=snapshot)
-                if additional_tools
-                else await coordinator.write_tool_output(
-                    output.metadata.tool_name, output, repo
+
+            def compare_held(payload, fingerprint):
+                keep_digests(payload, fingerprint)
+                if held is not None and held["hash"] != fingerprint:
+                    # An earlier graph of this snapshot (made by other code):
+                    # nothing is written over it (see below).
+                    expected["held_elsewhere"] = True
+                    raise _HeldElsewhere
+
+            # Several tools' outputs were combined above into ``output``
+            # (under the revision ``snapshot``); it is written as it is, not
+            # combined a second time.
+            if previous is not None:
+                stats = await coordinator.graph_writer.replace(
+                    output,
+                    previous,
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                    on_prepared=keep_digests,
                 )
-            )
+                result = SimpleNamespace(
+                    success=not stats.errors, errors=stats.errors, stats=stats
+                )
+                if not result.success:
+                    # Neither snapshot is left (see GraphWriter.replace):
+                    # the graph is written in full instead.
+                    logger.warning(
+                        "Not changing the stored snapshot in place (%s); "
+                        "writing it in full",
+                        "; ".join(stats.errors),
+                    )
+                    await _empty(manager.driver, database)
+                    previous = None
+                    expected.clear()
+                    result = await coordinator.write_tool_output(
+                        output.metadata.tool_name,
+                        output,
+                        repo,
+                        on_prepared=keep_digests,
+                    )
+            else:
+                result = await coordinator.write_tool_output(
+                    output.metadata.tool_name, output, repo, on_prepared=compare_held
+                )
+            if not result.success and expected.get("held_elsewhere"):
+                # The database is this snapshot's alone (checked above), and
+                # it holds another graph of it: it is emptied and the graph
+                # written afresh, so an offline bulk import can load it.
+                await _empty(manager.driver, database)
+                held = None
+                result = await coordinator.write_tool_output(
+                    output.metadata.tool_name, output, repo, on_prepared=keep_digests
+                )
             if not result.success:
                 raise ValueError(
                     "Neo4j evaluation import failed: " + "; ".join(result.errors)
                 )
-            scope = {"repo_url": repo, "snapshot_id": snapshot}
             async with manager.driver.session(database=database) as session:
-                tx = await session.begin_transaction(timeout=verification_timeout)
-                try:
-                    rows = await tx.run(
-                        "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,status:'complete'}) RETURN s.content_hash AS hash",
-                        scope,
-                    )
-                    marker = await rows.single(strict=True)
-                    if marker["hash"] != fingerprint:
-                        raise ValueError(
-                            "Neo4j publication does not match extracted facts"
-                        )
-                    rows = await tx.run(
-                        "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) RETURN labels(n) AS labels, properties(n) AS properties",
-                        scope,
-                    )
-                    actual_nodes = sorted(
-                        [
-                            _digest(
-                                {
-                                    "labels": sorted(row["labels"]),
-                                    "properties": dict(row["properties"]),
-                                }
-                            )
-                            async for row in rows
-                        ]
-                    )
-                    rows = await tx.run(
-                        "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->(b) RETURN a.qualified_name AS source,b.qualified_name AS target,type(r) AS type,properties(r) AS properties,b.repo_url AS target_repo,b.snapshot_id AS target_snapshot",
-                        scope,
-                    )
-                    actual_edges = []
-                    async for record in rows:
-                        row = dict(record)
-                        if (
-                            row.pop("target_repo") != repo
-                            or row.pop("target_snapshot") != snapshot
-                        ):
-                            raise ValueError(
-                                "Neo4j relationship escapes the prepared graph"
-                            )
-                        actual_edges.append(_digest(row))
-                    actual_edges.sort()
-                finally:
-                    await tx.rollback()
-            if actual_nodes != expected_nodes:
-                raise ValueError("Neo4j node readback differs from extracted facts")
-            if actual_edges != expected_edges:
-                raise ValueError(
-                    "Neo4j relationship readback differs from extracted facts"
+                marker = await _stored_marker(session, scope)
+            fingerprint = expected["fingerprint"]
+            if marker is None or marker["hash"] != fingerprint:
+                raise ValueError("Neo4j publication does not match extracted facts")
+            counts = expected["counts"]
+            if (
+                _trust_verified()
+                and result.stats.reused
+                and marker["verified"] == fingerprint
+                and (marker["nodes"], marker["relationships"]) == counts
+            ):
+                # Stored and read back in full by an earlier preparation, and
+                # complete snapshots are never written again: the same graph,
+                # unless something else changed the database since.
+                pass
+            elif (
+                _trust_verified()
+                and previous is not None
+                and previous["verified"]
+                and "changed" in expected
+                and (marker["nodes"], marker["relationships"]) == counts
+            ):
+                # Changed from a snapshot read back in full before: only the
+                # records written now are read back (with the counts checked
+                # above), on the same assumption as the case above.
+                await _verify_changed(
+                    manager.driver, database, scope, expected["changed"]
                 )
+                await _mark_verified(manager.driver, database, scope, fingerprint)
+            elif "nodes" not in expected:
+                raise ValueError("Neo4j publication does not match extracted facts")
+            else:
+                # Every stored record is read back and digested, in worker
+                # processes that each read one range of the nodes.
+                actual_nodes, actual_edges = await asyncio.to_thread(
+                    read_digests,
+                    {**settings, "database": database},
+                    repo,
+                    snapshot,
+                    expected["ranges"],
+                    verification_timeout,
+                )
+                if actual_nodes != expected["nodes"]:
+                    raise ValueError("Neo4j node readback differs from extracted facts")
+                if actual_edges != expected["edges"]:
+                    raise ValueError(
+                        "Neo4j relationship readback differs from extracted facts"
+                    )
+                await _mark_verified(manager.driver, database, scope, fingerprint)
+            if "keys" in expected:
+                _keep_stored_records(repo, snapshot, fingerprint, expected["keys"])
         return {
             "backend": "neo4j",
             "interface": INTERFACE,
@@ -259,8 +431,8 @@ def prepare_neo4j(
             "repo_url": repo,
             "snapshot_id": snapshot,
             "content_hash": fingerprint,
-            "nodes": len(actual_nodes),
-            "relationships": len(actual_edges),
+            "nodes": counts[0],
+            "relationships": counts[1],
             "verified": True,
             "wall_seconds": time.monotonic() - started,
         }
@@ -290,6 +462,45 @@ def prepare_neo4j(
     prepared["input_id"] = _digest(provenance)
     prepared["preparation"]["neo4j_wall_seconds"] = receipt["wall_seconds"]
     return prepared
+
+
+TRUST_VERIFIED_VARIABLE = "DEEPTHOUGHT_NEO4J_TRUST_VERIFIED"
+
+
+def _trust_verified():
+    import os
+
+    return os.environ.get(TRUST_VERIFIED_VARIABLE) == "1"
+
+
+class _HeldElsewhere(Exception):
+    """The database holds another graph of the snapshot being written."""
+
+
+async def _stored_marker(session, scope):
+    """The snapshot's complete publication marker: its content hash, the
+    hash an evaluation read back and verified, and its counts; None when
+    the snapshot is not complete in the database."""
+    rows = await session.run(
+        "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+        "status:'complete'}) RETURN s.content_hash AS hash, "
+        "s.verified_content_hash AS verified, s.node_count AS nodes, "
+        "s.relationship_count AS relationships",
+        scope,
+    )
+    found = await rows.single()
+    return None if found is None else dict(found)
+
+
+async def _empty(driver, database):
+    """Delete everything in the database in bounded transactions,
+    relationships first, so no transaction detaches a hub node."""
+    async with driver.session(database=database) as session:
+        for query in (
+            "MATCH ()-[r]->() CALL { WITH r DELETE r } IN TRANSACTIONS OF 10000 ROWS",
+            "MATCH (n) CALL { WITH n DELETE n } IN TRANSACTIONS OF 10000 ROWS",
+        ):
+            await (await session.run(query)).consume()
 
 
 class QueryRecorder:
@@ -437,3 +648,246 @@ def assess_graph_evidence(record):
         "query_wall_seconds": sum(e["wall_seconds"] for e in events),
         "receipt_provenance": "observed_server_events_not_signed_attestations",
     }
+
+
+def _keep_records():
+    import os
+
+    from . import REUSE_VARIABLE
+
+    return os.environ.get(REUSE_VARIABLE, "1") != "0"
+
+
+def _stored_records_path(content_hash):
+    """Where the record keys of the stored graph with ``content_hash`` are
+    kept: beside the kept tool outputs, within their byte budget."""
+    from hashlib import sha256
+
+    from . import _kept_path
+
+    key = sha256(f"stored-records\n{content_hash}".encode()).hexdigest()
+    return _kept_path(key) / "output.pickle"
+
+
+def _keep_stored_records(repo, snapshot, content_hash, keys):
+    """Keep the ``record_keys`` of a graph stored and verified in full, so a
+    later preparation can change it into its successor in place."""
+    import os
+    import pickle
+    from array import array
+
+    from . import _prune_kept
+
+    path = _stored_records_path(content_hash)
+    if path.exists():
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+        return
+    nodes, edges = keys
+    names = list(nodes)
+    index = {name: number for number, name in enumerate(names)}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged = path.with_name(f".output.{os.getpid()}")
+        with open(staged, "wb") as stream:
+            pickle.dump(
+                {
+                    "repo_url": repo,
+                    "snapshot_id": snapshot,
+                    "content_hash": content_hash,
+                    "names": names,
+                    "node_keys": b"".join(nodes[name] for name in names),
+                    "edge_ids": bytes.fromhex("".join(edges)),
+                    "edge_sources": array("I", (index[s] for s in edges.values())),
+                },
+                stream,
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
+        os.replace(staged, path)
+    except (OSError, KeyError, ValueError):
+        return
+    _prune_kept(path.parent.parent.parent)
+
+
+def _stored_records(repo, snapshot, content_hash):
+    """The ``record_keys`` kept for the stored graph with ``content_hash``
+    (of ``repo`` at ``snapshot``), or None."""
+    import os
+    import pickle
+
+    path = _stored_records_path(content_hash)
+    try:
+        with open(path, "rb") as stream:
+            kept = pickle.load(stream)
+        os.utime(path)
+    except (OSError, ValueError, EOFError, pickle.UnpicklingError):
+        return None
+    if (kept["repo_url"], kept["snapshot_id"], kept["content_hash"]) != (
+        repo,
+        snapshot,
+        content_hash,
+    ):
+        return None
+    names, keys = kept["names"], kept["node_keys"]
+    nodes = {name: keys[16 * n : 16 * n + 16] for n, name in enumerate(names)}
+    ids = kept["edge_ids"].hex()
+    edges = {
+        ids[64 * n : 64 * n + 64]: names[source]
+        for n, source in enumerate(kept["edge_sources"])
+    }
+    return nodes, edges
+
+
+async def _previous_snapshot(session, repo, snapshot, others):
+    """The other snapshot the database holds, as ``GraphWriter.replace``
+    takes it (with ``verified``: read back in full when it was stored),
+    when it is one complete snapshot of ``repo`` whose record keys were
+    kept and nothing of ``snapshot`` is stored yet; else None."""
+    if len(others) != 1 or others[0]["repo_url"] != repo:
+        return None
+    old = others[0]["snapshot_id"]
+    if not old or old == snapshot or not _keep_records():
+        return None
+    rows = await session.run(
+        "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "RETURN count(n) AS nodes",
+        repo_url=repo,
+        snapshot_id=snapshot,
+    )
+    if (await rows.single(strict=True))["nodes"]:
+        return None
+    marker = await _stored_marker(session, {"repo_url": repo, "snapshot_id": old})
+    if marker is None:
+        return None
+    kept = _stored_records(repo, old, marker["hash"])
+    if kept is None:
+        return None
+    nodes, edges = kept
+    if (marker["nodes"], marker["relationships"]) != (len(nodes), len(edges)):
+        return None
+    return {
+        "snapshot_id": old,
+        "content_hash": marker["hash"],
+        "nodes": nodes,
+        "edges": edges,
+        "verified": marker["verified"] == marker["hash"],
+    }
+
+
+async def _abandoned(session, repo, others):
+    """Whether every other record is ``repo``'s and none of its snapshots is
+    complete: what an interrupted write of the repository left behind."""
+    if any(row["repo_url"] != repo or not row["snapshot_id"] for row in others):
+        return False
+    rows = await session.run(
+        "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,status:'complete'}) "
+        "WHERE s.snapshot_id IN $snapshots RETURN count(s) AS complete",
+        repo_url=repo,
+        snapshots=[row["snapshot_id"] for row in others],
+    )
+    return not (await rows.single(strict=True))["complete"]
+
+
+def _changed_digests(payload, keys, previous):
+    """The readback digests of the records ``GraphWriter.replace`` writes
+    for ``payload``: ``{"nodes": {name: digest}, "edges": {source: sorted
+    digests of every relationship leaving it}}`` for the nodes it writes and
+    the sources of the relationships it writes."""
+    nodes, _ = keys
+    old_nodes, old_edges = previous["nodes"], previous["edges"]
+    gone = {name for name, key in old_nodes.items() if nodes.get(name) != key}
+    written = {
+        row["properties"]["qualified_name"]: _digest(row)
+        for row in payload["nodes"]
+        if row["properties"]["qualified_name"] in gone
+        or row["properties"]["qualified_name"] not in old_nodes
+    }
+    sources = {
+        rel["source"]
+        for rel in payload["relationships"]
+        if rel["edge_id"] not in old_edges
+        or rel["source"] in gone
+        or rel["target"] in gone
+    }
+    # A relationship deleted without a replacement leaves its source with
+    # one fewer: that source is read back too.
+    sources.update(
+        source
+        for edge_id, source in old_edges.items()
+        if edge_id not in keys[1] and source in nodes
+    )
+    edges = {source: [] for source in sources}
+    for rel in payload["relationships"]:
+        if rel["source"] in edges:
+            edges[rel["source"]].append(
+                _digest(
+                    {
+                        "source": rel["source"],
+                        "target": rel["target"],
+                        "type": rel["type"],
+                        "properties": {
+                            **rel["properties"],
+                            "_dt_edge_id": rel["edge_id"],
+                        },
+                    }
+                )
+            )
+    return {
+        "nodes": written,
+        "edges": {source: sorted(found) for source, found in edges.items()},
+    }
+
+
+async def _verify_changed(driver, database, scope, changed):
+    """Read back the records ``_changed_digests`` names and compare them."""
+    names, sources = sorted(changed["nodes"]), sorted(changed["edges"])
+    nodes, edges = {}, {}
+    async with driver.session(database=database) as session:
+        for start in range(0, len(names), 10_000):
+            rows = await session.run(
+                "UNWIND $names AS name MATCH (n:GraphNode {repo_url:$repo_url,"
+                "snapshot_id:$snapshot_id,qualified_name:name}) "
+                "RETURN name, labels(n) AS labels, properties(n) AS properties",
+                scope,
+                names=names[start : start + 10_000],
+            )
+            async for row in rows:
+                nodes[row["name"]] = _digest(
+                    {"labels": sorted(row["labels"]), "properties": row["properties"]}
+                )
+        for start in range(0, len(sources), 10_000):
+            rows = await session.run(
+                "UNWIND $names AS name MATCH (a:GraphNode {repo_url:$repo_url,"
+                "snapshot_id:$snapshot_id,qualified_name:name})-[r]->(b) "
+                "RETURN a.qualified_name AS source,b.qualified_name AS target,"
+                "type(r) AS type,properties(r) AS properties,"
+                "b.repo_url AS target_repo,b.snapshot_id AS target_snapshot",
+                scope,
+                names=sources[start : start + 10_000],
+            )
+            async for record in rows:
+                row = dict(record)
+                if (row.pop("target_repo"), row.pop("target_snapshot")) != (
+                    scope["repo_url"],
+                    scope["snapshot_id"],
+                ):
+                    raise ValueError("Neo4j relationship escapes the prepared graph")
+                edges.setdefault(row["source"], []).append(_digest(row))
+    if nodes != changed["nodes"]:
+        raise ValueError("Neo4j node readback differs from extracted facts")
+    found = {source: sorted(edges.get(source, [])) for source in changed["edges"]}
+    if found != changed["edges"]:
+        raise ValueError("Neo4j relationship readback differs from extracted facts")
+
+
+async def _mark_verified(driver, database, scope, fingerprint):
+    async with driver.session(database=database) as session:
+        await session.run(
+            "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id,status:'complete'}) "
+            "WHERE s.content_hash=$hash SET s.verified_content_hash=$hash",
+            scope,
+            hash=fingerprint,
+        )

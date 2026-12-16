@@ -7,10 +7,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
-from deepthought.data_contracts import satisfies, workspace_links
-from deepthought.service_contracts.connect_clients import (
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.core.tools.evidence import get_rule
+from deepthought.analysis.tools.data_contracts.tables import satisfies, workspace_links
+from deepthought.analysis.tools.service_contracts.connect_clients import (
     CONNECT_CALL,
     CONNECT_IMPL,
     NEST_CALL,
@@ -615,5 +615,223 @@ class NestGrpcTests(unittest.TestCase):
         )
 
 
+# protoc-gen-es v2 descriptors, built from the protos and not committed; the
+# same simple service name in two versions of the API.
+ES_PROTOS = {
+    "proto/acme/session/v2/session_service.proto": """\
+syntax = "proto3";
+package acme.session.v2;
+message R {}
+service SessionService { rpc ListSessions (R) returns (R); }
+""",
+    "proto/acme/session/v2beta/session_service.proto": """\
+syntax = "proto3";
+package acme.session.v2beta;
+message R {}
+service SessionService { rpc ListSessions (R) returns (R); }
+""",
+}
+
+ES_CLIENT_PACKAGE = {
+    "packages/client/src/helpers.ts": """\
+import type { DescService } from "@bufbuild/protobuf";
+import { createClient, Transport } from "@connectrpc/connect";
+
+export function createClientFor<T extends DescService>(service: T) {
+  return (transport: Transport) => createClient(service, transport);
+}
+""",
+    "packages/client/src/v2.ts": """\
+import { SessionService } from "@acme/proto/acme/session/v2/session_service_pb.js";
+import { createClientFor } from "./helpers";
+
+export const createSessionServiceClient = createClientFor(SessionService);
+""",
+    "web/src/grpc.service.ts": """\
+import { createSessionServiceClient } from "../../packages/client/src/v2";
+
+export class GrpcService {
+  public session!: ReturnType<typeof createSessionServiceClient>;
+
+  start(transport: any) {
+    this.session = createSessionServiceClient(transport);
+  }
+}
+""",
+    "web/src/session.service.ts": """\
+import { GrpcService } from "./grpc.service";
+
+export class SessionService {
+  constructor(private readonly grpcService: GrpcService) {}
+
+  list() {
+    return this.grpcService.session.listSessions({});
+  }
+}
+""",
+    "web/src/direct.ts": """\
+import { createSessionServiceClient } from "../../packages/client/src/v2";
+
+export function listing(transport: any) {
+  const client = createSessionServiceClient(transport);
+  return client.listSessions({});
+}
+""",
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars or grpcio-tools are missing")
+@needs_typescript
+class GeneratedDescriptorTests(unittest.TestCase):
+    """A descriptor module built from the protos, not committed, and a
+    client made through a function that returns the client factory."""
+
+    def test_requests_through_uncommitted_descriptors_and_makers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in {**ES_PROTOS, **ES_CLIENT_PACKAGE}.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "REQUESTS" and r.target_labels == ["GrpcMethod", "Contract"]
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "web/src/direct.ts",
+                    "acme.session.v2.SessionService/ListSessions",
+                    CONNECT_CALL,
+                ),
+                (
+                    "web/src/session.service.ts",
+                    "acme.session.v2.SessionService/ListSessions",
+                    CONNECT_CALL,
+                ),
+            ],
+        )
+
+    def test_requests_through_an_unbuilt_workspace_package(self):
+        # The client package is imported by name, and its package.json
+        # points at a bundle that was never built: the import resolves to
+        # the entry's source.
+        files = dict(ES_CLIENT_PACKAGE)
+        files["packages/client/package.json"] = """\
+{
+  "name": "@acme/client",
+  "exports": {
+    "./v2": {"types": "./dist/v2.d.ts", "import": "./dist/v2.js"}
+  }
+}
+"""
+        for name in ("web/src/grpc.service.ts", "web/src/direct.ts"):
+            files[name] = files[name].replace(
+                '"../../packages/client/src/v2"', '"@acme/client/v2"'
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in {**ES_PROTOS, **files}.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        self.assertEqual(
+            sorted(
+                r.source_match["qualified_name"].split("::")[1]
+                for r in output.relationships
+                if r.type == "REQUESTS"
+                and r.target_labels == ["GrpcMethod", "Contract"]
+            ),
+            ["web/src/direct.ts", "web/src/session.service.ts"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConnectGoRegistrationTests(unittest.TestCase):
+    """protoc-gen-connect-go's xconnect.NewXHandler(impl, ...), read from
+    the syntax where the generated package is not committed."""
+
+    def registrations(self, code):
+        from deepthought.analysis.tools.tree_sitter import syntax
+        from deepthought.analysis.tools.service_contracts.grpc import go_registrations
+
+        content = code.encode()
+        tree = syntax.make_parser("go", ".go").parse(content)
+        return go_registrations(tree, content)
+
+    def test_handler_of_a_connect_package(self):
+        found = self.registrations(
+            "package session\n\n"
+            'import "example.test/pkg/session/v2/sessionconnect"\n\n'
+            "type Server struct{}\n\n"
+            "func (s *Server) Register() {\n"
+            "\tsessionconnect.NewSessionServiceHandler(s)\n"
+            "}\n"
+        )
+        self.assertEqual(
+            found,
+            [
+                (
+                    "SessionService",
+                    "Server",
+                    "service-contracts.connect-go-handler",
+                    8,
+                    "example.test/pkg/session/v2/sessionconnect",
+                )
+            ],
+        )
+
+    def test_other_packages_and_unqualified_calls_are_not(self):
+        found = self.registrations(
+            "package x\n\n"
+            'import "net/http"\n\n'
+            "func f(s *S) {\n\thttp.NewFooHandler(s)\n\tNewBarHandler(s)\n}\n"
+        )
+        self.assertEqual(found, [])
+
+
+class ConnectGoPackageTests(unittest.TestCase):
+    """Which of several same-named services a connect package serves."""
+
+    def test_the_proto_directory_the_package_path_ends_in(self):
+        from types import SimpleNamespace
+
+        from deepthought.analysis.tools.service_contracts.grpc import (
+            ProtoIndex,
+            _service_of_package,
+        )
+
+        index = ProtoIndex(
+            [
+                SimpleNamespace(
+                    service=f"acme.session.{v}.SessionService",
+                    method="ListSessions",
+                    file=f"proto/acme/session/{v}/session_service.proto",
+                    line=1,
+                )
+                for v in ("v2", "v2beta")
+            ]
+        )
+        self.assertEqual(
+            _service_of_package(
+                index,
+                "SessionService",
+                "example.test/pkg/grpc/session/v2/sessionconnect",
+            ),
+            "acme.session.v2.SessionService",
+        )
+        self.assertIsNone(
+            _service_of_package(index, "SessionService", "example.test/x/xconnect")
+        )
+        self.assertIsNone(_service_of_package(index, "SessionService", None))

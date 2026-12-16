@@ -58,8 +58,8 @@ assert GraphSnapshot.from_json(graph.to_json()) == graph
 query = query_graph(graph, QueryRequest('definitions', 'core'))
 assert query.status in {'failed', 'unavailable'} and not query.matches
 assert query.to_dict()['analysis_status'] == 'failed'
-from deepthought.analysis_tools import tool_registry
-tool = tool_registry.get_tool('tree-sitter', root / 'python')
+from deepthought.analysis.engine.tools import load_tools
+tool = load_tools().get_tool('tree-sitter', root / 'python')
 assert tool is not None
 assert not asyncio.run(tool.check_availability())
 output = asyncio.run(tool.analyze('core', languages={'python'}))
@@ -72,7 +72,7 @@ for name in ('tree_sitter', 'google.protobuf', 'neo4j', 'torch', 'sentence_trans
 from hashlib import sha256
 import subprocess, tempfile
 from deepthought import AnalysisResult, check_source_consistency
-from deepthought.models import FileCoverage
+from deepthought.core.models import FileCoverage
 content = (root / 'python/main.py').read_bytes()
 source = AnalysisResult('core', 'core-snapshot', 'succeeded', (),
     (FileCoverage('python/main.py', 'python', 'analyzed', sha256(content).hexdigest()),),

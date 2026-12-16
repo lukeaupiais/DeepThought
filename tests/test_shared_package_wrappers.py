@@ -11,9 +11,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.js_dependencies import unbuilt_entries
-from deepthought.service_contracts.script_constants import _declared_by
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.adapters.languages.typescript.dependencies import (
+    unbuilt_entries,
+)
+from deepthought.analysis.tools.service_contracts.script_constants import _declared_by
 from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

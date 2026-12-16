@@ -9,10 +9,10 @@ import time
 import unittest
 from unittest import mock
 
-from deepthought import go_callgraph
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
-from deepthought.engine import analyze_repository
-from deepthought.go_callgraph import (
+from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.engine.orchestrator import analyze_repository
+from deepthought.analysis.adapters.languages.go.callgraph import (
     GO_CALL_VTA,
     GO_CALLGRAPH_ENVIRONMENT_VARIABLE,
     DynamicCall,
@@ -128,6 +128,21 @@ class LocateTests(unittest.TestCase):
                     "PATH": os.environ.get("PATH", ""),
                 }
             )
+
+    def test_a_binary_built_by_an_older_go_than_the_one_it_runs_with_is_refused(self):
+        # go/types refuses source newer than the Go it was built with, the
+        # standard library's included, so every package would fail.
+        for built, running, reads in (
+            ("go1.26.9", "go1.27.3", False),
+            ("go1.27.3", "go1.27.0", True),
+            ("go1.28.0", "go1.27.3", True),
+            ("", "go1.27.3", False),
+        ):
+            answer = mock.Mock(stdout=running + "\n")
+            with mock.patch.object(go_callgraph.subprocess, "run", return_value=answer):
+                self.assertEqual(
+                    go_callgraph._reads_toolchain(built, "go", {}), reads, built
+                )
 
     @unittest.skipUnless(
         os.environ.get(GO_CALLGRAPH_ENVIRONMENT_VARIABLE), "No configured tool"
@@ -255,7 +270,52 @@ class FailureTests(unittest.TestCase):
         self.assertEqual([run.split()[1:] for run in runs], [["./a", "./b"], ["./b"]])
 
     @unittest.skipUnless(GO_READY, "Provision Go")
-    def test_a_killed_batch_runs_its_unfinished_programs_together_again(self):
+    def test_a_program_that_does_not_load_fails_alone_in_its_batch(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/m\n\ngo 1.21\n",
+                "a/a.go": "package a\n",
+                "b/b.go": "package b\n",
+            },
+        )
+        binary = Path(root) / "gocallgraph"
+        # b does not load: the batch prints its errors in its section and
+        # analyzes a; nothing runs again alone.
+        binary.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$0.runs"\n'
+            'echo "## ./b"\n'
+            'echo "#! b/b.go:1:1: undefined: x"\n'
+            'echo "#! gocallgraph: packages contain errors"\n'
+            'echo "## ./a"\n'
+            f'printf "{root}/a/a.go\\t1\\t2\\t{root}/a/a.go\\t3\\t4\\tA\\n"\n'
+        )
+        binary.chmod(0o755)
+        environ = {"DEEPTHOUGHT_CACHE": tempfile.mkdtemp()}
+        self.addCleanup(shutil.rmtree, environ["DEEPTHOUGHT_CACHE"])
+        with mock.patch.dict(os.environ, environ):
+            calls, failures = dynamic_calls(root, {"": ["a", "b"]}, binary)
+        self.assertEqual(calls, [DynamicCall("a/a.go", 1, 1, "a/a.go", 3, 3, "A")])
+        self.assertEqual(
+            failures,
+            {"b": "b/b.go:1:1: undefined: x\ngocallgraph: packages contain errors"},
+        )
+        runs = Path(str(binary) + ".runs").read_text().splitlines()
+        self.assertEqual([run.split()[1:] for run in runs], [["./a", "./b"]])
+
+    def test_batches_do_not_depend_on_the_core_count(self):
+        programs = [("", p) for p in "abcd"]
+        closures = {program: frozenset({"std", program[1]}) for program in programs}
+        for workers in (1, 2, 64):
+            self.assertEqual(
+                go_callgraph.program_batches(programs, closures, workers), [programs]
+            )
+
+    @unittest.skipUnless(GO_READY, "Provision Go")
+    def test_a_killed_batch_runs_again_whole_for_its_unfinished_programs(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
         _write(
@@ -269,8 +329,8 @@ class FailureTests(unittest.TestCase):
         )
         binary = Path(root) / "gocallgraph"
         # Killed while loading the first time, once a's edges are whole the
-        # second;
-        # the third run, of b and c, ends well.
+        # second; the third run ends well. It runs the whole batch again: a
+        # program's edges come from the batch it is analyzed in.
         binary.write_text(
             "#!/bin/sh\n"
             'echo "$@" >> "$0.runs"\n'
@@ -300,7 +360,7 @@ class FailureTests(unittest.TestCase):
         runs = Path(str(binary) + ".runs").read_text().splitlines()
         self.assertEqual(
             [run.split()[1:] for run in runs],
-            [["./a", "./b", "./c"], ["./a", "./b", "./c"], ["./b", "./c"]],
+            [["./a", "./b", "./c"]] * 3,
         )
 
     def test_a_program_killed_every_time_says_so(self):
@@ -351,6 +411,7 @@ class FailureTests(unittest.TestCase):
         with (
             mock.patch.object(go_callgraph, "admits", return_value=True),
             mock.patch.object(go_callgraph, "available_memory", return_value=0),
+            mock.patch.object(go_callgraph, "swap_free", return_value=10**13),
             mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
         ):
             calls, failures = dynamic_calls(root, {"": [".", "b"]}, binary, timeout=60)
@@ -384,12 +445,52 @@ class FailureTests(unittest.TestCase):
         with (
             mock.patch.object(go_callgraph, "admits", return_value=True),
             mock.patch.object(go_callgraph, "available_memory", side_effect=memory),
+            mock.patch.object(go_callgraph, "swap_free", return_value=10**13),
             mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
         ):
             calls, failures = dynamic_calls(root, {"": [".", "b"]}, binary, timeout=60)
         self.assertEqual(failures, {})
         # Continued while the other still ran: before either finished.
         self.assertEqual(signals, [(signal.SIGSTOP, False), (signal.SIGCONT, False)])
+
+    @unittest.skipUnless(Path("/proc/self/statm").exists(), "Linux only")
+    def test_without_swap_the_younger_program_ends_and_runs_again(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        # Memory runs out beside two programs and there is no swap to stop
+        # one into: the younger is ended at once and runs again once the
+        # older is done, instead of the kernel killing whichever has run
+        # longest.
+        binary.write_text(
+            f'#!/bin/sh\necho "$2" >> "{root}/starts"\nsleep 2\n'
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/b.go\\t3\\t4\\tM\\n"\n'
+        )
+        binary.chmod(0o755)
+        signals = []
+        kill = os.kill
+        start = time.monotonic()
+
+        def spy(pid, number):
+            signals.append(number)
+            kill(pid, number)
+
+        def memory(swap=True):
+            # Short while both start, plenty once one has ended.
+            return 0 if time.monotonic() - start < 1 else 10**13
+
+        with (
+            mock.patch.object(go_callgraph, "admits", return_value=True),
+            mock.patch.object(go_callgraph, "available_memory", side_effect=memory),
+            mock.patch.object(go_callgraph, "swap_free", return_value=0),
+            mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
+        ):
+            calls, failures = dynamic_calls(root, {"": [".", "b"]}, binary, timeout=60)
+        self.assertEqual(failures, {})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(signals, [signal.SIGKILL])
+        # Two starts, then the ended one again.
+        self.assertEqual(len((Path(root) / "starts").read_text().split()), 3)
 
     @unittest.skipUnless(Path("/proc/self/oom_score_adj").exists(), "Linux only")
     def test_the_kernel_stops_a_program_before_the_analysis(self):
@@ -432,7 +533,7 @@ class FailureTests(unittest.TestCase):
         # runs.
         analysis = (
             "import os, subprocess, sys, time\n"
-            "p = subprocess.Popen([sys.executable, '-m', 'deepthought.go_callgraph',"
+            "p = subprocess.Popen([sys.executable, '-m', 'deepthought.analysis.adapters.languages.go.callgraph',"
             f" {str(root)!r}, {str(root / 'out')!r}, {str(binary)!r}, str(os.getpid())],"
             " stdin=subprocess.PIPE, text=True)\n"
             'p.stdin.write(\'{"": ["."]}\'); p.stdin.close()\n'
@@ -712,8 +813,28 @@ class CallgraphToolTests(unittest.TestCase):
             ["./lib"],
         )
 
+    def test_a_forked_process_reads_the_early_result_after_the_starter(self):
+        from deepthought.common.tool_processes import fork_analysis
+
+        go_callgraph.start_early(self.root)
+        self.addCleanup(go_callgraph._EARLY.clear)
+        packages = go_callgraph.workspace_packages(self.root)
+        read = Path(self.root) / "starter-read"
+
+        async def later():
+            # The starter has read (and dropped) its result first.
+            while not read.exists():
+                await asyncio.sleep(0.05)
+            return go_callgraph.early_result(self.root, packages)
+
+        child = fork_analysis(later)
+        first = go_callgraph.early_result(self.root, packages)
+        read.touch()
+        self.assertIsNotNone(first)
+        self.assertEqual(child.result(), first)
+
     def test_graph_edges_carry_the_rule_and_the_producer(self):
-        import deepthought.go_callgraph as go_callgraph
+        import deepthought.analysis.adapters.languages.go.callgraph as go_callgraph
 
         returned = []
         early = go_callgraph.early_result
@@ -800,6 +921,23 @@ func main() {
 
 @unittest.skipUnless(GO_READY and _pinned(), "Install the pinned callgraph")
 class FunctionValueTests(unittest.TestCase):
+    def test_a_call_through_a_field_reaches_only_what_that_field_holds(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/cb\n\ngo 1.21\n",
+                "main.go": CALLBACK_FIELDS,
+            },
+        )
+        calls, failures = dynamic_calls(root, {"": ["."]}, _pinned())
+        self.assertEqual(failures, {})
+        self.assertEqual(
+            sorted((c.line, c.callee_name) for c in calls),
+            [(15, "Remove"), (21, "create"), (21, "main$1"), (25, "only")],
+        )
+
     def test_a_call_through_a_slice_of_functions_reaches_each_appended(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
@@ -823,6 +961,55 @@ class FunctionValueTests(unittest.TestCase):
             edges,
             [("Client.Do", "f", 9, "double"), ("Client.Do", "f", 9, "inc")],
         )
+
+
+# Two fields holding functions of one type: VTA takes every slice of one
+# element type as one value, but each field's calls run only what was
+# stored in that field.
+CALLBACK_FIELDS = """package main
+
+type Notifier struct {
+	deleted []func(int) error
+	added   []func(int) error
+	single  func(int) error
+}
+
+func (n *Notifier) OnDeleted(cb func(int) error) { n.deleted = append(n.deleted, cb) }
+
+func (n *Notifier) OnAdded(cb func(int) error) { n.added = append(n.added, cb) }
+
+func (n *Notifier) fireDeleted(id int) {
+	for _, cb := range n.deleted {
+		_ = cb(id)
+	}
+}
+
+func (n *Notifier) fireAdded(id int) {
+	for _, cb := range n.added {
+		_ = cb(id)
+	}
+}
+
+func (n *Notifier) fireSingle(id int) { _ = n.single(id) }
+
+type Store struct{}
+
+func (Store) Remove(int) error { return nil }
+
+func create(int) error { return nil }
+
+func only(int) error { return nil }
+
+func main() {
+	n := &Notifier{single: only}
+	n.OnDeleted(Store{}.Remove)
+	n.OnAdded(create)
+	n.OnAdded(func(int) error { return nil })
+	n.fireDeleted(1)
+	n.fireAdded(2)
+	n.fireSingle(3)
+}
+"""
 
 
 # Wrappers calling each other in a cycle: A and B each embed an interface
@@ -916,12 +1103,6 @@ class CallgraphWorkersTest(unittest.TestCase):
         # Free memory that cannot be read admits.
         self.assertTrue(admits(None, [None]))
 
-    def test_resident_memory_is_read_here(self):
-        resident = go_callgraph.resident_bytes(os.getpid())
-        if resident is not None:
-            self.assertGreater(resident, 0)
-        self.assertIsNone(go_callgraph.resident_bytes(-1))
-
     def test_workers_can_be_set(self):
         variable = go_callgraph.WORKERS_VARIABLE
         workers = go_callgraph.callgraph_workers
@@ -929,51 +1110,3 @@ class CallgraphWorkersTest(unittest.TestCase):
         for bad in ("0", "-1", "two"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, variable):
                 workers({variable: bad})
-
-    def test_available_memory_is_read_here(self):
-        memory = go_callgraph.available_memory()
-        if memory is not None:
-            self.assertGreater(memory, 0)
-
-    def test_memory_in_swap_is_not_available(self):
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root)
-        meminfo = root / "meminfo"
-        meminfo.write_text(
-            "MemTotal:       15000000 kB\n"
-            "MemAvailable:    5000000 kB\n"
-            "SwapTotal:       8000000 kB\n"
-            "SwapFree:        5000000 kB\n"
-        )
-        with mock.patch.object(go_callgraph, "_cgroup_v1_room", return_value=None):
-            free = go_callgraph.available_memory(meminfo)
-            waiting = go_callgraph.available_memory(meminfo, swap=False)
-        # 3 GB in swap is memory the programs take back as they run; left
-        # out, the caller counts it only for processes that will run.
-        if not Path("/sys/fs/cgroup/memory.max").exists():
-            self.assertEqual(free, 2_000_000 * 1024)
-            self.assertEqual(waiting, 5_000_000 * 1024)
-        else:
-            self.assertLessEqual(free, 2_000_000 * 1024)
-            self.assertLessEqual(waiting, 5_000_000 * 1024)
-        self.assertGreaterEqual(go_callgraph.swapped_bytes(os.getpid()), 0)
-
-    def test_a_cgroup_v1_limit_bounds_the_memory_available(self):
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root)
-        (root / "cgroup").write_text("5:cpu:/\n4:memory:/box/shell\n0::/\n")
-        limits = root / "memory" / "box" / "shell"
-        limits.mkdir(parents=True)
-        (limits / "memory.limit_in_bytes").write_text("14000\n")
-        (limits / "memory.usage_in_bytes").write_text("12000\n")
-        # Page cache, active or not, is room: the kernel reclaims it.
-        (limits / "memory.stat").write_text(
-            "total_cache 7000\ntotal_active_file 3000\ntotal_inactive_file 4000\n"
-            "total_rss 4500\ntotal_shmem 0\ntotal_mapped_file 500\n"
-        )
-        room = go_callgraph._cgroup_v1_room(root / "cgroup", root / "memory")
-        self.assertEqual(room, 9000)
-        (limits / "memory.limit_in_bytes").write_text("9223372036854771712\n")
-        self.assertIsNone(
-            go_callgraph._cgroup_v1_room(root / "cgroup", root / "memory")
-        )

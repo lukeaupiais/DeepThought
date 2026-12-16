@@ -13,29 +13,29 @@ is retained in NOTICE and licenses/deepthought-original-MIT.txt.
 |---|---|---|
 | libs/storage/.../graph/connection.py | deepthought.storage.graph.connection | Neo4j driver lifecycle |
 | libs/storage/.../graph/writer.py | deepthought.storage.graph.writer | Tool-independent node/relationship batching and write statistics |
-| libs/analysis/.../engine/write_coordinator.py | deepthought.storage.graph.write_coordinator | Repository management and ordered primary/supplemental tool contributions |
+| libs/analysis/.../engine/write_coordinator.py | deepthought.analysis.engine.write_coordinator | Repository management and ordered primary/supplemental tool contributions |
 | libs/storage/.../graph/schema.py | deepthought.storage.graph.schema | Constraints, indexes and code_search fulltext index |
-| libs/analysis/.../engine/data_access/graph_repository.py | deepthought.graph_queries | Calls/callers, imports/exports, hierarchy, paths, statistics and symbol lookup |
-| libs/core/.../context/context_service.py | deepthought.graph_queries | File/line context, neighbouring relationships, fulltext search and file navigation |
-| applications/unified-server/src/main.py MCP tools | deepthought.graph_mcp | getCodeContext (now with paged declaration source), getFileStructure and searchCodeElements |
-| libs/storage/.../graph/updater.py and utils/git_utils.py `Repository.last_commit` | deepthought.revisions + WriteCoordinator.link_commit + GraphQueryService.list_snapshots | Each immutable snapshot lists the commits it was analyzed at, instead of one mutable last commit per repository (see below) |
-| libs/storage/.../graph/updater.py file-level incremental update (`get_changed_files`, file hashes) | deepthought.engine `previous=` + `deepthought analyze --previous` + `deepthought-graph index --previous-artifact` | Unchanged files reuse an earlier analysis's facts; the result is a new snapshot equal to a full run, not an in-place update (see below) |
+| libs/analysis/.../engine/data_access/graph_repository.py | deepthought.query.service | Calls/callers, imports/exports, hierarchy, paths, statistics and symbol lookup |
+| libs/core/.../context/context_service.py | deepthought.query.service | File/line context, neighbouring relationships, fulltext search and file navigation |
+| applications/unified-server/src/main.py MCP tools | deepthought.apps.mcp_server | getCodeContext (now with paged declaration source), getFileStructure and searchCodeElements |
+| libs/storage/.../graph/updater.py and utils/git_utils.py `Repository.last_commit` | deepthought.core.revisions + WriteCoordinator.link_commit + GraphQueryService.list_snapshots | Each immutable snapshot lists the commits it was analyzed at, instead of one mutable last commit per repository (see below) |
+| libs/storage/.../graph/updater.py file-level incremental update (`get_changed_files`, file hashes) | deepthought.analysis.engine.orchestrator `previous=` + `deepthought analyze --previous` + `deepthought-graph index --previous-artifact` | Unchanged files reuse an earlier analysis's facts; the result is a new snapshot equal to a full run, not an in-place update (see below) |
 | libs/storage/.../graph/updater.py AST change detection (`apply_ast_diff`) | GraphQueryService.diff_snapshots | Read-only comparison of two immutable snapshots instead of mutating one graph (see below) |
-| libs/analysis/.../engine/data_access/graph_repository.py calls/imports (not exposed to agents in the original) | deepthought.graph_mcp + graph_cli | getFunctionCallers, getFunctionCalls, getFileImports, getFileImporters and explainEdge (see below) |
+| libs/analysis/.../engine/data_access/graph_repository.py calls/imports (not exposed to agents in the original) | deepthought.apps.mcp_server + graph_cli | getFunctionCallers, getFunctionCalls, getFileImports, getFileImporters and explainEdge (see below) |
 | applications/unified-server/src/main.py `/api/v1/analysis/impact` (a chat prompt to the model) | GraphQueryService.get_impact/get_file_impact + graph_cli/graph_mcp | Bounded traversal of stored edges with each dependent's path and evidence; no model is asked (see below) |
-| applications/unified-server/src/main.py /api/v1/graph/query | deepthought.graph_queries + graph_cli/graph_mcp | Cypher execution, adapted to CLI and optional queryGraph MCP transport |
-| Original analyzer repository/file projection | deepthought.analysis_tools.tree_sitter | Repository -> CONTAINS -> File -> DEFINES -> declaration |
-| libs/analysis/.../parsers/builders/relationship_builder.py edge `confidence` and `resolution_status` | deepthought.analysis_tools.evidence | Replaced by evidence type plus rule ID on every relationship (see below) |
-| libs/analysis/.../parsers/builders/import_processor.py import tracking | deepthought.syntax.extract_imports + deepthought.imports | Static import facts, then File -> IMPORTS -> File by declared rules (see below) |
-| libs/analysis/.../parsers/builders/relationship_builder.py CALLS | deepthought.syntax.extract_call_sites + deepthought.calls | Named call sites, then CALLS by name-binding rules, all `name_matched` (see below) |
-| libs/analysis/.../parsers/utils/base/core.py `create_containment_relationships` (parent `CONTAINS` child by `parent_qname`) | deepthought.analysis_tools.tree_sitter + GraphQueryService.get_members/get_owner | Declaration -> CONTAINS -> nested declaration from parse-tree spans under a registered `resolved` rule (see below) |
-| libs/analysis/.../parsers/utils/base/core.py `extract_inheritance_relationships` (INHERITS via `file_context.resolve_symbol`) | deepthought.syntax.extract_supertypes + deepthought.scip_bases + deepthought.inheritance + GraphQueryService.get_base_types/get_subtypes | Declared bases, then INHERITS_FROM from the SCIP reference at each base (`resolved`), else by the call name-binding rules (`name_matched`); `get_class_hierarchy` follows classes and interfaces (see below) |
-| libs/analysis/.../parsers/core/language_detector.py and import_processor.py JavaScript/JSX handling | deepthought.syntax `LANGUAGES["javascript"]` + deepthought.imports JavaScript rules | Opt-in JavaScript/JSX declarations, ES module imports and calls; relative specifiers resolve only to analyzed files (see below) |
-| libs/analysis/.../parsers/utils/base/config.py `LanguageConfig["go"]` | deepthought.syntax `LANGUAGES["go"]` | Opt-in Go functions, receiver-named methods, named types and import facts; imports are not resolved to files (see below) |
-| libs/analysis/.../tools/scip (indexing/indexer_runner.py, parsing/occurrence_processor.py) | deepthought.scip_indexing + deepthought.analysis_tools.scip + GraphQueryService.get_references/get_file_dependencies | Source-bound TypeScript index, Reference nodes, REFERENCES and file DEPENDS_ON edges with registered `resolved` rules instead of `confidence: 1.0` (see below) |
-| libs/analysis/.../tools/scip/transformation/enhanced_relationship_mapper.py `is_implementation` | deepthought.analysis_tools.scip + GraphQueryService.get_implementations/get_supertypes | Symbol -> IMPLEMENTS -> Symbol under a registered `resolved` rule; the original's doc-keyword EXTENDS guess and TYPE_OF mapping are not ported (see below) |
-| libs/analysis/.../tools/api_contract (string-pattern endpoint detector with confidence tiers; client matching never implemented) | deepthought.service_contracts + deepthought.analysis_tools.service_contracts | HttpRoute nodes with HANDLES and REQUESTS edges from parsed Spring, Flask, FastAPI, Express and Go routes and client calls, linked by declared path-template rules instead of confidence scores (see below) |
-| libs/analysis/.../tools/service_detector (weighted Dockerfile/compose/k8s/serialization/modularity score and `confidence`) | deepthought.components + deepthought.analysis_tools.components + GraphQueryService.list_components/get_file_components/get_component_files | Components that build manifests declare and File -> PART_OF -> Component by nearest root, all `resolved`; no score, port guess or clustering (see below) |
+| applications/unified-server/src/main.py /api/v1/graph/query | deepthought.query.service + graph_cli/graph_mcp | Cypher execution, adapted to CLI and optional queryGraph MCP transport |
+| Original analyzer repository/file projection | deepthought.analysis.tools.tree_sitter.tool | Repository -> CONTAINS -> File -> DEFINES -> declaration |
+| libs/analysis/.../parsers/builders/relationship_builder.py edge `confidence` and `resolution_status` | deepthought.core.tools.evidence | Replaced by evidence type plus rule ID on every relationship (see below) |
+| libs/analysis/.../parsers/builders/import_processor.py import tracking | deepthought.analysis.tools.tree_sitter.syntax.extract_imports + deepthought.analysis.tools.tree_sitter.imports | Static import facts, then File -> IMPORTS -> File by declared rules (see below) |
+| libs/analysis/.../parsers/builders/relationship_builder.py CALLS | deepthought.analysis.tools.tree_sitter.syntax.extract_call_sites + deepthought.analysis.tools.tree_sitter.calls | Named call sites, then CALLS by name-binding rules, all `name_matched` (see below) |
+| libs/analysis/.../parsers/utils/base/core.py `create_containment_relationships` (parent `CONTAINS` child by `parent_qname`) | deepthought.analysis.tools.tree_sitter.tool + GraphQueryService.get_members/get_owner | Declaration -> CONTAINS -> nested declaration from parse-tree spans under a registered `resolved` rule (see below) |
+| libs/analysis/.../parsers/utils/base/core.py `extract_inheritance_relationships` (INHERITS via `file_context.resolve_symbol`) | deepthought.analysis.tools.tree_sitter.syntax.extract_supertypes + deepthought.analysis.tools.scip.bases + deepthought.analysis.tools.tree_sitter.inheritance + GraphQueryService.get_base_types/get_subtypes | Declared bases, then INHERITS_FROM from the SCIP reference at each base (`resolved`), else by the call name-binding rules (`name_matched`); `get_class_hierarchy` follows classes and interfaces (see below) |
+| libs/analysis/.../parsers/core/language_detector.py and import_processor.py JavaScript/JSX handling | deepthought.analysis.tools.tree_sitter.syntax `LANGUAGES["javascript"]` + deepthought.analysis.tools.tree_sitter.imports JavaScript rules | Opt-in JavaScript/JSX declarations, ES module imports and calls; relative specifiers resolve only to analyzed files (see below) |
+| libs/analysis/.../parsers/utils/base/config.py `LanguageConfig["go"]` | deepthought.analysis.tools.tree_sitter.syntax `LANGUAGES["go"]` | Opt-in Go functions, receiver-named methods, named types and import facts; imports are not resolved to files (see below) |
+| libs/analysis/.../tools/scip (indexing/indexer_runner.py, parsing/occurrence_processor.py) | deepthought.analysis.tools.scip.indexing + deepthought.analysis.tools.scip.tool + GraphQueryService.get_references/get_file_dependencies | Source-bound TypeScript index, Reference nodes, REFERENCES and file DEPENDS_ON edges with registered `resolved` rules instead of `confidence: 1.0` (see below) |
+| libs/analysis/.../tools/scip/transformation/enhanced_relationship_mapper.py `is_implementation` | deepthought.analysis.tools.scip.tool + GraphQueryService.get_implementations/get_supertypes | Symbol -> IMPLEMENTS -> Symbol under a registered `resolved` rule; the original's doc-keyword EXTENDS guess and TYPE_OF mapping are not ported (see below) |
+| libs/analysis/.../tools/api_contract (string-pattern endpoint detector with confidence tiers; client matching never implemented) | deepthought.analysis.tools.service_contracts + deepthought.analysis.tools.service_contracts.tool | HttpRoute nodes with HANDLES and REQUESTS edges from parsed Spring, Flask, FastAPI, Express and Go routes and client calls, linked by declared path-template rules instead of confidence scores (see below) |
+| libs/analysis/.../tools/service_detector (weighted Dockerfile/compose/k8s/serialization/modularity score and `confidence`) | deepthought.analysis.tools.components.manifests + deepthought.analysis.tools.components.tool + GraphQueryService.list_components/get_file_components/get_component_files | Components that build manifests declare and File -> PART_OF -> Component by nearest root, all `resolved`; no score, port guess or clustering (see below) |
 
 The CLI/MCP adapters call this shared query implementation. They do not implement
 another analyzer or a separate query engine. The original hosted authentication,
@@ -62,7 +62,7 @@ retention; this port does not silently delete prior graphs. Failed or partial
 analysis rejects the publication, and any write error rolls back the transaction.
 A syntax error tree-sitter reports in a Go, JavaScript or TypeScript file the
 language's own parser accepts is the grammar's gap, not broken source
-(`deepthought.grammar_gaps`): tree-sitter-go 0.25 rejects Go 1.26's
+(`deepthought.analysis.engine.grammar_gaps`): tree-sitter-go 0.25 rejects Go 1.26's
 `new(expr)`, and tree-sitter-javascript 0.25 a call to a function named
 `using` after `await`. `gofmt -e` (the Go toolchain's parser) and the pinned
 TypeScript compiler's parser decide; a file they accept counts as analyzed,
@@ -82,6 +82,9 @@ generated or vendored, with a `generated_file_skipped` warning, instead of
 counting the run `partial`: Gitpod's protoc output `WorkspaceOuterClass.java`
 (2.7 MB) made every contract run there unpublishable, and twenty's vendored
 Yarn release `.yarn/releases/yarn-4.13.0.cjs` every tree-sitter run. The
+release a `.yarnrc.yml` names as its `yarnPath` (relative to that file) is
+vendored wherever it is kept, as mlflow keeps `yarn/releases/yarn-4.12.0.cjs`
+outside the path Linguist knows. The
 tree-sitter and contract tools read up to 250,000 source files and 1 GB by
 default (twenty has 26,918). Every source diagnostic a tool reports
 as a warning names its file (`syntax_error: a/b.go: ...`).
@@ -161,7 +164,7 @@ exports). A nested pattern, default value, rest element or computed key binds
 none. It records `require()` in JavaScript files only, so the
 parser does too. Other dynamic loads, such as `importlib`, are not facts here. Calls are numbered
 apart from statements in their IDs, so each statement keeps the ID it had
-before calls were recorded. `deepthought.imports.resolve_imports`
+before calls were recorded. `deepthought.analysis.tools.tree_sitter.imports.resolve_imports`
 then matches specifiers against the analyzed files of the same result, without
 reading files, and TreeSitterTool writes File -> IMPORTS -> File for each link
 with the specifier, names, line, import ID and rule:
@@ -185,7 +188,7 @@ are reported instead: each File node lists its `unresolved_imports` and
 unresolved imports.
 
 JavaScript and TypeScript imports take their target from the TypeScript
-compiler (`deepthought.ts_modules`); no hand rule resolves them. For each
+compiler (`deepthought.analysis.adapters.languages.typescript.modules`); no hand rule resolves them. For each
 file, `tsmodules/resolve.js` finds the project the language service would
 use: the nearest `tsconfig.json`, else `jsconfig.json`, directory by
 directory up to the workspace root, whose file list includes it, a solution
@@ -345,7 +348,7 @@ and indexes dropped (`f().g`, `new T().m`, `xs[].m`, `super.m`, `a?.b`,
 `f?.().m`), and a parenthesized receiver no name describes as `(…)`
 (`(a ? b : c).m()` is `(…).m`, `(a as T).m()` is `(…).m`); no name-binding
 rule reads these, so they stay unlinked unless a SCIP index links them. Other
-calls (`f()()`, `x[0]()`, `` `x`.trim() ``) are not recorded. `deepthought.calls.resolve_calls` matches names only,
+calls (`f()()`, `x[0]()`, `` `x`.trim() ``) are not recorded. `deepthought.analysis.tools.tree_sitter.calls.resolve_calls` matches names only,
 so every CALLS edge it yields is `name_matched`; shadowing at runtime, rebinding,
 inheritance and dynamic dispatch are not checked. Calls in files a SCIP index
 covers take their targets from the index instead (below); the original's SCIP
@@ -401,9 +404,9 @@ decorators, so a decorator line names the enclosing declaration (or none at
 module level), as calls in decorators belong to the enclosing scope.
 
 Python, JavaScript, TypeScript and Go call sites in a file that a SCIP index
-covers are bound from the index (`deepthought.scip_calls.bind_calls`).
+covers are bound from the index (`deepthought.analysis.tools.scip.calls.bind_calls`).
 `TreeSitterTool.analyze` runs the pinned indexers itself
-(`deepthought.indexers.index_for_analysis`) into a scratch directory, so every
+(`deepthought.analysis.tools.scip.indexers.index_for_analysis`) into a scratch directory, so every
 caller (the graph import, evaluation, `tools/check_impact.py`,
 `tools/check_determinism.py`) binds through them, and a missing or failing
 indexer raises `IndexerFailure`; the report is kept on `last_scip_report`. A
@@ -418,7 +421,11 @@ and whose own name is the one written at it. Columns are converted between the
 index's encoding and UTF-8 bytes; documents that leave the encoding unspecified
 are read as scip-python and scip-typescript write them (UTF-16 code units) and
 otherwise as bytes (scip-go). These edges carry `resolved` evidence, the
-indexer as `producer` (`name@version`) and the index's `receipt` digest.
+indexer as `producer` (`name@version`) and the index's `receipt` digest: the
+digest of its receipt apart from the source files, the index bytes and the
+documents it holds (`stamp_sha256` in the indexer report), so it names the
+run (indexer, version, executable, arguments, project, module, dependencies)
+and a source change leaves the facts it does not change as they were.
 Several indexes of one indexer (a second pass, one index per Go module) share
 their global symbols, so a call in one links to a declaration another defines:
 
@@ -480,7 +487,7 @@ function nested in a method by the class alone, `Group#decorator().`, so
 same-named nested functions in different methods share one symbol). Those calls, and Python calls the index records no
 occurrence for (scip-python skips code it treats as unreachable) or whose
 target no declaration names (a local variable), are answered
-by pinned pyright 1.1.409 instead (`deepthought.pyright_calls`): its
+by pinned pyright 1.1.409 instead (`deepthought.analysis.adapters.languages.python.pyright_calls`): its
 language server's go-to-definition at the callee's last name gives the
 declaration, linked as `pyright.call-definition` with `producer:
 pyright@1.1.409`. When pyright names a local instead (its own assignment), a
@@ -524,7 +531,7 @@ import statement, not a base a class declaration names (its INHERITS_FROM
 edge; the type arguments it gives the base, `Store<User>` or `Store[User]`,
 are the class's uses) and not a declaration's own name (scip-python records a redefinition as
 a reference) becomes a use edge
-(`deepthought.scip_uses`), from the innermost parsed declaration around it
+(`deepthought.analysis.tools.scip.uses`), from the innermost parsed declaration around it
 (or its file), all `resolved`:
 
 | Rule | Edge |
@@ -786,7 +793,7 @@ also confirms those positions.
 
 A Tree-sitter File node that a generator wrote carries `generated_by`:
 - `linguist`: GitHub Linguist's rules, run by go-enry's port
-  (`enry.IsGenerated`, `deepthought.generated_files`). They read the file's
+  (`enry.IsGenerated`, `deepthought.analysis.engine.generated_files`). They read the file's
   name and content: generator headers such as "Code generated ... DO NOT
   EDIT.", protobuf, gRPC and Thrift outputs, minified or bundled JavaScript,
   source maps and lock files.
@@ -878,7 +885,7 @@ the chat model. The port answers from stored edges only:
 
 - `get_blast_radius(subject)` (`deepthought-graph blast-radius --subject`,
   MCP getBlastRadius) answers "what can this change reach, up to what runs
-  it" compactly (`src/deepthought/blast_radius.py`). The subject is a
+  it" compactly (`src/deepthought/query/blast_radius.py`). The subject is a
   qualified name, a place (`file:line`), a file path (all its declarations)
   or a contract (`GET /api/x`). It walks backwards breadth first, so each
   declaration is reached once, by a shortest chain, and the walk is linear in
@@ -1218,7 +1225,7 @@ the chat model. The port answers from stored edges only:
   re-index parses every file again.
 
   By default the answer is in the shared answer format
-  (`src/deepthought/answer_format.py`; `view="places"`): `says`, one
+  (`src/deepthought/query/answer_format.py`; `view="places"`): `says`, one
   sentence; `by_component`, one line per place, `file:line Name: how the
   change reaches it, what happens there` (`calls DataCache.get, falls back
   to the database`), where the line is the call or use that reaches the
@@ -1532,7 +1539,7 @@ the chat model. The port answers from stored edges only:
 
 - `check_plan(plan)` (`deepthought-graph check-plan --plan PLAN.json`, MCP
   checkPlan) checks a proposed change before any code is written
-  (`src/deepthought/plan_check.py`). A plan is a list of typed edits, each
+  (`src/deepthought/planning/check.py`). A plan is a list of typed edits, each
   an `op` and a `target` (anything `get_blast_radius` takes), with an
   optional `id` and `note`. The ops are `change_signature`, `remove`,
   `rename`, `move` and `replace` (the target's users must change; a
@@ -1590,7 +1597,7 @@ the chat model. The port answers from stored edges only:
 - `gate_plan(plan, diff)` (`deepthought-graph gate-plan --plan PLAN.json
   --diff CHANGE.diff [--workspace DIR]`, MCP checkPlanImplementation)
   checks code written for a plan against that plan
-  (`src/deepthought/plan_gate.py`). The diff is the implementation against
+  (`src/deepthought/planning/gate.py`). The diff is the implementation against
   the snapshot's source; through MCP, with a workspace configured and no
   diff, it is the workspace's edits since its HEAD commit. Each removed or
   replaced line maps to the innermost declaration of the snapshot that
@@ -1615,7 +1622,7 @@ the chat model. The port answers from stored edges only:
   files, or a compiler check that did not cover every file) or
   `invalid_plan`.
 
-- Plans in rounds (`src/deepthought/plan_loop.py`; MCP editPlan and
+- Plans in rounds (`src/deepthought/planning/loop.py`; MCP editPlan and
   checkPlan), following "Planning is refined in rounds" in `AGENTS.md`.
   `editPlan` makes exactly one recorded change per call: open a plan from an
   intent of any size, add a step (op and target, as for plan sessions), remove
@@ -1623,7 +1630,7 @@ the chat model. The port answers from stored edges only:
   a required reason, by `file:line`, file or component), or revert a commit.
   Each change is a commit (append-only; a revert is a new commit and replay
   skips the reverted one) in the history of the plan's layer
-  (`src/deepthought/plan_layer.py`, on `src/deepthought/layers.py`): the
+  (`src/deepthought/planning/layer.py`, on `src/deepthought/planning/layers.py`): the
   draft is a `Layer` whose `layer_id` is the plan id, what a person merged is
   `<plan id>@main`, and `Layer.log` holds the commits. The layer's code is
   what the plan proposes: changed copies of the code steps change and of
@@ -1632,7 +1639,7 @@ the chat model. The port answers from stored edges only:
   nodes for what they add, the copies' links (stored as `LAYER_<type>`),
   `(:Layer)-[:CLEARS {key, reason}]->` places decided not affected, and
   `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
-  is never written. A checkout (`src/deepthought/checkout_cypher.py`) reads
+  is never written. A checkout (`src/deepthought/query/checkout_cypher.py`) reads
   the snapshot with a layer chain applied; raw queryGraph on a repository
   that has layers reads the snapshot alone through the same rewrite. Each answer lists what the plan newly
   reaches with no decision, coarse first; `checkPlan` lists what changed since
@@ -1640,7 +1647,7 @@ the chat model. The port answers from stored edges only:
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
-  longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). Steps follow their code the same way: a step added on an earlier snapshot whose target is no longer there under that name (renamed, moved, or a `file:line` now holding other code) is pointed, in memory, at the same declaration on the newer snapshot (the same qualified name, else the one new declaration of the same kind with the same fingerprint); the stored step is unchanged, and the move is reported under `moved` as `step e1: old -> new`. On httpx commit 41597adf, steps on `obfuscate_sensitive_headers` and `parse_header_links` (moved from `_utils.py` to `_models.py` with a `_` prefix) follow to `_obfuscate_sensitive_headers` and `_parse_header_links`, and their callers' decisions follow down the file. A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
+  longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/core/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). Steps follow their code the same way: a step added on an earlier snapshot whose target is no longer there under that name (renamed, moved, or a `file:line` now holding other code) is pointed, in memory, at the same declaration on the newer snapshot (the same qualified name, else the one new declaration of the same kind with the same fingerprint); the stored step is unchanged, and the move is reported under `moved` as `step e1: old -> new`. On httpx commit 41597adf, steps on `obfuscate_sensitive_headers` and `parse_header_links` (moved from `_utils.py` to `_models.py` with a `_` prefix) follow to `_obfuscate_sensitive_headers` and `_parse_header_links`, and their callers' decisions follow down the file. A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
   A place a step makes a must change is never marked not affected, as a
   whole or by its own `file:line`: the step says it changes, so the answer
   names the forcing step and its mechanism and asks to narrow it
@@ -1674,7 +1681,7 @@ the chat model. The port answers from stored edges only:
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
   for baseline reruns.
 
-- Plan overlay (`src/deepthought/plan_overlay.py`): a plan says what the code
+- Plan overlay (`src/deepthought/planning/overlay.py`): a plan says what the code
   should become with five general moves on any node the graph holds or any
   link between two: add, remove, modify (name, location, signature or
   behaviour), link and unlink. rename, move, change_signature,
@@ -1688,7 +1695,14 @@ the chat model. The port answers from stored edges only:
   declarations added or removed that the plan did not propose (tests left
   out, reported as unplanned). A modification that leaves the node's graph
   facts unchanged is reported as missing with a note that a body edit may not
-  show. Every plan text uses the shared words of `docs/plan-vocabulary.md`:
+  show. The gate also checks every place the plan holds a verdict on
+  against its declaration text in the newer snapshot (`plan_verify`):
+  a place decided change whose text is unchanged is missed, a place
+  decided covered or not affected whose text changed is contradicted
+  (an open place in a file the plan changes counts as a change, as in the
+  final answer), and changed declarations no verdict names are unplanned,
+  by file. Declarations match by file and name; same text found elsewhere
+  counts as moved, not changed. Every plan text uses the shared words of `docs/plan-vocabulary.md`:
   why a place is in the plan (planned, must change, re-test), the decision
   (open, change, covered, not affected), proposed code (+ add, − remove,
   ~ modify, → link, ↛ unlink), after the code exists (done, missing,
@@ -1701,7 +1715,7 @@ the chat model. The port answers from stored edges only:
   "C holds no T: it must take one"; a field whose every reader the plan
   removes, and what writes it, are must changes too.
 
-- Plan decision documents (`src/deepthought/plan_docs.py`): `editPlan`
+- Plan decision documents (`src/deepthought/planning/docs.py`): `editPlan`
   with `document` records why a plan changes what it changes: `title`,
   `context`, `rationale`, `constraints`, `acceptance` (criteria that say it
   is done), `about` (code, named as for a step target) and `steps` (the
@@ -1723,7 +1737,7 @@ the chat model. The port answers from stored edges only:
   (decisions with stale flags, steps, places by verdict, history). Names the
   snapshot does not hold are kept as code the plan adds and never go stale. A declaration's anchor also records its code fingerprint (`code_identity`), so code renamed or moved to another module is found again on a newer snapshot: the one declaration of the same kind, new since the document's snapshot, holding the same code; the document then concerns it and is not stale. Checked on httpx commit 41597adf (utilities moved from `_utils.py` to `_models.py` with a `_` prefix): a document about `parse_content_type_charset`, `is_known_encoding` and `primitive_value_to_str` stays current and concerns `_parse_content_type_charset`, `_is_known_encoding` and the unchanged `primitive_value_to_str`.
 
-- Contract checkers (`src/deepthought/contract_checks.py`): a proposed
+- Contract checkers (`src/deepthought/planning/contract_checks.py`): a proposed
   change to contract files is checked by the standard tool for its format.
   Protocol Buffers: `buf breaking` with the FILE rule set (buf's default),
   on images protoc compiles from each side with the include roots contract
@@ -1747,7 +1761,7 @@ the chat model. The port answers from stored edges only:
   Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
   checker that cannot run is reported and the result marked incomplete.
 
-- Architecture rules (`src/deepthought/arch_rules.py`): a rule forbids
+- Architecture rules (`src/deepthought/planning/arch_rules.py`): a rule forbids
   links from one set of graph nodes to another. A set is a selector of
   `path` (globs on the node's file), `component` (component name or root),
   `label` (node labels) and `name` (globs on the name); every key given must
@@ -1766,7 +1780,7 @@ the chat model. The port answers from stored edges only:
   its new place. `editPlan` answers `breaks_architecture_rules` for the
   steps just added and `checkPlan` lists newly broken rules.
 
-- Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
+- Plan sessions (`src/deepthought/planning/session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
   snapshot. The MCP server keeps sessions for the life of its process, not
@@ -2007,7 +2021,7 @@ the chat model. The port answers from stored edges only:
   `plan-a-change` prompt give the workflow: contracts first, then
   components, then declarations, closing each layer before the next.
 
-- The shared answer format (`src/deepthought/answer_format.py`) is how
+- The shared answer format (`src/deepthought/query/answer_format.py`) is how
   graph and planning answers read, so an agent reads them as it reads grep
   or a file. A plain opening sentence; then every place, one line each,
   `file:line Name: how it is touched, outcome` (`calls DurableTask`,
@@ -2022,7 +2036,7 @@ the chat model. The port answers from stored edges only:
   `copy`. Counts are in places and files; names are short, never qualified
   names, relation types or ids, except an id the agent passes back.
 
-- `review_plan` (`src/deepthought/plan_review.py`, MCP reviewPlan) reviews a
+- `review_plan` (`src/deepthought/planning/review.py`, MCP reviewPlan) reviews a
   session or a plan file: `check_plan`'s verdict, coverage per layer, the
   scope gap, blind spots with the unlinked names, each edit's re-test
   scope, the plan by component (nearest package of each edited or gap
@@ -2110,7 +2124,7 @@ generated `*_grpc_pb.d.ts` is decided like a Go one (other generators are
 not checked yet); an untyped client (plain JavaScript, a
 `proto-loader` client, Python's generated `*_pb2_grpc.py`, whose stub
 methods are attributes) leaves the method `unknown`. `source_roles` lists `test` and `example`
-by path (`deepthought.source_roles`: directories such as `tests/`,
+by path (`deepthought.core.source_roles`: directories such as `tests/`,
 `__tests__/`, `spec/`, `testdata/`, .NET `*.Tests/` projects,
 `examples/`, `samples/`, Go's ignored `_examples/`, Maven's `src/test/`, and
 test file names such as `*_test.go`, `test_*.py`, pytest's `conftest.py`,
@@ -2422,7 +2436,7 @@ and stay unchecked; Maven name matches (guava: 5, plus 12 ambiguous between
 Compose files (`compose.yaml`, `docker-compose.yml` and variants such as
 `docker-compose.prod.yml` or `docker-compose-kafka.yml`) declare
 `compose_service` components, one per service, as compose-go, the loader of
-`docker compose`, loads them (`deepthought.deploy_facts`; the Go toolchain is
+`docker compose`, loads them (`deepthought.analysis.tools.components.deploy_facts`; the Go toolchain is
 required). In each directory, the default file and the override file that
 compose-go's own discovery picks are one project, as `docker compose` reads
 a directory, and its services are declared by the default file (the
@@ -2543,7 +2557,7 @@ application; mixing them would link every Service to every copy.
 ### Declared groups above the components
 
 The groups a repository declares above its components are `Area` nodes
-(`deepthought.declared_areas`), each with `grouped_by` and `name` (and
+(`deepthought.analysis.tools.components.declared_areas`), each with `grouped_by` and `name` (and
 `declared_in`, the file, for owners), and a `GROUPS` edge to each component
 it holds. Only declarations are read, never names:
 
@@ -2561,7 +2575,7 @@ then `DEPLOYS`. Choosing which grouping to draw is the viewer's
 
 Each environment variable a Compose service or a Kubernetes container sets
 is an `EnvironmentVariable` node (one per name in the repository), and the
-unit that sets it has a `SETS_ENV` edge to it (`deepthought.environment`).
+unit that sets it has a `SETS_ENV` edge to it (`deepthought.analysis.tools.components.environment`).
 The values are the deployment tools' own (the Compose loader's
 interpolation, `helm template`, `kustomize build`). The edge says where the
 name and the value are written, so a change to the variable can be followed
@@ -2764,7 +2778,7 @@ set it to the code that reads it:
 | Python | `os.getenv(name)`, `os.environ[name]`, `os.environ.get`, `.setdefault`, `.pop` and `name in os.environ`, where the file's imports bind `os` (or `environ`, `getenv`); assignments to `os.environ[name]` are not reads | `service-contracts.env-python-*` | pattern_matched |
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
 | Python settings classes | each field of a class whose bases, as the scip-python index names them through the repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or pydantic-settings): the variable named by the class's `env_prefix` and the field name, or by its `Field` alias (`validation_alias`, `alias`, v1 `env`) as written, read at the field's name, so the field's readers read the variable as with Go struct tags. A class matching names without case (the default, unless it sets `case_sensitive`) reads the spelling the deployments running the file set, else the name in upper case | `service-contracts.env-python-pydantic-settings` | resolved |
-| Go struct tags | a Field (from the SCIP index, `deepthought.scip_uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
+| Go struct tags | a Field (from the SCIP index, `deepthought.analysis.tools.scip.uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
 | Go libraries | a call into a package outside the module and the standard library (resolved by go/types in the files gofacts checks; elsewhere `name.F(` where the file imports the package by that name or alias), a module the go command downloaded or vendored (not another module of the repository), whose own non-test files call `os.Getenv`/`os.LookupEnv` with a constant name (a literal or a constant the package declares) in code the called function reaches inside the package (`f()` to the package's function, `recv.M()` on a method's own receiver to the type's method; when go/types checks the package against its imports, any call it resolves to a function or method of the package, and a call through an interface to the method of every type of the package implementing it; calls into other packages and methods of unresolved values are not followed) or when the package loads (`init` functions, package-level variables); one edge per variable at the first such call in each function, `function` `library os.Getenv`, `via` the package and the line that reads it. Only variables a deployment of the repository sets (a Compose service's environment or env_file, a container's env) count: a library's own switches (logrus's `CLICOLOR`, protobuf's `GOPROTODEBUG`) are left out. On an untuned Go example, Firestore's client reads `FIRESTORE_EMULATOR_HOST` where its services call `NewClient`, so the services loading the shared `.env` keep their link to the emulator; an object store's services read `OTEL_SERVICE_NAME` through the OpenTelemetry SDK (its resource detectors are called through an interface) | `service-contracts.env-go-library` | pattern_matched |
 | Python and JavaScript libraries | a reference, outside an import line, to a function or class the scip-python or scip-typescript index resolves to an installed distribution or npm package, whose own non-test files read the variable (Python `os.environ[...]`, `os.environ.get`, `os.getenv`, or `environ`/`getenv` imported from `os`, with a literal or a string constant the distribution binds at module or class level; JavaScript `process.env.NAME` or `process.env['NAME']`) when the file that declares it loads, or in code the function reaches inside the package. Python follows a call to the name its module defines or imports, `self`/`cls`/`super()` methods of the class and its bases, functions of imported modules and functions a module-level name is bound to (`init = wrap(_init)`); calling a class runs its `__init__`, `__new__` and `__post_init__`; `if TYPE_CHECKING:` blocks are skipped. JavaScript follows functions the file defines or imports by name from another of its files (relative `require`/`import`), functions of a module so imported, and `this.method()`; a declaration file's symbol starts at the JavaScript file beside it. A symbol scip-python places in the workspace because it only sees a stub (a class declared under `if TYPE_CHECKING:`) is read in the installed distribution that owns its module, and a stub class bound at run time to a function or alias follows that binding. Calls on values of unknown type and code in other packages are not followed. The packages are read while the index's install is on disk and the reads of each symbol the index names are kept in its receipt (`library_env`). What the declaring file reads when it loads is read where the code imports the symbol (once per file); what the function reaches, at the first other reference in each function. One edge per variable, `function` `library os.environ` or `library process.env`, `via` the package and the line that reads it; as for Go, only variables a deployment sets count | `service-contracts.env-python-library`, `service-contracts.env-javascript-library` | pattern_matched |
 
@@ -3267,7 +3281,7 @@ and `Base`); keyword arguments such as `metaclass=`, splats and call
 expressions such as mixins are not.
 
 In files a SCIP index covers (Python through scip-python, TypeScript and
-JavaScript through scip-typescript), `deepthought.scip_bases` takes the base
+JavaScript through scip-typescript), `deepthought.analysis.tools.scip.bases` takes the base
 from the reference the indexer records at the base's last name, as the
 compiler or type checker binds it through imports, package re-exports and
 aliases:
@@ -3285,7 +3299,7 @@ another name is taken only where an import of the file binds the written name
 to it, since scip-python follows `from m import *` re-exports to wrong
 symbols. Where the index records no reference at the base, or names a
 repository declaration these rules do not take, and in files no index covers,
-`deepthought.inheritance.resolve_supertypes` applies the call name-binding
+`deepthought.analysis.tools.tree_sitter.inheritance.resolve_supertypes` applies the call name-binding
 rules, whose INHERITS_FROM edges are `name_matched`:
 
 | Rule | Links |
@@ -3386,7 +3400,7 @@ a hook registered and run later. What such a call runs is whatever function
 flows to it. The engine reads that from the pinned Jelly call graph
 (`@cs-au-dk/jelly` 0.13.0: `DEEPTHOUGHT_JELLY`, else `jelly` on PATH at that
 version, else the engine installs it itself, see "Pinned tools" below;
-`src/deepthought/js_callgraph.py`). Jelly is a static
+`src/deepthought/analysis/adapters/languages/typescript/callgraph.py`). Jelly is a static
 points-to analysis of the analyzed JavaScript and TypeScript files (declaration
 files left out). It is required where those languages are analyzed.
 
@@ -3408,7 +3422,12 @@ call site that starts and ends where Jelly's call expression does. The
 function must be a parsed function or method that ends where Jelly's function
 does and holds its start; `const f = () => {}` counts. An anonymous callback
 is not a declaration and adds nothing. A run that fails or reaches its
-900-second limit adds no edges and is a `jelly_failed` warning. The metadata
+900-second limit adds no edges and is a `jelly_failed` warning. Jelly's
+Node heap is limited to 60% of the memory free when it starts (the kernel's
+`MemAvailable`, lowered to the room under a cgroup v2 limit), unless
+`NODE_OPTIONS` sets one: a project too large for the machine stops Jelly
+with a heap error, a `jelly_failed` warning, instead of the system killing
+Jelly or the analysis around it. The metadata
 counts `js_points_to_calls` (`sites`, `edges`, `error`).
 
 On ky, 971 call sites gain 987 edges. Most are calls of the `ky` instance that
@@ -3453,7 +3472,7 @@ gain an edge, each to one class.
 The engine installs the pinned tools it runs when they are not configured or
 installed at the pinned version: `@vue/compiler-sfc` 3.5.45, `svelte`
 5.58.0 and `@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`
-into `<cache>/tools` (`src/deepthought/tool_provisioning.py`); the Go
+into `<cache>/tools` (`src/deepthought/common/tool_provisioning.py`); the Go
 programs it runs (gofacts, genfiles, gocallgraph) are built from their
 source into the cache with `go build`, downloading their pinned modules once. The cache is `$DEEPTHOUGHT_CACHE`,
 else `$XDG_CACHE_HOME/deepthought`, else `~/.cache/deepthought`. An install
@@ -3471,7 +3490,7 @@ build tools and language tools use: `DEEPTHOUGHT_VUE_COMPILER_SFC` naming its
 package directory, else the global package beside node at that version, else
 the engine installs it itself, see "Pinned tools" above), finds the
 `<script>` and `<script setup>` blocks and their `lang`
-(`src/deepthought/vue_sfc.py`, `vuesfc/blocks.js`). Every byte outside those
+(`src/deepthought/analysis/adapters/frameworks/vue/sfc.py`, `vuesfc/blocks.js`). Every byte outside those
 blocks is blanked, line breaks kept, so every line and column of a fact is the
 component's own. The source is read as TypeScript, or as TSX when a block is
 `lang="tsx"` or `"jsx"`. The template and styles are not read, and a block
@@ -3493,7 +3512,7 @@ file no index covers.
 A Svelte component (`.svelte`) is read the same way, through Svelte's own
 parser, the `svelte` 5.58.0 compiler (`DEEPTHOUGHT_SVELTE` naming its
 package directory, else the global package beside node at that version, else
-the engine installs it; `src/deepthought/svelte_sfc.py`,
+the engine installs it; `src/deepthought/analysis/adapters/frameworks/svelte/sfc.py`,
 `sveltesfc/blocks.js`). It finds the module script (`<script module>` or
 `context="module"`) and the instance `<script>` with their `lang`; every
 other byte is blanked, lines kept, and the source is read as TypeScript. The
@@ -3603,7 +3622,7 @@ import in these corpora names the standard library or a third-party module
 ### pytest fixtures
 
 pytest hands a test the fixtures its parameters name, so the test depends on
-them without calling them (`deepthought.pytest_fixtures`). Each test function
+them without calling them (`deepthought.analysis.adapters.frameworks.pytest.fixtures`). Each test function
 (`test*`), test method (`test*` in a class named `Test*`) and fixture in a
 test module (`test_*.py`, `*_test.py`) or `conftest.py` has a USES_FIXTURE
 edge to each fixture it requests, with the `line` and `name` written:
@@ -3635,7 +3654,7 @@ a change to code a fixture calls reaches every test that requests it.
 
 `Depends(get_db)` and `Security(auth)` hand FastAPI a function or class to
 call when an endpoint runs, so the endpoint depends on it without calling it
-(`deepthought.fastapi_dependencies`). Each such use is a USES_DEPENDENCY
+(`deepthought.analysis.adapters.frameworks.fastapi.dependencies`). Each such use is a USES_DEPENDENCY
 edge to the dependency, with the `line` and UTF-8 byte `column` where it is
 written, its `name`, the `injector` (`Depends` or `Security`), and the
 indexer that resolved it (`producer`, `receipt`):
@@ -3697,7 +3716,7 @@ output budget not compared) over the whole template backend.
 A call written as a parameter's name that no other rule links gets a CALLS
 edge to each function, method or class passed to that parameter (rule
 `python.call-parameter-value`, evidence type `resolved`, `dispatch:
-parameter`; `src/deepthought/python_value_calls.py`, facts read by
+parameter`; `src/deepthought/analysis/adapters/languages/python/value_calls.py`, facts read by
 `python_parameter_calls.py` with Python's `ast`).
 
 - A call that the index or pyright links to a parsed function binds its
@@ -3780,7 +3799,7 @@ helper); on immich nothing changes.
 
 The pytest fixture and FastAPI dependency rules read sources with Python's
 `ast`, which parses only the syntax of the interpreter it runs in
-(`deepthought.python_ast_facts`, `deepthought.python_runtime`). So the
+(`deepthought.analysis.adapters.languages.python.ast_facts`, `deepthought.analysis.adapters.languages.python.runtime`). So the
 sources are read by the newest Python the repository declares: the first
 entry of each `.python-version` file and each `pyproject.toml`'s
 `requires-python` (virtual environments and `node_modules` are skipped).
@@ -3809,7 +3828,7 @@ uses are found with no warning.
 Nothing in Go declares that a type implements an interface. scip-go, which
 type-checks each package, records the answer as `is_implementation`
 relationships on the symbols of named types and methods (ingested as
-`Definition.implements`), and `deepthought.scip_implements` links them
+`Definition.implements`), and `deepthought.analysis.tools.scip.implements` links them
 (`scip.go-implementation`, `resolved`, with the indexer and receipt as
 `producer` and `receipt`): a struct or other named type IMPLEMENTS an
 interface, and an interface method DISPATCHES_TO the method, when both are
@@ -3822,7 +3841,7 @@ loses none. An interface declared outside the repository (`io.Reader`,
 
 gofacts, which type-checks every module of the repository from source,
 asks the compiler's own question for every pair it can see
-(`gofacts.go-types-implementation`, `resolved`, `deepthought.go_types_implements`):
+(`gofacts.go-types-implementation`, `resolved`, `deepthought.analysis.adapters.languages.go.types_implements`):
 for each named type and each interface with methods that the module's
 packages, and the packages they import, declare in the repository,
 `types.Implements` on the type or a pointer to it. Each interface method
@@ -3862,7 +3881,7 @@ other packages it implements. On grpc-go scip-go adds 363 implementations
 and 243 dispatches, and on sqlc 1 implementation, with none lost. The type
 checker's pairs cover that case, promoted methods included.
 
-Elsewhere `deepthought.go_interfaces` compares method sets
+Elsewhere `deepthought.analysis.adapters.languages.go.interfaces` compares method sets
 (`tree-sitter.go-interface-method-set`, `name_matched`). Each Go function,
 method and interface method records `Definition.signature`, its parameter and
 result types without names (`(string,[]byte)(error)`, `...T` for a variadic
@@ -3878,7 +3897,7 @@ its own module when, for every method of the interface, it declares exactly one
 method of that name with the same signature; an unexported method matches only
 in the interface's package. The interface's methods are its own and those of
 what it embeds: an interface of the same module, `error`, or an exported
-standard library interface listed in `src/deepthought/go_std_interfaces.json`
+standard library interface listed in `src/deepthought/analysis/adapters/languages/go/std_interfaces.json`
 (`go list std | grep -v -e internal -e vendor | go run
 tools/go_std_interfaces.go`, written from go/types). The type IMPLEMENTS the
 interface, and each interface method DISPATCHES_TO the type's method, so
@@ -3888,7 +3907,7 @@ implementation (see "Impact").
 Each call through an interface method or a function value also gets the
 targets the Go toolchain itself computes: the pinned `golang.org/x/tools`
 call graph (`callgraph@v0.53.0 -algo=vta -test`, run per package offline from
-the module cache, `deepthought.go_callgraph`; `gocallgraph/main.go` runs its
+the module cache, `deepthought.analysis.adapters.languages.go.callgraph`; `gocallgraph/main.go` runs its
 analyses in one process) gives, for each dynamic call
 site, the functions and methods that variable type analysis says may run
 there. Each becomes a CALLS edge from the caller with rule `go.call-vta`,
@@ -3899,7 +3918,7 @@ the callee's position. Calls of function values (handlers, callbacks) are
 linked this way only. The tool is required where the analyzed files include a
 `go.mod`. `$DEEPTHOUGHT_GO_CALLGRAPH` names it, else
 `deepthought-gocallgraph` on PATH (`go install .` in
-`src/deepthought/gocallgraph`, as offline hosts need) if built from that
+`src/deepthought/analysis/adapters/languages/go/native/gocallgraph`, as offline hosts need) if built from that
 module with x/tools v0.53.0 (`go version -m`), else the engine builds it into
 its cache (see "Pinned tools" under JavaScript); a binary it cannot have, or
 one not built from that source and version, fails the run. (x/tools v0.31.0, pinned before, panicked building Go 1.27's standard library into SSA, so every package failed there; v0.53.0 builds it and gives the same edges on Gitpod.) Each
@@ -4176,11 +4195,11 @@ candidate outside the top-level class that declares it. Otherwise the call
 stays ambiguous among the arity candidates.
 
 When the overloads are still not told apart, the JDK's own supertypes are
-used: `src/deepthought/java_platform.json` lists every public type of 21 JDK
+used: `src/deepthought/analysis/adapters/languages/java/platform_types.json` lists every public type of 21 JDK
 packages (`java.lang`, `java.io`, `java.util` and its subpackages,
 `java.time`, `java.nio.file`, `java.sql` and others) with the simple names of
 all its supertypes, taken from the JDK 21 classes themselves by
-`java tools/JavaPlatformTypes.java > src/deepthought/java_platform.json`. A
+`java tools/JavaPlatformTypes.java > src/deepthought/analysis/adapters/languages/java/platform_types.json`. A
 type name that no repository type in scope denotes is looked up there when a
 single-type import names it, when it is a canonical `java.` name, or when
 `java.lang` and the file's on-demand imports, all in listed packages, give it
@@ -5177,8 +5196,8 @@ indexers are required dependencies, not optional tools:
 | Go | scip-go | 0.2.7 | `DEEPTHOUGHT_SCIP_GO` | UTF-8 |
 
 scip-go is run as `scip-go index`. It is installed from
-`src/deepthought/scipgo`, a go.mod that pins scip-go 0.2.7 with
-golang.org/x/tools v0.53.0 (`cd src/deepthought/scipgo && go install
+`src/deepthought/analysis/tools/scip/native/scipgo`, a go.mod that pins scip-go 0.2.7 with
+golang.org/x/tools v0.53.0 (`cd src/deepthought/analysis/tools/scip/native/scipgo && go install
 github.com/scip-code/scip-go/cmd/scip-go`). scip-go reads each imported
 package from the export data the go command writes, through x/tools'
 go/packages; the released 0.2.7 is built with x/tools 0.45, which cannot read
@@ -5206,7 +5225,7 @@ at the override path); it installs nothing. `deepthought index-scip WORKSPACE
 `DIR/<indexer>.scip` with a `.sources.json` receipt (profile `<indexer>-v2`):
 the index digest, the sha256 of every source and configuration input, the
 producer and version, the indexer executable's digest and the arguments
-without paths. `deepthought.indexers.validate_receipt` rejects an index whose
+without paths. `deepthought.analysis.tools.scip.indexers.validate_receipt` rejects an index whose
 bytes or inputs changed. scip-go and scip-typescript indexes are also kept in
 the cache directory (`scip-indexes/`), one slot per indexer, workspace,
 module and settings; a later run whose receipt inputs, indexer executable
@@ -5249,9 +5268,9 @@ A pytest test gets a fixture's value through a parameter without an
 annotation (`def test_x(app): app.route(...)`), which pyright cannot type,
 so scip-python records nothing at `route` or at anything reached from it.
 Each scip-python run whose documents include such tests indexes them a
-second time (`deepthought.fixture_probes`), in a copy of the workspace's
+second time (`deepthought.analysis.adapters.frameworks.pytest.fixture_probes`), in a copy of the workspace's
 Python files where each parameter
-that `deepthought.pytest_fixtures` resolves to a module-level fixture defaults to that fixture's value (`def test_x(*,
+that `deepthought.analysis.adapters.frameworks.pytest.fixtures` resolves to a module-level fixture defaults to that fixture's value (`def test_x(*,
 app=_f0()):`, with the fixture imported at the end of an earlier line;
 generator and async fixtures through helpers that give what they yield or
 return). Fixtures that request fixtures are rewritten the same way, and the
@@ -5439,7 +5458,7 @@ rose from 15,543 to 18,205.
 
 scip-python types a call into a library only when the library is importable,
 so before it runs the project's declared dependencies are installed
-(`deepthought.python_dependencies`), read from the workspace root and every
+(`deepthought.analysis.adapters.languages.python.dependencies`), read from the workspace root and every
 directory below it (hidden directories, `node_modules` and virtual
 environments aside): `requirements*.txt`,
 `pyproject.toml` `[project]` dependencies and optional dependencies,
@@ -5492,7 +5511,7 @@ instana 3.21.0 is installed and the import binds to it. `uwsgi` and
 
 The TypeScript compiler likewise types a call into a package only when its
 declarations are in `node_modules`. When the workspace declares packages and
-`node_modules` is missing (`deepthought.js_dependencies`), the workspace is
+`node_modules` is missing (`deepthought.analysis.adapters.languages.typescript.dependencies`), the workspace is
 copied to a scratch directory (without `.git` and `node_modules`) and each
 directory with a lockfile installs exactly what it pins, with scripts off:
 `pnpm install --frozen-lockfile --ignore-scripts` (`pnpm-lock.yaml`), `bun
@@ -5633,11 +5652,11 @@ scip-go loads each package with `go/packages`, which reads a required module
 from the module cache. A missing module failed a whole module under 0.1.26; 0.2.7
 indexes it but attributes its symbols wrongly. Before
 scip-go runs, each Go module of the workspace has the go command download
-what it needs to build and test its packages (`deepthought.go_dependencies`):
+what it needs to build and test its packages (`deepthought.analysis.adapters.languages.go.dependencies`):
 `go mod download -json` from the module's directory, into the engine's own
 module cache, with `GOWORK=off` and `-modcacherw`. That cache
 (`$DEEPTHOUGHT_GO_MODCACHE`, else `go/mod` in the engine's cache directory;
-`deepthought.go_facts.module_cache`) is the one every go command the engine
+`deepthought.analysis.adapters.languages.go.facts.module_cache`) is the one every go command the engine
 runs reads and fills: the downloads for scip-go, gofacts and the call graph
 are one set, kept between runs. Each run used to fill a module cache of its
 own in a scratch directory for scip-go (4.2 GB on Gitpod) besides the
@@ -5851,7 +5870,7 @@ version, costs more than that gap. The compiler stays an offline oracle
 
 ## Signature types
 
-`deepthought.signature_types` records which types each function's signature
+`deepthought.analysis.tools.scip.signature_types` records which types each function's signature
 names, for impact (see "Impact"). A signature is the declaration's span in
 the parse tree up to its `body` (all of it for a declaration without one, such
 as a `.d.ts` method or an interface method): receiver, type parameters,
@@ -6098,7 +6117,7 @@ below):
   environment variables and remote config repositories are not read.
 
 Python, JavaScript/TypeScript and Go sources are read too
-(`deepthought.service_contracts.web`), outside test files (`test_*.py`,
+(`deepthought.analysis.tools.service_contracts.web`), outside test files (`test_*.py`,
 `*_test.py`, `*_test.go`, `*.test.js`, `*.spec.ts` and the like), from
 which only client requests are read:
 
@@ -6201,7 +6220,10 @@ which only client requests are read:
   route path written without a leading slash joins its mount path as
   `/path`. An app that mounts routers with `use` (a Koa or Express app)
   holds them, so the path it is mounted at, with `use` or koa-mount's
-  `mount(path, app)`, prefixes their routes. Plain JavaScript gets these symbols through
+  `mount(path, app)`, prefixes their routes. A mounted router imported
+  through a module that re-exports it (`export { default } from`,
+  `export { default as users } from`, `export * from`) is followed to the
+  module that declares it. Plain JavaScript gets these symbols through
   the DefinitelyTyped packages acquired before indexing. Hono routes (rule
   `hono-route`) are `get`/`post`/.../`all` calls the index resolves to
   Hono's methods, under the app's `basePath` and the paths it is mounted
@@ -6346,9 +6368,14 @@ which only client requests are read:
   is unread, the path not literal). gorilla/mux routes (rule
   `gorilla-mux-route`) are `Handle`/`HandleFunc(path, handler)` on its
   `Router`, with the methods of a `Methods(...)` call on the `Route` they
-  return (any method without one); a `PathPrefix`/`Path(prefix)` route's
-  `Subrouter()` is a router under the prefix, followed through the
-  variables and struct fields it is held in. A route registered through
+  return (any method without one), and `Handler`/`HandlerFunc(handler)` on
+  the `Route` a `Path(path)` or `PathPrefix(prefix)` call returns (a
+  `PathPrefix` route matches every path under the prefix, written as a
+  trailing rest segment; `Methods(...)` before or after the handler names
+  its methods); a `PathPrefix`/`Path(prefix)` route's
+  `Subrouter()` is a router under the prefix (one made from `NewRoute()`,
+  which adds no path, is under its router's prefixes), followed through
+  the variables and struct fields it is held in. A route registered through
   the module's own functions is read where they are called: a function or
   method shaped like a registration (a string parameter, and a func or
   interface parameter or a slice or map of them) whose parameters a router
@@ -6553,7 +6580,9 @@ which only client requests are read:
   this.analytics.router)`), the SCIP index gives the getter or method the
   member names. A mount path may be a constant imported from another module.
   A path that is not literal is matched as if it added no segments,
-  and the route records `base_unknown`. A destructured `require`
+  and the route records `base_unknown`; a segment written right after that
+  unknown text (`webPath + "api"`, the base carrying its own trailing `/`)
+  starts the route's path, as it does for a request. A destructured `require`
   (`const { Router } = require('express')`) binds each name to the module's
   export.
 - **Requests.** Python `requests` and `httpx` module calls (`get`, ...,
@@ -6636,7 +6665,7 @@ which only client requests are read:
 #### Angular HttpClient
 
 Angular services call `HttpClient` through a field, and keep the API root in
-a constant another module exports (`deepthought.service_contracts.web`,
+a constant another module exports (`deepthought.analysis.tools.service_contracts.web`,
 `script_constants`, `folding`):
 
 - **Clients.** `get`, `post`, `put`, `delete`, `patch`, `head`, `options`
@@ -6677,7 +6706,7 @@ a constant another module exports (`deepthought.service_contracts.web`,
   an MQTT topic whose unknown parts are whole levels is that family, unless
   its first level is unknown (a variable root may span several levels).
 - **Constants across modules.** The TypeScript compiler resolves them
-  (`deepthought.ts_facts`, `src/deepthought/tsfacts/main.js`). The engine
+  (`deepthought.analysis.adapters.languages.typescript.facts`, `src/deepthought/analysis/adapters/languages/typescript/native/tsfacts/main.js`). The engine
   builds one program per `tsconfig.json`/`jsconfig.json` (the compiler parses
   `extends`, `paths`, `baseUrl`, `include` and `exclude`) and one inferred
   program (`allowJs`) for the other files. A config's project `references`
@@ -6739,7 +6768,7 @@ by path alone (`service-contracts.http-path`). A request path with no literal
 text at all (`base + "/" + path`, or `"http://" + addr` with nothing after it)
 is unresolved rather than matched against every route.
 
-Each request is resolved by `deepthought.service_contracts.resolve`:
+Each request is resolved by `deepthought.analysis.tools.service_contracts.resolve`:
 
 | Rule | Evidence | Links |
 |---|---|---|
@@ -6779,7 +6808,7 @@ a `spring.application.name`) take the name of the deployments that run
 their file (`service_contracts.deployed`), when those share one:
 
 Deployment descriptions are rendered by the tools that define them
-(`deepthought.deploy_facts`, a Go helper built from pinned releases):
+(`deepthought.analysis.tools.components.deploy_facts`, a Go helper built from pinned releases):
 Compose projects by compose-go, the loader of `docker compose` (the default
 file and override file compose-go discovers in a directory are one project,
 every other Compose file is its own, as `docker compose -f FILE` reads it;
@@ -7209,7 +7238,7 @@ server is one `GraphqlField` node (labels `GraphqlField`, `Contract`;
 `protocol` `graphql`), scoped to the Node package (the nearest
 `package.json`) of the files that declare or resolve it, or, for a Python
 server or a schema file outside any Node package, to its project (the
-nearest directory with a build manifest) (`deepthought.service_contracts.graphql`):
+nearest directory with a build manifest) (`deepthought.analysis.tools.service_contracts.graphql`):
 
 - Schema files (`*.graphql`, `*.gql`) declare the fields of `type Query`,
   `type Mutation` and `type Subscription`, including `extend type` blocks.
@@ -7249,7 +7278,7 @@ nearest directory with a build manifest) (`deepthought.service_contracts.graphql
 - In those packages, GraphQL templates declare fields as schema files do:
   templates tagged `gql` or `graphql`, marked by a `/* GraphQL */` comment,
   or starting with `#graphql`. A substitution (`${fragment}`) is not read.
-- Python servers (`deepthought.service_contracts.python_graphql`).
+- Python servers (`deepthought.analysis.tools.service_contracts.python_graphql`).
   Strawberry and Graphene build the schema from classes, and the schema
   call says which class is which root: `strawberry.Schema(query=Query,
   mutation=Mutation)` (and Strawberry's federation `Schema`),
@@ -7498,7 +7527,7 @@ languages (Go, TypeScript and JavaScript, Python) is not followed.
 Browser and load-test code usually calls a gateway, not the service:
 robot-shop's pages call `/api/cart/...`, which nginx forwards to the cart
 service as `/...`. The tool reads four kinds of gateway route
-(`deepthought.service_contracts.gateways`):
+(`deepthought.analysis.tools.service_contracts.gateways`):
 
 - **Spring Cloud Gateway.** `spring.cloud.gateway.routes` (or
   `spring.cloud.gateway.server.webflux.routes`) in the YAML configuration of
@@ -7584,7 +7613,7 @@ A spec-first Spring service keeps its routes in an OpenAPI document, and
 `openapi-generator-maven-plugin` turns the document into Java interfaces at
 build time. Its controllers implement those interfaces, so the repository
 holds no mapping annotations for these routes
-(`deepthought.service_contracts.openapi`). For each plugin execution in a
+(`deepthought.analysis.tools.service_contracts.openapi`). For each plugin execution in a
 `pom.xml` with generator `spring` (library `spring-boot` or none), plugin
 version 7 or later, `interfaceOnly` true and no `delegatePattern`, every
 operation of the `inputSpec` file (OpenAPI 3 or Swagger 2, YAML or JSON) is
@@ -7633,7 +7662,7 @@ pom's own. Without `apiPackage`, the generator's default applies
 (`org.openapitools.api` for spring, `org.openapitools.client.api` for java).
 
 Gradle builds that apply `org.openapi.generator` are read the same way
-(`deepthought.service_contracts.openapi_gradle`): the `openApiGenerate { }`
+(`deepthought.analysis.tools.service_contracts.openapi_gradle`): the `openApiGenerate { }`
 block and each task of type `GenerateTask` (Groovy `task x(type: ...)`,
 Kotlin `tasks.register<GenerateTask>`, `tasks.register("x", GenerateTask::class)`
 and `by tasks.registering(GenerateTask::class)`), with comments skipped.
@@ -7779,7 +7808,7 @@ call and import coverage uses too:
   `unread: 0` is not a proof that every site is in the graph.
 
 The readers per family are `CONTRACT_READERS` in
-`analysis_tools/service_contracts.py`:
+`analysis/tools/service_contracts/tool.py`:
 
 | Family | Languages read |
 | --- | --- |
@@ -8067,7 +8096,7 @@ marked as test sources. No other request changed.
 ### gRPC
 
 The same tool reads gRPC contracts from `.proto` files and from Go, Python,
-Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
+Java, JavaScript and C# sources (`deepthought.analysis.tools.service_contracts.grpc`).
 
 - **Methods.** Every `rpc` of a `service` in a `.proto` file (directories
   `node_modules`, `vendor` and hidden ones skipped) is a `GrpcMethod` node
@@ -8083,7 +8112,7 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   out when the copies of the proto disagree.
 - **Reading .proto files.** protoc reads them, from `grpcio-tools` (the
   `grpc` extra, also in `languages`;
-  `deepthought.service_contracts.protoc`): each file compiles to a
+  `deepthought.analysis.tools.service_contracts.protoc`): each file compiles to a
   `FileDescriptorSet` with source info, and the services, rpcs, streaming
   kinds and the lines of the rpc names come from the descriptor. protoc
   needs the files a proto imports, under include roots the repository does
@@ -8534,7 +8563,7 @@ send using a message type from `vscode-languageclient` itself.
 ### Message destinations
 
 The same tool reads where code publishes messages and where it consumes them
-(`deepthought.service_contracts.messaging`). Each destination is one
+(`deepthought.analysis.tools.service_contracts.messaging`). Each destination is one
 `MessageDestination` node (labels `MessageDestination`, `Contract`;
 `protocol` is `kafka`, `amqp` or `redis`), and publishers link to it by `PUBLISHES`
 and consumers by `CONSUMES`, from the enclosing declaration (a listener
@@ -9353,7 +9382,22 @@ instead, each value a call of that function passes:
   {...copy, headers}`). A part that is not known leaves the method unknown
   rather than `GET`. An options object bound to a name before the call
   (`const request = {method: 'post', body}; this.doFetch(url, request)`)
-  passes its literal like an inline one. A
+  passes its literal like an inline one. With the SCIP index, a field
+  holding a function (`post = (path, data) => this.fetch(path, 'POST')`)
+  also takes the calls on instances elsewhere (`client.post(...)` in another
+  module), as a method does. A function bound to a name inside another
+  function (`const apiCall = async (url, options) => ...`, also given first
+  to a callback wrapper such as `useCallback(fn, deps)`, whose result calls
+  it with the same arguments) takes its calls in that function and, through
+  the index, the calls of the object property it is handed out as (`{
+  apiCall }` given to a React context or returned by a hook, called after
+  `const { apiCall } = useAuth()`). A call of a wrapper's result or of a
+  conditional (`(again ? retry(send) : send)(url, init)`) is a call of the
+  function the wrapper is given first, and of each branch. Options a helper
+  fills in (`opts = opts || {}`, `??`, `||=`, `??=` as a statement of its
+  own body) keep what the caller passes, and the fallback when the caller
+  leaves them out; options copied without some keys (`const { headers,
+  ...rest } = opts; fetch(url, { ...rest })`) keep the other keys. A
   function reached any other way (a subclass or another object calling the
   method, a default-exported object's member, a value passed around) is not
   followed.
@@ -9366,6 +9410,22 @@ instead, each value a call of that function passes:
   `options.method ?? 'GET'`). A destructured parameter (`send({ method,
   path })`) takes the literal's property, or the pattern's default. A
   parameter written without parentheses (`url => ...`) is a parameter too.
+- **Values the helper's own code settles.** A field the class constructor
+  assigns once (`this.baseUrl = options.baseUrl || '/api'`, assigned nowhere
+  else and declared without an initializer) holds that value; built from
+  the constructor's parameters, it takes what the module's own `new
+  Client(...)` calls pass, when the module does not export the class (so
+  nothing else constructs it) and they all give one value. A parameter a
+  call passes as undefined (one its own caller leaves out) takes its
+  default. A variable declared without a value (`let modifiedPath;`) is
+  still undefined where every assignment before the read sits in a branch
+  the read is not in, or under an `if` the folded values decide against
+  (`if (method === 'GET')` with the method `POST`), so `modifiedPath ||
+  path` is the path. An `if`/`else` whose condition the folded values
+  decide runs one branch: a known string compared, tested with
+  `startsWith`/`endsWith`/`includes`, or matched by a regex literal
+  (`path.match(/^http/)`, `/re/.test(path)`; text with unknown parts only
+  for a plain pattern anchored at the start, by its known start).
 - **Levels.** An argument that is itself built from parameters of one
   function around the call takes, in turn, what calls of that function pass,
   up to three levels (`api.get('articles')` → `get(path)` →
@@ -9561,7 +9621,7 @@ No edge is wrong. On the corpora, nothing changes.
 
 #### Amazon SQS and SNS
 
-`deepthought.service_contracts.aws_messaging` reads SQS queues (protocol
+`deepthought.analysis.tools.service_contracts.aws_messaging` reads SQS queues (protocol
 `sqs`) and SNS topics (protocol `sns`). Code sites are the AWS SDK's own
 request shapes, which every SDK names the same way:
 
@@ -9622,7 +9682,7 @@ content (`prefix`, `anything-but`) or names neither field is unread. Event
 buses are not told apart.
 
 AWS CDK apps in TypeScript, JavaScript and Python are read the same way
-(`deepthought.service_contracts.aws_cdk`): each stack file is one
+(`deepthought.analysis.tools.service_contracts.aws_cdk`): each stack file is one
 template. `aws_sqs.Queue` and `aws_sns.Topic` are named by `queueName`/
 `topicName`, else the construct id. Functions are `aws_lambda.Function`
 (`Code.fromAsset(path)`, `handler`, `runtime`), `NodejsFunction` (`entry`,
@@ -9676,7 +9736,7 @@ meet at the `MessageDestination` of the same name:
   `@SendToUser` and `convertAndSendToUser` are `publish:user_destination`. A
   `@MessageMapping` method's default reply destination, used without
   `@SendTo`, is not read.
-- **Clients (JavaScript/TypeScript)** (`deepthought.service_contracts.stomp_clients`).
+- **Clients (JavaScript/TypeScript)** (`deepthought.analysis.tools.service_contracts.stomp_clients`).
   The call must be on a name (`x`, or `this.x` for a class member) that
   every declaration and assignment in the file gives the same client kind.
   A value gives a kind when it is a factory call or `new` of the client
@@ -9763,7 +9823,7 @@ change.
 ### Spring Cloud Stream
 
 Spring Cloud Stream code names a binding and each service's configuration
-names its destination (`deepthought.service_contracts.cloud_stream`). Read
+names its destination (`deepthought.analysis.tools.service_contracts.cloud_stream`). Read
 sites, in Java:
 
 - consume: a `@StreamListener` method whose value or `target` names a
@@ -9873,7 +9933,7 @@ helper. With the Compose identity below, `contracts-packt-chapter07` and
 #### Services that Compose builds
 
 A Compose service whose `build` context is a module's directory runs that
-module (`deepthought.service_contracts.compose`). Each Compose file is a
+module (`deepthought.analysis.tools.service_contracts.compose`). Each Compose file is a
 deployment of its own, and every file name of the `compose*.yml` /
 `docker-compose*.yml` family counts, `docker-compose-kafka.yml` included.
 Such a module is a running service even without its own
@@ -10026,7 +10086,7 @@ component roll-up like HTTP routes and message destinations:
 
 | Edge | Rule | Evidence | Read from |
 |---|---|---|---|
-| File -[:DECLARES]-> DbTable | `data-contracts.sql-create-table` | resolved | `CREATE TABLE` in a `.sql` file, parsed by sqlglot (PostgreSQL, MySQL, SQLite, T-SQL, Oracle, ClickHouse, then generic) one statement at a time, split by sqlglot's tokenizer; temporary tables, comments, strings and function bodies skipped. A CREATE TABLE no dialect parses is read by PostgreSQL's own parser (libpg_query, through pglast; `postgres` in the `ddl_readers` metric), else from sqlglot's tokens (name after the modifiers, `TABLE` and `IF NOT EXISTS`) and counted as `tokens_not_parsed`. Each migration set (see `data-contracts.sql-foreign-key`) is replayed in order: `DROP TABLE` removes a table (`ddl_tables_dropped`), `ALTER TABLE ... RENAME TO` moves it, declared at the rename (`ddl_tables_renamed`), and a table created twice keeps its first declaration. Rollback migrations declare nothing. A drizzle-kit folder is its own set; on lobe-chat the replayed tables equal the last drizzle-kit snapshot's 256 |
+| File -[:DECLARES]-> DbTable | `data-contracts.sql-create-table` | resolved | `CREATE TABLE` in a `.sql` file, parsed by sqlglot (PostgreSQL, MySQL, SQLite, T-SQL, Oracle, ClickHouse, then generic) one statement at a time, split by sqlglot's tokenizer (in the first of those dialects that tokenizes the file, else the first of sqlglot's other dialects, in name order, so a warehouse's load script with Snowflake stage names still splits); a file not UTF-8 or no dialect tokenizes is named in a `sql_file_unread` warning and the run stays complete, as for syntax errors outside the focus languages; temporary tables, comments, strings and function bodies skipped. A CREATE TABLE no dialect parses is read by PostgreSQL's own parser (libpg_query, through pglast; `postgres` in the `ddl_readers` metric), else from sqlglot's tokens (name after the modifiers, `TABLE` and `IF NOT EXISTS`) and counted as `tokens_not_parsed`. Each migration set (see `data-contracts.sql-foreign-key`) is replayed in order: `DROP TABLE` removes a table (`ddl_tables_dropped`), `ALTER TABLE ... RENAME TO` moves it, declared at the rename (`ddl_tables_renamed`), and a table created twice keeps its first declaration. Rollback migrations declare nothing. A drizzle-kit folder is its own set; on lobe-chat the replayed tables equal the last drizzle-kit snapshot's 256 |
 | File -[:DECLARES]-> DbTable, File -[:DECLARES]-> DbColumn | `data-contracts.alembic-create-table`, `data-contracts.alembic-column` | resolved | a table an Alembic revision creates: a Python module importing `alembic.op` and assigning `revision`, whose `upgrade()` (or a function of the module it calls) runs `op.create_table(name, Column(...), ...)`. Each `Column("name", ...)` argument is a column; a table given columns any other way (`*timestamps()`) is not complete (`columns_read` false). The revisions of one versions folder are replayed in the order their `down_revision` ids chain them (not by file name, which Alembic makes a hash), with `op.drop_table`, `op.rename_table`, `op.add_column`, `op.drop_column` and `op.alter_column(new_column_name=...)`, as SQL migrations are; `downgrade()` is not read. On fastapi-realworld-example-app (`app/db/migrations`) all 7 tables are read; on full-stack-fastapi-template its 5 revisions give `user` and `item` with the 12 columns its SQLModel models declare |
 | File -[:DECLARES]-> DbColumn, DbTable -[:HAS_COLUMN]-> DbColumn | `data-contracts.sql-column`, `data-contracts.table-has-column` | resolved | each column of a table read by `data-contracts.sql-create-table`, as a `["DbColumn", "Contract"]` node (`{table}::column::{column}`, named `table.column`). The columns are the `CREATE TABLE` column definitions sqlglot (else PostgreSQL's parser) reads, replayed with the tables through each migration set: `ALTER TABLE ... ADD [COLUMN]` adds one, `DROP COLUMN` removes it, and `RENAME COLUMN` and MySQL's `CHANGE` rename it in place, declared at the rename. An ALTER sqlglot does not parse (`ADD CONSTRAINT ... USING INDEX`, `ALTER COLUMN ... SET STATISTICS`) is read by PostgreSQL's parser. A `DO` block runs with its migration, so the statements its PL/pgSQL body runs, in every branch, are read from libpg_query's PL/pgSQL parse at their own lines; a column change in a function or procedure body is not applied (it runs only if called) and leaves its table unknown, and so does a dynamic `EXECUTE` whose expression holds `ALTER` (for the whole migration set). A table that takes columns from elsewhere (`AS SELECT`, `LIKE`, `INHERITS`, `PARTITION OF`, `OF type`) is not complete. A quoted name keeps its case, as PostgreSQL keeps it, and an unquoted one is folded to lower case; a drop or rename matches the exact name, else the one name equal to it ignoring case. A table whose `CREATE TABLE` neither parser reads, or that an `ALTER TABLE` neither parser reads may change (its words include ADD, DROP, RENAME, CHANGE, MODIFY or COLUMN), gets no columns and no `columns_read` property (`ddl_tables_columns_unknown`, `ddl_alter_unparsed`); an unparsed ALTER whose table cannot be read marks the whole migration set. Tables with `columns_read: true` list every column. On lobe-chat all 256 tables are read (7 by PostgreSQL's parser, whose identity sequence options sqlglot rejects), with 3,598 columns: 3,597 equal drizzle-kit's last snapshot and the extra one, `channel_jobs.delivery_key`, is a column migration 0197 keeps on purpose while the snapshot omits it. On simplebank the 74 columns equal the fields of the `models.go` sqlc writes. On Mattermost's PostgreSQL migrations all 88 tables are read, with the columns its migrations add inside `DO` blocks |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | the SQL rule of the statement (`data-contracts.go-sql-types`, `data-contracts.python-sql`, ...) | as that rule | the columns a SQL statement that code runs names, for the tables of it whose columns are all known (`columns_read`, see `data-contracts.sql-column`). sqlglot reads the statement in the dialect that parsed it and its optimizer (`qualify`, over the replayed columns as the schema) attributes each column reference to a table through aliases, joins, subqueries and common table expressions; a `*` expands to every column. UPDATE, DELETE and INSERT are read as the query their values, conditions and RETURNING make over the target: `SET c =` and an INSERT's column list (every column without one) and `ON CONFLICT ... DO UPDATE SET` write, everything else reads, and `EXCLUDED.c` is the inserted row. Code that may run one of several statements (one per path) uses the columns of each. The statement's READS or WRITES edge to a table carries `columns_resolved: true` when every column reference of the statement that could belong to that table resolved to one of its columns; a name that is no column of the table, a reference sqlglot cannot attribute to one table, a `*` over a table without known columns and a statement sqlglot does not parse leave it off. Counted in the `sql_columns` metric. On simplebank all 20 statements sqlc compiles resolve, with 142 column uses. JPQL, MyBatis and ORM calls name no columns here |
@@ -10042,7 +10102,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.django-scip-manager-call` | resolved | a `Model.objects...` call chain (the model may be module-qualified, `models.Post.objects`) with a reading (`filter`, `get`, `all`, `count`, ...) or writing (`create`, `update`, `delete`, `bulk_create`, ...) QuerySet method, where a scip-python index resolves the written `Model` to a Django model class. There is no name rule: a file no scip-python index covers is not read, it is counted `no_scip_index` and named in a warning, and the run is partial. Instance `save()`/`delete()` (and `save(update_fields=...)`), custom and related managers (`post.comments`), many-to-many `through` models (`Post.tags.through.objects`), querysets and `Q()` objects held in variables or built by helpers, and raw SQL are not read |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.django-historical-manager-call` | pattern_matched | the same call chain where the index resolves `Model` to a variable assigned `<registry>.get_model("label", "Model")` (or `"label.Model"`), as data migrations take historical models from the migration state: the model of that app label and class name. Why not a tool: the migration state's registry is built at run time and no index types it; `get_model`'s arguments name the model |
 | Symbol -[:MAPS_COLUMN]-> DbColumn | the column rule of the ORM (`data-contracts.django-column`, `-sqlalchemy-column`, `-gorm-column`, ...) | as that rule | the class or struct whose field (`field`, at `line`) is the column: the class declaring the field, which may be an abstract model, a mixin or an embedded struct that several tables share. A field declared outside the repository, or not at all (Django's implicit `id`), has none. Column impact reaches the routes and messages that carry the class or a class extending it |
-| DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.django-column` | resolved | a field of a Django model, or of an abstract model it extends, assigned a Django field class (`django.db.models` or `django.contrib`; a project's own `...Field` class counts as Django's `Field`). Its column is what Django's own `Field.get_attname_column()` gives (`db_column`, else the attname: `author_id` for a `ForeignKey` named `author`), run by `deepthought.django_naming` (`djangonames/names.py`) with the Django release the project declares (lockfile pin, else the requirement pip resolves), installed from wheels with `pip install --only-binary :all: --target` into the cache; only Django is imported. A model without a `primary_key=True` field (and no concrete parent) gets Django's implicit `id`. `ManyToManyField`, `GenericForeignKey` and `GenericRelation` hold no column of the table. Fields a model inherits from an installed package's abstract model (django-taggit's `TagBase.name`) are not read. Columns are declared, as Django migrations are Python, unless SQL migrations give the table's columns, which they then map to. A project declaring no Django gets no columns and a `django_naming_unread` warning. Counted in `django_columns` |
+| DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.django-column` | resolved | a field of a Django model, or of an abstract model it extends, assigned a Django field class (`django.db.models` or `django.contrib`; a project's own `...Field` class counts as Django's `Field`). Its column is what Django's own `Field.get_attname_column()` gives (`db_column`, else the attname: `author_id` for a `ForeignKey` named `author`), run by `deepthought.analysis.adapters.frameworks.django.naming` (`djangonames/names.py`) with the Django release the project declares (lockfile pin, else the requirement pip resolves), installed from wheels with `pip install --only-binary :all: --target` into the cache; only Django is imported. A model without a `primary_key=True` field (and no concrete parent) gets Django's implicit `id`. `ManyToManyField`, `GenericForeignKey` and `GenericRelation` hold no column of the table. Fields a model inherits from an installed package's abstract model (django-taggit's `TagBase.name`) are not read. Columns are declared, as Django migrations are Python, unless SQL migrations give the table's columns, which they then map to. A project declaring no Django gets no columns and a `django_naming_unread` warning. Counted in `django_columns` |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.django-scip-column-access` | resolved | an attribute the scip-python index resolves to a model field (`django-column`): an assignment to it (`post.title = ...`) writes the column, an augmented assignment (`post.views += 1`) reads and writes it, any other access reads it; a relation field reads its foreign key column. Attributes reached through a relation (`post.author.name`) read the related column only where the index resolves them. A field an abstract model declares for several tables is not attributed (`reads_unattributed` on its columns) |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.django-column-key` | pattern_matched | the lookups and field names of a manager call chain (`django-scip-manager-call`) or of a `Model(...)` constructor the index resolves to a model. Keyword lookups of `filter`, `exclude`, `get` and of `Q()`, and field names of `values`, `values_list`, `only`, `defer`, `order_by`, `distinct`, `select_related`, `prefetch_related`, `earliest`, `latest`, `F()` and aggregates (`Count`, `Sum`...) read; a path follows relations (`author__name` reads `author_id` and the author's column) and reverse relations by `related_query_name`, else `related_name`, else the model name (`Count("post")` reads `post.author_id`; a `+` name has none); `pk` is the primary key and `author_id` the foreign key. Keywords of `update` and `create`, the `defaults` of `get_or_create`, `bulk_update`'s field names and a constructor's keywords write; the lookups of `get_or_create` and `update_or_create` both read and write (they filter, and create a row with them). scip-python does not resolve keyword lookups or field-name strings, so they are read against the model's fields. The chain's READS/WRITES edge carries `columns_resolved: true` when every argument was read (no `**kwargs`, variables or unknown methods) and the chain returns no whole rows (`values`, `values_list`, `only`, `count`, `exists`, `aggregate`, `update`, `delete`, `create`) |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.sqlalchemy-tablename` | pattern_matched | a class in a module importing SQLAlchemy, Flask-SQLAlchemy or SQLModel that sets `__tablename__` (plain or annotated) to a string literal |
@@ -10069,7 +10129,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.query-library-call` | pattern_matched | code using a query of an aiosql or PugSQL query object: `x = aiosql.from_path(path, ...)` or `x = pugsql.module(path)` assigned to a module name (visible where it is imported from that module), a function's local, or `self.x` (visible in the class), and `x.name` (called or not, `x.ns.name` for a query in subdirectory `ns`) naming a query of the SQL files the path holds, hyphens read as underscores. The path is evaluated from `__file__`, string literals (relative to the module's directory or an ancestor, the working directory it runs from), `Path()`, `.parent`, `/`, `os.path.join`/`dirname`/`abspath`, and the module, local or imported constants they name. The edge belongs to the innermost declaration holding the use; columns resolve as for code SQL. Before, such code reached no table: fastapi-realworld-example-app 24 uses, LambdaIITH Dashboard 44, disinfoRG ZeroScraper 38, AbsaOSS EventGate 5, midir99 fastproject 8 |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-annotation` | pattern_matched | a mapper method's `@Select`, `@Insert`, `@Update` or `@Delete` (`org.apache.ibatis.annotations`), array strings joined with spaces and a `<script>` value read as mapper XML |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name` | pattern_matched | a Go type of the same package whose `TableName() string` method returns a string literal (GORM's `Tabler`), in a file importing a Go SQL package |
-| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial. A module whose graph selects no gorm.io/gorm cannot call GORM, so its types (a `TableName` method serves other Go SQL libraries too) get no GORM names and the run stays complete: they are counted in `gorm_table_names.module_without_gorm` and `gorm_columns.module_without_gorm` |
+| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.analysis.adapters.frameworks.gorm.naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial. A module whose graph selects no gorm.io/gorm cannot call GORM, so its types (a `TableName` method serves other Go SQL libraries too) get no GORM names and the run stays complete: they are counted in `gorm_table_names.module_without_gorm` and `gorm_columns.module_without_gorm` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.sqlc-model` | resolved | a struct sqlc generated for Go: a struct of the models file (`output_models_file_name`, `models.go` by default) in the `out` folder of a Go package of a sqlc config (`sqlc.yaml`, `sqlc.yml` or `sqlc.json`; version 1 `packages` or version 2 `sql` entries with `gen.go`), linked to the one table of that package's `schema` files or folders whose columns, replayed as `data-contracts.sql-column` says, give exactly the struct's fields: by each field's `db` tag when every field has one (`emit_db_tags`), else by sqlc's StructName of each column (the config's `rename` map first, then letters and digits only, compared without case). Neither name is compared: a struct two tables fit gets no link (`sqlc_models.ambiguous`), and one no table fits (views, sqlc's `Null<Enum>` types) gets none (`sqlc_models.no_table`) |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.gorm-call` | pattern_matched | `First`, `Last`, `Take`, `Find`, `FirstOrInit` (READS), `Create`, `CreateInBatches`, `Save`, `Delete` (WRITES) or `FirstOrCreate`, or `Model(x)` (or `Table((&T{}).TableName())`, also inside `fmt.Sprintf`) chained with a reading (`Count`, `Pluck`, `Find`, ...) or writing (`Update`, `Updates`, `Delete`, ...) method before any `Association`, also when the chain is continued on a variable of the function that holds it (`q := db.Table(...).Where(...); q = q.Where(...); q.Find(&r)`: every chain on `q` has its model, and a chain that neither reads nor writes still names it for `gorm-column-key`), whose model argument is a GORM model: `&T{}`, `T{}`, `[]T{}`, `new(T)`, `make([]T, n)`, or a parameter or local of the function declared with such a type (a variadic `records ...T` and the element of `for _, r := range records` over a slice parameter or local too), else the static type the Go type checker gives the argument of a `*gorm.DB` method (a function's result, a field: `db.Create(newUser())`); a qualified `pkg.T` resolves through `go.mod` module paths; the receiver is not checked to be a `*gorm.DB` |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.gorm-generic-binding` | resolved | a `gorm-call` whose model is a type parameter of the generic function or generic type it is in (`var m E; r.db.First(&m)` in `func (r *Repo[E]) Get()`, `db.Model(new(M))` in `func Count[M any]`) names no table (`gorm_access_resolution.generic`); each place go/types records instantiating that declaration with a GORM model (`*store.Repo[models.User]` embedded or as a field, `NewRepo[models.Note](db)`, inferred instantiations too), following declarations that pass the parameter on (`NewRepo[M]` returning `&Repo[M]{}`), reads (and writes) the model's table, from the declaration holding that place, with the generic declaration (`generic`) and the `model` on the edge (`generic_bindings` counts them). gofacts emits each instance (`instance`) with its type arguments. On an untuned microservices repository using generic GORM repositories and helpers, 23 lookups on type parameters bind at 21 places, each to the table of the model it names; a model a call returns (`typeMapper.GenericInstanceByT[T]()`) is typed `T` by the type checker. Without that, 8 places bound; with it, 15 |
@@ -10111,12 +10171,12 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.prisma-column-key` | pattern_matched | a key of a Prisma Client call's arguments (`data-contracts.prisma-client`) that names a field of the model in Prisma's DMMF. Keys of `where`, `cursor`, `having` (with `AND`/`OR`/`NOT`, compound unique keys and relation filters `some`/`every`/`none`/`is`/`isNot` on the related model), `select`, `orderBy`, `distinct`, `by` and aggregates read; keys of `data`, `create` and `update` write, and a relation key there writes the foreign key fields the model holds, its nested `create`, `createMany`, `connectOrCreate`, `upsert`, `update` and `updateMany` writing (and `connect`, `delete`, `disconnect`, `set` reading) the related model's fields. A relation in a `select` or `include` reads its foreign key fields. Objects are read through conditionals (both branches), spreads of object literals and `.map` callbacks returning them. The same keys are read in objects written for a Prisma input type outside a call, where a scip-typescript index resolves the type name to the client's (`const where: Prisma.UserWhereInput = {...}`, later `where = ...`/`where.name = ...` assignments to it, a function declared to return one, `satisfies`, `Prisma.validator<...>()`; counted `typed_inputs`). Prisma Client types these objects by the model's fields, which scip-typescript records as local keys, not references. The call's READS or WRITES edge carries `columns_resolved: true` when every key is read and names a field, and, for a read, the call returns only selected fields (a `select` without whole relations, or a count, aggregate or groupBy). Counted in `prisma_columns` |
 | Symbol\|File -[:READS_COLUMN]-> DbColumn | `data-contracts.prisma-scip-column-read` | resolved | a reference a scip-typescript index resolves to a scalar of a model's payload type in the Prisma Client `prisma generate` writes (`$UserPayload` scalars: `user.email` on any row type of the model) or of its groupBy row (`UserGroupByOutputType`); the model of the reader's namespace wins. A row read through a `select` has no such symbol and is covered by the select's keys |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.typeorm-entity-name` | pattern_matched | a class decorated with TypeORM's `@Entity("name")` or `@Entity({ name })` (imported from `typeorm`, aliases followed); with `schema: 's'` the table is `s.name`, the name raw SQL gives it (a default-named entity's too) |
-| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.typeorm-default-table-name` | name_matched | `@Entity()` without a name: the name TypeORM's own `DefaultNamingStrategy.tableName` gives the class (`HTTPRequestLog` is `http_request_log`), run by `deepthought.typeorm_naming` (`typeormnames/names.js`) at the typeorm release the entity's project pins: installed `node_modules/typeorm`, else a lockfile entry (npm, pnpm, yarn, bun), else the newest release of the declared range (`npm view`), installed into the cache with `npm install --ignore-scripts`. Custom naming strategies are not read. An entity whose release cannot be found or installed gets no table, named in a `typeorm_naming_unread` warning, and the run is partial |
+| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.typeorm-default-table-name` | name_matched | `@Entity()` without a name: the name TypeORM's own `DefaultNamingStrategy.tableName` gives the class (`HTTPRequestLog` is `http_request_log`), run by `deepthought.analysis.adapters.frameworks.typeorm.naming` (`typeormnames/names.js`) at the typeorm release the entity's project pins: installed `node_modules/typeorm`, else a lockfile entry (npm, pnpm, yarn, bun), else the newest release of the declared range (`npm view`), installed into the cache with `npm install --ignore-scripts`. Custom naming strategies are not read. An entity whose release cannot be found or installed gets no table, named in a `typeorm_naming_unread` warning, and the run is partial |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.typeorm-child-entity` | pattern_matched | a class decorated with `@ChildEntity` (single-table inheritance): the table of the entity it extends by name, through any number of child levels |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-repository` | pattern_matched | `getRepository(Entity)` or `@InjectRepository(Entity)` in a file importing `typeorm` or `@nestjs/typeorm`, resolved like Prisma models by class name. A repository called with a read method (`find`, `findOne`, `count` and the like) only READS, one called with a write method (`save`, `update`, `delete`, `remove` and the like) only WRITES, and any other use does both. Where a scip-typescript index resolves the `getRepository` or `@InjectRepository` name, `typeorm-scip` reads each call, and this rule gives way in a file where that reading linked the entity's table and typed every repository call's entity (`typeorm_name_rule_replaced` counts them); elsewhere in such a file (the checker typed no `Repository<E>` receiver) it still links, as weaker evidence (`typeorm_name_rule_kept`); where the index covers the file but records no symbol, or only a local one, there (its imports did not resolve) it read nothing, and the use is counted as `typeorm_index_unresolved` |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-scip` | resolved | each call whose method the scip-typescript index resolves to a read (READS) or write (WRITES) method of TypeORM's `Repository`, `TreeRepository`, `MongoRepository` or `EntityManager`, at the method's name; the entity is the receiver's declared type `Repository<E>`, or a project class the index resolves it to that extends `Repository<E>` (a property, constructor parameter property, parameter or variable, or `this` in a class extending it), TypeORM's `getRepository(E)` called on a `DataSource`, `Connection` or `EntityManager` (or a variable holding it), or an entity manager method's first argument, every name resolved through the index. `create`, `merge` and other methods that touch no table give no edge. A query builder (`createQueryBuilder` that the index resolves to TypeORM's, on a repository, entity manager, data source, connection or query runner) gives one edge on that line to its root table: the repository's entity, the entity argument, else the entity class or literal table name of the chain's first `from`, `into` or `update` (a name the chain declares with `addCommonTableExpression` is not a table). It is WRITES when the chain calls TypeORM's `insert`, `update`, `delete`, `softDelete` or `restore`, else READS; joined relations give no edge. A `relation(...)` builder writes the related side (a foreign key, or a many-to-many junction table), not its root, so it gives no edge (`relation_builders`). The metric `typeorm_scip` counts `linked`, `no_scip_index`, `not_typeorm`, `entity_unknown`, `not_an_entity`, `builders` (linked query builders), `relation_builders` and `generic_bindings` (`typeorm-generic-binding`). The TypeScript checker types the receivers only with TypeORM's declarations in `node_modules`: a workspace without them (a fresh checkout: the indexers install into a copy they remove) is copied and installed as for scip-typescript, and the checker reads the copy; `receiver_packages` says how (`present`, `installed`, `partial`, `failed`). On Gitpod, without it, 192 repository calls had no entity and 17 linked; with it 3 and 206. An `@Entity` imported from a `typeorm/...` deep path counts as TypeORM's |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-sql` | resolved | a `query` call that the scip-typescript index resolves to TypeORM's (`Repository`, `EntityManager`, `DataSource`, `Connection` or `QueryRunner`), whose SQL (string literals, template strings and `+` joins, unfixed parts dropped) names the table, read by the statement reader; no SQL driver import is needed |
-| DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.typeorm-column` | resolved | a property of a TypeORM entity, or of a class it extends, decorated with a column decorator (`@Column`, `@PrimaryGeneratedColumn`, `@CreateDateColumn` and the like), or a `@ManyToOne` (or `@OneToOne` with `@JoinColumn`) holding a foreign key. Its column is the name its options give, else the name TypeORM's own `DefaultNamingStrategy` gives at the release the project pins (`columnName`, or `joinColumnName` of the related entity's single primary column: `role` gives `roleId`), run by `deepthought.typeorm_naming`. Where the table's migrations give its columns, the property maps to one of them (exactly, else case-insensitively; else counted `not_a_table_column`) and none is declared; else the column is declared. A project that sets a `namingStrategy` to `new X()` gets X's names instead (`naming_strategy_run`): X's file alone is compiled with the project's typescript and evaluated in a fresh context whose imports are the pinned typeorm's own modules (anything else is an empty module), under Node's permission model. When X cannot be found once (several strategy classes, none exported, no typescript), only the names its options give (`named_by_project_strategy`; the reason in `typeorm_naming_strategy_unread`). Counted in `typeorm_columns` |
+| DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.typeorm-column` | resolved | a property of a TypeORM entity, or of a class it extends, decorated with a column decorator (`@Column`, `@PrimaryGeneratedColumn`, `@CreateDateColumn` and the like), or a `@ManyToOne` (or `@OneToOne` with `@JoinColumn`) holding a foreign key. Its column is the name its options give, else the name TypeORM's own `DefaultNamingStrategy` gives at the release the project pins (`columnName`, or `joinColumnName` of the related entity's single primary column: `role` gives `roleId`), run by `deepthought.analysis.adapters.frameworks.typeorm.naming`. Where the table's migrations give its columns, the property maps to one of them (exactly, else case-insensitively; else counted `not_a_table_column`) and none is declared; else the column is declared. A project that sets a `namingStrategy` to `new X()` gets X's names instead (`naming_strategy_run`): X's file alone is compiled with the project's typescript and evaluated in a fresh context whose imports are the pinned typeorm's own modules (anything else is an empty module), under Node's permission model. When X cannot be found once (several strategy classes, none exported, no typescript), only the names its options give (`named_by_project_strategy`; the reason in `typeorm_naming_strategy_unread`). Counted in `typeorm_columns` |
 | Symbol -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-generic-binding` | resolved | a generic class's repository calls (as `typeorm-scip` reads them, query builders aside) whose receiver the TypeScript checker types by one of the class's own type parameters (`Repository<T>` in `class Store<T>`) have no entity of their own (`entity_unknown`); each workspace class that binds that parameter to a TypeORM entity by extending the generic class, directly or through generic bases (`class Users extends Scoped<User>` with `class Scoped<T> extends Store<T>`), as the checker resolves it, READS (and WRITES) the entity's table for the generic class's read (and write) calls. The edge is the binding class's, with the generic class (`generic`) and its methods (`methods`) on it: what calls the binding class's inherited lookups reaches the table through it. On crud (`TypeOrmCrudService<T>` holding a `Repository<T>`), 12 service classes bind it to 9 entities: 9 lookups the index left without an entity now reach their tables |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.typeorm-scip-column-access` | resolved | a reference the scip-typescript index resolves to a column property (`typeorm-column`): an assignment to it writes the column; an object key naming it reads it under a find option (`where`, `order`, `select`...), in an object a TypeORM find option type is declared for (an annotation, `as`, `satisfies`, or the parameter type of the project function called, as the index resolves them: `FindOptions*`, `Find*Options`), and in the criteria or arguments of a method the index resolves to TypeORM's `Repository` or `EntityManager` that reads (`update`'s first argument after the entity); it writes in values (`save`, `create`, `update`'s second, `DeepPartial`/`QueryDeepPartialEntity`, or a project's own method such as `update(values)`); a destructured name and any other access read it; a reference inside `typeof` is a type, not an access. A property a base class declares for several entities is not attributed (`reads_unattributed` on its columns) |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.typeorm-column-key` | pattern_matched | a key of a TypeORM repository call's arguments (`typeorm-scip`) naming a column property of the call's entity: find options `where` (arrays of objects too, relations followed to the related entity), `select` (objects and string arrays), `order` and `relations` (the foreign key a joined relation holds) read; an `EntityManager` call's arguments are read after its entity argument; the criteria of `findBy`, `countBy`, `delete`, `softDelete`, `update` and the like read; the values of `save`, `insert`, `upsert` (through a nested `create(...)`) and `update` write, a relation there writing the foreign key it holds. A value that is not an object literal (a variable, a member, an awaited or non-`create` call, or a spread of one) is a whole entity object: it writes every column the entity maps (`entity_written_whole` on the edge). A query builder's `values()` and `set()` objects write and an object given to `where()`, `andWhere()` or `orWhere()` reads (SQL text is not read). Objects are read through conditionals and `...(cond && {...})` spreads. scip-typescript does not resolve keys of TypeORM's mapped option types (FindOptionsWhere and the like) to the entity's properties, so they are read against the entity's metadata; a key the index already resolved is not repeated. The call's READS or WRITES edge carries `columns_resolved: true` when every argument is an object literal whose keys name properties or find options, and, for a find, a `select` limits the row; a query builder's edge carries it only for a write |
@@ -10127,6 +10187,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:WRITES_COLUMN]-> / -[:READS_COLUMN]-> DbColumn | `data-contracts.drizzle-column-key` | pattern_matched | a key of the objects an insert's `values` (one or an array), an update's `set` or `onConflictDoUpdate`'s `set` writes, or of a relational query's `columns` reads, on a use `data-contracts.drizzle-scip` resolves to a table: Drizzle types those objects by the table's column keys, and the index records the keys as new properties, not references. The use's READS or WRITES edge carries `columns_resolved: true` when its table's columns are all mapped (no unresolved spread, a migration-known column set) and every key names a column of it; an object built elsewhere (`values(rows)`), a spread, an unknown key, or a relational query with an object `where`/`orderBy` or `extras` leave it off |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.python-sql` | pattern_matched | SQL starting with a reading or writing verb passed to `execute`, `executemany`, `executescript`, `exec_driver_sql`, `fetch`, `fetchrow`, `fetchval` or `raw`, in a module importing a DB-API driver, asyncpg, SQLAlchemy or `django.db`: a literal, implicit concatenation, an f-string or a `%`/`format` template (interpolated parts unfixed), or SQLAlchemy `text(...)` of one |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.script-sql` | pattern_matched | SQL starting with a reading or writing verb passed to `query`, `execute`, `raw`, `prepare`, `exec`, `run`, `all`, `get`, `each` or a pg-promise query method, in a JavaScript or TypeScript file importing a Node SQL driver (`pg`, `mysql`, `mysql2`, `mariadb`, `sqlite3`, `better-sqlite3`, `mssql`, `oracledb`, `@libsql/client`, ...) or `knex`: a literal, a template string or `+` concatenation (unfixed parts dropped), or pg's `{ text }` config. In such a file, or one importing a client whose queries are tagged templates (`slonik`, `postgres`, `@databases/*`, `sql-template-strings`, `sql-template-tag`), a tagged template whose text starts with such a verb is read the same way, whatever its tag (`sql\`...\``, `sql.type(schema)\`...\``): the template is the statement |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sql-text` | pattern_matched | SQL written as text anywhere in a Python, JavaScript, TypeScript or Go file, whatever runs it (a driver call, a helper in another file, a constant, a request to another service): each outermost string expression (a literal, a template, `+` joins, Python's implicit concatenation, f-strings and `%`/`format` templates) is linked from the innermost declaration holding it when its text is whole SQL naming a table. The text must start with a statement verb written in one case (`SELECT` or `select`, never a sentence's `Select`); parts the code does not fix read as bind parameters, and a name holding one (`level${n}`) is unknown; sqlglot must parse it strictly (no token reading); and each statement needs the clauses prose lacks: a query's FROM (in lower case also a condition, join, order, grouping, limit, `*`, a function, a qualified name or more than one column), an insert's rows, an update's SET, a delete's condition unless written in capitals, a merge's source, and a truncate only in capitals. A name any text of the file defines as a common table expression (`WITH x AS (`, `, x AS (`, a fragment starting `x AS (`) is not a table there. Tables another SQL rule already links from the same declaration are not linked again; counted in the `sql_text_anywhere` metric (`linked`, `linked_already`) |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.php-sql` | pattern_matched | SQL starting with a reading or writing verb passed to a PDO or mysqli `query`, `prepare` or `exec` method, a Doctrine DBAL `execute*`, `fetch*` or `iterate*` method, a `mysqli_*` or `pg_*` query function, or Laravel's `DB::select`, `DB::statement` and the like (also on `DB::connection(...)`): string literals, heredocs and nowdocs, `.` joins and `sprintf` templates (interpolated parts unfixed), or a local variable built from them; a variable's text is its last assignment in a block enclosing the call, or of an `if`/`else` whose every branch assigns it, plus every later assignment in a branch (each an alternative) and every `.=` append; the receiver is not type-checked |
 | File -[:DECLARES]-> DbTable | `data-contracts.rails-schema-table` | resolved | `create_table` (and Scenic's `create_view`) with a literal name in a Rails schema file, `db/schema.rb` or `db/<name>_schema.rb` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.active-record-table-name` | pattern_matched | an ActiveRecord model whose own `self.table_name`, or its STI base class's, is a literal (schema prefix dropped) |
@@ -10382,7 +10443,7 @@ local alias of `Rebind` (`r := db.Rebind`), which is not followed. The tool
 also reads the statements that span lines.
 
 **Go facts from the type checker.** Go SQL calls and GORM table names are read from the Go type checker first.
-`src/deepthought/gofacts/main.go` type-checks every package of each Go
+`src/deepthought/analysis/adapters/languages/go/native/gofacts/main.go` type-checks every package of each Go
 module from source with the standard library's `go/types`, and prints the
 method calls (the package declaring each method, the packages of its
 result types, the string value of its first arguments) and the `TableName`
@@ -10705,7 +10766,7 @@ file (`scip_indexes`, the same pairs of ingested index and receipt digest
 the tree-sitter tool takes), a model name written in `.query(...)`,
 `select`/`insert`/`update`/`delete`, `Model.query`, `.get(Model, key)` or
 `.select_from(Model)` links to the table of the class the index resolves
-it to (`deepthought.scip_calls.ScipReferences`), and to nothing when that
+it to (`deepthought.analysis.tools.scip.calls.ScipReferences`), and to nothing when that
 class is not mapped. Each access edge's `line` and `column` are where the
 model name is written, which in a statement spanning lines can be after
 the call's first line. A resolved declaration must carry the written name,
@@ -11118,7 +11179,7 @@ The same dedicated-database checks and bounds apply. Reserved parameters
 `$test_path_pattern` may be used without passing it: the regular expression
 for test file paths that answers use to sort tests (`source_roles`).
 
-The tool's description is `deepthought.query_guide.GUIDE`, a usage guide for
+The tool's description is `deepthought.query.query_guide.GUIDE`, a usage guide for
 agents: use the graph for relationship questions (who uses a declaration in
 every way, what lies between two declarations, everything up the callers),
 read code with the shell, and keep replies to names and locations with a total
@@ -11153,7 +11214,7 @@ them once.
 
 `queryGraph` answers with JSON rows by default. With `format: "text"` on a call,
 or `DEEPTHOUGHT_QUERY_FORMAT=text` for the server, it writes the same rows as
-short sentences (`deepthought.result_text`): a declaration as `Name (file:line)`
+short sentences (`deepthought.query.result_text`): a declaration as `Name (file:line)`
 (with its kind, such as `class` or `type alias`, unless it is a function or
 method),
 a link as `A (a.go:10) calls B (b.go:4) at line 12` from the verb its type has
@@ -11195,7 +11256,7 @@ file again.
 
 With a working copy (`DEEPTHOUGHT_WORKSPACE`), a raw Cypher answer also says
 whether a text search would find more than it does (`text_check` in JSON, a
-`Text check of 'name'` line in text, `deepthought.text_check`). Its subject is
+`Text check of 'name'` line in text, `deepthought.analysis.tools.tree_sitter.text_check`). Its subject is
 the declaration the result's links and chains end at (one or two names), else
 the declaration the query anchors on by file and line, else declarations its
 strings name. Every line of the analyzed files that names it as a whole

@@ -4,7 +4,7 @@ import builtins
 import unittest
 from unittest import mock
 
-from deepthought.service_contracts.graphql import (
+from deepthought.analysis.tools.service_contracts.graphql import (
     GraphqlCoreMissing,
     operation_fields,
     schema_fields,

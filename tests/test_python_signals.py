@@ -4,7 +4,7 @@ library's Signal methods and the signal's name."""
 
 import unittest
 
-from deepthought.service_contracts import python_signals
+from deepthought.analysis.tools.service_contracts import python_signals
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""from django.dispatch import receiver
@@ -40,7 +40,7 @@ OWN = "scip-python python workspace 0 `shop.signals`/"
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class SignalTests(unittest.TestCase):
     def test_sends_and_receivers_name_their_signal(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("python", ".py").parse(SOURCE)
         references = {

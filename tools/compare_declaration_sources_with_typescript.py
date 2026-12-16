@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools.tree_sitter import _declaration_sources
+from deepthought.analysis.tools.tree_sitter.tool import _declaration_sources
 
 ORACLE = Path(__file__).with_name("typescript_declaration_source_oracle.cjs")
 

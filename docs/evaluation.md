@@ -1,7 +1,7 @@
 # Public tool evaluation
 
 This first increment ports the independent `AnalysisTool` interface and registry
-without changing the existing SDK. `deepthought.analysis_tools.TreeSitterTool`
+without changing the existing SDK. `deepthought.analysis.tools.tree_sitter.tool.TreeSitterTool`
 uses the SDK's Python/TypeScript/TSX declaration extractor. Its capabilities are
 syntax extraction and symbol indexing, not execution, call resolution, Go
 analysis, control/data flow or architectural inference. Original interface and
@@ -20,6 +20,24 @@ instance and the normal `DEEPTHOUGHT_NEO4J_URI`, `DEEPTHOUGHT_NEO4J_USER`,
 writer credentials, grading material and query logs outside the actor namespace.
 Use database-enforced read-only access for the agent's query service after import.
 See [graph setup and scope](graph-port.md).
+
+A fresh, empty database can be loaded offline instead of through transactions,
+which is several times faster for a large graph. When the database is served
+by a local Neo4j Community container (a Docker container publishing the bolt
+port the engine connects to), this happens by default for graphs of 200,000 or
+more records: the engine kills the container, runs `neo4j-admin database import
+full` from the container's own image and volumes, and starts it again. For any
+other setup, set `DEEPTHOUGHT_NEO4J_BULK_IMPORT` to a command that stops the
+server, runs `neo4j-admin database import full @<directory>/import.args
+<database>` from the directory it is given and starts the server again; the
+engine appends the directory and the database name and uses it for every size
+(`tools/neo4j_bulk_import.sh <container>` is the container case as a script).
+Set it to `off` to always write through transactions. The engine bulk-loads
+only when the database holds no nodes at all, writes the snapshot's `complete`
+marker in the same import, reinstalls the schema and checks the stored counts;
+the evaluation readback then compares every record as before. Data without an
+exact CSV form (a property name with `:` in it, for example) is written through
+transactions.
 
 ```sh
 pip install '.[python,typescript,neo4j,mcp]'

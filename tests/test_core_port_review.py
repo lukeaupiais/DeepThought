@@ -10,14 +10,14 @@ import unittest
 from uuid import uuid4
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools import (
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
-    TreeSitterTool,
 )
-from deepthought.storage.graph.write_coordinator import (
+from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinator,
     WriteCoordinatorConfig,
     _combine,
@@ -201,7 +201,7 @@ class CorePortDatabaseReview(unittest.TestCase):
         from neo4j import AsyncGraphDatabase
         from deepthought.storage.graph import setup_schema
         from deepthought.storage.graph.encoding import decode_properties
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

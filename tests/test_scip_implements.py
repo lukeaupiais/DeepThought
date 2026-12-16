@@ -9,10 +9,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
-from deepthought.go_interfaces import GO_INTERFACE_METHOD_SET
-from deepthought.go_types_implements import GO_TYPES_IMPLEMENTATION
-from deepthought.scip_implements import (
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.adapters.languages.go.interfaces import (
+    GO_INTERFACE_METHOD_SET,
+)
+from deepthought.analysis.adapters.languages.go.types_implements import (
+    GO_TYPES_IMPLEMENTATION,
+)
+from deepthought.analysis.tools.scip.implements import (
     SCIP_GO_IMPLEMENTATION,
     SCIP_PYTHON_IMPLEMENTATION,
     SCIP_TYPESCRIPT_IMPLEMENTATION,
@@ -67,7 +71,7 @@ FILES = {
 class ScipGoImplementationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             for path, text in FILES.items():
@@ -200,7 +204,7 @@ TYPESCRIPT_FILES = {
 class ScipTypeScriptDispatchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             for path, text in TYPESCRIPT_FILES.items():
@@ -304,7 +308,7 @@ PYTHON_FILES = {
 class ScipPythonDispatchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             for path, text in PYTHON_FILES.items():
@@ -385,7 +389,7 @@ class UnbuiltSiblingPackageTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             for path, text in cls.files.items():
@@ -442,7 +446,7 @@ class UnbuiltSiblingPackageTest(unittest.TestCase):
 
 
 def _pinned_yarn():
-    from deepthought import tool_provisioning
+    from deepthought.common import tool_provisioning
 
     found = shutil.which("yarn")
     return bool(found) and tool_provisioning._version(found, os.environ) == (

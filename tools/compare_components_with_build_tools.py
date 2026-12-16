@@ -51,12 +51,15 @@ from pathlib import Path
 import subprocess
 import sys
 
-from deepthought.component_dependencies import NAME, resolve_dependencies
-from deepthought.components import (
-    SKIPPED_DIRECTORIES,
+from deepthought.analysis.tools.components.dependencies import (
+    NAME,
+    resolve_dependencies,
+)
+from deepthought.analysis.tools.components.manifests import (
     enclosing_components,
     scan_components,
 )
+from deepthought.common.walk import SKIPPED_DIRECTORIES
 
 NODE_SUFFIXES = (".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx", ".json")
 NODE_ORACLE = r"""
@@ -380,7 +383,7 @@ _COMPOSE_DEFAULTS = (
 
 
 def check_compose(root, scan, tally):
-    from deepthought.component_dependencies import (
+    from deepthought.analysis.tools.components.dependencies import (
         COMPOSE_DEPENDS_ON,
         resolve_dependencies,
     )
@@ -457,7 +460,7 @@ def check_compose(root, scan, tally):
 
 
 def check_kubernetes(root, scan, tally, oracle, files):
-    from deepthought.deployments import resolve_selectors
+    from deepthought.analysis.tools.components.deployments import resolve_selectors
 
     ours = {
         (s.manifest, s.name, w.manifest, w.name)

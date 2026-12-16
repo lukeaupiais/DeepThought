@@ -3,8 +3,13 @@
 import importlib.util
 import unittest
 
-from deepthought.indexers import LANGUAGE_SUFFIXES
-from deepthought.syntax import extract, extract_call_sites, make_parser, parse_source
+from deepthought.analysis.tools.scip.indexers import LANGUAGE_SUFFIXES
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    extract,
+    extract_call_sites,
+    make_parser,
+    parse_source,
+)
 
 GRAMMARS = all(
     importlib.util.find_spec(m)
@@ -146,7 +151,7 @@ class FunctionLiteralGraphTests(unittest.TestCase):
         from pathlib import Path
         import tempfile
 
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as root:
             Path(root, "a.js").write_text(

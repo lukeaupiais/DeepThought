@@ -32,7 +32,7 @@ import subprocess
 import tempfile
 
 import deepthought
-from deepthought.imports import resolve_imports
+from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
 
 TOOLS = Path(__file__).parent
 FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")

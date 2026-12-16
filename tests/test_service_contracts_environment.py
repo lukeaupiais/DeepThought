@@ -11,8 +11,8 @@ from go_stubs import go_mod, go_stub_files, needs_go
 from typescript_ready import needs_typescript
 from deploy_tools_ready import needs_deploy_tools
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.core.tools.evidence import get_rule
 
 READY = all(
     importlib.util.find_spec(name)
@@ -126,6 +126,8 @@ module.exports = { run };
 FILES = {
     "checkout/go.mod": "module checkout\n\ngo 1.22\n",
     "checkout/main.go": GO,
+    # Only the module's helpers name the lookup in this file.
+    "checkout/config.go": 'package main\n\nfunc load(c *string) {\n\tmustMapEnv(c, "PAYMENT_ADDR")\n}\n',
     "recommendation/app.py": PYTHON,
     "recommendation/config.py": PYTHON_OTHER,
     "frontend/settings.ts": TYPESCRIPT,
@@ -184,6 +186,7 @@ class EnvironmentReadTests(unittest.TestCase):
                 ("KAFKA_ADDR", "checkout/main.go", 15, "os.Getenv", "main"),
                 ("KAFKA_ADDR", "frontend/settings.ts", 7, "process.env", "settings"),
                 ("LOG_LEVEL", "checkout/main.go", 18, "syscall.Getenv", "main"),
+                ("PAYMENT_ADDR", "checkout/config.go", 4, "os.LookupEnv", "load"),
                 (
                     "PORT",
                     "frontend/settings.ts",
@@ -203,7 +206,7 @@ class EnvironmentReadTests(unittest.TestCase):
                 for r in self.output.relationships
                 if r.type == "READS_ENV" and "via" in r.properties
             ),
-            [(47, "mustMapEnv"), (48, "required"), (49, "lookup")],
+            [(4, "mustMapEnv"), (47, "mustMapEnv"), (48, "required"), (49, "lookup")],
         )
         variables = sorted(
             n.properties["name"]

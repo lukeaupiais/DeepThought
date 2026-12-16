@@ -4,7 +4,7 @@ scip-python index names (service_contracts.redis_lists)."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts import redis_lists
+from deepthought.analysis.tools.service_contracts import redis_lists
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -61,7 +61,10 @@ class RedisListTests(unittest.TestCase):
 
     @unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
     def test_python_endpoints(self):
-        from deepthought.syntax import make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            make_parser,
+            parse_source,
+        )
 
         tree = parse_source(make_parser("python", ".py"), "python", ".py", SOURCE)
         lines = {

@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from typescript_ready import needs_typescript
 
 READY = (
@@ -181,7 +181,7 @@ CONTROLLER_OCCURRENCES = {
 
 def controller_index(directory):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-typescript"
@@ -295,7 +295,7 @@ FACTORY_OCCURRENCES = {
 
 def factory_index(directory):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-typescript"
@@ -420,7 +420,7 @@ PASSED_OCCURRENCES = {
 
 def passed_index(directory):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-typescript"

@@ -296,7 +296,7 @@ a package that is not installed, is external.
 | preact | 516 | 499 | 0 | 1.0 | 0.9671 |
 
 The engine's JavaScript and TypeScript imports are scored as it resolves them:
-through the TypeScript compiler (`deepthought.ts_modules`). The compiler
+through the TypeScript compiler (`deepthought.analysis.adapters.languages.typescript.modules`). The compiler
 resolves a package with a `types` field to its declaration file, so preact's
 imports are scored over an analysis that also takes its TypeScript files
 (`import_languages` in the manifest), while its calls are still scored over
@@ -902,7 +902,7 @@ accesses.
 ### SQL statements
 
 The manifest entry `sql-statements-sqlc-endtoend` scores the engine's SQL
-reader (`deepthought.data_contracts.statement_tables`) statement by statement,
+reader (`deepthought.analysis.tools.data_contracts.tables.statement_tables`) statement by statement,
 with no workspace to fetch. Its labels come from the database engines' own
 parsers, not from the reader under test. `tools/sql_statement_truth.py
 SQLC_TESTDATA` reads sqlc's end-to-end cases (`internal/endtoend/testdata` at
@@ -1059,7 +1059,7 @@ resolution. Analyses are computed once; each mutant only re-resolves.
 python tools/mutate_resolution.py --module calls     # about 20 minutes
 ```
 
-Results for `src/deepthought/calls.py` (187 mutants):
+Results for `src/deepthought/analysis/tools/tree_sitter/calls.py` (187 mutants):
 
 | Outcome | Mutants |
 |---|---|

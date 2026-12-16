@@ -7,8 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.nitro import nitro_projects, route_of
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.nitro import nitro_projects, route_of
 
 from typescript_ready import needs_typescript
 

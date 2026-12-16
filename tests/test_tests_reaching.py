@@ -6,14 +6,14 @@ import os
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools.contracts import (
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.edit_check import parse_diff
-from deepthought.graph_queries import GraphQueryService, _test_commands
+from deepthought.planning.edit_check import parse_diff
+from deepthought.query.service import GraphQueryService, _test_commands
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 
@@ -75,7 +75,8 @@ class TestsReachingIntegrationTests(unittest.TestCase):
 
     async def exercise(self):
         from neo4j import AsyncGraphDatabase
-        from deepthought.storage.graph import setup_schema, WriteCoordinator
+        from deepthought.storage.graph import setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],
@@ -221,8 +222,9 @@ class SiblingCallsIntegrationTests(unittest.TestCase):
 
     async def exercise(self):
         from neo4j import AsyncGraphDatabase
-        from deepthought.graph_queries import sibling_sentences
-        from deepthought.storage.graph import setup_schema, WriteCoordinator
+        from deepthought.query.service import sibling_sentences
+        from deepthought.storage.graph import setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

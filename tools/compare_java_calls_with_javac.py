@@ -33,9 +33,9 @@ from pathlib import Path
 import subprocess
 
 import deepthought
-from deepthought.calls import resolve_calls
-from deepthought.imports import _java_index
-from deepthought.inheritance import resolve_supertypes
+from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
+from deepthought.analysis.tools.tree_sitter.imports import _java_index
+from deepthought.analysis.tools.tree_sitter.inheritance import resolve_supertypes
 from compare_java_declarations_with_javac import _offsets
 
 ORACLE = Path(__file__).with_name("JavaCallOracle.java")

@@ -8,8 +8,8 @@ import tempfile
 import unittest
 
 import deepthought
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.core.tools.evidence import get_rule
 from typescript_ready import needs_typescript
 
 READY = (
@@ -205,7 +205,7 @@ OCCURRENCES = [
 
 def _index(root, directory):
     """A scip-typescript index of OCCURRENCES."""
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-typescript"

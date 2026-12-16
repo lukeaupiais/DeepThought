@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from typescript_ready import needs_typescript
 
 PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -66,7 +66,7 @@ crud('/teams');
 
 def scip_index(directory):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-python"

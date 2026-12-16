@@ -8,8 +8,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import indexers
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 from go_stubs import go_mod, go_stub_files, needs_go
 

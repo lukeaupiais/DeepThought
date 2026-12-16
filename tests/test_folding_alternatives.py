@@ -8,8 +8,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import ts_facts
-from deepthought.service_contracts.folding import (
+from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
+from deepthought.analysis.tools.service_contracts.folding import (
     ALTERNATIVES,
     PLACEHOLDER,
     Folder,
@@ -80,7 +80,7 @@ const d = "x." + (ready ? "one" : "two");
 """
 
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.tree = make_parser("typescript", ".ts").parse(self.SOURCE)
 
@@ -109,7 +109,7 @@ const d = "x." + (ready ? "one" : "two");
             self.assertEqual(self.value(4), "x.one" + ALTERNATIVES + "x.two")
 
     def test_too_many_combined_alternatives_are_unknown(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         source = (
             b"const e = "
@@ -132,7 +132,7 @@ class DecidedConditionTests(unittest.TestCase):
     """A condition testing a known string picks its branch."""
 
     def values(self, language, suffix, source):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser(language, suffix).parse(source)
         folder = Folder(language, tree.root_node, source)
@@ -194,7 +194,7 @@ tail = "a" if not path.endswith("x") else "b"
 class NarrowedTests(unittest.TestCase):
     @needs_typescript
     def test_the_checker_narrows_a_name_to_the_literals_tested(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

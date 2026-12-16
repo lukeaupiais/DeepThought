@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import TreeSitterTool
-from deepthought.analysis_tools.evidence import registered_rules
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.evidence import registered_rules
 
 READY = all(
     importlib.util.find_spec(name)
@@ -100,7 +100,7 @@ class ContainmentCommandTests(unittest.TestCase):
             write(directory)
 
             def command(*arguments):
-                result = run_module("deepthought.graph_cli", *arguments)
+                result = run_module("deepthought.apps.graph_cli", *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout)
 

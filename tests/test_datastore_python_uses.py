@@ -3,7 +3,10 @@
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.datastores import python_candidates, python_uses
+from deepthought.analysis.tools.service_contracts.datastores import (
+    python_candidates,
+    python_uses,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -45,7 +48,7 @@ class FakeIndex:
 @unittest.skipUnless(READY, "tree-sitter Python is not installed")
 class PythonUseTests(unittest.TestCase):
     def test_calls_the_index_names_as_a_redis_client_method(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("python", ".py").parse(SOURCE.encode())
         found = python_candidates(tree, SOURCE.encode(), "vote/app.py")

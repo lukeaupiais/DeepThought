@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought._scip import scip_pb2
-from deepthought.scip import ingest_scip
+from deepthought.analysis.tools.scip.proto import scip_pb2
+from deepthought.analysis.tools.scip.ingest import ingest_scip
 
 BASE = "scip-python python app 0 m/Publisher#publish()."
 OVERRIDE = "scip-python python app 0 m/Mqtt#publish()."

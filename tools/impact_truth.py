@@ -256,7 +256,7 @@ def callables(index, source=None, spans=None):
     indentation. ``spans`` (``{(file, name_line): (first, last)}``, from
     the language's own parser) supplies spans the index does not record.
     """
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
 
     data = scip_pb2.Index()
     data.ParseFromString(Path(index).read_bytes())
@@ -668,8 +668,8 @@ def score(
     any other file (a Go file behind a build tag the index was not built
     with) is one the oracle never saw: unjudged, not extra.
     """
-    from deepthought.calls import resolve_calls
-    from deepthought.syntax import TEST_KINDS
+    from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
+    from deepthought.analysis.tools.tree_sitter.syntax import TEST_KINDS
 
     known = {}
     known.update(nodes or {})

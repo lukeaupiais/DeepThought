@@ -9,15 +9,18 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools.contracts import (
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.graph_queries import GraphQueryService
-from deepthought.result_text import text_check_lines, text_search_sentence
-from deepthought.text_check import declaration_lines, mentions
+from deepthought.query.service import GraphQueryService
+from deepthought.query.result_text import text_check_lines, text_search_sentence
+from deepthought.analysis.tools.tree_sitter.text_check import (
+    declaration_lines,
+    mentions,
+)
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 
@@ -207,7 +210,7 @@ class SentenceTests(unittest.TestCase):
         )
 
     def test_a_too_common_name_never_fails_a_test_free_answer(self):
-        from deepthought.blast_radius import _text_search
+        from deepthought.query.blast_radius import _text_search
 
         class Service:
             workspace = "/w"
@@ -234,7 +237,8 @@ class TextCheckIntegrationTests(unittest.TestCase):
 
     async def exercise(self):
         from neo4j import AsyncGraphDatabase
-        from deepthought.storage.graph import WriteCoordinator, setup_schema
+        from deepthought.storage.graph import setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],
@@ -361,7 +365,7 @@ class TextCheckIntegrationTests(unittest.TestCase):
                 async def checked(query, parameters):
                     # Rows as query_cypher returns them; raw Cypher itself
                     # needs a single-snapshot database (below).
-                    from deepthought.graph_queries import _value
+                    from deepthought.query.service import _value
 
                     async with driver.session(database=database) as session:
                         result = await session.run(

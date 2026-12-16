@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.deployed import (
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.deployed import (
     Deployed,
     Deployments,
     aspire_units,

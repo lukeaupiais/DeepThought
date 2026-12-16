@@ -6,9 +6,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
-from deepthought.service_contracts.grpc import (
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.core.tools.evidence import get_rule
+from deepthought.analysis.tools.service_contracts.grpc import (
     GO_REGISTER,
     GO_REGISTER_CONSTRUCTOR,
     JAVA_IMPL_BASE,
@@ -199,7 +199,7 @@ def _write(root, files):
 
 def read_proto(text, path):
     """(package, [ProtoMethod]) of one .proto file, as protoc reads it."""
-    from deepthought.service_contracts.protoc import read_protos
+    from deepthought.analysis.tools.service_contracts.protoc import read_protos
 
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / path
@@ -675,6 +675,146 @@ class GrpcNodeStaticCodegenTests(unittest.TestCase):
         self.assertEqual(
             get_rule(NODE_STATIC_ADD_SERVICE).evidence_type, "pattern_matched"
         )
+
+
+UNFETCHED_PROTO = """\
+syntax = "proto3";
+package acct.v1;
+import "validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+option go_package = "example.com/acct/pkg/grpc/acct";
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: { title: "Accounts"; };
+};
+message ListRequest {
+  uint32 limit = 1 [
+    (validate.rules).uint32 = {lte: 1000},
+    json_name = "limit",
+    (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_field) = {
+      example: "10";
+    }
+  ];
+  string name = 2 [(validate.rules).string = {min_len: 1}];
+}
+message ListResponse { repeated string result = 1; }
+service AccountService {
+  rpc List(ListRequest) returns (ListResponse) {
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List accounts";
+    };
+  }
+}
+"""
+
+UNFETCHED_SERVER = """\
+package acct
+
+import (
+	"context"
+
+	"example.com/acct/pkg/grpc/acct"
+	"google.golang.org/grpc"
+)
+
+type Server struct{}
+
+func (s *Server) RegisterServer(g *grpc.Server) {
+	acct.RegisterAccountServiceServer(g, s)
+}
+
+func (s *Server) List(ctx context.Context, r *acct.ListRequest) (*acct.ListResponse, error) {
+	return nil, nil
+}
+"""
+
+UNFETCHED_CLIENT_HOLDER = """\
+import { AccountServiceClient } from '../proto/generated/acct/v1/AccountServiceClientPb';
+
+export class GrpcService {
+  public accounts!: AccountServiceClient;
+
+  public init(api: string): void {
+    this.accounts = new AccountServiceClient(api, null, {});
+  }
+}
+"""
+
+UNFETCHED_CLIENT_USER = """\
+import { GrpcService } from './grpc.service';
+
+export class AccountsService {
+  constructor(private readonly grpcService: GrpcService) {}
+
+  public list(limit: number): Promise<unknown> {
+    return this.grpcService.accounts.list({ limit }, null);
+  }
+}
+"""
+
+
+@unittest.skipUnless(
+    READY and PROTOC and importlib.util.find_spec("tree_sitter_typescript"),
+    "tree-sitter grammars or protoc are not installed",
+)
+@needs_typescript
+class GrpcWithoutGeneratedCodeTests(unittest.TestCase):
+    """Generated code and the .proto files a build tool fetches are often
+    not committed: the services, their Go server and the web clients still
+    link."""
+
+    def test_links_without_generated_code_or_fetched_imports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write(
+                root,
+                {
+                    "proto/acct/v1/acct.proto": UNFETCHED_PROTO,
+                    "internal/acct/server.go": UNFETCHED_SERVER,
+                    "web/src/services/grpc.service.ts": UNFETCHED_CLIENT_HOLDER,
+                    "web/src/services/accounts.service.ts": UNFETCHED_CLIENT_USER,
+                },
+            )
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.target_labels == ["GrpcMethod", "Contract"]
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("HANDLES", "Server.List", "acct.v1.AccountService/List", GO_REGISTER),
+                (
+                    "REQUESTS",
+                    "AccountsService.list",
+                    "acct.v1.AccountService/List",
+                    STUB_CALL,
+                ),
+            ],
+        )
+
+    def test_unread_options_leave_every_line_in_place(self):
+        from deepthought.analysis.tools.service_contracts.protoc import without_unread
+
+        text = without_unread(
+            UNFETCHED_PROTO,
+            {
+                "validate/validate.proto",
+                "protoc-gen-openapiv2/options/annotations.proto",
+            },
+            {"acct.v1", "google.protobuf"},
+        )
+        self.assertEqual(text.count("\n"), UNFETCHED_PROTO.count("\n"))
+        self.assertNotIn("validate", text)
+        self.assertNotIn("openapiv2", text)
+        self.assertIn('json_name = "limit"', text)
+        self.assertIn("string name = 2", text)
+        self.assertNotIn("[", text.split("string name = 2")[1].split(";")[0])
 
 
 if __name__ == "__main__":

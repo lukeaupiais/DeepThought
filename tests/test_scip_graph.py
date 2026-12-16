@@ -4,13 +4,11 @@ import os
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
-from deepthought.graph_queries import GraphQueryService
-from deepthought.storage.graph import (
-    Neo4jConnectionManager,
-    WriteCoordinator,
-    setup_schema,
-)
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.query.service import GraphQueryService
+from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 import test_scip_tool as fixtures
 
 
@@ -112,7 +110,7 @@ class ScipGraphTests(unittest.IsolatedAsyncioTestCase):
         self.writer = WriteCoordinator(
             self.manager.driver, database=self.manager.database
         )
-        from deepthought.analysis_tools import ScipAnalysisTool
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
         self.output = await ScipAnalysisTool(self.fixture.root).analyze(
             self.repo, languages={"typescript"}
@@ -297,7 +295,7 @@ class ScipCommandTests(unittest.TestCase):
             )
 
             def command(*arguments):
-                result = run_module("deepthought.graph_cli", *arguments)
+                result = run_module("deepthought.apps.graph_cli", *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout)
 
@@ -338,7 +336,7 @@ class ScipCommandTests(unittest.TestCase):
             self.assertEqual([item["targets"] for item in outward["items"]], [[]])
             (root / "c.ts").write_text("export const changed = 1;\n")
             stale = run_module(
-                "deepthought.graph_cli",
+                "deepthought.apps.graph_cli",
                 "index",
                 str(root),
                 "--tool",

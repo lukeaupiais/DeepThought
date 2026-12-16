@@ -7,8 +7,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.go_modules import family, imported, nearest
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.go_modules import (
+    family,
+    imported,
+    nearest,
+)
 from go_stubs import go_mod, needs_go, stub_directory
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

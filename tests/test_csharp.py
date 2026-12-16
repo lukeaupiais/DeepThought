@@ -4,7 +4,7 @@ symbols."""
 import importlib.util
 import unittest
 
-from deepthought.syntax import extract_csharp, make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import extract_csharp, make_parser
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_c_sharp"

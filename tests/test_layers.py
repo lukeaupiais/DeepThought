@@ -6,7 +6,8 @@ from collections import Counter
 
 import test_plan_check
 from test_plan_check import READY, SOURCES
-from deepthought import checkout_cypher, layers
+from deepthought.query import checkout_cypher
+from deepthought.planning import layers
 
 # Queries an agent writes against one snapshot; each must read a checkout the
 # way it reads a copy of the code with the layer applied.

@@ -7,12 +7,12 @@ from pathlib import Path
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools.contracts import NodeData
-from deepthought.analysis_tools.declaration_binding import (
+from deepthought.core.tools.contracts import NodeData
+from deepthought.analysis.engine.post_processing.declaration_binding import (
     BINDING_RULE,
     bind_declarations,
 )
-from deepthought.analysis_tools.evidence import registered_rules
+from deepthought.core.tools.evidence import registered_rules
 
 READY = all(
     importlib.util.find_spec(m)
@@ -110,8 +110,9 @@ class BindingRuleTests(unittest.TestCase):
 @unittest.skipUnless(READY, "Provision the typescript and scip extras")
 class CombinedBindingTests(unittest.TestCase):
     def combine(self):
-        from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
-        from deepthought.storage.graph.write_coordinator import (
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+        from deepthought.analysis.engine.write_coordinator import (
             WriteCoordinatorConfig,
             _combine,
         )
@@ -165,13 +166,11 @@ class CombinedBindingTests(unittest.TestCase):
 )
 class BoundContextTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.graph_queries import GraphQueryService
-        from deepthought.storage.graph import (
-            Neo4jConnectionManager,
-            WriteCoordinator,
-            setup_schema,
-        )
-        from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
+        from deepthought.query.service import GraphQueryService
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

@@ -12,4 +12,4 @@ build/
 eval-results/
 .eval-results/
 # Built by web/ (npm run build); served by `deepthought-graph view`.
-src/deepthought/view_app/
+src/deepthought/apps/viewer/app/

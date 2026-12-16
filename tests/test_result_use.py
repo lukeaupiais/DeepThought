@@ -2,8 +2,8 @@
 
 import unittest
 
-from deepthought import result_use as ru
-from deepthought.result_use import result_use
+from deepthought.analysis.tools.tree_sitter import result_use as ru
+from deepthought.analysis.tools.tree_sitter.result_use import result_use
 
 PY = """def a():
     return helper()
@@ -164,7 +164,12 @@ class DecidesTests(unittest.TestCase):
     the same in Go, Python, TypeScript and JavaScript."""
 
     def decided(self, path, source):
-        from deepthought.result_use import _is_call, _tree, _walk_nodes, decides
+        from deepthought.analysis.tools.tree_sitter.result_use import (
+            _is_call,
+            _tree,
+            _walk_nodes,
+            decides,
+        )
 
         tree, content = _tree(path, source)
         cache, out = {}, {}
@@ -228,3 +233,135 @@ class DecidesTests(unittest.TestCase):
         )
         # The callback's own return does not leave f.
         self.assertEqual(got["check"], "answer")
+
+
+class ValueFlowTests(unittest.TestCase):
+    """What reaches a caller of a changed call, per channel: its answer and
+    its failure, followed through the names the caller keeps them in."""
+
+    def flow(self, path, code, line, signature=None):
+        got = ru.value_flow(path, code, 1, [line], {"helper"}, signature)
+        return got and (got["answer"], got["failure"])
+
+    def test_go_answer_and_failure_handed_back_through_names(self):
+        code = (
+            "func a() (int, error) {\n"
+            "\tx, err := helper()\n"
+            "\tif err != nil {\n"
+            "\t\treturn 0, err\n"
+            "\t}\n"
+            "\treturn x, nil\n"
+            "}\n"
+        )
+        sig = "func helper() (int, error)"
+        self.assertEqual(self.flow("m.go", code, 2, sig), ("handed", "handed"))
+        got = ru.value_flow("m.go", code, 1, [2], {"helper"}, sig)
+        self.assertFalse(got["direct"])
+
+    def test_go_failure_tested_with_a_branch_of_its_own_is_read(self):
+        # The failure is replaced (return 0), wrapped, or logged: read.
+        for branch in ("return 0", 'return 0, fmt.Errorf("w: %w", err)', "log(err)"):
+            code = (
+                "func a() (int, error) {\n"
+                "\tx, err := helper()\n"
+                "\tif err != nil {\n"
+                f"\t\t{branch}\n"
+                "\t}\n"
+                "\treturn x, nil\n"
+                "}\n"
+            )
+            self.assertEqual(
+                self.flow("m.go", code, 2, "func helper() (int, error)"),
+                ("handed", "read"),
+                branch,
+            )
+
+    def test_go_answer_discarded_and_failure_only_tested(self):
+        code = (
+            "func c() {\n"
+            "\t_, err := helper()\n"
+            "\tif err != nil {\n"
+            "\t\tlog(err)\n"
+            "\t}\n"
+            "}\n"
+        )
+        self.assertEqual(
+            self.flow("m.go", code, 2, "func helper() (int, error)"), ("none", "read")
+        )
+        # A call returning only error answers nothing but its failure.
+        code = (
+            "func b() error {\n"
+            "\tif err := helper(); err != nil {\n"
+            "\t\treturn err\n"
+            "\t}\n"
+            "\treturn nil\n"
+            "}\n"
+        )
+        got = ru.value_flow("m.go", code, 1, [2], {"helper"}, "func helper() error")
+        self.assertEqual((got["answer"], got["failure"]), ("none", "handed"))
+        self.assertFalse(got["answers"])
+
+    def test_typescript_and_python_names_and_try(self):
+        ts = (
+            "async function a() { const x = await helper(); return x; }\n"
+            "async function b() { const x = await helper(); }\n"
+            "async function c() { const x = await helper(); return { x }; }\n"
+            "async function d() { try { await helper(); } catch (e) { return null; } }\n"
+        )
+        rows = {1: ("handed", "handed"), 2: ("none", "handed"), 3: ("read", "handed")}
+        for line, want in rows.items():
+            own = ts.split("\n")[line - 1]
+            self.assertEqual(self.flow("m.ts", own, 1), want, line)
+        own = ts.split("\n")[3]
+        self.assertEqual(self.flow("m.ts", own, 1), ("none", "read"))
+        py = "def a():\n    x = helper()\n    x = 2\n    return x\n"
+        self.assertEqual(self.flow("m.py", py, 2), ("read", "handed"))
+
+    def test_a_return_inside_a_callback_is_no_hand_back(self):
+        # The callback's return goes to whoever runs it, not to the
+        # declaration's callers.
+        code = (
+            "func (d *B) Delete(ctx context.Context) error {\n"
+            "\treturn d.tx(ctx, func() error {\n"
+            "\t\treturn helper()\n"
+            "\t})\n"
+            "}\n"
+        )
+        self.assertEqual(
+            self.flow("m.go", code, 3, "func helper() error"), ("read", "read")
+        )
+        js = "function f(app) {\n  app.get('/', () => helper());\n}\n"
+        self.assertEqual(self.flow("m.js", js, 2), ("read", "read"))
+
+    def test_go_headers(self):
+        self.assertEqual(
+            ru._go_results(
+                "func (d *B) R(ctx context.Context, n string) (proto.Repository, error)"
+            ),
+            ["proto.Repository", "error"],
+        )
+        self.assertEqual(
+            ru._go_results("func F[T any](a T) (x int, err error)"), ["int", "error"]
+        )
+        self.assertEqual(ru._go_results("func F()"), [])
+        self.assertIsNone(ru._go_results("def f(a)"))
+
+
+class ChangedChannelTests(unittest.TestCase):
+    """Which of a call a behaviour step changes, by its statements."""
+
+    def test_channels(self):
+        from deepthought.planning.loop import _changed_channels as ch
+
+        # Nothing said: what it returns (in Go, the failure beside it too).
+        self.assertEqual(ch([], False, True), {"answer"})
+        self.assertEqual(ch([], True, True), {"answer", "failure"})
+        # A changed answer leaves whether it fails as it is.
+        self.assertEqual(ch(["range"], True, True), {"answer"})
+        self.assertEqual(ch(["input"], False, True), {"answer"})
+        # A changed check changes both: a refusal can be an answer too.
+        self.assertEqual(ch(["check"], False, True), {"answer", "failure"})
+        # A call that answers nothing but its failure changes there.
+        self.assertEqual(ch(["range"], True, False), {"failure"})
+        # Every other user: as with nothing said.
+        self.assertEqual(ch(["every"], True, True), {"answer", "failure"})

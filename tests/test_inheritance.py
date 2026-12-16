@@ -8,17 +8,19 @@ import tempfile
 import unittest
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools import TreeSitterTool
-from deepthought.analysis_tools.evidence import registered_rules
-from deepthought.inheritance import (
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.evidence import registered_rules
+from deepthought.analysis.tools.tree_sitter.inheritance import (
     BASE_IMPORTED_NAME,
     BASE_LEXICAL_NAME,
     BASE_MODULE_ATTRIBUTE,
     resolve_supertypes,
 )
-from deepthought.models import AnalysisResult
-from deepthought.scip_bases import SCIP_TYPESCRIPT_BASE
-from deepthought.ts_modules import with_compiler_modules
+from deepthought.core.models import AnalysisResult
+from deepthought.analysis.tools.scip.bases import SCIP_TYPESCRIPT_BASE
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    with_compiler_modules,
+)
 
 READY = {
     language: importlib.util.find_spec("tree_sitter")
@@ -369,7 +371,7 @@ class InheritanceCommandTests(unittest.TestCase):
             )
 
             def command(*arguments):
-                result = run_module("deepthought.graph_cli", *arguments)
+                result = run_module("deepthought.apps.graph_cli", *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout)
 
@@ -430,7 +432,7 @@ class InheritanceCommandTests(unittest.TestCase):
     async def hierarchy(self, qualified_name, repo, snapshot):
         import os
 
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager
 
         manager = Neo4jConnectionManager(

@@ -7,9 +7,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.php import symfony_argument_name
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.php import symfony_argument_name
 
 READY = (
     importlib.util.find_spec("tree_sitter")

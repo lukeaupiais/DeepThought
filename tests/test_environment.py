@@ -6,8 +6,8 @@ import tempfile
 import unittest
 import unittest.mock
 
-from deepthought import deploy_facts
-from deepthought.components import scan_components
+from deepthought.analysis.tools.components import deploy_facts
+from deepthought.analysis.tools.components.manifests import scan_components
 from deploy_tools_ready import needs_deploy_tools
 
 
@@ -472,7 +472,7 @@ class EnvironmentTests(unittest.TestCase):
 
         import asyncio
 
-        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
 
         output = asyncio.run(ComponentsTool(self.root).analyze("repo"))
         (target,) = [
@@ -623,7 +623,7 @@ class EnvironmentTests(unittest.TestCase):
     def test_graph_output(self):
         import asyncio
 
-        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
 
         _write(self.root, COMPOSE)
         output = asyncio.run(ComponentsTool(self.root).analyze("repo"))
@@ -709,7 +709,7 @@ class EnvironmentTests(unittest.TestCase):
     def test_a_mounted_config_key_names_its_service(self):
         import asyncio
 
-        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis.tools.components.tool import ComponentsTool
 
         _write(self.root, MOUNTED)
         output = asyncio.run(ComponentsTool(self.root).analyze("repo"))
@@ -775,7 +775,7 @@ class EnvironmentTests(unittest.TestCase):
 
 class HostTests(unittest.TestCase):
     def test_hosts_of_values(self):
-        from deepthought.environment import hosts
+        from deepthought.analysis.tools.components.environment import hosts
 
         self.assertEqual(hosts("http://cart:7070/api"), ["cart"])
         self.assertEqual(hosts("kafka-0:9092,kafka-1:9092"), ["kafka-0", "kafka-1"])

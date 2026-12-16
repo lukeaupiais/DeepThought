@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from deepthought import AnalysisResult, check_source_consistency
-from deepthought.models import FileCoverage
+from deepthought.core.models import FileCoverage
 
 
 class ConsistencyCliTests(unittest.TestCase):
@@ -186,7 +186,7 @@ class ConsistencyCliTests(unittest.TestCase):
         self.assertIn(b"output", overflow.stderr.lower())
 
     def test_repository_mismatch_prevents_workspace_read_and_restores_handlers(self):
-        from deepthought import cli
+        from deepthought.apps import cli
 
         previous = {
             sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)
@@ -212,7 +212,7 @@ class ConsistencyCliTests(unittest.TestCase):
     def test_real_process_signals_produce_cancelled_result(self):
         script = r"""
 import os, signal, sys
-from deepthought import cli
+from deepthought.apps import cli
 original = cli.check_source_consistency
 def wait_for_signal(*args, **kwargs):
     os.write(int(sys.argv[1]), b'ready')

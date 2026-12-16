@@ -1,0 +1,82 @@
+---
+title: What goes wrong with coding agents
+description: The problems DeepThought exists to solve. Finding code is not one of them; following a change through the whole system is.
+sidebar:
+  order: 1
+---
+
+import '../../../styles/design-document.css';
+import { FindVersusReach, IntentPlanCode, OneRequest } from '../../../components/vision';
+
+Today's coding agents write code that compiles, passes its tests and reads
+well. That is not where they fail. They fail in the space between what a
+developer meant, what the agent planned and what it finally changed, and in
+the parts of the system the change reaches that nobody looked at.
+
+<OneRequest>One request, one plan, one change that compiles. Two things changed that nobody asked for, a planned step was reported done but never written, and a service downstream was never considered. None of it shows up as an error.</OneRequest>
+
+## Finding code is not the problem
+
+Agents are good at finding code. Searching, reading files and following
+names in the code they are working on is what they were trained on, and they
+prefer those tools to anything else. A tool that only helps them navigate
+competes with habits that already work.
+
+What they miss is the consequence of a change: what it reaches beyond the
+code they were asked about.
+
+<FindVersusReach>The code an agent searches for, it finds. The places that go wrong are further out: other services reached through APIs and events, the data a change writes, and the settings it is deployed with.</FindVersusReach>
+
+## The real frustrations
+
+These are the problems developers run into with capable agents on real
+projects.
+
+- **Plans that sound right but are not explicit.** An agent plans in terms
+  of meaning: "add the field, update the API, show it in the UI". The plan
+  reads well to a developer, but nothing in it says which code, which
+  contracts or which behaviour it touches, so its flaws only appear once the
+  code exists.
+- **Changes shaped to the request, not to the project.** The agent bends the
+  code towards the one example in the request. It does not see what the
+  project is trying to do as a whole, so the result fits the task and works
+  against the domain and against maintainability.
+- **Behaviour destroyed around the change.** A developer asks for a feature,
+  or mentions something as an example, and the agent changes the behaviour
+  around it to reach the goal: a check removed, a default changed, a flow
+  short-cut.
+- **Plans that are not finished.** The agent writes a plan, implements part of
+  it and reports it done. Only when asked "did you also do this?" does it
+  find the step it forgot.
+- **Missed upstream and downstream impact.** In a system of services, the
+  producer changes and the consumers do not. The other service's client, the
+  queue message, the migration, the configuration and the deployment are left
+  behind.
+- **Scope creep.** Unrequested refactors, renames and reformatting in files
+  that have nothing to do with the task, until the change is too large to
+  review honestly.
+- **Duplication instead of reuse.** A new helper next to the one that already
+  exists, a second way of doing what the project already does, and slowly a
+  codebase that no longer follows its own patterns.
+- **Silent behaviour changes.** An error swallowed, a test loosened or mocked
+  until it passes. All of it compiles and all of it is wrong.
+- **Workarounds instead of causes.** A special case for the exact input in the
+  request, instead of a fix for the reason it failed.
+- **Decisions forgotten.** In a long session, a constraint agreed early on is
+  quietly undone later.
+
+## What they have in common
+
+None of these is a compile error, and few of them would be caught by the
+tests. Each is a gap between three things that should match:
+
+<IntentPlanCode>What was asked, what was planned and what was done, side by side. A rule of the domain was implied but never written down, a planned step was never done, and two changes were made that nobody asked for or planned.</IntentPlanCode>
+
+A plan in prose cannot close these gaps, because nothing checks it: it says
+what will be done, not what the change will touch, and nothing compares it
+with the code afterwards. In a large system of services, the developer
+reviewing the change cannot see the whole picture either. By the time the
+problem is noticed it has cost hours, or it has already reached production.
+
+DeepThought exists to close these gaps. [A new way to code with
+AI](/vision/direction/) describes how.

@@ -6,19 +6,21 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.service_contracts import mqtt_topics
-from deepthought.service_contracts.config_documents import (
+from deepthought.analysis.tools.service_contracts import mqtt_topics
+from deepthought.analysis.tools.service_contracts.config_documents import (
     ConfigDocuments,
     PythonConfigReads,
 )
-from deepthought.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.folding import (
     Folder,
     config_values,
     lists_fold,
     module_constants,
 )
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.python_constants import ModuleConstants
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.python_constants import (
+    ModuleConstants,
+)
 from test_python_jobs import READY
 
 STD = "scip-python python python-stdlib 3.11 "
@@ -155,7 +157,7 @@ def _definitions():
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class PythonConfigReadsTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)

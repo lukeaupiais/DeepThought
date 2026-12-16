@@ -13,7 +13,7 @@ import unittest
 from uuid import uuid4
 
 import deepthought
-from deepthought.revisions import CommitLink, commit_link, head_commit, is_commit
+from deepthought.core.revisions import CommitLink, commit_link, head_commit, is_commit
 
 GIT = shutil.which("git")
 GIT_ENV = {
@@ -179,7 +179,7 @@ class CommitLinkedSnapshotTests(unittest.TestCase):
 
     def command(self, *arguments):
         result = subprocess.run(
-            [sys.executable, "-m", "deepthought.graph_cli", *arguments],
+            [sys.executable, "-m", "deepthought.apps.graph_cli", *arguments],
             env=self.env,
             cwd=self.root,
             capture_output=True,
@@ -250,7 +250,8 @@ class CommitLinkedSnapshotTests(unittest.TestCase):
         self.assertEqual(self.snapshots("--commit", "0" * 40)["status"], "not_found")
 
     def test_link_commit_requires_a_complete_snapshot_and_a_full_commit(self):
-        from deepthought.storage.graph import Neo4jConnectionManager, WriteCoordinator
+        from deepthought.storage.graph import Neo4jConnectionManager
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         async def check():
             manager = Neo4jConnectionManager(

@@ -1,4 +1,4 @@
-"""Call targets read from SCIP indexes (deepthought.scip_calls)."""
+"""Call targets read from SCIP indexes (deepthought.analysis.tools.scip.calls)."""
 
 import asyncio
 import dataclasses
@@ -11,13 +11,18 @@ import tempfile
 import unittest
 
 import deepthought
-from deepthought.models import Diagnostic
-import deepthought.calls
-import deepthought.indexers
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
-from deepthought.engine import analyze_repository as _analyze_repository
-from deepthought import scip_calls
-from deepthought.ts_modules import TYPESCRIPT_TOOL, with_compiler_modules
+from deepthought.core.models import Diagnostic
+import deepthought.analysis.tools.tree_sitter.calls
+import deepthought.analysis.tools.scip.indexers
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.engine.orchestrator import (
+    analyze_repository as _analyze_repository,
+)
+from deepthought.analysis.tools.scip import calls as scip_calls
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    TYPESCRIPT_TOOL,
+    with_compiler_modules,
+)
 import test_scip_tool as fixtures
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -96,7 +101,7 @@ def _column(line, text, encoding, start=0):
 @unittest.skipUnless(fixtures.PROTOBUF, "Provision the scip extra")
 class ScipCallTests(unittest.TestCase):
     def setUp(self):
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         self.wire = scip_pb2
         temporary = tempfile.TemporaryDirectory()
@@ -250,7 +255,7 @@ class ScipCallTests(unittest.TestCase):
         )
         # An index made without the module's dependencies cannot type a
         # call into them: the reason says so, and builtins stay builtins.
-        missing = deepthought.indexers.missing_dependencies(
+        missing = deepthought.analysis.tools.scip.indexers.missing_dependencies(
             {
                 "indexer": "scip-go",
                 "module": "svc",
@@ -265,7 +270,9 @@ class ScipCallTests(unittest.TestCase):
         self.assertIn("scip-go (svc): dependencies failed", missing.message)
         self.assertIn("example.com/dep@v1.0.0: not found", missing.message)
         index, receipt = ingested
-        without = deepthought.indexers.with_diagnostic(index, missing)
+        without = deepthought.analysis.tools.scip.indexers.with_diagnostic(
+            index, missing
+        )
         self.assertEqual(without.status, "partial")
         self.assertEqual(
             reasons((without, receipt)),
@@ -281,7 +288,7 @@ class ScipCallTests(unittest.TestCase):
             ],
         )
         self.assertIsNone(
-            deepthought.indexers.missing_dependencies(
+            deepthought.analysis.tools.scip.indexers.missing_dependencies(
                 {"indexer": "scip-go", "dependencies": {"status": "downloaded"}}
             )
         )
@@ -301,13 +308,19 @@ class ScipCallTests(unittest.TestCase):
                 ],
             },
         }
-        self.assertEqual(deepthought.indexers.left_out_packages(run), ("@acme/kit",))
-        index = deepthought.indexers.with_diagnostic(
-            index, deepthought.indexers.missing_dependencies(run)
+        self.assertEqual(
+            deepthought.analysis.tools.scip.indexers.left_out_packages(run),
+            ("@acme/kit",),
         )
-        index = deepthought.indexers.with_diagnostic(
+        index = deepthought.analysis.tools.scip.indexers.with_diagnostic(
+            index, deepthought.analysis.tools.scip.indexers.missing_dependencies(run)
+        )
+        index = deepthought.analysis.tools.scip.indexers.with_diagnostic(
             index,
-            Diagnostic(deepthought.indexers.DEPENDENCY_LEFT_OUT, "@acme/kit"),
+            Diagnostic(
+                deepthought.analysis.tools.scip.indexers.DEPENDENCY_LEFT_OUT,
+                "@acme/kit",
+            ),
         )
 
         def no_occurrence():
@@ -329,7 +342,9 @@ class ScipCallTests(unittest.TestCase):
         # Anything else missing (a directory that did not install) leaves
         # every file without its dependencies.
         run["dependencies"]["installs"].append({"directory": "web", "status": "failed"})
-        self.assertEqual(deepthought.indexers.left_out_packages(run), ())
+        self.assertEqual(
+            deepthought.analysis.tools.scip.indexers.left_out_packages(run), ()
+        )
 
     def test_typescript_rules_encodings_and_uncovered_files(self):
         ingested = self.typescript()
@@ -478,7 +493,12 @@ class ScipCallTests(unittest.TestCase):
             result = analyze_repository(
                 root, repository_id="r", languages=("typescript", "python")
             )
-            parsed = {r.call_id: r for r in deepthought.calls.resolve_calls(result)}
+            parsed = {
+                r.call_id: r
+                for r in deepthought.analysis.tools.tree_sitter.calls.resolve_calls(
+                    result
+                )
+            }
             chained = sorted(
                 (s.file, s.callee, s.callee_at, parsed[s.id].status)
                 for s in result.call_sites
@@ -795,25 +815,25 @@ class ScipCallTests(unittest.TestCase):
                 # stands where the index calls the symbol external.
                 ("main.ts", "run"): (
                     "run",
-                    deepthought.calls.CALL_IMPORTED_NAME,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_IMPORTED_NAME,
                     None,
                     "typescript",
                 ),
                 ("main.ts", "m.other"): (
                     "other",
-                    deepthought.calls.CALL_MODULE_ATTRIBUTE,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_MODULE_ATTRIBUTE,
                     None,
                     "typescript",
                 ),
                 ("main.ts", "again"): (
                     "other",
-                    deepthought.calls.CALL_TS_COMPILER_EXPORT,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_TS_COMPILER_EXPORT,
                     None,
                     "typescript",
                 ),
                 ("main.ts", "typed"): (
                     "typed",
-                    deepthought.calls.CALL_TS_DECLARATION_FILE,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_TS_DECLARATION_FILE,
                     None,
                     "typescript",
                 ),
@@ -821,7 +841,7 @@ class ScipCallTests(unittest.TestCase):
                 # which it does not follow: the compiler's binding stands.
                 ("main.ts", "go"): (
                     "run",
-                    deepthought.calls.CALL_IMPORTED_NAME,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_IMPORTED_NAME,
                     None,
                     "typescript",
                 ),
@@ -919,7 +939,8 @@ class ScipCallTests(unittest.TestCase):
         )
         binding = scip_calls.bind_calls(result, (), self.root)
         self.assertEqual(
-            binding.resolutions, tuple(deepthought.calls.resolve_calls(result))
+            binding.resolutions,
+            tuple(deepthought.analysis.tools.tree_sitter.calls.resolve_calls(result)),
         )
         self.assertEqual((binding.producers, binding.disagreements), ({}, ()))
 
@@ -1697,7 +1718,7 @@ class CalleeAtTests(unittest.TestCase):
             site = result.call_sites[0]
             for wrong in ((0, 1), (1, -1), (1,), [1, 2], (1, True)):
                 with self.assertRaises(ValueError):
-                    type(site)(**{**site.__dict__, "callee_at": wrong})
+                    dataclasses.replace(site, callee_at=wrong)
 
     def test_awaited_calls_with_type_arguments_are_recorded(self):
         # The grammar reads `await a.f<T>()` as a call of `await a.f`.
@@ -1744,7 +1765,9 @@ MERGED_NAMESPACE = {
 
 
 @unittest.skipUnless(
-    deepthought.indexers.locate(deepthought.indexers.INDEXERS["scip-typescript"]),
+    deepthought.analysis.tools.scip.indexers.locate(
+        deepthought.analysis.tools.scip.indexers.INDEXERS["scip-typescript"]
+    ),
     "Install scip-typescript",
 )
 class MergedNamespaceTests(unittest.TestCase):

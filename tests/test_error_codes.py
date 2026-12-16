@@ -31,8 +31,8 @@ export function f(id: string, err: any) {
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ErrorCodeSitesTests(unittest.TestCase):
     def test_sites(self):
-        from deepthought.service_contracts import error_codes
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.service_contracts import error_codes
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(SOURCE)
         found = error_codes.sites(tree, SOURCE, "a.ts")
@@ -53,7 +53,7 @@ class ErrorCodeSitesTests(unittest.TestCase):
         self.assertEqual(line[found[0].column :].split(b",")[0], b"NOT_FOUND")
 
     def test_resolved_code_names_the_declaration(self):
-        from deepthought.service_contracts import error_codes
+        from deepthought.analysis.tools.service_contracts import error_codes
 
         class Index:
             def symbols(self, file, line, column):

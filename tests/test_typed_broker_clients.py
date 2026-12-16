@@ -8,10 +8,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought._scip import scip_pb2
-from deepthought.scip import ingest_scip
-from deepthought.scip_calls import ScipReferences
-from deepthought.service_contracts.messaging import (
+from deepthought.analysis.tools.scip.proto import scip_pb2
+from deepthought.analysis.tools.scip.ingest import ingest_scip
+from deepthought.analysis.tools.scip.calls import ScipReferences
+from deepthought.analysis.tools.service_contracts.messaging import (
     _class_key,
     _routed,
     extract_messaging,
@@ -211,7 +211,10 @@ class TypedScriptClientTests(unittest.TestCase):
 
 class RoutedTests(unittest.TestCase):
     def test_each_key_keeps_its_exchange(self):
-        from deepthought.service_contracts.folding import ALTERNATIVES, ITEMS
+        from deepthought.analysis.tools.service_contracts.folding import (
+            ALTERNATIVES,
+            ITEMS,
+        )
 
         self.assertEqual(_routed("jobs", "run"), "jobs/run")
         self.assertEqual(

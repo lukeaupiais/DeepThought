@@ -9,7 +9,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-SCHEMA = SRC / "deepthought/_scip/scip.proto"
+SCHEMA = SRC / "deepthought/analysis/tools/scip/proto/scip.proto"
 subprocess.run(
     ["protoc", "-I", str(SRC), f"--python_out={SRC}", str(SCHEMA)], check=True
 )

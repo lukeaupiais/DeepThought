@@ -7,8 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.grpc import (
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.grpc import (
     GO_CONNECT_HANDLER,
     GO_REGISTER_TYPED,
     GO_SERVER_IMPLEMENTER,

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.service_contracts import store_actions
+from deepthought.analysis.tools.service_contracts import store_actions
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""import { combineReducers } from 'redux';
@@ -54,7 +54,7 @@ SCRIPT_READY = READY and importlib.util.find_spec("tree_sitter_typescript")
 class StoreActionTests(unittest.TestCase):
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_dispatched_types_link_to_the_reducers_handling_them(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(SOURCE)
         references = {
@@ -96,7 +96,7 @@ class StoreActionTests(unittest.TestCase):
 
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_a_test_of_the_state_type_is_no_consume(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         source = b"""import { combineReducers } from 'redux';
 export const show = (name) => ({ type: 'tag', name });
@@ -133,7 +133,7 @@ export default combineReducers({ collection });
 
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_a_default_export_wrapping_the_reducer_is_followed(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         ui = b"""import { decorate } from './plugins';
 const reducer = (state = {}, action) => {
@@ -170,7 +170,7 @@ export const close = () => ({ type: 'CLOSE' });
     def test_imports_resolve_where_the_compiler_resolves_them(self):
         from types import SimpleNamespace
 
-        from deepthought.models import Import
+        from deepthought.core.models import Import
 
         result = SimpleNamespace(
             imports=(

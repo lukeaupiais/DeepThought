@@ -7,15 +7,13 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
-from deepthought.analysis_tools.data_contracts import DataContractTool
-from deepthought.graph_queries import GraphQueryService
-from deepthought.plan_check import parse_plan
-from deepthought.storage.graph import (
-    Neo4jConnectionManager,
-    WriteCoordinator,
-    setup_schema,
-)
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+from deepthought.query.service import GraphQueryService
+from deepthought.planning.check import parse_plan
+from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -131,7 +129,7 @@ class PackagePartsTests(unittest.IsolatedAsyncioTestCase):
     """An outside package's parts are the library names its users use."""
 
     async def test_users_of_names_that_stay_are_retested(self):
-        from deepthought.plan_check import UnknownParts, split_by_parts
+        from deepthought.planning.check import UnknownParts, split_by_parts
 
         rows = [
             {"user": "a", "symbols": ["grpc.Dial", "grpc.DialOption"], "total": None},
@@ -460,8 +458,12 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         radius = await self.service.get_blast_radius(
             target, repo, snapshot_id=snapshot, view="places"
         )
+        # One line for the wrapper's file; other places may name it as the
+        # step their value comes through.
         wrapper = [
-            line for line in radius["paste"].splitlines() if "LocalCache" in line
+            line
+            for line in radius["paste"].splitlines()
+            if line.startswith("cache/channel.go:")
         ]
         self.assertEqual(len(wrapper), 1, radius["paste"])
         self.assertIn("wraps ChannelStore.Get", wrapper[0])
@@ -520,8 +522,12 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         radius = await self.service.get_blast_radius(
             names["SqlChannelStore.Get"], repo, snapshot_id=snapshot, view="places"
         )
+        # One line for the wrapper's file; other places may name it as the
+        # step their value comes through.
         wrapper = [
-            line for line in radius["paste"].splitlines() if "LocalCache" in line
+            line
+            for line in radius["paste"].splitlines()
+            if line.startswith("cache/channel.go:")
         ]
         self.assertEqual(len(wrapper), 1, radius["paste"])
         self.assertIn(

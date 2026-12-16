@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.core.tools.evidence import get_rule
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_java"
@@ -624,8 +624,10 @@ public class Integration {
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class HelperBindingTests(unittest.TestCase):
     def test_bindings_through_private_helpers(self):
-        from deepthought.service_contracts.cloud_stream import extract_stream
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.service_contracts.cloud_stream import (
+            extract_stream,
+        )
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         content = HELPERS.encode()
         tree = make_parser("java", ".java").parse(content)

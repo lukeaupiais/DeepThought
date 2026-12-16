@@ -9,7 +9,7 @@ import unittest
 from go_stubs import needs_go
 from typescript_ready import needs_typescript
 
-from deepthought.service_contracts import listeners
+from deepthought.analysis.tools.service_contracts import listeners
 
 READY = all(
     importlib.util.find_spec(name)
@@ -72,7 +72,7 @@ export const login = () => axios.post("http://localhost:4100/login", {});
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ListenSiteTests(unittest.TestCase):
     def parse(self, language, suffix, text):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         content = text.encode()
         return make_parser(language, suffix).parse(content), content
@@ -115,7 +115,9 @@ class ListenSiteTests(unittest.TestCase):
         )
 
     def analyze(self, files):
-        from deepthought.analysis_tools import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

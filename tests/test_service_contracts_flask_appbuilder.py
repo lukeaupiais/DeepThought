@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -94,7 +94,7 @@ CONSTANT_OCCURRENCES = [
 
 def scip_index(directory):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-python"
@@ -123,7 +123,11 @@ def scip_index(directory):
 class AppBuilderRouteTest(unittest.TestCase):
     def test_routes(self):
         self.maxDiff = None
-        from deepthought.syntax import extract, make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            extract,
+            make_parser,
+            parse_source,
+        )
 
         with (
             tempfile.TemporaryDirectory() as directory,

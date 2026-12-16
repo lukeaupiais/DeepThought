@@ -1,4 +1,5 @@
-"""Types a signature names, from SCIP references (deepthought.signature_types)."""
+"""Types a signature names, from SCIP references
+(deepthought.analysis.tools.scip.signature_types)."""
 
 import asyncio
 import importlib.util
@@ -6,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
 READY = importlib.util.find_spec("tree_sitter") and all(
     importlib.util.find_spec(name)

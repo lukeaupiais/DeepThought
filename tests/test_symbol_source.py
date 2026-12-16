@@ -10,10 +10,10 @@ import unittest
 from uuid import uuid4
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools import TreeSitterTool
-from deepthought.analysis_tools.tree_sitter import _declaration_sources
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import _declaration_sources
 from deepthought.storage.graph.writer import _prepare
-from deepthought.syntax import _signature
+from deepthought.analysis.tools.tree_sitter.syntax import _signature
 
 READY = all(
     importlib.util.find_spec(m)
@@ -249,7 +249,7 @@ class SymbolSourceTests(unittest.TestCase):
 )
 class SymbolSourceQueryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 
         self.manager = Neo4jConnectionManager(
@@ -278,7 +278,7 @@ class SymbolSourceQueryTests(unittest.IsolatedAsyncioTestCase):
             ).consume()
 
     async def write(self, files):
-        from deepthought.storage.graph import WriteCoordinator
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
         with tempfile.TemporaryDirectory() as directory:
             write(directory, files)

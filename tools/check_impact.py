@@ -19,14 +19,11 @@ import os
 import tempfile
 from uuid import uuid4
 
-from deepthought.analysis_tools import TreeSitterTool
-from deepthought.graph_queries import GraphQueryService
-from deepthought.indexers import required_indexes
-from deepthought.storage.graph import (
-    Neo4jConnectionManager,
-    WriteCoordinator,
-    setup_schema,
-)
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.query.service import GraphQueryService
+from deepthought.analysis.tools.scip.indexers import required_indexes
+from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 WEAKNESS = {"resolved": 0, "pattern_matched": 1, "name_matched": 2}
 EVIDENCE = ["resolved", "pattern_matched", "name_matched"]

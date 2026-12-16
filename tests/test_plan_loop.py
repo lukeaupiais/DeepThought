@@ -5,13 +5,34 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from uuid import uuid4
 from unittest import mock
 
 import test_plan_check
 from test_plan_check import READY, SOURCES
-from deepthought import blast_radius, call_budget, plan_loop, plan_session
-from deepthought.analysis_tools import TreeSitterTool
-from deepthought.storage.graph import WriteCoordinator
+from deepthought.query import blast_radius
+from deepthought.planning import (
+    loop as plan_loop,
+    session as plan_session,
+    statements as plan_statements,
+)
+from deepthought.common import call_budget
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
+
+# Why a test's shape step changes every user.
+BREAK = "every user must change"
+
+
+# Plans that ask about every reached place (no suggested edits).
+ASKING = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SUGGEST": "off"})
+# Steps accepted as typed: tests of other mechanics give no headers.
+AS_TYPED = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_SHAPE": "off"})
+# Steps accepted without saying what exactly changes where code is shared:
+# tests of other mechanics make no statements (``plan_statements``).
+NO_STATEMENTS = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_EXACT": "off"})
+# The agent writes the final answer itself (the engine checks it).
+AGENT_ANSWER = mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_ANSWER": "agent"})
 
 
 SHOP = {
@@ -108,6 +129,7 @@ PASSED_ON = {
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
 )
+@NO_STATEMENTS
 class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
     remove = test_plan_check.PlanCheckTests.remove
@@ -142,7 +164,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         exported = await plan_loop.export_plan(self.service, plan)
         repo, snapshot = exported["repo"], exported["snapshot"]
@@ -165,14 +194,23 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
             )
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_the_viewer_reads_a_graph_plan_without_writing(self):
-        from deepthought.system_view import SystemViews
+        from deepthought.apps.viewer.system_view import SystemViews
 
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py"], verdict="change"
@@ -260,7 +298,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         draft = (
             "- `base.py:5` `helper` takes a flag; `Base.run` passes it.\n"
@@ -291,7 +336,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         # The callers the changed signature forces stay must changes; an
         # answer naming only the changed declaration leaves them out.
@@ -318,12 +370,20 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("answer_omits", whole, omitted)
 
+    @AGENT_ANSWER
     async def test_the_places_a_draft_names_go_into_the_plan(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         out = await plan_loop.check_plan(
             self.service,
@@ -333,6 +393,17 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             report=True,
         )
         self.assertIn("answer_recorded", out)
+        # A report names the plan-written answer; it is given when asked.
+        self.assertNotIn("final_answer", out)
+        self.assertIn("final_answer", out["more_parts"])
+        out = await plan_loop.check_plan(
+            self.service,
+            plan,
+            answer="- `base.py:5` `helper` takes a flag.\n"
+            "- app.py:3 `use()` passes the flag.\n",
+            report=True,
+            parts=["final_answer"],
+        )
         exported = await plan_loop.export_plan(self.service, plan)
         use = [p for p in exported["places"] if p["name"].endswith("use")]
         self.assertTrue(use and use[0]["decided"], use)
@@ -349,7 +420,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         draft = (
             "## Changes\n"
@@ -380,12 +458,1070 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app.py: top (6)", back["answer_not_in_plan"])
         self.assertEqual(back["answer_members"], ["base.py: Base: run"], back)
 
+    async def test_a_shape_step_suggests_the_edits_it_forces(self):
+        # A changed signature breaks every resolved caller: each is a
+        # suggested edit, in the plan without a decision, as a refactoring
+        # tool updates every reference.
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": "every caller must pass the flag",
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertEqual(use[0]["auto"], "suggested", use)
+        self.assertEqual(use[0]["verdict"], "change", use)
+        self.assertFalse(use[0]["decided"])
+        answer = plan_loop.final_answer(exported)
+        self.assertIn("`use`", answer.split("## Reached")[0], answer)
+        self.assertIn("must change with", answer)
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertIn("suggested edit(s)", check["summary"], check)
+        self.assertNotIn("app.py:4", json.dumps(check.get("open") or ""))
+        # A note over its file does not reject it ...
+        noted = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py"],
+            verdict="not_affected",
+            reason="reads only",
+        )
+        self.assertIn("kept_open", noted, noted)
+        # ... its own place with a reason does, and is not contradicted.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[use[0]["place"]],
+            verdict="not_affected",
+            reason="the new parameter has a default",
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertEqual(use[0]["verdict"], "not_affected", use)
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertFalse(check.get("contradicted"), check)
+        self.assertNotIn("`use`", plan_loop.final_answer(exported))
+
+    async def test_generated_code_is_regenerated_not_a_suggested_edit(self):
+        # Code a generator writes changes when it is regenerated from its
+        # source: a caller there is reached, but not suggested for editing,
+        # and the answer leaves it out as it leaves out tests.
+        repo, snapshot, names = await self.write(
+            {
+                **test_plan_check.SOURCES,
+                "gen/stubs_pb2.py": "# Generated by the protocol buffer "
+                "compiler.  DO NOT EDIT!\nfrom base import helper\n\n\n"
+                "def call():\n    return helper()\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Make helper take a flag",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": "every caller must pass the flag",
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        by_name = {p["name"].rsplit(".", 1)[-1]: p for p in exported["places"]}
+        self.assertEqual(by_name["use"]["auto"], "suggested")
+        self.assertTrue(by_name["call"]["generated"], by_name["call"])
+        self.assertIsNone(by_name["call"]["auto"])
+        answer = plan_loop.final_answer(exported)
+        self.assertIn("`use`", answer)
+        self.assertNotIn("stubs_pb2", answer)
+
+    async def test_suggested_edits_in_every_focus_language(self):
+        # The same rule in Go, TypeScript, JavaScript and Python: the
+        # callers an indexer resolves to a changed signature are suggested
+        # edits; a caller of something else is not in the plan.
+        cases = {
+            "go": {
+                "go.mod": "module example.com/shop\n\ngo 1.22\n",
+                "store/store.go": "package store\n\n"
+                "func Load(id int) int { return id }\n\n"
+                "func Other() int { return 0 }\n",
+                "web/web.go": "package web\n\n"
+                'import "example.com/shop/store"\n\n'
+                "func Show() int { return store.Load(1) }\n\n"
+                "func Count() int { return store.Other() }\n",
+            },
+            "typescript": {
+                "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                "src/store.ts": "export function load(id: number): number {\n"
+                "  return id;\n}\n\n"
+                "export function other(): number {\n  return 0;\n}\n",
+                "src/web.ts": 'import { load, other } from "./store";\n\n'
+                "export function show(): number {\n  return load(1);\n}\n\n"
+                "export function count(): number {\n  return other();\n}\n",
+            },
+            "javascript": {
+                "package.json": '{"name": "shop", "version": "1.0.0", "type": "module"}\n',
+                "src/store.js": "export function load(id) {\n  return id;\n}\n\n"
+                "export function other() {\n  return 0;\n}\n",
+                "src/web.js": 'import { load, other } from "./store.js";\n\n'
+                "export function show() {\n  return load(1);\n}\n\n"
+                "export function count() {\n  return other();\n}\n",
+            },
+            "python": {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "shop/store.py": "def load(key):\n    return key\n\n\n"
+                "def other():\n    return 0\n",
+                "shop/web.py": "from shop.store import load, other\n\n\n"
+                "def show():\n    return load(1)\n\n\n"
+                "def count():\n    return other()\n",
+            },
+        }
+        for language, files in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, names = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Load takes a context",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                store = next(f for f in files if "store" in f)
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[
+                        {
+                            "op": "change_signature",
+                            "callers": "change",
+                            "reason": BREAK,
+                            "target": f"{store}:1"
+                            if language != "go"
+                            else f"{store}:3",
+                        }
+                    ],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                self.assertEqual(
+                    by_name["show"]["auto"], "suggested", exported["places"]
+                )
+                self.assertEqual(by_name["show"]["verdict"], "change")
+                self.assertNotIn("count", by_name, exported["places"])
+
+    async def test_a_changed_constructor_suggests_its_instantiations(self):
+        # A constructor's new signature changes every place that builds its
+        # class, whether the indexer links the instantiation to the
+        # constructor or to the class.
+        cases = {
+            "python": (
+                {
+                    "pyproject.toml": '[project]\nname = "shop"\n',
+                    "shop/cart.py": "class Cart:\n"
+                    "    def __init__(self, owner):\n"
+                    "        self.owner = owner\n",
+                    "shop/web.py": "from shop.cart import Cart\n\n\n"
+                    "def start():\n    return Cart('me')\n\n\n"
+                    "def other():\n    return 0\n",
+                },
+                "shop/cart.py:2",
+            ),
+            "typescript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/cart.ts": "export class Cart {\n"
+                    "  owner: string;\n"
+                    "  constructor(owner: string) {\n"
+                    "    this.owner = owner;\n  }\n}\n",
+                    "src/web.ts": 'import { Cart } from "./cart";\n\n'
+                    'export function start(): Cart {\n  return new Cart("me");\n}\n\n'
+                    "export function other(): number {\n  return 0;\n}\n",
+                },
+                "src/cart.ts:3",
+            ),
+        }
+        for language, (files, target) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="A cart needs its currency",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[
+                        {
+                            "op": "change_signature",
+                            "target": target,
+                            "callers": "change",
+                            "reason": BREAK,
+                        }
+                    ],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                self.assertEqual(
+                    by_name["start"]["auto"], "suggested", exported["places"]
+                )
+                self.assertNotIn("other", by_name, exported["places"])
+
+    async def test_a_member_added_to_a_record_forces_its_member_by_member_copies(
+        self,
+    ):
+        # Code that copies a record entry by entry carries only the members
+        # it names: a member added to the record must be named there too.
+        cases = {
+            "typescript": (
+                {
+                    "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/filter.ts": "export interface Filter {\n"
+                    "  id: string;\n  value: string;\n  operand: string;\n}\n",
+                    "src/save.ts": 'import { Filter } from "./filter";\n\n'
+                    "export function toInput(f: Filter) {\n"
+                    "  return { id: f.id, value: f.value, operand: f.operand };\n}\n\n"
+                    "export function label(f: Filter): string {\n"
+                    "  return f.value;\n}\n",
+                },
+                "src/filter.ts:1",
+            ),
+            "python": (
+                {
+                    "views/__init__.py": "",
+                    "views/filter.py": "class Filter:\n"
+                    "    def __init__(self, id: str, value: str):\n"
+                    "        self.id = id\n        self.value = value\n",
+                    "views/save.py": "from views.filter import Filter\n\n\n"
+                    "def to_input(f: Filter):\n"
+                    "    return {'id': f.id, 'value': f.value}\n\n\n"
+                    "def label(f: Filter) -> str:\n    return f.value\n",
+                },
+                "views/filter.py:1",
+            ),
+        }
+        for language, (files, target) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Filters remember a target field",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[{"op": "add", "name": "target", "target": target}],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                copier = by_name.get("toinput") or by_name.get("to_input")
+                self.assertIsNotNone(copier, exported["places"])
+                self.assertEqual(copier["kind"], "forced", copier)
+                self.assertNotEqual(
+                    by_name.get("label", {}).get("kind"), "forced", exported
+                )
+
+    async def test_a_member_added_to_a_record_reaches_the_records_copied_from_it(
+        self,
+    ):
+        # A copy of a record into another record carries a new member only
+        # when the other record holds it too, so the code copying that one
+        # member by member must change as well.
+        cases = {
+            "typescript": (
+                {
+                    "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/filter.ts": "export interface Filter {\n"
+                    "  id: string;\n  value: string;\n}\n\n"
+                    "export interface Saved {\n  id: string;\n  value: string;\n}\n",
+                    "src/save.ts": 'import { Filter, Saved } from "./filter";\n\n'
+                    "export function toSaved(f: Filter): Saved {\n"
+                    "  return { id: f.id, value: f.value };\n}\n\n"
+                    "export function persist(s: Saved) {\n"
+                    "  return { input: { id: s.id, value: s.value } };\n}\n\n"
+                    "export function label(s: Saved): string {\n"
+                    "  return s.value;\n}\n",
+                },
+                "src/filter.ts:1",
+            ),
+            "go": (
+                {
+                    "go.mod": "module example.com/views\n\ngo 1.22\n",
+                    "filter/filter.go": "package filter\n\ntype Filter struct {\n"
+                    "\tID    string\n\tValue string\n}\n\n"
+                    "type Saved struct {\n\tID    string\n\tValue string\n}\n",
+                    "save/save.go": "package save\n\n"
+                    'import "example.com/views/filter"\n\n'
+                    "func ToSaved(f filter.Filter) filter.Saved {\n"
+                    "\treturn filter.Saved{ID: f.ID, Value: f.Value}\n}\n\n"
+                    "func Persist(s filter.Saved) map[string]string {\n"
+                    '\treturn map[string]string{"id": s.ID, "value": s.Value}\n}\n\n'
+                    "func Label(s filter.Saved) string {\n\treturn s.Value\n}\n",
+                },
+                "filter/filter.go:3",
+            ),
+        }
+        for language, (files, target) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Filters remember a target field",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[{"op": "add", "name": "target", "target": target}],
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                for name in ("tosaved", "persist"):
+                    self.assertEqual(
+                        by_name.get(name, {}).get("kind"), "forced", exported["places"]
+                    )
+                self.assertNotEqual(
+                    by_name.get("label", {}).get("kind"), "forced", exported
+                )
+
+    async def test_the_final_answer_is_given_whole_once_then_only_what_is_new(self):
+        # The plan's answer is handed in from the plan: the agent reads it to
+        # check it, so a later report gives only its new lines.
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
+        )
+        first = await plan_loop.check_plan(
+            self.service, plan=plan, report=True, parts=["final_answer"]
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["top"]}],
+        )
+        again = await plan_loop.check_plan(
+            self.service, plan=plan, report=True, parts=["final_answer"]
+        )
+        self.assertIn("Since this part was last given", again["final_answer"], again)
+        self.assertLess(len(again["final_answer"]), len(first["final_answer"]) + 200)
+
+    async def test_clients_of_a_handler_a_step_forces_to_change_are_retested(self):
+        # A helper's signature changes, so the route handler calling it must
+        # change; the client of that route, in another service, observes the
+        # handler's change and is re-tested.
+        files = {
+            "orders/limits.py": "def page(size):\n    return size\n",
+            "orders/main.py": "from fastapi import FastAPI\n"
+            "from limits import page\n\n"
+            "app = FastAPI()\n\n"
+            '@app.get("/api/items")\n'
+            "def items():\n"
+            "    return page(10)\n",
+            "web/clients.py": "import requests\n\n"
+            "def fetch():\n"
+            '    return requests.get("http://orders/api/items")\n',
+        }
+        repo, snapshot, _ = await self.write(files, contracts=True)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Pages take a default size",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": "orders/limits.py:1",
+                    "signature": "def page(size, default)",
+                    "callers": "change",
+                    "uses": [],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        by_name = {p["name"].rsplit(".", 1)[-1]: p for p in exported["places"]}
+        self.assertEqual(by_name.get("items", {}).get("kind"), "forced", exported)
+        self.assertIn("fetch", by_name, exported["places"])
+        self.assertNotEqual(by_name["fetch"].get("kind"), "forced", by_name["fetch"])
+
+    async def test_a_type_header_listing_a_new_member_adds_it(self):
+        # A step on a type that gives its header with a member the type does
+        # not hold adds that member, whatever the step calls itself: the code
+        # copying the type member by member must change with it.
+        cases = {
+            "typescript alias": (
+                {
+                    "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/filter.ts": "export type Filter = {\n"
+                    "  id: string;\n  value: string;\n  operand: string;\n};\n",
+                    "src/save.ts": 'import { Filter } from "./filter";\n\n'
+                    "export function toInput(f: Filter) {\n"
+                    "  return { id: f.id, value: f.value, operand: f.operand };\n}\n\n"
+                    "export function label(f: Filter): string {\n"
+                    "  return f.value;\n}\n",
+                },
+                "src/filter.ts:1",
+                "export type Filter = { id: string; value: string; "
+                "operand: string; target?: string };",
+            ),
+            "go struct": (
+                {
+                    "go.mod": "module example.com/views\n\ngo 1.22\n",
+                    "filter/filter.go": "package filter\n\ntype Filter struct {\n"
+                    "\tID    string\n\tValue string\n}\n",
+                    "save/save.go": "package save\n\n"
+                    'import "example.com/views/filter"\n\n'
+                    "func ToInput(f filter.Filter) filter.Filter {\n"
+                    "\treturn filter.Filter{ID: f.ID, Value: f.Value}\n}\n\n"
+                    "func Label(f filter.Filter) string {\n\treturn f.Value\n}\n",
+                },
+                "filter/filter.go:3",
+                "type Filter struct {\n\tID string\n\tValue string\n\tTarget string\n}",
+            ),
+            "python dataclass": (
+                {
+                    "views/__init__.py": "",
+                    "views/filter.py": "from dataclasses import dataclass\n\n\n"
+                    "@dataclass\nclass Filter:\n    id: str\n    value: str\n",
+                    "views/save.py": "from views.filter import Filter\n\n\n"
+                    "def toinput(f: Filter):\n"
+                    "    return {'id': f.id, 'value': f.value}\n\n\n"
+                    "def label(f: Filter) -> str:\n    return f.value\n",
+                },
+                "views/filter.py:5",
+                "class Filter:\n    id: str\n    value: str\n    target: str = ''",
+            ),
+        }
+        for language, (files, target, header) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                opened = await plan_loop.edit_plan(
+                    self.service,
+                    intent="Filters remember a target field",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+                plan = opened["plan"]
+                self.addAsyncCleanup(
+                    self.plan_nodes,
+                    plan,
+                    "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                )
+                answer = await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    steps=[
+                        {
+                            "op": "change_behaviour",
+                            "target": target,
+                            "signature": header,
+                            "uses": [],
+                            "note": "carry the target field",
+                        }
+                    ],
+                )
+                self.assertIn(
+                    "added as new members", " ".join(answer.get("shape", [])), answer
+                )
+                exported = await plan_loop.export_plan(self.service, plan)
+                by_name = {
+                    p["name"].rsplit(".", 1)[-1].lower(): p for p in exported["places"]
+                }
+                copier = by_name.get("toinput")
+                self.assertIsNotNone(copier, exported["places"])
+                self.assertEqual(copier["kind"], "forced", copier)
+                self.assertNotEqual(
+                    by_name.get("label", {}).get("kind"), "forced", exported
+                )
+
+    async def test_a_file_step_splits_into_its_reshaped_parts_and_the_rest(self):
+        # A step on a file's parts gives each part's header: the parts whose
+        # header changes become a signature step, the rest stay behaviour.
+        files = {
+            "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+            "src/store.ts": "export function load(id: number): number {\n  return id;\n}\n\n"
+            "export function other(): number {\n  return 0;\n}\n",
+            "src/web.ts": 'import { load, other } from "./store";\n\n'
+            "export function show(): number {\n  return load(1);\n}\n\n"
+            "export function count(): number {\n  return other();\n}\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        plan = (
+            await plan_loop.edit_plan(
+                self.service,
+                intent="Load takes a context",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": "src/store.ts",
+                    "parts": ["load", "other"],
+                    "signatures": {
+                        "load": "export function load(ctx: string, id: number): number",
+                        "other": "export function other(): number",
+                    },
+                    "uses": [],
+                    "callers": "change",
+                }
+            ],
+        )
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        kinds = sorted(
+            (st.get("aspect"), tuple(st.get("parts") or ())) for st in exported["steps"]
+        )
+        self.assertEqual(
+            kinds,
+            [("behaviour", ("other",)), ("signature", ("load",))],
+            exported["steps"],
+        )
+        by_name = {p["name"].lower(): p for p in exported["places"]}
+        self.assertEqual(by_name["show"]["auto"], "suggested", exported["places"])
+        self.assertNotEqual(by_name.get("count", {}).get("auto"), "suggested")
+
+    async def test_a_part_named_by_its_owner_asks_only_for_that_header(self):
+        # A part named with its owner (Impl.Load) is that declaration only:
+        # an interface method of the same name in the file is not asked for.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/store.go": "package store\n\n"
+            "type Loader interface {\n\tLoad(id int) int\n}\n\n"
+            "type Impl struct{}\n\n"
+            "func (s Impl) Load(id int) int { return id }\n",
+            "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
+            "func Show(l store.Loader) int { return l.Load(1) }\n\n"
+            "func Direct() int { return store.Impl{}.Load(2) }\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        plan = (
+            await plan_loop.edit_plan(
+                self.service, intent="Load logs", repo_url=repo, snapshot_id=snapshot
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": "store/store.go",
+                    "parts": ["Impl.Load"],
+                    "signatures": {"Impl.Load": "func (s Impl) Load(id int) int"},
+                    "uses": [],
+                }
+            ],
+        )
+        self.assertNotIn("not_added", answer, answer)
+        self.assertTrue(any("shape stays" in line for line in answer["shape"]), answer)
+
+    async def test_a_signature_step_on_a_whole_type_names_its_members(self):
+        # A type's shape is its members: a signature step naming a type
+        # whole is refused with its members listed; naming the member that
+        # changes forces only that member's users.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/store.go": "package store\n\n"
+            "type Cart struct {\n\tOwner string\n\tTotal int\n}\n",
+            "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
+            "func Who(c store.Cart) string { return c.Owner }\n\n"
+            "func Sum(c store.Cart) int { return c.Total }\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        plan = (
+            await plan_loop.edit_plan(
+                self.service,
+                intent="Totals in cents",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        whole = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "callers": "change",
+                    "reason": BREAK,
+                    "target": "store/store.go",
+                    "parts": ["Cart"],
+                }
+            ],
+        )
+        self.assertIn("not_added", whole, whole)
+        self.assertIn("Total", whole["not_added"][0]["says"])
+        member = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "callers": "change",
+                    "reason": BREAK,
+                    "target": "store/store.go:3",
+                    "parts": ["Total"],
+                }
+            ],
+        )
+        self.assertNotIn("not_added", member, member)
+        exported = await plan_loop.export_plan(self.service, plan)
+        by_name = {p["name"].lower(): p for p in exported["places"]}
+        self.assertEqual(by_name["sum"]["auto"], "suggested", exported["places"])
+        self.assertNotEqual(by_name.get("who", {}).get("auto"), "suggested")
+
+    async def test_the_engine_decides_a_steps_shape_from_its_header(self):
+        # A behaviour step on code used through its signature gives the
+        # header it ends with; the engine compares it with the graph's and
+        # decides: a changed header makes the users suggested edits, an
+        # unchanged or compatible one keeps them re-tests. The same in
+        # every focus language.
+        cases = {
+            "go": (
+                {
+                    "go.mod": "module example.com/shop\n\ngo 1.22\n",
+                    "store/store.go": "package store\n\nfunc Load(id int) int { return id }\n",
+                    "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
+                    "func Show() int { return store.Load(1) }\n",
+                },
+                "store/store.go:3",
+                "func Load(id int) int",
+                "func Load(ctx string, id int) int",
+                "func Load(id int, opts ...string) int",
+            ),
+            "typescript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/store.ts": "export function load(id: number): number {\n  return id;\n}\n",
+                    "src/web.ts": 'import { load } from "./store";\n\n'
+                    "export function show(): number {\n  return load(1);\n}\n",
+                },
+                "src/store.ts:1",
+                "export function load(id: number): number",
+                "export function load(ctx: string, id: number): number",
+                "export function load(id: number, ctx?: string): number",
+            ),
+            "javascript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0", "type": "module"}\n',
+                    "src/store.js": "export function load(id) {\n  return id;\n}\n",
+                    "src/web.js": 'import { load } from "./store.js";\n\n'
+                    "export function show() {\n  return load(1);\n}\n",
+                },
+                "src/store.js:1",
+                "export function load(id)",
+                "export function load(ctx, id)",
+                "export function load(id, n = 1)",
+            ),
+            "python": (
+                {
+                    "pyproject.toml": '[project]\nname = "shop"\n',
+                    "shop/store.py": "def load(key):\n    return key\n",
+                    "shop/web.py": "from shop.store import load\n\n\n"
+                    "def show():\n    return load(1)\n",
+                },
+                "shop/store.py:1",
+                "def load(key):",
+                "def load(ctx, key):",
+                "def load(key, timeout=5):",
+            ),
+        }
+        for language, (files, target, same, changed, compatible) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                plans = []
+                for _ in range(6):
+                    opened = await plan_loop.edit_plan(
+                        self.service,
+                        intent="Load takes a context",
+                        repo_url=repo,
+                        snapshot_id=snapshot,
+                    )
+                    plans.append(opened["plan"])
+                    self.addAsyncCleanup(
+                        self.plan_nodes,
+                        opened["plan"],
+                        "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                    )
+                step = {"op": "change_behaviour", "target": target}
+                # No header: the declaration keeps the one it has, so the
+                # step is a behaviour change and nothing is refused.
+                bare = await plan_loop.edit_plan(
+                    self.service, plan=plans[0], steps=[step]
+                )
+                self.assertNotIn("not_added", bare, bare)
+                self.assertIn("kept as they are", " ".join(bare["shape"]), bare)
+                # A header that breaks users without saying how to treat
+                # them: refused, with the break counted and the narrower
+                # ways offered.
+                asked = await plan_loop.edit_plan(
+                    self.service,
+                    plan=plans[4],
+                    steps=[{**step, "signature": changed, "uses": []}],
+                )
+                self.assertIn("not_added", asked, asked)
+                says = asked["not_added"][0]["says"]
+                self.assertIn("1 user(s) in 1 file(s)", says)
+                self.assertIn("beside", says)
+                # Beside: the old one stays for its users, the new header
+                # is added under a new name.
+                renamed = changed.replace("oad(", "oadWith(", 1)
+                kept = await plan_loop.edit_plan(
+                    self.service,
+                    plan=plans[5],
+                    steps=[
+                        {
+                            **step,
+                            "signature": renamed,
+                            "uses": [],
+                            "callers": "beside",
+                        }
+                    ],
+                )
+                self.assertNotIn("not_added", kept, kept)
+                exported = await plan_loop.export_plan(self.service, plans[5])
+                self.assertIn(
+                    ("add", renamed.split("(")[0].split()[-1]),
+                    [(st["op"], st.get("name")) for st in exported["steps"]],
+                    exported["steps"],
+                )
+                self.assertTrue(
+                    all(p.get("auto") != "suggested" for p in exported["places"]),
+                    exported["places"],
+                )
+                for plan, header, suggested in (
+                    (plans[1], changed, True),
+                    (plans[2], same, False),
+                    (plans[3], compatible, False),
+                ):
+                    answer = await plan_loop.edit_plan(
+                        self.service,
+                        plan=plan,
+                        steps=[
+                            {
+                                **step,
+                                "signature": header,
+                                "uses": [],
+                                "callers": "change",
+                            }
+                        ],
+                    )
+                    self.assertNotIn("not_added", answer, answer)
+                    self.assertIn("shape", answer, answer)
+                    exported = await plan_loop.export_plan(self.service, plan)
+                    show = [
+                        p
+                        for p in exported["places"]
+                        if p["name"].lower().endswith("show")
+                    ]
+                    if suggested:
+                        self.assertEqual(
+                            show[0]["auto"], "suggested", exported["places"]
+                        )
+                    else:
+                        self.assertTrue(
+                            all(p.get("auto") != "suggested" for p in show),
+                            exported["places"],
+                        )
+
+    async def test_a_step_needing_what_its_code_does_not_reach_is_a_shape_change(
+        self,
+    ):
+        # A step whose shape stays but whose new behaviour uses code held by
+        # a type the declaration does not reach today (not its owner, not in
+        # its signature, not a field it holds, not used there yet) is a
+        # likely shape change when the code holds that type on its users'
+        # owners (as a service is): its owner's constructor takes it, or
+        # (no constructor) its users hand it over. Code it reaches already
+        # asks for nothing. The same in every typed focus language.
+        cases = {
+            "go": (
+                {
+                    "go.mod": "module example.com/shop\n\ngo 1.22\n",
+                    "store/store.go": "package store\n\n"
+                    "type Store struct{}\n\n"
+                    "func (s *Store) Get(id int) int { return id }\n\n"
+                    "type Audit struct{}\n\n"
+                    "func (a *Audit) Log(x int) {}\n\n"
+                    "func Total(s *Store, id int) int { return s.Get(id) }\n\n"
+                    "type Billing struct{ a *Audit }\n\n"
+                    "func (b *Billing) Pay() { b.a.Log(1) }\n",
+                    "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
+                    "func Show(s *store.Store) int { return store.Total(s, 1) }\n",
+                },
+                "store/store.go:11",
+                "func Total(s *Store, id int) int",
+                "Store.Get",
+                "Audit.Log",
+                None,
+            ),
+            "typescript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                    "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "src/store.ts": "export class Repo {\n"
+                    "  get(id: number): number {\n    return id;\n  }\n}\n\n"
+                    "export class Audit {\n"
+                    "  log(x: number): void {}\n}\n\n"
+                    "export class Orders {\n"
+                    "  constructor(private readonly repo: Repo) {}\n\n"
+                    "  total(id: number): number {\n"
+                    "    return this.repo.get(id);\n  }\n}\n\n"
+                    "export class Billing {\n"
+                    "  constructor(private readonly audit: Audit) {}\n\n"
+                    "  pay(): void {\n    this.audit.log(1);\n  }\n}\n",
+                    "src/web.ts": 'import { Orders } from "./store";\n\n'
+                    "export function show(o: Orders): number {\n"
+                    "  return o.total(1);\n}\n",
+                },
+                "src/store.ts:14",
+                "total(id: number): number",
+                "Repo.get",
+                "Audit.log",
+                "constructor",
+            ),
+            "javascript": (
+                {
+                    "package.json": '{"name": "shop", "version": "1.0.0", "type": "module"}\n',
+                    "src/store.js": "export class Repo {\n"
+                    "  get(id) {\n    return id;\n  }\n}\n\n"
+                    "export class Audit {\n"
+                    "  log(x) {}\n}\n\n"
+                    "export class Billing {\n"
+                    "  /** @param {Audit} audit */\n"
+                    "  constructor(audit) {\n    /** @type {Audit} */\n"
+                    "    this.audit = audit;\n  }\n\n"
+                    "  pay() {\n    this.audit.log(1);\n  }\n}\n\n"
+                    "export class Orders {\n"
+                    "  constructor() {}\n\n"
+                    "  total(id) {\n"
+                    "    return new Repo().get(id);\n  }\n}\n",
+                    "src/web.js": 'import { Orders } from "./store.js";\n\n'
+                    "export function show() {\n"
+                    "  return new Orders().total(1);\n}\n",
+                },
+                "src/store.js:26",
+                "total(id)",
+                "Repo.get",
+                "Audit.log",
+                "constructor",
+            ),
+            "python": (
+                {
+                    "pyproject.toml": '[project]\nname = "shop"\n',
+                    "shop/store.py": "class Repo:\n"
+                    "    def get(self, key):\n        return key\n\n\n"
+                    "class Audit:\n"
+                    "    def log(self, x):\n        return None\n\n\n"
+                    "class Orders:\n"
+                    "    def __init__(self, repo: Repo):\n        self.repo = repo\n\n"
+                    "    def total(self, key):\n"
+                    "        return self.repo.get(key)\n\n\n"
+                    "class Billing:\n"
+                    "    def __init__(self, audit: Audit):\n        self.audit = audit\n\n"
+                    "    def pay(self):\n        return self.audit.log(1)\n",
+                    "shop/web.py": "from shop.store import Orders, Repo\n\n\n"
+                    "def show():\n    return Orders(Repo()).total(1)\n",
+                },
+                "shop/store.py:15",
+                "def total(self, key):",
+                "Repo.get",
+                "Audit.log",
+                "__init__",
+            ),
+        }
+        for language, (files, target, header, reached, missing, ctor) in cases.items():
+            with self.subTest(language=language):
+                repo, snapshot, _ = await self.write(files)
+                plans = []
+                for _ in range(2):
+                    opened = await plan_loop.edit_plan(
+                        self.service,
+                        intent="Audit totals",
+                        repo_url=repo,
+                        snapshot_id=snapshot,
+                    )
+                    plans.append(opened["plan"])
+                    self.addAsyncCleanup(
+                        self.plan_nodes,
+                        opened["plan"],
+                        "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+                    )
+                step = {"op": "change_behaviour", "target": target, "signature": header}
+                fine = await plan_loop.edit_plan(
+                    self.service, plan=plans[0], steps=[{**step, "uses": [reached]}]
+                )
+                self.assertNotIn("not_added", fine, fine)
+                self.assertFalse(
+                    any("needs" in line for line in fine.get("shape", [])), fine
+                )
+                needs = await plan_loop.edit_plan(
+                    self.service, plan=plans[1], steps=[{**step, "uses": [missing]}]
+                )
+                self.assertNotIn("not_added", needs, needs)
+                if language == "javascript":
+                    # Untyped fields: the graph cannot tell how the code
+                    # holds a type, so the step is never flagged.
+                    self.assertFalse(
+                        any("needs" in line for line in needs.get("shape", [])),
+                        needs,
+                    )
+                    continue
+                self.assertTrue(
+                    any("needs" in line for line in needs.get("shape", [])), needs
+                )
+                exported = await plan_loop.export_plan(self.service, plans[1])
+                sig = [
+                    st for st in exported["steps"] if st.get("aspect") == "signature"
+                ]
+                self.assertTrue(sig, exported["steps"])
+                if ctor:
+                    self.assertEqual(sig[0].get("parts"), [ctor], exported["steps"])
+                else:
+                    show = [
+                        p
+                        for p in exported["places"]
+                        if p["name"].lower().endswith("show")
+                    ]
+                    self.assertEqual(show[0]["auto"], "suggested", exported["places"])
+
+    @AS_TYPED
+    async def test_a_behaviour_step_counts_re_tests_without_asking(self):
+        # A behaviour change keeps the shape: its users are re-tested and
+        # counted, never a list of places to clear one by one.
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertEqual(use[0]["kind"], "retest", use)
+        self.assertEqual(use[0]["verdict"], "open", use)
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertIn("re-test place(s) counted, not asked about", check["summary"])
+        self.assertIn("0 still without a decision", check["summary"], check)
+        # Asking mode lists the same place as open.
+        with ASKING:
+            asked = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("0 still without a decision", asked["summary"], asked)
+
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         answer = await plan_loop.edit_plan(
             self.service,
@@ -438,6 +1574,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             any("not in the plan" in c and "fetch" in c for c in lines), report
         )
 
+    @AS_TYPED
     async def test_re_test_places_can_be_kept_until_decided_one_by_one(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -488,7 +1625,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         text = plan_loop.places_text(await plan_loop.export_plan(self.service, plan))
         changes, _, still_open = text.partition("## Places still open")
@@ -497,13 +1641,20 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app.py", text, text)
 
     async def test_a_person_merges_a_plan_from_the_viewer(self):
-        from deepthought.system_view import SystemViews
+        from deepthought.apps.viewer.system_view import SystemViews
 
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         repo = (await plan_loop.export_plan(self.service, plan))["repo"]
         name = f"graph:{plan}"
@@ -590,6 +1741,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(answer)
 
+    @AS_TYPED
     async def test_changing_a_check_lists_where_its_data_leaves_without_it(self):
         repo, snapshot, names = await self.write(
             SHOP,
@@ -642,6 +1794,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("skips the changed check", answer.get("next", ""))
 
+    @AS_TYPED
     async def test_code_passing_on_a_checks_denial_is_a_check_too(self):
         repo, snapshot, names = await self.write(PASSED_ON, contracts=True, data=True)
         opened = await plan_loop.edit_plan(
@@ -664,6 +1817,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         reached = "\n".join(answer["newly_reached"])
         self.assertIn("digest [skips the changed check]", reached)
 
+    @AS_TYPED
     async def test_data_too_slow_to_follow_is_said_on_the_step_not_failed(self):
         repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
         opened = await plan_loop.edit_plan(
@@ -731,6 +1885,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 call_budget.limit(30)
             self.assertTrue(plan_session._timed_out(raised.exception))
 
+    @AS_TYPED
     async def test_a_step_naming_a_check_among_a_files_parts_opens_its_exits(self):
         repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
         opened = await plan_loop.edit_plan(
@@ -759,6 +1914,66 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         reached = "\n".join(answer["newly_reached"])
         self.assertIn("app/api.py:34 digest [skips the changed check]", reached)
         self.assertIn("places read the data it checks without it", answer["says"])
+
+    @AS_TYPED
+    async def test_a_report_asks_about_undecided_places_in_files_the_plan_changes(
+        self,
+    ):
+        repo, snapshot, names = await self.write(SHOP, contracts=True, data=True)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Load accounts from a cache",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "change_behaviour", "target": "app/api.py", "parts": ["load"]}
+            ],
+        )
+        out = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["final_answer"]
+        )
+        # The callers of the changed code in the file the plan changes are
+        # counted as changing until decided; the report asks about them,
+        # each with the line that uses the changed code.
+        (question,) = out["questions"]
+        self.assertTrue(question.startswith("app/api.py: the plan changes load;"))
+        self.assertIn("app/api.py:33 digest [re-test]: calls load", question)
+        self.assertIn("L33: account = load(conn, 1)", question)
+        self.assertIn("`digest` (33)", out["final_answer"])
+        # The part the step names is the step's own change, named with it.
+        self.assertIn("`load` (", out["final_answer"])
+        self.assertIn("questions lists", out["next"])
+        # The summary says how much was asked of the agent.
+        self.assertIn("Asked of you: 3 place(s) in 1 file(s)", out["summary"])
+        self.assertNotIn("counted, not asked", out["summary"])
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {
+                    "places": ["app/api.py:33"],
+                    "verdict": "not_affected",
+                    "reason": "reads the account the same way from the cache",
+                }
+            ],
+        )
+        again = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["final_answer"]
+        )
+        # Answered: no longer asked, and no longer in the answer.
+        self.assertNotIn("digest", json.dumps(again.get("questions")))
+        self.assertNotIn("digest", again["final_answer"])
+        self.assertIn("`share` (28)", again["final_answer"])
 
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
@@ -838,12 +2053,21 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("skips the changed check", reached, target)
             self.assertNotIn("changed check guards", answer["next"], target)
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         self.assertIn("commit", answer)
         # Its callers must change and have no decision yet.
@@ -910,12 +2134,21 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rows, [{"name": "helper"}])
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
     async def test_a_plan_is_read_back_from_the_graph_and_merged_by_a_person(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service,
@@ -945,7 +2178,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service,
@@ -958,6 +2198,31 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan)
         self.assertTrue(report["stale"], report)
         self.assertNotIn("open", report)
+
+    async def test_several_steps_are_removed_in_one_change(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "add", "name": "first", "target": "app.py"},
+                {"op": "add", "name": "second", "target": "app.py"},
+                {"op": "add", "name": "third", "target": "app.py"},
+            ],
+        )
+        ids = [
+            s["id"] for s in (await plan_loop.export_plan(self.service, plan))["steps"]
+        ]
+        with self.assertRaisesRegex(ValueError, "no step 'e99'"):
+            await plan_loop.edit_plan(
+                self.service, plan=plan, remove_step=[ids[0], "e99"]
+            )
+        removed = await plan_loop.edit_plan(
+            self.service, plan=plan, remove_step=ids[:2]
+        )
+        self.assertEqual(removed["says"], f"Removed steps {ids[0]}, {ids[1]}.")
+        left = (await plan_loop.export_plan(self.service, plan))["steps"]
+        self.assertEqual([s["id"] for s in left], ids[2:])
 
     async def snapshot_of(self, repo, files):
         """Index ``files`` as a newer snapshot of ``repo``: the code after the
@@ -1132,7 +2397,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         answer = await plan_loop.edit_plan(
             self.service,
@@ -1157,7 +2429,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service,
@@ -1250,7 +2529,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         answer = await plan_loop.edit_plan(
             self.service, plan=plan, decide="app.py:7", verdict="change"
@@ -1293,7 +2579,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py", "base.py"], verdict="change"
@@ -1322,12 +2615,22 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             [s for s in report.get("stale", []) if "no longer reached" in s], report
         )
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
+    @AS_TYPED
     async def test_impact_is_shown_not_cleared_and_shrinking_says_what_it_drops(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         # Code inside what a step targets is that step's own work.
         answer = await plan_loop.edit_plan(
@@ -1360,6 +2663,13 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(lines[0], r"^g[0-9a-f]{8}: ")
         self.assertIn("app.py", lines[0])
         self.assertIn("group(s) use changed code", check["next"])
+        report = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["open_groups"]
+        )
+        self.assertEqual(
+            [x.split(":", 1)[0] for x in report["open_groups"]],
+            [lines[0].split(":", 1)[0]],
+        )
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -1403,7 +2713,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                         "target": "app.py",
                         "parts": ["top"],
                     },
-                    {"op": "change_signature", "target": names["helper"]},
+                    {
+                        "op": "change_signature",
+                        "target": names["helper"],
+                        "callers": "change",
+                        "reason": BREAK,
+                    },
                 ],
             )
         refused = answer["not_added"][0]
@@ -1442,6 +2757,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "aspect": "signature",
                     "target": "app.py",
                     "parts": ["use"],
+                    "callers": "change",
                 }
             ],
         )
@@ -1491,6 +2807,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     "aspect": "signature",
                     "target": names["Store"],
                     "parts": ["load"],
+                    "callers": "change",
                 }
             ],
         )
@@ -1547,6 +2864,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("email_server.py", reached, exported["places"])
         self.assertNotIn("other.py", reached)
 
+    @AS_TYPED
     async def test_several_areas_are_noted_in_one_call_each_with_its_reason(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1575,6 +2893,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reasons.get(files[0]), "reads the result only", exported)
         self.assertEqual(reasons.get(files[1]), "a test; re-run it", exported)
 
+    @AS_TYPED
     async def test_one_reason_notes_several_areas_each_with_its_calls(self):
         from unittest import mock
 
@@ -1610,6 +2929,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 exported,
             )
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
+    @AS_TYPED
     async def test_an_area_note_leaves_code_whose_only_way_in_a_step_changes(self):
         repo, snapshot, names = await self.write(
             {
@@ -1655,6 +2977,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verdicts.get("other"), "not_affected", exported)
         self.assertNotEqual(verdicts.get("run"), "not_affected", exported)
 
+    @AS_TYPED
     async def test_several_places_with_one_reason_leave_the_only_way_in_open(self):
         repo, snapshot, names = await self.write(
             {
@@ -1717,6 +3040,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         verdicts = {p["name"]: p["verdict"] for p in exported["places"]}
         self.assertEqual(verdicts.get("Handler.run"), "covered", exported)
 
+    @AS_TYPED
     async def test_plan_places_tag_the_declarations_a_step_names(self):
         repo, snapshot, names = await self.write(
             {
@@ -1757,6 +3081,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("helper [planned", line, line)
         self.assertNotIn("other [planned", line, line)
 
+    @AS_TYPED
     async def test_an_area_note_leaves_code_that_gets_the_data_elsewhere(self):
         repo, snapshot, names = await self.write(
             {
@@ -1802,6 +3127,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verdicts.get("ok"), "not_affected", exported)
         self.assertNotEqual(verdicts.get("show"), "not_affected", exported)
 
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
+    @AS_TYPED
+    @AGENT_ANSWER
     async def test_a_report_names_its_long_parts_and_lists_them_on_request(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1840,6 +3169,76 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("app.py", asked["open"])
         self.assertEqual(asked["parts_not_in_report"], ["nothing"])
 
+    @AS_TYPED
+    async def test_a_report_asks_about_groups_reached_outside_the_plans_files(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        out = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["final_answer"]
+        )
+        # The caller in another file is reached but no one is asked about it
+        # place by place: the report asks once for its impact group, and the
+        # answer leaves it out until a decision says it changes.
+        (line,) = out["group_questions"]
+        self.assertIn("app.py:4 use [re-test]: calls helper", line)
+        self.assertNotIn("`use`", out["final_answer"])
+        self.assertIn("group_questions lists", out["next"])
+        self.assertIn("1 group(s) outside them.", out["summary"])
+        group = line.split(":", 1)[0]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {
+                    "places": [group],
+                    "verdict": "change",
+                    "reason": "passes the flag on to its callers",
+                }
+            ],
+        )
+        again = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["final_answer"]
+        )
+        self.assertNotIn("group_questions", again)
+        self.assertIn("`use` (4): passes the flag on", again["final_answer"])
+
+    @AS_TYPED
+    async def test_the_engine_writes_the_answer_and_the_agent_changes_the_plan(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        out = await plan_loop.check_plan(self.service, plan, report=True)
+        # Every report names the answer written from the plan, and gives
+        # its text whole when asked for, as often as asked; the places it
+        # is written from are listed only when asked for.
+        self.assertNotIn("final_answer", out)
+        self.assertIn("final_answer (", out["more_parts"])
+        for _ in range(2):
+            given = await plan_loop.check_plan(
+                self.service, plan, report=True, parts=["final_answer"]
+            )
+            self.assertTrue(given["final_answer"].startswith("# "), given)
+        self.assertNotIn("plan_places", out)
+        self.assertIn("plan_places (", out["more_parts"])
+        # It says how much the engine settled and how much the agent did.
+        self.assertIn("Settled by the engine: 4; by your decisions: 0", out["summary"])
+        if not out.get("open") and not out.get("contradicted"):
+            self.assertEqual(out["next"], plan_loop._ANSWER_NEXT)
+        asked = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["plan_places"]
+        )
+        self.assertIn("plan_places", asked)
+
+    # The asking mode: every reached place is a decision to make.
+    @ASKING
+    @AS_TYPED
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1859,8 +3258,53 @@ class OneCallTests(unittest.TestCase):
     """Fewer, shorter answers: several decisions per call, reports that do
     not repeat what an earlier report gave."""
 
+    def test_the_answer_names_members_a_removing_step_covers(self):
+        # Members of code a step removes are covered by that step: it
+        # changes them, so the answer names each with the step's line.
+        # Code a step merely holds is left to the step's own line.
+        exported = {
+            "steps": [{"id": "e1", "op": "remove", "note": "drop the old store"}],
+            "places": [
+                {
+                    "file": "store.go",
+                    "line": 3,
+                    "name": "Store",
+                    "kind": "step",
+                    "auto": "step",
+                    "verdict": "change",
+                    "decided": False,
+                    "steps": ["e1"],
+                },
+                {
+                    "file": "store.go",
+                    "line": 9,
+                    "name": "Store.Get",
+                    "kind": "member",
+                    "auto": None,
+                    "verdict": "covered",
+                    "decided": True,
+                    "reason": "removed with it",
+                    "steps": ["e1"],
+                },
+                {
+                    "file": "store.go",
+                    "line": 20,
+                    "name": "helper",
+                    "kind": "step",
+                    "auto": "covered",
+                    "verdict": "covered",
+                    "decided": False,
+                    "steps": ["e1"],
+                },
+            ],
+        }
+        answer = plan_loop.final_answer(exported)
+        self.assertIn("`Store.Get` (9)", answer)
+        self.assertIn("drop the old store", answer)
+        self.assertNotIn("`helper`", answer)
+
     def test_places_skipping_a_check_say_what_they_share_once(self):
-        from deepthought import answer_format as fmt
+        from deepthought.query import answer_format as fmt
 
         def exit_row(file, line, name, lead, way):
             return {
@@ -1942,6 +3386,7 @@ class OneCallTests(unittest.TestCase):
             changes, {why: ["a.go, b.go"], "D reads the new field": ["c.go: D"]}
         )
 
+    @AGENT_ANSWER
     def test_a_report_lists_long_parts_when_asked(self):
         out = {
             "plan": "p",
@@ -1967,6 +3412,7 @@ class OneCallTests(unittest.TestCase):
         self.assertIn("steps (2 line(s))", asked["more_parts"])
         self.assertEqual(plan_loop._report_parts(dict(out), True, None), out)
 
+    @AGENT_ANSWER
     def test_a_report_names_what_its_last_report_gave_unchanged(self):
         record = {}
         out = {"plan": "p", "plan_places": "1 place\na.go: A", "next": "n"}
@@ -2037,7 +3483,7 @@ class OneCallTests(unittest.TestCase):
         self.assertEqual(set(second), {"since_last_given", "reason 0"})
 
     def test_several_steps_go_in_one_call(self):
-        from deepthought.graph_mcp import plan_steps
+        from deepthought.apps.mcp_server import plan_steps
 
         steps = plan_steps(
             "modify",
@@ -2076,6 +3522,47 @@ class OneCallTests(unittest.TestCase):
             plan_steps(None, [], None, [{"target": "x.go"}])
         with self.assertRaises(ValueError):
             plan_steps(None, ["x.go"], None, None)
+
+    def test_step_headers_reach_the_planner(self):
+        # The headers a step gives are what the engine decides its shape
+        # from: they pass through as given, on a call and in steps.
+        from deepthought.apps.mcp_server import plan_steps
+
+        steps = plan_steps(
+            "change_behaviour",
+            ["a.go:3"],
+            None,
+            [
+                {
+                    "op": "change_behaviour",
+                    "target": "b.ts",
+                    "parts": ["load"],
+                    "signatures": {"load": "function load(id: number): number"},
+                },
+                {
+                    "target": "c.py:1",
+                    "signature": "def load(key):",
+                    "uses": ["Audit.log"],
+                    "callers": {"load": "beside"},
+                },
+            ],
+            signature="func Load(id int) int",
+            uses=[],
+            callers="change",
+            reason="every caller passes it",
+        )
+        self.assertEqual(steps[0]["signature"], "func Load(id int) int")
+        # uses [] (nothing new) is an answer, kept apart from no answer.
+        self.assertEqual(steps[0]["uses"], [])
+        self.assertEqual(steps[0]["callers"], "change")
+        self.assertEqual(steps[0]["reason"], "every caller passes it")
+        self.assertNotIn("uses", steps[1])
+        self.assertEqual(steps[2]["uses"], ["Audit.log"])
+        self.assertEqual(steps[2]["callers"], {"load": "beside"})
+        self.assertEqual(
+            steps[1]["signatures"], {"load": "function load(id: number): number"}
+        )
+        self.assertEqual(steps[2]["signature"], "def load(key):")
 
     def test_decisions_in_one_call_are_grouped_by_reason(self):
         import asyncio
@@ -2194,7 +3681,7 @@ class PackageEvidenceTests(unittest.TestCase):
     """What outside packages a place uses, as each listing shows it."""
 
     def row(self, file, name, packages, kind="retest", inside=None):
-        from deepthought import answer_format as fmt
+        from deepthought.query import answer_format as fmt
 
         return {
             "place": fmt.Place(file=file, line=3, name=name, mechanism="calls f"),
@@ -2352,6 +3839,7 @@ if __name__ == "__main__":
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
 )
+@NO_STATEMENTS
 class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
     """Decision documents: kept in the graph with the plan, stale when their
     code changes, exported as a design document."""
@@ -2368,7 +3856,14 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         await plan_loop.edit_plan(
             self.service,
@@ -2406,7 +3901,14 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_signature", "target": names["helper"]}],
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": names["helper"],
+                    "callers": "change",
+                    "reason": BREAK,
+                }
+            ],
         )
         step = (await plan_loop.export_plan(self.service, plan))["steps"][0]["id"]
         answer = await plan_loop.edit_plan(
@@ -2507,7 +4009,7 @@ class ImpactGroupListingTests(unittest.TestCase):
     """Re-test places listed and decided by impact group."""
 
     def row(self, file, name, group=None, use=None, line=3):
-        from deepthought import answer_format as fmt
+        from deepthought.query import answer_format as fmt
 
         return {
             "place": fmt.Place(file=file, line=line, name=name, mechanism="calls f"),
@@ -2534,6 +4036,21 @@ class ImpactGroupListingTests(unittest.TestCase):
         self.assertIn("web/b.ts:3 B", lines[0])
         self.assertTrue(lines[1].startswith("lib: 1 re-test place(s)"), lines)
 
+    def test_every_direct_user_of_a_step_is_named(self):
+        rows = [
+            {**self.row(f"web/{i}.ts", f"use{i}", "g00000001"), "group_depth": 1}
+            for i in range(5)
+        ] + [
+            {**self.row("web/far.ts", "far", "g00000001"), "group_depth": 2},
+        ]
+        (line,) = plan_loop._group_lines(rows)
+        named = line.split("; every direct user: ")[1]
+        self.assertEqual(named.count(" use"), 5)
+        self.assertNotIn("far", named)
+        # Examples that already show every direct user add nothing.
+        (few,) = plan_loop._group_lines(rows[:2])
+        self.assertNotIn("every direct user", few)
+
     def test_a_group_id_decides_its_open_places(self):
         rows = {
             "api/a.go:3": self.row("api/a.go", "A", "g00000001"),
@@ -2551,3 +4068,722 @@ class ImpactGroupListingTests(unittest.TestCase):
         hint = plan_loop._next(rows, [])
         self.assertIn("2 group(s) and area(s) use changed code", hint)
         self.assertIn("A group's id decides every open place in it", hint)
+
+
+class ReportOpenGroupsTests(unittest.TestCase):
+    def test_every_open_group_is_listed_on_request(self):
+        rows = [
+            ImpactGroupListingTests.row(None, f"svc/{i}.go", "F", f"g{i:08d}")
+            for i in range(45)
+        ]
+        lines = plan_loop._group_lines(rows, cap=None)
+        self.assertEqual(len(lines), 45)
+        self.assertEqual(len(plan_loop._group_lines(rows)), 41)
+        self.assertIn("open_groups", plan_loop._REPORT_ON_REQUEST)
+
+
+# Code other files use: ``pick`` is a seam, ``_norm`` is not.
+SHARED = {
+    "lib.py": "def _norm(items):\n"
+    "    return list(items)\n"
+    "\n"
+    "def pick(items, limit):\n"
+    "    return _norm(items)[:limit]\n",
+    "app.py": "from lib import pick\n"
+    "\n"
+    "def page(rows):\n"
+    "    return pick(rows, 10)\n"
+    "\n"
+    "def outer(rows, n):\n"
+    "    return pick(rows, n)\n"
+    "\n"
+    "def top():\n"
+    "    return outer([], 3)\n",
+}
+
+
+@unittest.skipUnless(
+    READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
+    "Provision isolated Neo4j and the python extra",
+)
+@mock.patch.dict(os.environ, {"DEEPTHOUGHT_PLAN_EXACT": "on"})
+class StatementTests(unittest.IsolatedAsyncioTestCase):
+    """A step says what exactly changes where code is shared, and the plan
+    is green once every place its statements reach is decided."""
+
+    asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
+    remove = test_plan_check.PlanCheckTests.remove
+    write = test_plan_check.PlanCheckTests.write
+    plan_nodes = PlanLoopTests.plan_nodes
+
+    async def open(self):
+        repo, snapshot, names = await self.write(SHARED)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Cap how many items a page shows",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        return plan, names
+
+    async def step(self, plan, names, **fields):
+        return await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["pick"],
+                    "signature": "def pick(items, limit)",
+                    "uses": [],
+                    **fields,
+                }
+            ],
+        )
+
+    async def test_the_graph_lists_who_uses_the_shared_code_a_step_changes(self):
+        plan, names = await self.open()
+        answer = await self.step(plan, names)
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        # page and outer only return what pick gives: page is where the
+        # answer leaves (nothing calls it), outer hands it on to top.
+        self.assertEqual(stated, {"page", "top"}, stated)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        # They are listed to check, whatever is decided: no decision is owed.
+        self.assertEqual(report["green"], "yes", report["green"])
+        self.assertIn("Uses what the change changes", report["final_answer"])
+        # Code only its own file uses reaches no one new.
+        private = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["_norm"]}],
+        )
+        self.assertNotIn("not_added", private, private)
+        exported = await plan_loop.export_plan(self.service, plan)
+        again = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertEqual(again, {"page", "top"}, again)
+
+    async def test_the_graph_drafts_the_plan_and_keeps_the_draft(self):
+        repo, snapshot, names = await self.write(SHARED)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Cap how many items a page shows",
+            repo_url=repo,
+            snapshot_id=snapshot,
+            draft=[names["pick"]],
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        self.assertIn("drafted", opened, opened)
+        exported = await plan_loop.export_plan(self.service, plan)
+        steps = {s["id"]: s for s in exported["steps"]}
+        self.assertEqual(len(steps), 1, exported["steps"])
+        (drafted,) = steps
+        self.assertEqual(steps[drafted]["target"], names["pick"])
+        # The draft reaches what changing pick reaches, with nothing said.
+        stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertEqual(stated, {"page", "top"}, stated)
+        # A drafted step is not dropped...
+        gone = await plan_loop.edit_plan(self.service, plan=plan, remove_step=[drafted])
+        self.assertIn("not_removed", gone, gone)
+        # ... nor reworded onto other code: the new step is added, the
+        # drafted one stays.
+        moved = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["_norm"],
+                    "replaces": [drafted],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertIn(drafted, {s["id"] for s in exported["steps"]}, moved)
+        # Reworded on the same code, it is replaced.
+        again = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["pick"],
+                    "signature": "def pick(items, limit, *, strict=False)",
+                    "uses": [],
+                    "replaces": [drafted],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertNotIn(drafted, {s["id"] for s in exported["steps"]}, again)
+        self.assertIn(names["pick"], {s["target"] for s in exported["steps"]})
+
+    async def test_the_graph_starts_from_code_on_the_same_seam(self):
+        # Two functions in different files write the same field and nothing
+        # calls one from the other: a step on one reaches the other because
+        # they share the data, not because the agent named it.
+        repo, snapshot, names = await self.write(
+            {
+                "order.py": "class Order:\n"
+                "    def __init__(self):\n"
+                "        self.status = 'new'\n",
+                "pay.py": "from order import Order\n"
+                "\n"
+                "def mark_paid(o: Order):\n"
+                "    o.status = 'paid'\n",
+                "refund.py": "from order import Order\n"
+                "\n"
+                "def mark_refunded(o: Order):\n"
+                "    o.status = 'refunded'\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Paid orders get a new status",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["mark_paid"]}],
+        )
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        seam = {
+            p["name"]: p.get("how") or ""
+            for p in exported["places"]
+            if p.get("kind") == "stated"
+        }
+        self.assertIn("mark_refunded", seam, exported["places"])
+        self.assertIn("writes the same data", seam["mark_refunded"])
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertIn("mark_refunded", report["final_answer"])
+
+    async def test_adding_to_a_file_does_not_take_over_its_code(self):
+        # New code added to a file changes none of what is already there:
+        # the file's functions stay outside the step, so a function that is
+        # to use the new code needs a step of its own, whose users the
+        # graph reaches.
+        repo, snapshot, names = await self.write(
+            {
+                "service.py": "def list_items():\n    return [1, 2]\n",
+                "page.py": "from service import list_items\n"
+                "\n"
+                "def show():\n"
+                "    return len(list_items())\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Page through items",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "add", "name": "collect_pages", "target": "service.py"}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        held = {
+            p["name"]: p["verdict"]
+            for p in exported["places"]
+            if p["file"] == "service.py"
+        }
+        self.assertNotIn("list_items", held, exported["places"])
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["list_items"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        users = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertIn("show", users, exported["places"])
+
+    async def test_the_graph_clears_code_that_ignores_the_answer(self):
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "def save(item):\n    return len(item)\n",
+                "jobs.py": "from store import save\n"
+                "\n"
+                "def fire(item):\n"
+                "    save(item)\n"
+                "\n"
+                "def count(item):\n"
+                "    n = save(item)\n"
+                "    if n > 3:\n"
+                "        print(n)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Save trims items", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["save"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        self.assertEqual({p["name"] for p in stated}, {"count"}, stated)
+
+    async def test_a_record_step_gives_its_members_not_a_statement(self):
+        repo, snapshot, names = await self.write(
+            {
+                "box.py": "from dataclasses import dataclass\n"
+                "\n"
+                "@dataclass\n"
+                "class Box:\n"
+                "    width: int\n"
+                "    height: int\n",
+                "use.py": "from box import Box\n"
+                "\n"
+                "def grow(b: Box) -> Box:\n"
+                "    return Box(width=b.width + 1, height=b.height)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Boxes get a depth",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["Box"],
+                }
+            ],
+        )
+        self.assertIn("not_added", answer, answer)
+        self.assertIn("members", answer["not_added"][0]["says"])
+        # A header that keeps the members but widens one is a range: added,
+        # and its users are listed to decide.
+        widened = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["Box"],
+                    "signature": "class Box:\n    width: int | None\n    height: int",
+                }
+            ],
+        )
+        self.assertNotIn("not_added", widened, widened)
+
+    async def test_a_statement_lists_what_it_reaches_and_nothing_takes_it_out(self):
+        plan, names = await self.open()
+        answer = await self.step(
+            plan, names, exactly=[{"kind": "range", "why": "results capped"}]
+        )
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        self.assertTrue({"outer", "page"} <= {p["name"] for p in stated}, stated)
+        groups = sorted({p.get("group") for p in stated if p.get("group")})
+        # No verdict takes a place the graph reaches out of the plan.
+        dismissed = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {
+                    "places": groups
+                    or [p["file"] + ":" + str(p["line"]) for p in stated],
+                    "verdict": "not_affected",
+                    "reason": "callers pass their own limit",
+                }
+            ],
+        )
+        self.assertIn("not_decided", dismissed, dismissed)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertEqual(report["green"], "yes", report["green"])
+        self.assertIn("page", report["final_answer"])
+
+    async def test_places_are_decided_only_once_every_step_stands(self):
+        repo, snapshot, names = await self.write(
+            {
+                "box.py": "from dataclasses import dataclass\n"
+                "\n"
+                "@dataclass\n"
+                "class Box:\n"
+                "    width: int\n"
+                "    height: int\n",
+                "use.py": "from box import Box\n"
+                "\n"
+                "def grow(b: Box) -> Box:\n"
+                "    return Box(width=b.width + 1, height=b.height)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Boxes get a depth",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["Box"]}],
+        )
+        self.assertIn("not_added", refused, refused)
+        self.assertEqual(refused["phase"]["now"], "refine", refused)
+        held = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[{"places": ["use.py"], "verdict": "change", "reason": "x"}],
+        )
+        self.assertIn("not_decided", held, held)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertEqual(report["phase"]["now"], "refine", report["phase"])
+        self.assertTrue(report["green"].startswith("not yet"), report["green"])
+        # Withdrawing the refused step ends the refine phase.
+        await plan_loop.edit_plan(self.service, plan=plan, remove_step=[names["Box"]])
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotEqual(report["phase"]["now"], "refine", report["phase"])
+
+    async def green_report(self, files, intent, steps):
+        repo, snapshot, names = await self.write(files)
+        opened = await plan_loop.edit_plan(
+            self.service, intent=intent, repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(self.service, plan=plan, steps=steps(names))
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        undecided = [
+            p["file"] + ":" + str(p["line"])
+            for p in exported["places"]
+            if p.get("kind") == "stated"
+        ]
+        if undecided:
+            await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                decide=[
+                    {"places": undecided, "verdict": "change", "reason": "follows"}
+                ],
+            )
+        report = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["apply"]
+        )
+        self.assertEqual(report["green"], "yes", report["green"])
+        return report
+
+    async def test_a_green_plan_writes_an_added_member_into_each_copy(self):
+        report = await self.green_report(
+            {
+                "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                "src/filter.ts": "export interface Filter {\n"
+                "  id: string;\n  value: string;\n}\n",
+                "src/save.ts": 'import { Filter } from "./filter";\n\n'
+                "export function copy(f: Filter): Filter {\n"
+                "  return {\n    id: f.id,\n    value: f.value,\n  };\n}\n",
+            },
+            "Filters remember a target",
+            lambda names: [
+                {"op": "add", "name": "target", "target": "src/filter.ts:1"}
+            ],
+        )
+        patch = report["apply"]["patch"]
+        self.assertIn("+++ b/src/save.ts", patch)
+        self.assertIn("+    target: f.target,", patch)
+
+    async def test_a_member_added_in_a_file_reaches_the_records_copies(self):
+        # The same member, written as added to the file under its record's
+        # name, is the same change: the record's copies must name it too.
+        report = await self.green_report(
+            {
+                "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                "src/filter.ts": "export interface Filter {\n"
+                "  id: string;\n  value: string;\n}\n",
+                "src/save.ts": 'import { Filter } from "./filter";\n\n'
+                "export function copy(f: Filter): Filter {\n"
+                "  return {\n    id: f.id,\n    value: f.value,\n  };\n}\n",
+            },
+            "Filters remember a target",
+            lambda names: [
+                {"op": "add", "name": "Filter.target", "target": "src/filter.ts"}
+            ],
+        )
+        self.assertIn("+    target: f.target,", report["apply"]["patch"])
+
+    async def test_a_reworded_step_keeps_what_it_breaks_and_a_removed_one_drops_it(
+        self,
+    ):
+        repo, snapshot, names = await self.write(
+            {
+                "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                "src/filter.ts": "export interface Filter {\n"
+                "  id: string;\n  value: string;\n}\n",
+                "src/save.ts": 'import { Filter } from "./filter";\n\n'
+                "export function copy(f: Filter): Filter {\n"
+                "  return {\n    id: f.id,\n    value: f.value,\n  };\n}\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Filters remember a target",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "add", "name": "target", "target": "src/filter.ts:1"}],
+        )
+        step = next(
+            iter(plan_loop._steps(await plan_loop._load(self.service, plan, "draft")))
+        )
+        # Rewording the step in another form keeps what it breaks, so it
+        # replaces the old wording in one change.
+        reworded = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "add",
+                    "name": "Filter.target",
+                    "target": "src/filter.ts",
+                    "replaces": [step],
+                }
+            ],
+        )
+        self.assertIn(f"replaced {step}", reworded["says"], reworded)
+        steps = plan_loop._steps(await plan_loop._load(self.service, plan, "draft"))
+        self.assertNotIn(step, steps)
+        step = next(iter(steps))
+        # Removing it is a design choice: the copies leave with it.
+        removed = await plan_loop.edit_plan(self.service, plan=plan, remove_step=[step])
+        self.assertNotIn("not_removed", removed, removed)
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertFalse(
+            [p for p in exported["places"] if p["file"] == "src/save.ts"],
+            exported["places"],
+        )
+
+    async def test_a_green_plan_passes_a_new_parameter_where_callers_have_it(self):
+        report = await self.green_report(
+            {
+                "lib.py": "def pick(items):\n    return items\n",
+                "use.py": "from lib import pick\n"
+                "\n"
+                "def page(items, limit):\n"
+                "    return pick(items)\n"
+                "\n"
+                "def top(items):\n"
+                "    return pick(items)\n",
+            },
+            "Pick takes a limit",
+            lambda names: [
+                {
+                    "op": "change_signature",
+                    "target": names["pick"],
+                    "signature": "def pick(items, limit)",
+                    "callers": "change",
+                }
+            ],
+        )
+        applied = report["apply"]
+        self.assertIn("+    return pick(items, limit)", applied["patch"])
+        self.assertTrue(
+            any("top" in line and "limit" in line for line in applied["left_to_you"]),
+            applied,
+        )
+
+    async def test_a_green_plan_lists_the_calls_the_graph_could_not_place(self):
+        repo, snapshot, names = await self.write(SHARED)
+        async with self.service.driver.session(database=self.service.database) as s:
+            await s.run(
+                "CREATE (:UnresolvedCall {repo_url: $repo, snapshot_id: $snap, "
+                "name: 'pick', callee: 'x.pick', reason: 'scip_no_occurrence', "
+                "status: 'unresolved', file_path: 'far.py', line: 7}), "
+                "(:UnresolvedCall {repo_url: $repo, snapshot_id: $snap, "
+                "name: 'pick', callee: 'lib.pick', reason: 'scip_external', "
+                "status: 'unresolved', file_path: 'lib.py', line: 3})",
+                repo=repo,
+                snap=snapshot,
+            )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Cap pages", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await self.step(plan, names)
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[
+                {
+                    "places": [p["file"] + ":" + str(p["line"]) for p in stated],
+                    "verdict": "not_affected",
+                    "reason": "callers pass their own limit",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertEqual(report["green"], "yes", report["green"])
+        calls = report["blind_spots"]["unlinked_calls"]
+        # The library call is placed outside the repository: not a blind spot.
+        self.assertEqual(len(calls), 1, calls)
+        self.assertTrue(calls[0].startswith("far.py:7"), calls)
+
+    async def test_input_reaches_callers_through_those_that_pass_it_on(self):
+        plan, names = await self.open()
+        await self.step(plan, names, exactly=["input"])
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertTrue({"page", "outer"} <= stated, stated)
+
+    async def test_a_step_cannot_say_nothing_changes(self):
+        plan, names = await self.open()
+        refused = await self.step(
+            plan, names, exactly=[{"kind": "same", "why": "only faster"}]
+        )
+        self.assertIn("not_added", refused, refused)
+        self.assertIn("no same", refused["not_added"][0]["says"])
+
+
+@unittest.skipUnless(
+    os.environ.get("DEEPTHOUGHT_NEO4J_URI"), "Provision isolated Neo4j"
+)
+class MiddlewareClientTests(unittest.IsolatedAsyncioTestCase):
+    """A check that runs in front of routes as middleware reaches the
+    clients of those routes, as a check inside their handlers does."""
+
+    asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
+    remove = test_plan_check.PlanCheckTests.remove
+
+    async def test_a_changed_middleware_check_reaches_the_clients_of_its_routes(self):
+        repo = "plan-" + uuid4().hex
+        self.repos.append(repo)
+        scope = {"repo_url": repo, "snapshot_id": "s"}
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "CREATE (check:Function $s) SET check.name = 'check', "
+                    "check.qualified_name = 'r::auth.go::check', "
+                    "check.file_path = 'auth.go' "
+                    "CREATE (guard:Function $s) SET guard.name = 'guard', "
+                    "guard.qualified_name = 'r::auth.go::guard', "
+                    "guard.file_path = 'auth.go' "
+                    "CREATE (guard)-[:CALLS {line: 3}]->(check) "
+                    # Middleware made by a function: the function it
+                    # returns runs the check.
+                    "CREATE (made:Function $s) SET made.name = 'session', "
+                    "made.qualified_name = 'r::auth.go::session', "
+                    "made.file_path = 'auth.go' "
+                    "CREATE (inner:Function $s) SET inner.name = 'session.(returned)', "
+                    "inner.file_path = 'auth.go' "
+                    "CREATE (made)-[:CONTAINS]->(inner) "
+                    "CREATE (inner)-[:CALLS {line: 7}]->(check) "
+                    "CREATE (admin:Function $s) SET admin.name = 'admin', "
+                    "admin.file_path = 'admin.go' "
+                    "CREATE (settings:Contract $s) SET settings.name = 'PUT /settings' "
+                    "CREATE (admin)-[:HANDLES {middleware: "
+                    "['r::auth.go::session']}]->(settings) "
+                    "CREATE (form:Function $s) SET form.name = 'saveSettings', "
+                    "form.file_path = 'ui/settings.ts' "
+                    "CREATE (form)-[:REQUESTS {line: 2}]->(settings) "
+                    "CREATE (handler:Function $s) SET handler.name = 'list', "
+                    "handler.file_path = 'items.go' "
+                    "CREATE (open:Function $s) SET open.name = 'health', "
+                    "open.file_path = 'items.go' "
+                    "CREATE (guarded:Contract $s) SET guarded.name = 'GET /items' "
+                    "CREATE (public:Contract $s) SET public.name = 'GET /health' "
+                    "CREATE (handler)-[:HANDLES {middleware: "
+                    "['r::auth.go::guard']}]->(guarded) "
+                    "CREATE (open)-[:HANDLES {middleware: []}]->(public) "
+                    "CREATE (screen:Function $s) SET screen.name = 'loadItems', "
+                    "screen.file_path = 'ui/items.ts' "
+                    "CREATE (probe:Function $s) SET probe.name = 'ping', "
+                    "probe.file_path = 'ui/ping.ts' "
+                    "CREATE (screen)-[:REQUESTS {line: 9}]->(guarded) "
+                    "CREATE (probe)-[:REQUESTS {line: 4}]->(public)",
+                    s=scope,
+                )
+            ).consume()
+            ids = [
+                r["id"]
+                async for r in await session.run(
+                    "MATCH (n {repo_url: $repo, name: 'check'}) "
+                    "RETURN elementId(n) AS id",
+                    repo=repo,
+                )
+            ]
+            rows = await plan_statements.reached(
+                session, {"kind": "range"}, ids, [], repo, "s"
+            )
+        self.assertEqual(
+            {(r["name"], r["via"]) for r in rows},
+            {("loadItems", "GET /items"), ("saveSettings", "PUT /settings")},
+        )

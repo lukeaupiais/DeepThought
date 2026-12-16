@@ -5,9 +5,9 @@ import dataclasses
 import itertools
 import unittest
 
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.model import HttpRequest, HttpRoute
-from deepthought.service_contracts.resolve import (
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.model import HttpRequest, HttpRoute
+from deepthought.analysis.tools.service_contracts.resolve import (
     HTTP_PATH,
     HTTP_REQUEST_BASE,
     HTTP_UNKNOWN_BASE,

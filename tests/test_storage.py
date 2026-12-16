@@ -4,13 +4,14 @@ import asyncio
 import unittest
 from copy import deepcopy
 
-from deepthought.analysis_tools.contracts import (
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.storage.graph import BatchConfig, WriteCoordinator
+from deepthought.storage.graph import BatchConfig
+from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 from deepthought.storage.graph.encoding import decode_properties, encode_properties
 from deepthought.storage.graph.writer import _prepare
 
@@ -213,6 +214,9 @@ class StorageAdmissionTests(unittest.TestCase):
         # A partial run's warnings say why; settled ones are left out.
         secondary.metadata.warnings[:] = [
             "grammar_gap: a.go: settled",
+            # Named on the run, never why it is partial.
+            "dependencies_unavailable: scip-python: dependencies partial: "
+            "crcmod==1.7; calls into them bind nowhere",
             "syntax_error: b.rb: Source contains syntax errors",
         ]
         result = asyncio.run(

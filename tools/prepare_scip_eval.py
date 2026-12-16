@@ -10,10 +10,10 @@ from pathlib import Path
 
 import scip_eval_grader as scip_eval_grader  # register the trusted scenario grader
 from deepthought.evaluation.neo4j import prepare_neo4j
-from deepthought.graph_cli import connection_settings
+from deepthought.apps.graph_cli import connection_settings
 
 
-# MCP tools each condition's actors may call; all exist in deepthought.graph_mcp.
+# MCP tools each condition's actors may call; all exist in deepthought.apps.mcp_server.
 TREE_TOOLS = ("searchCodeElements", "getCodeContext", "getFileStructure", "queryGraph")
 SCIP_TOOLS = TREE_TOOLS + ("findReferences", "getFileDependencies")
 

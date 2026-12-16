@@ -9,9 +9,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts import redis_lists, redis_streams
-from deepthought.service_contracts.redis_pubsub import _stream_keys
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.service_contracts import redis_lists, redis_streams
+from deepthought.analysis.tools.service_contracts.redis_pubsub import _stream_keys
 from go_stubs import go_mod, go_stub_files, needs_go
 
 PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -66,7 +66,7 @@ func Run(ctx context.Context, rdb *redis.Client, name string) {
 
 
 def _parse(language, suffix, source):
-    from deepthought.syntax import make_parser, parse_source
+    from deepthought.analysis.tools.tree_sitter.syntax import make_parser, parse_source
 
     return parse_source(make_parser(language, suffix), language, suffix, source)
 
@@ -82,7 +82,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(redis_streams.go_arguments("Get"), ())
 
     def test_node_redis_4_command_map_symbols_name_the_method(self):
-        from deepthought.service_contracts.redis_pubsub import _REDIS_METHOD
+        from deepthought.analysis.tools.service_contracts.redis_pubsub import (
+            _REDIS_METHOD,
+        )
 
         found = _REDIS_METHOD.match(
             "scip-typescript npm @redis/client 1.5.8 dist/lib/client/"

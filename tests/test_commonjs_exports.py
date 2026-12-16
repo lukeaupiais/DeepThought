@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import ts_facts
+from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
 from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -29,7 +29,7 @@ app.get('/x', home.show);
 @unittest.skipUnless(READY, "tree-sitter-javascript is not installed")
 class CommonJsExportTests(unittest.TestCase):
     def test_exported_functions_are_declared(self):
-        from deepthought.syntax import extract, make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import extract, make_parser
 
         tree = make_parser("javascript", ".js").parse(CONTROLLER)
         found = [

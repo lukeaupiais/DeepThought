@@ -8,7 +8,7 @@ value, or unknown. A write in a loop leaves the variable unknown."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.folding import (
     ALTERNATIVES,
     PLACEHOLDER,
     Folder,
@@ -27,7 +27,7 @@ READY = all(
 
 
 def _values(language, extension, code, needle):
-    from deepthought.syntax import make_parser
+    from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
     tree = make_parser(language, extension).parse(code.encode())
     at = code.rindex(needle)
