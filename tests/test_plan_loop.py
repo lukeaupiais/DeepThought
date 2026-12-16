@@ -4710,6 +4710,83 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("not_added", refused, refused)
         self.assertIn("no same", refused["not_added"][0]["says"])
 
+    async def test_a_failure_reaches_exact_places_and_check_is_no_kind(self):
+        plan, names = await self.open()
+        refused = await self.step(plan, names, exactly=["check"])
+        self.assertIn("not_added", refused, refused)
+        self.assertIn("failure", refused["not_added"][0]["says"])
+        answer = await self.step(
+            plan, names, exactly=[{"kind": "failure", "why": "refuses no items"}]
+        )
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        self.assertTrue(stated, exported["places"])
+        failing = [p for p in stated if "how it fails" in p.get("group_label", "")]
+        self.assertTrue(failing, stated)
+        self.assertEqual({p["tier"] for p in failing}, {"exact"}, failing)
+        self.assertTrue(
+            all(p["group_label"].startswith("exact: ") for p in failing), failing
+        )
+
+    async def test_every_kind_has_a_tier(self):
+        for kind in plan_statements.KINDS:
+            self.assertIn(plan_statements.tier(kind), ("exact", "grouped"))
+        self.assertEqual(plan_statements.tier("shape"), "exact")
+        self.assertEqual(plan_statements.tier("failure"), "exact")
+        for kind in ("range", "effects", "order", "users"):
+            self.assertEqual(plan_statements.tier(kind), "grouped")
+
+
+@unittest.skipUnless(
+    os.environ.get("DEEPTHOUGHT_NEO4J_URI"), "Provision isolated Neo4j"
+)
+class EffectsAndOrderTests(unittest.IsolatedAsyncioTestCase):
+    """A changed write reaches the code that reads what is written, and a
+    changed order reaches the callers too."""
+
+    asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
+    remove = test_plan_check.PlanCheckTests.remove
+
+    async def test_effects_reach_readers_and_order_reaches_callers(self):
+        repo = "plan-" + uuid4().hex
+        self.repos.append(repo)
+        scope = {"repo_url": repo, "snapshot_id": "s"}
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "CREATE (save:Function $s) SET save.name = 'save', "
+                    "save.file_path = 'store.py' "
+                    "CREATE (orders:Table $s) SET orders.name = 'orders' "
+                    "CREATE (save)-[:WRITES {line: 3}]->(orders) "
+                    "CREATE (report:Function $s) SET report.name = 'report', "
+                    "report.file_path = 'report.go' "
+                    "CREATE (report)-[:READS {line: 8}]->(orders) "
+                    "CREATE (checkout:Function $s) SET checkout.name = 'checkout', "
+                    "checkout.file_path = 'shop.ts' "
+                    "CREATE (checkout)-[:CALLS {line: 5}]->(save)",
+                    s=scope,
+                )
+            ).consume()
+            ids = [
+                r["id"]
+                async for r in await session.run(
+                    "MATCH (n {repo_url: $repo, name: 'save'}) "
+                    "RETURN elementId(n) AS id",
+                    repo=repo,
+                )
+            ]
+            effects = await plan_statements.reached(
+                session, {"kind": "effects"}, ids, [], repo, "s"
+            )
+            order = await plan_statements.reached(
+                session, {"kind": "order"}, ids, [], repo, "s"
+            )
+        self.assertEqual({r["name"] for r in effects}, {"report"})
+        self.assertEqual({r["name"] for r in order}, {"report", "checkout"})
+
 
 @unittest.skipUnless(
     os.environ.get("DEEPTHOUGHT_NEO4J_URI"), "Provision isolated Neo4j"

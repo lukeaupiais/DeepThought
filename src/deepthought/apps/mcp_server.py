@@ -883,11 +883,16 @@ def create_server(instructions=None):
               readers of data it writes: the graph, not the step, says who
               may see a difference. ``exactly`` [{"kind", "part", "why",
               "of"}] adds places further away: range (what it returns or
-              answers covers more or less), check (a check it makes is
-              added, removed or moved), input (it needs more from what it is
+              answers covers more or less), failure (how it fails, what it
+              refuses or a check it makes changes), effects (what it writes,
+              sends or deletes changes), order (when it runs, or what runs
+              before it, changes), input (it needs more from what it is
               given: callers through pass-through callers), every (the
               change applies to every user of one shared declaration:
-              ``of``), or shape (give the header instead). A step on a data
+              ``of``), or shape (give the header instead). Shape and
+              failure places are exact (each reads the changed part or
+              handles the failure, or not); the others come grouped by how
+              they use the changed thing. A step on a data
               record other files use gives the record's members. Each place
               reached this way is listed by group, each to decide (change
               or not_affected with a reason); the report's final answer is
