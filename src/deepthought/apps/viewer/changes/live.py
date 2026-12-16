@@ -116,8 +116,18 @@ def changed_since(workspace, commit):
     return sorted(paths)
 
 
-def index_command(workspace, repo_url, *, previous=None, write=None):
-    """The ``deepthought-graph index`` command for one workspace."""
+def index_command(
+    workspace,
+    repo_url,
+    *,
+    previous=None,
+    write=None,
+    keys=None,
+    replace=None,
+):
+    """The ``deepthought-graph index`` command for one workspace: with
+    ``keys``, the written records' keys are kept there; with ``replace``
+    too, that snapshot is changed into the new one in place."""
     command = [
         sys.executable,
         "-m",
@@ -128,9 +138,19 @@ def index_command(workspace, repo_url, *, previous=None, write=None):
         repo_url,
     ]
     if previous is not None and Path(previous).is_file():
-        command += ["--previous-artifact", str(previous)]
+        # The watcher wrote the artifact itself: it is read whatever its size.
+        command += [
+            "--previous-artifact",
+            str(previous),
+            "--max-artifact-bytes",
+            str(max(1, Path(previous).stat().st_size)),
+        ]
     if write is not None:
         command += ["--write-artifact", str(write)]
+    if keys is not None:
+        command += ["--record-keys", str(keys)]
+        if replace is not None and Path(keys).is_file():
+            command += ["--replace-snapshot", replace]
     return command
 
 
@@ -176,6 +196,7 @@ class LiveWorkspace:
         interval=INTERVAL_SECONDS,
         settle=SETTLE_SECONDS,
         scratch=None,
+        held=None,
     ):
         self.workspace = Path(workspace).resolve()
         if not self.workspace.is_dir():
@@ -183,9 +204,11 @@ class LiveWorkspace:
         self.repo_url = repo_url
         self._index, self._drop = index, drop
         self._commits, self._snapshot_of = commits, snapshot_of
+        self._held = held
         self.interval, self.settle = interval, settle
         self._scratch = Path(scratch or tempfile.mkdtemp(prefix="deepthought-live-"))
         self._artifact = self._scratch / "analysis.json"
+        self._keys = self._scratch / "records.json"
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
         self._seen = {}
@@ -196,6 +219,8 @@ class LiveWorkspace:
         self.snapshot_id = None
         self.indexed_at = None
         self.seconds = None
+        # How the last save was written: "in place" or "in full".
+        self.written = None
         self.saved = []
         self.base = {
             "ref": "HEAD",
@@ -221,6 +246,7 @@ class LiveWorkspace:
             "version": self.version,
             "indexed_at": self.indexed_at,
             "seconds": self.seconds,
+            "written": self.written,
             "saved": self.saved[:LISTED_FILES],
             "base": dict(self.base),
             "changed_files": changed[:LISTED_FILES],
@@ -287,6 +313,14 @@ class LiveWorkspace:
             )
             self.state, self.saved = "indexing", saved
             started = time.monotonic()
+            # A save changes the last live snapshot into the new one in
+            # place when nothing else needs it: only the records that
+            # changed are written.
+            replace = (
+                self.snapshot_id
+                if self.snapshot_id and await self._disposable(self.snapshot_id)
+                else None
+            )
             try:
                 report = await self._index(
                     index_command(
@@ -294,6 +328,8 @@ class LiveWorkspace:
                         self.repo_url,
                         previous=self._artifact,
                         write=self._artifact,
+                        keys=self._keys,
+                        replace=replace,
                     )
                 )
             except Exception as error:  # noqa: BLE001 -- shown to the person
@@ -302,6 +338,9 @@ class LiveWorkspace:
             self.seconds = round(time.monotonic() - started, 1)
             self.indexed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             previous, snapshot = self.snapshot_id, report["snapshot_id"]
+            self.written = "in place" if report.get("replaced") else "in full"
+            if report.get("replaced"):
+                self._made.discard(report["replaced"])
             if previous != snapshot:
                 if await self._commits(snapshot) == []:
                     self._made.add(snapshot)
@@ -313,14 +352,20 @@ class LiveWorkspace:
                 self.base.update(snapshot_id=snapshot, state="ready", error=None)
             self.state, self.error = "ready", None
 
-    async def _forget(self, snapshot):
-        """Delete a live snapshot this watcher wrote once nothing uses it."""
-        if (
+    async def _disposable(self, snapshot):
+        """Whether ``snapshot`` is a live snapshot this watcher wrote that
+        nothing else needs: not the base, linked to no commit, and held by
+        nothing else in the store (a plan made on it)."""
+        return (
             snapshot in self._made
-            and snapshot != self.snapshot_id
             and snapshot != self.base["snapshot_id"]
             and not await self._commits(snapshot)
-        ):
+            and not (self._held is not None and await self._held(snapshot))
+        )
+
+    async def _forget(self, snapshot):
+        """Delete a live snapshot this watcher wrote once nothing uses it."""
+        if snapshot != self.snapshot_id and await self._disposable(snapshot):
             self._made.discard(snapshot)
             await self._drop(snapshot)
 
@@ -417,7 +462,7 @@ def for_store(driver, database, workspace, repo_url, **options):
             row = await result.single()
             return row["snapshot_id"] if row else None
 
-    async def drop(snapshot_id):
+    async def held(snapshot_id):
         # A plan made on a live snapshot keeps it: the plan is checked
         # against the snapshot it was made on.
         async with driver.session(
@@ -430,8 +475,9 @@ def for_store(driver, database, workspace, repo_url, **options):
                 snapshot_id=snapshot_id,
             )
             row = await result.single()
-        if row and row["plans"]:
-            return
+        return bool(row and row["plans"])
+
+    async def drop(snapshot_id):
         await writer.drop(repo_url, snapshot_id)
 
     return LiveWorkspace(
@@ -440,5 +486,6 @@ def for_store(driver, database, workspace, repo_url, **options):
         drop=drop,
         commits=commits,
         snapshot_of=snapshot_of,
+        held=held,
         **options,
     )
