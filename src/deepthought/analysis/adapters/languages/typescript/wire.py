@@ -3,7 +3,9 @@ the property's own name, as JSON.stringify writes an object's own
 enumerable properties and JSON.parse reads them back
 (https://tc39.es/ecma262/#sec-json.stringify). The fields of an
 interface, a class (its instance fields and constructor parameter
-properties; not static or #private ones) or an object type alias."""
+properties; not static or #private ones) or an object type alias. A
+type keyed only by HTTP status codes holds one reply document per status;
+its 2xx entries are the body."""
 
 from deepthought.analysis.tools.service_contracts.contributions import WireNames
 
@@ -36,6 +38,30 @@ def _name(node, content):
     return None
 
 
+def _status_map(body, content):
+    """The body entries of a type keyed only by HTTP status codes, as
+    clients generated from an OpenAPI document type a call's replies
+    (``{200: Item; 404: unknown}``): each reply is a document of its own,
+    and the success (2xx) entries hold the body a caller gets, so their
+    fields are the holder's. None for any other type."""
+    entries = [
+        m for m in ([] if body is None else body.named_children) if m.type != "comment"
+    ]
+    codes = []
+    for member in entries:
+        name = member.child_by_field_name("name")
+        if member.type != "property_signature" or name is None:
+            return None
+        text = content[name.start_byte : name.end_byte].decode(errors="replace")
+        text = text.strip("'\"")
+        if not (text.isdigit() and len(text) == 3 and "1" <= text[0] <= "5"):
+            return None
+        codes.append((text, member.start_point[0] + 1))
+    if not codes:
+        return None
+    return [(code, at, None) for code, at in codes if code[0] == "2"]
+
+
 def members(tree, content, line, sending):
     """[(member, line, name)] of the type named on ``line``."""
     declaration = _declaration(tree.root_node, line - 1)
@@ -46,6 +72,9 @@ def members(tree, content, line, sending):
         if declaration.type == "type_alias_declaration"
         else declaration.child_by_field_name("body")
     )
+    statuses = _status_map(body, content)
+    if statuses is not None:
+        return statuses
     found = []
     for member in [] if body is None else body.named_children:
         at = member.start_point[0] + 1

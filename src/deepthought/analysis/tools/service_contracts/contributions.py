@@ -50,9 +50,10 @@ serialize their types to. ``members(tree, content, line, sending)``,
 given a parsed source file and the line naming a type declared in it,
 returns ``[(member, line, name)]``: each field of the type that travels
 in the document, the line declaring it and the name it travels under.
-``sending`` tells whether the type is written or read. An embedded type
-whose fields the serializer flattens into the holder is listed with
-member None and name None; a field never sent is left out.
+``sending`` tells whether the type is written or read. A member whose
+fields the serializer flattens into the holder (an embedded type, or the
+body entry of a map of replies by status code) is listed with name None,
+member None for an embedded type; a field never sent is left out.
 ``fold_case``: the serializer matches names case-insensitively when it
 reads a document.
 """
