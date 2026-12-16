@@ -161,13 +161,12 @@ def _changes(project, root, request, text, resource, offset):
                     f"{parameter.name}: give a default or the value they pass",
                 )
             index = len(ordinary) if parameter.index is None else parameter.index
-            if index > len(ordinary):
+            if index > len(names) - (1 if node.args.kwarg else 0):
                 return Outcome(
-                    False,
-                    f"{request.name} takes only {len(ordinary)} ordinary parameters",
+                    False, f"{parameter.name} cannot follow {request.name}'s **kwargs"
                 )
             defaulted = len(ordinary) - len(node.args.defaults)
-            if parameter.default is None and index > defaulted:
+            if parameter.default is None and defaulted < index <= len(ordinary):
                 return Outcome(
                     False,
                     f"{parameter.name} has no default but follows a parameter "
@@ -176,6 +175,7 @@ def _changes(project, root, request, text, resource, offset):
         signature = change_signature.ChangeSignature(project, resource, offset)
         definition = functionutils.DefinitionInfo.read(signature.pyname.get_object())
         changer = _Calls(definition, request.op, index, parameter, names)
+        changer.ordinary = len(ordinary)
         # Calls that pass nothing new keep their text: only a value to pass
         # or an argument to drop touches them.
         if request.op == ADD_PARAMETER and parameter.value is None:
@@ -254,6 +254,7 @@ class _Calls:
         self.index = index
         self.parameter = parameter
         self.names = names
+        self.ordinary = len(names)
         self.calls = True
 
     def change_definition(self, code):
@@ -285,6 +286,13 @@ class _Calls:
                     strict=True,
                 )
             )
+            defaults.update(
+                (a.arg, d)
+                for a, d in zip(
+                    tree.args.kwonlyargs, tree.args.kw_defaults, strict=True
+                )
+                if d is not None
+            )
             ends = [
                 _span(text, starts, defaults[a.arg])[1] if a.arg in defaults else e
                 for a, (_, e) in zip(_declared(tree), spans, strict=True)
@@ -292,6 +300,14 @@ class _Calls:
             indent = _own_lines(text, [a for a, _ in spans])
             if self.index < len(spans):
                 at = spans[self.index][0]
+                if (
+                    self.index == len(ordinary)
+                    and tree.args.vararg is None
+                    and tree.args.kwonlyargs
+                ):
+                    # Right after the ordinary parameters, before a bare
+                    # ``*`` that opens the keyword-only ones.
+                    at = text.rindex("*", 0, at)
                 gap = ",\n" + indent if indent is not None else ", "
                 text = text[:at] + written + gap + text[at:]
             elif spans:
@@ -357,7 +373,9 @@ class _Calls:
         starts = _offsets(text)
         shift = 1 if info.implicit_arg or info.constructor else 0
         args = list(call.args)
-        if any(isinstance(a, ast.Starred) for a in args) and self.op == ADD_PARAMETER:
+        if self.op == ADD_PARAMETER and (
+            self.index > self.ordinary or any(isinstance(a, ast.Starred) for a in args)
+        ):
             slot = None
         else:
             slot = self.index - shift
