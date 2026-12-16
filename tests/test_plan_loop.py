@@ -464,6 +464,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         use = [p for p in exported["places"] if p["name"].endswith("use")]
         self.assertEqual(use[0]["auto"], "suggested", use)
         self.assertEqual(use[0]["verdict"], "change", use)
+        self.assertEqual(use[0]["tier"], "exact", use)
         self.assertFalse(use[0]["decided"])
         answer = plan_loop.final_answer(exported)
         self.assertIn("`use`", answer.split("## Reached")[0], answer)
@@ -4231,6 +4232,39 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             all(p["group_label"].startswith("exact: ") for p in failing), failing
         )
+        # outer only hands the failure on: its caller is where it lands.
+        self.assertIn("top", {p["name"] for p in failing}, failing)
+        self.assertNotIn("outer", {p["name"] for p in failing}, failing)
+
+    async def test_a_grouped_place_names_the_tests_that_run_it(self):
+        repo, snapshot, names = await self.write(
+            {
+                **SHARED,
+                "tests/test_app.py": "from app import page\n"
+                "\n"
+                "def test_page():\n"
+                "    assert page([]) == []\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Cap how many items a page shows",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await self.step(plan, names, exactly=[{"kind": "range", "why": "capped"}])
+        exported = await plan_loop.export_plan(self.service, plan)
+        page = [p for p in exported["places"] if p["name"] == "page"]
+        self.assertTrue(page, exported["places"])
+        self.assertEqual(page[0]["tier"], "grouped", page)
+        self.assertEqual(page[0]["tests"], ["tests/test_app.py::test_page"], page)
+        self.assertIn("run by 1 test(s)", page[0]["group_label"], page)
 
     async def test_every_kind_has_a_tier(self):
         for kind in plan_statements.KINDS:
