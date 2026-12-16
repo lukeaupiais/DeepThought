@@ -155,6 +155,9 @@ class Use:
     # stopping branch leaves by (``result_use.tested``).
     decides: str | None = None
     stops_with: str | None = None
+    # WRITES_FIELD: the sites that assign a null literal (``None``, ``nil``,
+    # ``null``, ``undefined``): they leave the field without a value.
+    empty_sites: int = 0
 
     @property
     def rule_id(self):
@@ -387,7 +390,14 @@ class _Copies(_Writes):
             child = parent
         return None
 
-    def __call__(self, file, line, column):
+    _NULLS = {"none", "nil", "null", "undefined"}
+
+    def empty(self, file, line, column):
+        """Whether the write at the position assigns a null literal."""
+        value = self._assigned(file, line, column)
+        return value is not None and value.type in self._NULLS
+
+    def _assigned(self, file, line, column):
         language, tree = self._tree(file)
         if tree is None:
             return None
@@ -403,6 +413,10 @@ class _Copies(_Writes):
                 value = value.named_children[0]
                 continue
             break
+        return value
+
+    def __call__(self, file, line, column):
+        value = self._assigned(file, line, column)
         member = self._ACCESS.get(value.type) if value is not None else None
         if member is None:
             return None
@@ -1143,7 +1157,9 @@ def bind_uses(result: AnalysisResult, indexes, root):
     copied = []
     grouped = {}
 
-    def record(kind, source, file, target, site, view, returned=False, test=None):
+    def record(
+        kind, source, file, target, site, view, returned=False, test=None, empty=False
+    ):
         key = (kind, source.id if source else file, target)
         earlier = grouped.get(key)
         if earlier is None:
@@ -1156,6 +1172,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 {site[0]},
                 returned,
                 test,
+                int(empty),
             ]
         else:
             earlier[2] = min(earlier[2], site)
@@ -1163,6 +1180,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             earlier[5].add(site[0])
             earlier[6] = earlier[6] or returned
             earlier[7] = _stronger(earlier[7], test)
+            earlier[8] += int(empty)
 
     def references_at(file, at, view):
         line, column = at
@@ -1336,6 +1354,8 @@ def bind_uses(result: AnalysisResult, indexes, root):
                     if target_kind in (READS_FIELD, READS_VALUE)
                     else (None, None)
                 ),
+                target_kind == WRITES_FIELD
+                and copies.empty(reference.file, reference.line, column),
             )
             if target_kind == USES_TYPE:
                 for field in held_annotations.fields(
@@ -1387,6 +1407,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             tuple(sorted(lines)[:_LINES]),
             returned,
             *(test or (None, None)),
+            empty,
         )
         for (kind, _, target), (
             file,
@@ -1397,6 +1418,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             lines,
             returned,
             test,
+            empty,
         ) in grouped.items()
     ]
     uses.sort(key=lambda u: (u.file, u.line, u.column, u.kind, u.target_id))

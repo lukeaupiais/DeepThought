@@ -535,13 +535,14 @@ def _spans(row):
 
 _FIELD_READS = (
     "MATCH (d)-[r:READS_FIELD]->(f:Field) WHERE elementId(d) IN $ids "
-    "RETURN elementId(d) AS id, r.line AS line, f.name AS name, elementId(f) AS field"
+    "RETURN elementId(d) AS id, r.line AS line, r.lines AS lines, f.name AS name, "
+    "elementId(f) AS field"
 )
 
 _FIELD_WRITES = (
     "MATCH (f:Field) WHERE elementId(f) IN $ids "
     "OPTIONAL MATCH ()-[w:WRITES_FIELD]->(f) "
-    "WITH f, collect(w {.file_path, .line, .sites}) AS writes "
+    "WITH f, collect(w {.file_path, .line, .sites, .empty_sites}) AS writes "
     "OPTIONAL MATCH (g:Field)-[c:COPIES_FIELD]->(f) "
     "RETURN elementId(f) AS id, f.writes_complete AS complete, writes, "
     "collect(c {.file_path, .line, .sites, source: elementId(g)}) AS copies"
@@ -550,9 +551,9 @@ _FIELD_WRITES = (
 
 async def _empty_fields(read, fields):
     """The ``fields`` (element ids) that never hold a value: the index has
-    all their writes (``writes_complete``) and each write copies a field
-    that never holds one (``COPIES_FIELD`` at the same place), or there is
-    none. A write the index counts more than once at one place is not
+    all their writes (``writes_complete``) and each write assigns a null
+    literal (``empty_sites``) or copies a field that never holds one
+    (``COPIES_FIELD`` at the same place), or there is none. A write the index counts more than once at one place is not
     matched, so the field holds a value."""
     info = {}
     ask = set(fields)
@@ -582,6 +583,9 @@ async def _empty_fields(read, fields):
                 copies.setdefault((c["file_path"], c["line"]), []).append(c["source"])
         result = True
         for w in row["writes"]:
+            if (w.get("empty_sites") or 0) == (w.get("sites") or 1):
+                # Every site assigns a null literal.
+                continue
             sources = copies.get((w["file_path"], w["line"]))
             if (
                 w.get("line") is None
@@ -613,7 +617,8 @@ async def _runs_nothing(read, facts):
     ids = sorted(asked)
     for at in range(0, len(ids), 500):
         for row in await read(_FIELD_READS, ids=ids[at : at + 500]):
-            reads[(row["id"], row["line"])].append(row)
+            for line in {row["line"], *(row.get("lines") or ())}:
+                reads[(row["id"], line)].append(row)
     candidates = {}
     for node in asked:
         for r in facts[node]:

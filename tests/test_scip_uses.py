@@ -1241,3 +1241,39 @@ class ScriptKeyedWritesTest(unittest.TestCase):
             self.assertFalse(writes("item.tsx", *at(8, "postId")))
             # A computed key reads the expression.
             self.assertFalse(writes("item.tsx", *at(8, "key")))
+
+
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-go"])
+    and shutil.which("go")
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-go, Go and the scip extra",
+)
+class NullWritesTest(unittest.TestCase):
+    """A write of a null literal leaves the field without a value; a field
+    whose every write the index has is marked so."""
+
+    def test_go(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "go.mod").write_text("module example.com/shop\n\ngo 1.21\n")
+            (root / "main.go").write_text(
+                "package main\n\n"
+                "type S struct {\n\th func()\n\tg func()\n\tp func()\n}\n\n"
+                "func f() {}\n\n"
+                "func reset(s *S) {\n\ts.h = nil\n\ts.g = f\n}\n\n"
+                "func main() {\n\tq := &S{}\n\t_ = &q.p\n}\n"
+            )
+            output, edges = _edges(root, ("go",))
+            self.assertEqual(
+                edges[("WRITES_FIELD", "reset", "S.h")].get("empty_sites"), 1
+            )
+            self.assertNotIn("empty_sites", edges[("WRITES_FIELD", "reset", "S.g")])
+            complete = {
+                n.properties["name"]: n.properties.get("writes_complete", False)
+                for n in output.nodes
+                if "Field" in n.labels
+            }
+            # p's address is taken: anything may write it.
+            self.assertEqual(complete, {"S.h": True, "S.g": True, "S.p": False})

@@ -2,7 +2,8 @@
 
 So far it registers its refactoring engine (rope) and formatter (black)
 with the refactor tool,
-and the names its fields travel under in JSON with the service-contracts
+the names its fields travel under in JSON with the service-contracts
+tool, and the field writes the index does not record with the tree-sitter
 tool;
 its other parts still reach the tools directly while the language is
 brought into the plugin template.
@@ -10,10 +11,12 @@ brought into the plugin template.
 
 from deepthought.analysis.tools.refactor.contributions import ENGINES, FORMATTERS
 from deepthought.analysis.tools.service_contracts.contributions import WIRE_NAMES
+from deepthought.analysis.tools.tree_sitter.contributions import UNNAMED_FIELD_WRITES
 from deepthought.core.plugins import Plugin
 
 from .format import FORMATTER
 from .refactor import ENGINE
+from .tree_sitter import scan as unnamed_field_writes
 from .wire import WIRE_NAMES as FIELD_NAMES
 
 
@@ -21,6 +24,7 @@ def register(registry):
     registry.contribute(ENGINES, ENGINE)
     registry.contribute(FORMATTERS, FORMATTER)
     registry.contribute(WIRE_NAMES, FIELD_NAMES)
+    registry.contribute(UNNAMED_FIELD_WRITES, unnamed_field_writes)
 
 
 PLUGIN = Plugin(
