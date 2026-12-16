@@ -184,12 +184,16 @@ def _prepare(output, repo_url, snapshot_id, source_snapshot=None):
                 }
             target = nodes[qname]
             if not set(labels) <= set(target["labels"]):
-                raise ValueError("Relationship endpoint match does not match its node")
+                raise ValueError(
+                    "Relationship endpoint match does not match its node: %s "
+                    "(%s, labels %s)" % (qname, kind, sorted(labels))
+                )
             stored = target["properties"]
             for k, v in match.items():
                 if stored.get(k) != v:
                     raise ValueError(
-                        "Relationship endpoint match does not match its node"
+                        "Relationship endpoint match does not match its node: "
+                        "%s (%s, %s)" % (qname, kind, k)
                     )
             endpoints.append(qname)
         props = dict(rel.properties)
