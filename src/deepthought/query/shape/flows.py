@@ -72,7 +72,8 @@ _ENTRIES = (
 _HOPS = (
     "MATCH (a)-[r:CALLS|DISPATCHES_TO]->(b:Symbol) WHERE elementId(a) IN $ids "
     "RETURN elementId(a) AS src, elementId(b) AS id, b.name AS name, "
-    "b.file_path AS file, b.start_line AS line"
+    "b.file_path AS file, b.start_line AS line, r.call_id AS call_id, "
+    "r.dispatch AS dispatch, r.instances AS instances"
 )
 
 _CALLERS = (
@@ -156,8 +157,13 @@ def snapshot_reader(tx, repo_url, snapshot_id):
 
 
 async def _walk(read, starts, max_depth):
-    """({node: callees}, {node: (name, file, line)}) for everything within
-    ``max_depth`` calls or dispatches of ``starts``, test code left out."""
+    """({node: [Hop]}, {node: (name, file, line)}) for everything within
+    ``max_depth`` calls or dispatches of ``starts``, test code left out.
+
+    Where a value-flow analysis resolved a call site (``CALLS.dispatch``:
+    the implementations a value reaching that site can hold), the site's
+    other links (to the interface method, and from it every implementation
+    by type) are dropped: the analysis is the narrower answer."""
     callees = {}
     info = {}
     frontier = set(starts)
@@ -165,18 +171,42 @@ async def _walk(read, starts, max_depth):
         ask = sorted(n for n in frontier if n not in callees)
         if not ask:
             break
-        for n in ask:
-            callees[n] = set()
-        found = set()
+        rows = defaultdict(list)
         for chunk in range(0, len(ask), 500):
             for row in await read(_HOPS, ids=ask[chunk : chunk + 500]):
-                if _is_test(row["file"]):
-                    continue
-                callees[row["src"]].add(row["id"])
-                info[row["id"]] = (row["name"], row["file"], row["line"])
-                found.add(row["id"])
+                if not _is_test(row["file"]):
+                    rows[row["src"]].append(row)
+        found = set()
+        for n in ask:
+            resolved = {r["call_id"] for r in rows[n] if r["dispatch"] and r["call_id"]}
+            callees[n] = [
+                (r["id"], tuple(r["instances"] or ()))
+                for r in rows[n]
+                if r["dispatch"] or r["call_id"] is None or r["call_id"] not in resolved
+            ]
+            for r in rows[n]:
+                info[r["id"]] = (r["name"], r["file"], r["line"])
+            found.update(c for c, _ in callees[n])
         frontier = found
     return callees, info
+
+
+def _instances(pairs, context):
+    """The instantiations a hop leads to from ``context`` (the type
+    arguments the caller runs with; None when unknown), or None when the
+    hop does not happen in that instantiation.
+
+    ``pairs`` are the hop's "caller|callee" type arguments (none for a hop
+    between code that is not generic). A hop into code whose instantiation
+    is not known continues with an unknown one."""
+    if not pairs:
+        return {None}
+    out = set()
+    for pair in pairs:
+        caller, _, callee = pair.partition("|")
+        if context is None or not caller or caller == context:
+            out.add(callee or None)
+    return out or None
 
 
 class Processes:
@@ -218,26 +248,35 @@ async def _processes(read, files):
 
 def _reach(starts, callees, info, processes, max_depth, max_nodes):
     """{start: {node: depth}} over ``callees``, kept inside the process of
-    the start's component; ``truncated`` names the starts whose walk hit
-    ``max_nodes`` and ``left`` counts, per start, the hops not followed
-    because they leave its process."""
+    the start's component and, through generic code, inside the
+    instantiation the walk entered it with (``_instances``); ``truncated``
+    names the starts whose walk hit ``max_nodes`` and ``left`` counts, per
+    start, the hops not followed because they leave its process."""
     reach, truncated, left = {}, set(), {}
     for start in starts:
         home = processes.component_of.get((info.get(start) or (None, None))[1])
         depth = {start: 0}
+        seen = {(start, None)}
         crossed = set()
-        level = [start]
+        level = [(start, None)]
         while level:
             nxt = []
-            for node in level:
-                for callee in sorted(callees.get(node, ())):
-                    if callee in depth or depth[node] >= max_depth:
+            for node, context in level:
+                if depth[node] >= max_depth:
+                    continue
+                for callee, pairs in sorted(callees.get(node, ()), key=str):
+                    contexts = _instances(pairs, context)
+                    if contexts is None:
                         continue
                     if not processes.runs_in(home, info.get(callee, (None, None))[1]):
                         crossed.add(callee)
                         continue
-                    depth[callee] = depth[node] + 1
-                    nxt.append(callee)
+                    for inner in sorted(contexts, key=str):
+                        if (callee, inner) in seen:
+                            continue
+                        seen.add((callee, inner))
+                        depth.setdefault(callee, depth[node] + 1)
+                        nxt.append((callee, inner))
             if len(depth) >= max_nodes:
                 truncated.add(start)
                 break

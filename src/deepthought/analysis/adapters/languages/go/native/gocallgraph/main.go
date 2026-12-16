@@ -25,7 +25,12 @@
 //
 // Each edge is one line of tab-separated fields: the call site's file, line
 // and column (its opening parenthesis), then the callee's file, line and
-// column (its name) and the callee's name. Only edges whose call site and
+// column (its name), the callee's name, and the type arguments the caller
+// and the callee were instantiated with (empty for functions that are not
+// instantiations of generic code). Generics are instantiated, so one call
+// site in a generic declaration has an edge per instantiation: a generic
+// decorator's call to what it wraps reaches, in each instantiation, only
+// the handlers of that type. Only edges whose call site and
 // callee are both in files under ROOT are printed, sorted and without
 // repeats. A package that does not load or type-check prints its errors and
 // exits with status 1, as callgraph does. With GOCALLGRAPH_EACH=1 such a
@@ -414,12 +419,35 @@ func dynamicEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) 
 }
 
 // An output line of a dynamic call: where its site is, and where and
-// what its callee is. Two calls at the same place (a package and its
-// test variant load a file twice) are one line.
+// what its callee is, with the type arguments of the caller's and the
+// callee's instantiations (instance). Two calls at the same place (a
+// package and its test variant load a file twice) are one line.
 type edge struct {
-	site   place
-	callee place
-	name   string
+	site       place
+	callee     place
+	name       string
+	callerArgs string
+	calleeArgs string
+}
+
+// instance is the type arguments a function was instantiated with, as
+// full type strings joined by commas; "" for a function that is not an
+// instantiation. A function literal has those of the declaration it is
+// written in, whose syntax holds it: the graph links calls from
+// declarations, so that is the instantiation a call site runs in.
+func instance(fn *ssa.Function) string {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	args := fn.TypeArgs()
+	if len(args) == 0 {
+		return ""
+	}
+	parts := make([]string, len(args))
+	for i, t := range args {
+		parts[i] = types.TypeString(t, nil)
+	}
+	return strings.Join(parts, ",")
 }
 
 // A position in a file.
@@ -434,9 +462,10 @@ func at(fset *token.FileSet, pos token.Pos) place {
 }
 
 func (e edge) String() string {
-	return fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s",
+	return fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s",
 		e.site.file, e.site.line, e.site.column,
-		e.callee.file, e.callee.line, e.callee.column, e.name)
+		e.callee.file, e.callee.line, e.callee.column, e.name,
+		e.callerArgs, e.calleeArgs)
 }
 
 // edgeLine is a dynamic call's output line; false for a static call or
@@ -450,7 +479,7 @@ func edgeLine(fset *token.FileSet, call *callgraph.Edge, inside func(string) boo
 	if !inside(site.file) || !inside(callee.file) {
 		return edge{}, false
 	}
-	return edge{site, callee, call.Callee.Func.Name()}, true
+	return edge{site, callee, call.Callee.Func.Name(), instance(call.Caller.Func), instance(call.Callee.Func)}, true
 }
 
 // underRoot reports whether a file, with symbolic links resolved, is under
@@ -630,7 +659,7 @@ func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, want map[edge]bool) 
 							to = at(prog.Fset, real.Pos())
 							places[real] = to
 						}
-						if e := (edge{from, to, real.Name()}); want[e] {
+						if e := (edge{from, to, real.Name(), instance(fn), instance(real)}); want[e] {
 							edges[e] = true
 						}
 					}

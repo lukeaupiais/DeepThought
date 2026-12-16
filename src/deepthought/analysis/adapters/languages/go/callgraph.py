@@ -72,7 +72,9 @@ class GoCallgraphUnavailable(RuntimeError):
 @dataclass(frozen=True)
 class DynamicCall:
     """A dynamic call edge, in 1-based lines and 0-based UTF-8 columns: the
-    call's opening parenthesis, and the start of the callee's name."""
+    call's opening parenthesis, and the start of the callee's name; with
+    the type arguments of the caller's and the callee's instantiations
+    ("" where the function is not generic)."""
 
     file: str
     line: int
@@ -81,6 +83,8 @@ class DynamicCall:
     callee_line: int
     callee_column: int
     callee_name: str
+    caller_args: str = ""
+    callee_args: str = ""
 
 
 def _built_from_pin(binary, go, environ):
@@ -644,7 +648,10 @@ def _dynamic_calls(
         found = set()
         for line in lines:
             fields = line.rstrip("\n").split("\t")
-            if len(fields) != 7:
+            # Seven fields: the line format from before instantiations were printed.
+            if len(fields) == 7:
+                fields += ["", ""]
+            if len(fields) != 9:
                 continue
             site = _relative(root, fields[0])
             callee = _relative(root, fields[3])
@@ -659,6 +666,8 @@ def _dynamic_calls(
                     int(fields[4]),
                     int(fields[5]) - 1,
                     fields[6],
+                    fields[7],
+                    fields[8],
                 )
             )
         return found
@@ -800,7 +809,7 @@ def _dynamic_calls(
 
 
 # Bumped when what a cached program's edges mean changes.
-RESULTS_VERSION = 1
+RESULTS_VERSION = 2
 
 
 # How far the packages a batch of programs loads together may exceed those
@@ -1100,9 +1109,9 @@ def _relative(root, path):
         return None
 
 
-def bind_dynamic_calls(result, calls):
-    """{call site id: sorted declaration ids} for the dynamic calls whose
-    site is a parsed call site (its callee's last name ends at the opening
+def _bound(result, calls):
+    """(site id, declaration id, call) for each dynamic call whose site is a
+    parsed call site (its callee's last name ends at the opening
     parenthesis) and whose callee is a parsed function or method of that
     name starting there."""
     sites = {}
@@ -1116,7 +1125,6 @@ def bind_dynamic_calls(result, calls):
     for d in result.definitions:
         if d.kind in {"Function", "Method"} and d.file.endswith(".go"):
             declared.setdefault((d.file, d.symbol.rsplit(".", 1)[-1]), []).append(d)
-    targets = defaultdict(set)
     for call in calls:
         site = sites.get((call.file, call.line, call.lparen))
         if site is None:
@@ -1130,8 +1138,31 @@ def bind_dynamic_calls(result, calls):
                     d.end_column,
                 )
             ):
-                targets[site].add(d.id)
+                yield site, d.id, call
+
+
+def bind_dynamic_calls(result, calls):
+    """{call site id: sorted declaration ids} for the dynamic calls whose
+    site is a parsed call site and whose callee a parsed declaration
+    (``_bound``)."""
+    targets = defaultdict(set)
+    for site, declaration, _ in _bound(result, calls):
+        targets[site].add(declaration)
     return {site: tuple(sorted(ids)) for site, ids in sorted(targets.items())}
+
+
+def dynamic_call_instances(result, calls):
+    """{(call site id, declaration id): sorted "caller|callee" pairs} of the
+    type arguments each bound dynamic call runs with, for the calls made in
+    or into generic code. One declaration of generic code runs as many
+    instantiations; a call it makes through an interface reaches, in each
+    instantiation, only the implementations of that instantiation's types.
+    Calls between functions that are not generic have none."""
+    pairs = defaultdict(set)
+    for site, declaration, call in _bound(result, calls):
+        if call.caller_args or call.callee_args:
+            pairs[(site, declaration)].add(f"{call.caller_args}|{call.callee_args}")
+    return {key: sorted(found) for key, found in sorted(pairs.items())}
 
 
 # Early start. Each program runs in the room the analysis leaves, and the

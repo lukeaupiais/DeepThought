@@ -888,8 +888,11 @@ the chat model. The port answers from stored edges only:
   (`src/deepthought/query/shape/`). A flow starts at a declaration that
   HANDLES or CONSUMES a contract, or at effect-holding code (it writes data
   or sends to a contract) that nothing in the code calls. It runs what that
-  start reaches over CALLS and DISPATCHES_TO, test code left out, and stays
-  inside the start's process: a hop into a component the start's component
+  start reaches over CALLS and DISPATCHES_TO, test code left out. Where a
+  value-flow analysis resolved a call site (`CALLS.dispatch`), the site's
+  other links (to the interface method and its implementations by type)
+  are not followed; through generic code the walk keeps the instantiation
+  it entered with (`CALLS.instances`). It stays inside the start's process: a hop into a component the start's component
   neither requires nor is required by (from the build manifests, PART_OF and
   REQUIRES) is counted, not followed. Each flow's signature is what it
   reads (READS, READS_COLUMN, READS_ENV, READS_CONFIG, READS_METADATA,
@@ -3933,8 +3936,14 @@ there. Each becomes a CALLS edge from the caller with rule `go.call-vta`,
 `dispatch: vta` and `producer: callgraph@v0.53.0`; the site is the parsed
 call whose callee's last name ends at the call's opening parenthesis, and the
 target the parsed function or method of the callee's name whose span holds
-the callee's position. Calls of function values (handlers, callbacks) are
-linked this way only. The tool is required where the analyzed files include a
+the callee's position. Generics are instantiated before the analysis, so a
+call made in or into generic code has an edge per instantiation; the CALLS
+edge keeps them as `instances`, each "caller|callee" type arguments (full
+type strings, "" for code that is not generic). A generic decorator's call
+to what it wraps then names, for each command type, only that type's
+handler, and a walk that entered the decorator with one instantiation
+follows only that instantiation's calls (`query/shape/flows.py`). Calls of
+function values (handlers, callbacks) are linked this way only. The tool is required where the analyzed files include a
 `go.mod`. `$DEEPTHOUGHT_GO_CALLGRAPH` names it, else
 `deepthought-gocallgraph` on PATH (`go install .` in
 `src/deepthought/analysis/adapters/languages/go/native/gocallgraph`, as offline hosts need) if built from that
