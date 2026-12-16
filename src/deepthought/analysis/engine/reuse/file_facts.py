@@ -96,6 +96,28 @@ def file_fact(function):
     return read
 
 
+def kept_fact(name, key):
+    """The value of fact ``name`` an earlier read kept under ``key`` (a
+    hashable that holds the digest of every input it was read from), or
+    None. For facts read outside ``file_fact``, such as in worker
+    processes: read them where this returns None and ``keep_fact`` them."""
+    kept = _FACTS.get(name)
+    if kept is None:
+        kept = _FACTS[name] = _Kept(name)
+    value = kept.get(key)
+    return None if value is _UNREAD else value
+
+
+def keep_fact(name, key, value):
+    """Keep ``value`` (not None) of fact ``name`` under ``key`` for this
+    run and, once ``keep_file_facts`` runs, the next."""
+    kept = _FACTS.get(name)
+    if kept is None:
+        kept = _FACTS[name] = _Kept(name)
+    kept.used[key] = value
+    kept.read += 1
+
+
 def keep_file_facts():
     """Keep the facts this run used for the next run, and start afresh.
     A tool calls this when it is done; facts read in a run that never
