@@ -82,11 +82,25 @@ FACTS = (
     "count(DISTINCT CASE WHEN m.kind IN $function_kinds THEN m END) AS functions"
 )
 
+# Clients of the contracts the code serves: a handler that reaches it
+# within two calls, or a route whose handling runs it first as middleware
+# (the HANDLES link lists the middleware declarations that run before the
+# handler, whatever framework registered them), or the function such
+# middleware returns, so a changed check in front of a route reaches that
+# route's clients.
 _CLIENTS = (
     "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
     "MATCH (h)-[:CALLS*0..2]->(x) "
     "WHERE h.repo_url = $repo_url AND h.snapshot_id = $snapshot_id "
-    "MATCH (h)-[:HANDLES|PUBLISHES]->(c:Contract)<-[r:REQUESTS|CONSUMES]-(d) "
+    "WITH DISTINCT h "
+    "CALL (h) { "
+    "MATCH (h)-[:HANDLES|PUBLISHES]->(c:Contract) RETURN c "
+    "UNION "
+    "MATCH (o)-[:CONTAINS*0..1]->(h) WHERE o.qualified_name IS NOT NULL "
+    "MATCH (c:Contract)<-[g:HANDLES]-() "
+    "WHERE o.qualified_name IN g.middleware "
+    "AND c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id RETURN c } "
+    "MATCH (c)<-[r:REQUESTS|CONSUMES]-(d) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN DISTINCT c.name AS via, r.line AS line, " + _NODE
 )
@@ -231,3 +245,83 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
     if not rows:
         rows = await _rows(tx, _CALLERS, ids=ids, **scope)
     return rows
+
+
+# What the graph cannot see for a plan: calls it could not link that may
+# reach the code the steps change, and languages whose calls are not fully
+# linked. A green plan lists them, so a reader knows where green rests on
+# the index rather than on the code.
+_BLIND_NAMED = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "WITH DISTINCT d WHERE d.name IS NOT NULL "
+    "WITH d, last(split(d.name, '.')) AS short "
+    "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "name: short}) "
+    # A call placed outside the repository runs a library; an ambiguous
+    # call that names other candidates only is decided too.
+    "WHERE NOT coalesce(u.reason, '') IN $external "
+    "AND (u.candidates IS NULL OR d.qualified_name IN u.candidates) "
+    "RETURN d.name AS of, u.file_path AS file, u.line AS line, "
+    "coalesce(u.status, 'unresolved') AS status "
+    "ORDER BY file, line LIMIT $limit"
+)
+_BLIND_COVERAGE = (
+    "MATCH (c:EdgeCoverage {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "family: 'CALLS'}) "
+    "WHERE c.language IN $languages AND NOT c.status IN ['linked', 'no_sites'] "
+    "RETURN DISTINCT c.language AS language, c.status AS status ORDER BY language"
+)
+_LANGUAGES = {
+    ".py": "python",
+    ".pyi": "python",
+    ".go": "go",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+}
+BLIND_LIMIT = 20
+
+
+def languages(files):
+    """The focus languages of the given file paths, by extension."""
+    out = set()
+    for f in files:
+        dot = str(f).rfind(".")
+        if dot >= 0 and str(f)[dot:].lower() in _LANGUAGES:
+            out.add(_LANGUAGES[str(f)[dot:].lower()])
+    return sorted(out)
+
+
+_FILES = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "RETURN DISTINCT coalesce(d.file_path, d.path) AS file"
+)
+
+
+async def blind(tx, ids, repo_url, snapshot_id, external):
+    """Calls the index could not link that are named like the code the
+    plan changes (and, when ambiguous, list it as a candidate), and the
+    languages of the changed files whose calls are not all linked."""
+    calls = await _rows(
+        tx,
+        _BLIND_NAMED,
+        ids=sorted(ids),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+        external=sorted(external),
+        limit=BLIND_LIMIT + 1,
+    )
+    files = [r["file"] for r in await _rows(tx, _FILES, ids=sorted(ids))]
+    coverage = await _rows(
+        tx,
+        _BLIND_COVERAGE,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+        languages=languages(files),
+    )
+    return {"calls": calls, "coverage": coverage}
