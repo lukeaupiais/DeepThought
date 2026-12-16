@@ -65,7 +65,6 @@ from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings impor
     MavenModules,
     extract_stream,
 )
-from deepthought.analysis.adapters.frameworks.tornado.routes import tornado_routes
 from deepthought.analysis.adapters.frameworks.falcon.routes import falcon_routes
 from deepthought.analysis.adapters.frameworks.flask_appbuilder.routes import (
     appbuilder_routes,
@@ -7691,15 +7690,6 @@ class ServiceContractTool(AnalysisTool):
             )
             routes.extend(found)
             unread.extend(not_read)
-        # Tornado rules, identified through the scip-python index.
-        found_tornado, unread_tornado = tornado_routes(
-            [source for source in sources if source[0].language == "python"],
-            indexed,
-            result.definitions,
-            repo_url,
-        )
-        routes.extend(found_tornado)
-        unread.extend(unread_tornado)
         # Falcon add_route calls, identified through the scip-python index.
         found_falcon, unread_falcon = falcon_routes(
             [source for source in sources if source[0].language == "python"],
