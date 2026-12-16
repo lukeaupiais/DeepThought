@@ -239,6 +239,25 @@ def _reached(plan):
                 + f", in {_area(place)}"
                 + (f", calls that {r['gives']}" if r.get("gives") else "")
             )
+    # A grouped group names the tests that run its places.
+    tests = {}
+    for r in (plan.get("stated") or {}).get("rows") or ():
+        row = out.get(
+            f"{r['file']}:{r['line']}"
+            if r.get("line")
+            else f"{r['file']}#{r.get('name') or r['file']}"
+        )
+        if row is not None and row.get("tier") == "grouped" and r.get("tests"):
+            tests.setdefault(row["group"], set()).update(r["tests"])
+    for row in out.values():
+        found = sorted(tests.get(row.get("group"), ()))
+        if found and row.get("tier") == "grouped":
+            row["tests"] = found
+            row["group_label"] += (
+                f"; run by {len(found)} test(s): "
+                + ", ".join(found[:_TESTS_SHOWN])
+                + (" ..." if len(found) > _TESTS_SHOWN else "")
+            )
     for h in plan.get("holds", {}).get("rows") or ():
         put(
             h["id"],
@@ -457,7 +476,9 @@ async def _refresh_stated(plan):
                     ids,
                     said=stated.get(ident, ()) if x["kind"] == "users" else [x["kind"]],
                     proven=cleared,
-                    follow=x["kind"] == "users",
+                    # A failure is exact: a caller that only hands it on is
+                    # replaced by its callers, where it is handled.
+                    follow=x["kind"] in ("users", "failure"),
                 )
                 proven += [{**r, "step": ident, "statement": x} for r in cleared]
         except Exception:  # noqa: BLE001 - a statement's reach, never a failure
@@ -485,7 +506,49 @@ async def _refresh_stated(plan):
             rows.append(
                 {**r, "step": ident, "statement": x, "tier": st.tier(x["kind"])}
             )
+    await _covering_tests(plan, rows)
     plan["stated"] = {"key": key, "rows": rows, "proven": proven}
+
+
+# Tests that run a place, within three calls: a grouped place is decided by
+# what the code means, so the tests that exercise it come with its group.
+_COVERING_TESTS = """
+UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id
+CALL (d) {
+  MATCH (t)-[:CALLS*1..3]->(d)
+  WHERE t.repo_url = $repo_url AND t.snapshot_id = $snapshot_id
+  AND t.file_path IS NOT NULL
+  RETURN DISTINCT t LIMIT 200
+}
+RETURN id, t.file_path AS file, t.name AS name
+"""
+_TESTS_SHOWN = 3
+
+
+async def _covering_tests(plan, rows):
+    """Give each grouped row the tests that run it (``tests``)."""
+    ids = sorted(
+        {r["id"] for r in rows if r["tier"] == "grouped" and not ps._is_test(r["file"])}
+    )
+    if not ids:
+        return
+    try:
+        found = await _read(
+            plan["service"],
+            _COVERING_TESTS,
+            ids=ids,
+            repo_url=plan["repo_url"],
+            snapshot_id=plan["snapshot_id"],
+        )
+    except Exception:  # noqa: BLE001 - covering tests are a hint, never a failure
+        return
+    by_id = {}
+    for f in found:
+        if ps._is_test(f["file"]):
+            by_id.setdefault(f["id"], set()).add(f"{f['file']}::{f['name']}")
+    for r in rows:
+        if r["id"] in by_id:
+            r["tests"] = sorted(by_id[r["id"]])
 
 
 _NODE_SOURCE = """
@@ -4437,10 +4500,11 @@ async def _check_plan(
                 applied = None
             if applied and (applied["patch"] or applied.get("left_to_you")):
                 out["apply"] = applied
-        if not missing:
-            blind = await _blind_spots(record)
-            if blind:
-                out["blind_spots"] = blind
+        # What the graph cannot see is listed with every report, green or
+        # not, so no plan reads as complete where the index is blind.
+        blind = await _blind_spots(record)
+        if blind:
+            out["blind_spots"] = blind
         if missing:
             # Handed in only from a green plan: until then the report says
             # what keeps it from green, not the answer.
@@ -4979,8 +5043,12 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 "only": list(row.get("only") or ()),
                 "how": p.mechanism or "",
                 # How exactly a rule sorts this place (``statements.TIERS``).
-                "tier": row.get("tier"),
+                "tier": row.get("tier")
+                # A break a step proves (a removed or retyped part read at
+                # this place) is exact too.
+                or ("exact" if row["kind"] in _MUST else None),
                 "group_label": row.get("group_label"),
+                "tests": list(row.get("tests") or ()),
                 "generated": bool(p.generated),
             }
         )
