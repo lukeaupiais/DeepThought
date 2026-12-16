@@ -19,7 +19,12 @@ from deepthought.core.tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.analysis.engine.tools import load_tools
+from deepthought.analysis.engine.tools import (
+    load_plugins,
+    load_tools,
+    plugin_modules,
+)
+from deepthought.core.plugins import ContributionRegistry, Plugin
 from deepthought.core.tools.registry import ToolRegistry
 
 from evidence_fixtures import FIXTURE_EVIDENCE
@@ -397,6 +402,62 @@ class TreeSitterTests(unittest.TestCase):
                 ],
                 ["Second"],
             )
+
+
+class PluginRegistryTests(unittest.TestCase):
+    def test_contributions_keep_their_plugin_and_order(self):
+        registry = ContributionRegistry()
+
+        def first(r):
+            r.contribute("tool.readers", "a")
+            r.contribute("tool.readers", "b")
+
+        registry.load(Plugin("one", "framework", ("python",), register=first))
+        registry.load(
+            Plugin(
+                "two",
+                "framework",
+                ("go",),
+                register=lambda r: r.contribute("tool.readers", "c"),
+            )
+        )
+        self.assertEqual(
+            [(c.plugin, c.value) for c in registry.contributions("tool.readers")],
+            [("one", "a"), ("one", "b"), ("two", "c")],
+        )
+        self.assertEqual(registry.contributions("tool.other"), ())
+
+    def test_a_plugin_loads_once(self):
+        registry = ContributionRegistry()
+        plugin = Plugin(
+            "one", "language", ("go",), register=lambda r: r.contribute("t.x", 1)
+        )
+        registry.load(plugin)
+        registry.load(plugin)
+        self.assertEqual(len(registry.contributions("t.x")), 1)
+
+    def test_contributions_only_while_loading(self):
+        with self.assertRaises(RuntimeError):
+            ContributionRegistry().contribute("t.x", 1)
+
+    def test_a_plugin_names_its_kind_and_languages(self):
+        with self.assertRaises(ValueError):
+            Plugin("x", "library", ("python",))
+        with self.assertRaises(ValueError):
+            Plugin("x", "framework", ())
+
+
+class PluginLoadingTests(unittest.TestCase):
+    def test_every_plugin_module_loads(self):
+        registry = load_plugins()
+        self.assertEqual(
+            sorted(name.split(".")[-2] for name in plugin_modules()),
+            sorted(registry.plugins),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":
