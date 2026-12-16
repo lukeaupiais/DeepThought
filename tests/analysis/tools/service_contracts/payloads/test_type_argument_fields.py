@@ -84,6 +84,27 @@ class ScriptTypeArgumentFieldTests(unittest.TestCase):
         )
 
 
+    def test_a_helper_handing_on_part_of_the_reply_is_read_as_requested(self):
+        # get<T> returns only the envelope's data, but the request is for
+        # the whole envelope: that is what travels.
+        files = {
+            **TS_WRAPPED,
+            "src/http.ts": (
+                'import axios from "axios";\n'
+                "export interface ApiResponse<T> { code: number; data: T | null; }\n"
+                "export function get<T>(url: string): Promise<T> {\n"
+                "  return axios.get<ApiResponse<T>>(url).then((r) => r.data.data as T);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            found, _, _ = carried(directory, files)
+        self.assertIn(
+            ("Item", "response", ("ApiResponse.data",), "ApiResponse.data"),
+            {f[:4] for f in found},
+        )
+        self.assertNotIn(("Item", "response", (), None), {f[:4] for f in found})
+
     def test_an_alias_that_stands_for_its_parameter_adds_no_place(self):
         # type Reply<T> = T: the reply is the argument itself, at the top.
         files = {

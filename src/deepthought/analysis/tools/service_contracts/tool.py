@@ -5769,8 +5769,11 @@ def _caller_replies(request, tree, at, trees, scripts):
         )
         wrapped = (written, held[1])
     helper = _innermost(tree, request.line, request.column, _FUNCTION_NODES["script"])
-    if parameter is None and helper is not None:
-        # The helper returns its own type parameter (``Promise<T>``).
+    if parameter is None and wrapped is None and helper is not None:
+        # The helper returns its own type parameter (``Promise<T>``). A
+        # request typed with the parameter inside another type
+        # (``get<APIResponse<T>>``) is read as written: that is the reply
+        # on the wire, whatever part of it the helper hands on.
         index = next(
             (
                 given
