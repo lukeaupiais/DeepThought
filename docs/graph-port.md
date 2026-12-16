@@ -926,7 +926,8 @@ the chat model. The port answers from stored edges only:
   the change reaches: proven (signature differs, with what was added and
   removed), added or removed, blind (same signature, runs changed code that
   holds unlinked calls) or look here (same signature and runs changed code,
-  or reads data a flow with a changed signature writes). Text
+  or reads data a flow with a changed signature writes, or serves a
+  contract such a flow starts or stops sending to). Text
   answers fold a table's columns into one line and count the failures a
   flow only hands back to its caller.
 
