@@ -66,9 +66,7 @@ class PassesTests(unittest.TestCase):
             "\tc.Many(xs...)\n"
             "}\n",
         )
-        self.assertEqual(
-            found[(3, "c.List")], ("0", "1", "1.Query", "1.Query.Limit")
-        )
+        self.assertEqual(found[(3, "c.List")], ("0", "1", "1.Query", "1.Query.Limit"))
         self.assertEqual(found[(6, "c.List")], ("0", "1", "1.Offset"))
         self.assertEqual(found[(7, "c.Many")], ("*",))
 
@@ -83,7 +81,9 @@ class PassesTests(unittest.TestCase):
 
 class GivesTests(unittest.TestCase):
     def test_keys_and_keywords(self):
-        self.assertEqual(gives(("0", "0.query", "0.query.limit"), "query.limit"), "passes")
+        self.assertEqual(
+            gives(("0", "0.query", "0.query.limit"), "query.limit"), "passes"
+        )
         self.assertEqual(gives(("0", "0.query"), "limit"), "omits")
         self.assertEqual(gives(("0", "limit="), "limit"), "passes")
 
@@ -95,7 +95,9 @@ class GivesTests(unittest.TestCase):
         self.assertEqual(gives(("0", "1"), "limit", go, "Method"), "passes")
 
     def test_unknown(self):
-        self.assertIsNone(gives(("0", "*"), "limit", "function f(a, limit)", "Function"))
+        self.assertIsNone(
+            gives(("0", "*"), "limit", "function f(a, limit)", "Function")
+        )
         self.assertIsNone(gives(("0", "0.*"), "limit"))
         self.assertIsNone(gives(None, "limit"))
 

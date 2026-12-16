@@ -4568,8 +4568,9 @@ def _literal_keys(literal, content, prefix, out, depth):
     for item in literal.named_children:
         key = value = None
         if item.type == "pair":
-            key, value = item.child_by_field_name("key"), item.child_by_field_name(
-                "value"
+            key, value = (
+                item.child_by_field_name("key"),
+                item.child_by_field_name("value"),
             )
         elif item.type == "keyed_element":
             parts = [c for c in item.named_children if c.type != "comment"]
@@ -4615,7 +4616,11 @@ def _assigned_keys(function, name, before, content, prefix, out):
             continue
         stack.extend(current.named_children)
         left = right = None
-        if current.type in {"variable_declarator", "assignment", "assignment_expression"}:
+        if current.type in {
+            "variable_declarator",
+            "assignment",
+            "assignment_expression",
+        }:
             left = current.child_by_field_name("name") or current.child_by_field_name(
                 "left"
             )
@@ -4630,12 +4635,20 @@ def _assigned_keys(function, name, before, content, prefix, out):
             lefts = current.child_by_field_name("left") or current.child_by_field_name(
                 "name"
             )
-            rights = current.child_by_field_name("right") or current.child_by_field_name(
-                "value"
-            )
+            rights = current.child_by_field_name(
+                "right"
+            ) or current.child_by_field_name("value")
             if lefts is not None and rights is not None:
-                ls = [c for c in lefts.named_children] if lefts.type == "expression_list" else [lefts]
-                rs = [c for c in rights.named_children] if rights.type == "expression_list" else [rights]
+                ls = (
+                    [c for c in lefts.named_children]
+                    if lefts.type == "expression_list"
+                    else [lefts]
+                )
+                rs = (
+                    [c for c in rights.named_children]
+                    if rights.type == "expression_list"
+                    else [rights]
+                )
                 if len(ls) == len(rs):
                     for l, r in zip(ls, rs):
                         _assigned_one(l, r, name, content, bound, fields)
@@ -4657,9 +4670,8 @@ def _assigned_one(left, right, name, content, bound, fields):
         bound.append(right)
         return
     if left.type in {"member_expression", "attribute", "selector_expression"}:
-        owner = (
-            left.child_by_field_name("object")
-            or left.child_by_field_name("operand")
+        owner = left.child_by_field_name("object") or left.child_by_field_name(
+            "operand"
         )
         field = (
             left.child_by_field_name("property")
@@ -4674,12 +4686,8 @@ def _assigned_one(left, right, name, content, bound, fields):
         ):
             fields.append(_text(field, content))
     elif left.type in {"subscript", "subscript_expression"}:
-        owner = left.child_by_field_name("value") or left.child_by_field_name(
-            "object"
-        )
-        key = left.child_by_field_name("subscript") or left.child_by_field_name(
-            "index"
-        )
+        owner = left.child_by_field_name("value") or left.child_by_field_name("object")
+        key = left.child_by_field_name("subscript") or left.child_by_field_name("index")
         if (
             owner is not None
             and key is not None
@@ -4726,11 +4734,7 @@ def _passes(node, content, caller_line):
         literal = _keyed_literal(value) if value is not None else None
         if literal is not None:
             _literal_keys(literal, content, prefix, found, 1)
-        elif (
-            value is not None
-            and value.type == "identifier"
-            and function is not None
-        ):
+        elif value is not None and value.type == "identifier" and function is not None:
             _assigned_keys(
                 function, _text(value, content), node.start_byte, content, prefix, found
             )
