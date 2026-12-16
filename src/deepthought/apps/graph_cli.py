@@ -1280,15 +1280,17 @@ async def _serve_view(args, driver, database):
             raise ValueError("--live needs --repository-id")
         live = for_store(driver, database, args.live, args.repository_id)
         sources.setdefault(args.repository_id, live.workspace)
+    views = SystemViews(
+        driver,
+        database=database,
+        plans=args.plans,
+        merging=args.allow_merge,
+        sources=sources,
+    )
+    views.live = live
     try:
         await serve(
-            SystemViews(
-                driver,
-                database=database,
-                plans=args.plans,
-                merging=args.allow_merge,
-                sources=sources,
-            ),
+            views,
             port=args.port,
             app_dir=args.app or APP_DIR,
             ready=ready,

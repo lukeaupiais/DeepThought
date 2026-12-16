@@ -21,6 +21,7 @@ lines come only from the generic Component nodes and component relationships
 the analysis tools write.
 """
 
+import asyncio
 import copy
 import hashlib
 import re
@@ -255,6 +256,8 @@ class SystemViews:
         # The directory plans are read from (``changes.plan``), if one was given.
         self.plans_dir = plans
         self._checked = {}
+        # The watched workspace (``live.LiveWorkspace``), with ``view --live``.
+        self.live = None
         # A graph plan's proposed code, as places and lines, per plan.
         self._planned = {}
         # Graph plans are replayed on one query service, which keeps their
@@ -539,11 +542,18 @@ class SystemViews:
             }
         text = read_plan(self.plans_dir, name)
         diff = read_diff(self.plans_dir, name)
-        key = (repo_url, snapshot_id, name, text, diff)
+        checked_on, against = snapshot_id, None
+        if diff is None:
+            # On the live picture a plan is reviewed against the edits made
+            # since the base, on every save (``live.py``).
+            against = await self._live_edits(repo_url, snapshot_id)
+            if against is not None:
+                diff, checked_on = against.pop("diff"), against["snapshot_id"]
+        key = (repo_url, snapshot_id, name, text, diff, checked_on)
         if key not in self._checked:
             service = GraphQueryService(self.driver, self.database)
             report = await service.check_plan(
-                text, repo_url, snapshot_id=snapshot_id, max_sites=PLAN_PLACES
+                text, repo_url, snapshot_id=checked_on, max_sites=PLAN_PLACES
             )
             review = None
             places = plan_places(report)
@@ -552,7 +562,7 @@ class SystemViews:
                     text,
                     diff,
                     repo_url,
-                    snapshot_id=snapshot_id,
+                    snapshot_id=checked_on,
                     max_items=PLAN_PLACES,
                     timeout=self.timeout,
                 )
@@ -569,7 +579,38 @@ class SystemViews:
             "name": name,
             "report": report,
             "review": review,
+            **({"reviewed_against": against} if against else {}),
             "places": [{k: v for k, v in p.items() if k != "endpoint"} for p in places],
+        }
+
+    async def _live_edits(self, repo_url, snapshot_id):
+        """When ``snapshot_id`` is the live snapshot of the watched workspace
+        and its base is ready: the base (``ref``, ``commit``,
+        ``snapshot_id``) and the working copy's edits since it as ``diff``.
+        None otherwise, or when nothing was edited."""
+        live = self.live
+        if (
+            live is None
+            or live.repo_url != repo_url
+            or live.snapshot_id != snapshot_id
+            or live.base.get("state") != "ready"
+            or not live.base.get("commit")
+            or not live.base.get("snapshot_id")
+        ):
+            return None
+        from deepthought.planning.edit_check import working_copy_diff
+
+        base = dict(live.base)
+        diff = await asyncio.to_thread(
+            working_copy_diff, live.workspace, base=base["commit"]
+        )
+        if not diff.strip():
+            return None
+        return {
+            "ref": base["ref"],
+            "commit": base["commit"],
+            "snapshot_id": base["snapshot_id"],
+            "diff": diff,
         }
 
     async def _plan_marks(self, repo_url, snapshot_id, name):

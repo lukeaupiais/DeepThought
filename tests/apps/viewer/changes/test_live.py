@@ -230,6 +230,51 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
 
 
+class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
+    """On the live picture a plan is reviewed against the edits since the base."""
+
+    async def test_edits_since_the_base(self):
+        from deepthought.apps.viewer.maps.system import SystemViews
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = repository(directory)
+            first = git(root, "rev-parse", "HEAD")
+            (root / "b.go").write_text("package b\n\nfunc B() {}\n")
+            git(root, "commit", "-qam", "second")
+            (root / "a.py").write_text("def a():\n    return 2\n")
+            (root / "new.py").write_text("x = 1\n")
+            views = SystemViews(None)
+            self.assertIsNone(await views._live_edits("repo", "live"))
+
+            class Live:
+                repo_url = "repo"
+                snapshot_id = "live"
+                workspace = root
+                base = {
+                    "ref": "HEAD",
+                    "commit": git(root, "rev-parse", "HEAD"),
+                    "snapshot_id": "base",
+                    "state": "ready",
+                    "error": None,
+                }
+
+            views.live = Live()
+            edits = await views._live_edits("repo", "live")
+            self.assertEqual(edits["snapshot_id"], "base")
+            self.assertIn("+++ b/a.py", edits["diff"])
+            self.assertIn("+++ b/new.py", edits["diff"])
+            self.assertNotIn("b.go", edits["diff"])
+            # A branch or commit base: the edits since that commit.
+            Live.base = {**Live.base, "ref": "first", "commit": first}
+            self.assertIn(
+                "+++ b/b.go", (await views._live_edits("repo", "live"))["diff"]
+            )
+            # Another snapshot, or a base still indexing: no review.
+            self.assertIsNone(await views._live_edits("repo", "older"))
+            Live.base = {**Live.base, "state": "indexing"}
+            self.assertIsNone(await views._live_edits("repo", "live"))
+
+
 class FakeViews:
     async def repositories(self):
         return [

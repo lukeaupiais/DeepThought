@@ -1759,17 +1759,17 @@ def _git(workspace, git_dir):
     return ["git", "--git-dir", str(git_dir), "--work-tree", str(workspace)]
 
 
-def working_copy_diff(workspace, *, git_dir=None, timeout=120):
-    """The workspace's uncommitted edits against its HEAD commit, new files
-    included, as a unified diff (``git diff`` of a scratch index, so the
-    repository's own index is untouched). Installed packages and nested
-    repositories are left out."""
+def working_copy_diff(workspace, *, git_dir=None, timeout=120, base="HEAD"):
+    """The workspace's uncommitted edits against its HEAD commit (or the
+    commit ``base`` names), new files included, as a unified diff (``git
+    diff`` of a scratch index, so the repository's own index is untouched).
+    Installed packages and nested repositories are left out."""
     command = _git(workspace, git_dir)
     with tempfile.TemporaryDirectory(prefix="deepthought-index-") as scratch:
         environ = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
         excluded = [f":(exclude,glob)**/{name}/**" for name in sorted(_SKIPPED)]
         for step in (
-            ["read-tree", "HEAD"],
+            ["read-tree", base],
             ["add", "-A", "--", ".", *excluded],
         ):
             completed = subprocess.run(
@@ -1786,7 +1786,7 @@ def working_copy_diff(workspace, *, git_dir=None, timeout=120):
         completed = subprocess.run(
             command
             + ["diff", "--cached", "--no-color", "--no-ext-diff", "--no-renames"]
-            + ["HEAD"],
+            + [base],
             env=environ,
             capture_output=True,
             timeout=timeout,

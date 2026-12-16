@@ -228,6 +228,8 @@ export interface PlanView {
     added_files?: string[];
     unanalyzed_files?: string[];
   } | null;
+  /** On the live picture: the base the working copy's edits were reviewed against. */
+  reviewed_against?: { ref: string; commit: string; snapshot_id: string };
   places: PlanPlace[];
 }
 

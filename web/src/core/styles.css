@@ -520,7 +520,14 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-live-count { margin-left: auto; font-weight: 600; }
 .dt-live .dt-link { font: inherit; background: none; border: 0; padding: 0; color: inherit; text-decoration: underline dotted; cursor: pointer; }
 @keyframes dt-live-pulse { 50% { opacity: 0.25; } }
-svg g.dt-change rect.dt-change-ring { fill: none; stroke: #f9a825; stroke-width: 2.5; stroke-dasharray: none; pointer-events: none; }
+svg g.dt-change rect.dt-change-ring { fill: none !important; stroke: #f9a825 !important; stroke-width: 2.5; stroke-dasharray: none; pointer-events: none; }
 svg g.dt-change.is-inside rect.dt-change-ring { stroke-dasharray: 5 3; stroke-width: 2; }
-svg g.dt-change rect.dt-change-chip { fill: #f9a825; stroke: #fff; stroke-width: 1; stroke-dasharray: none; }
+svg g.dt-change rect.dt-change-chip { fill: #f9a825 !important; stroke: #fff !important; stroke-width: 1; stroke-dasharray: none; }
 svg g.dt-change text { font-size: 11px; font-weight: 600; fill: #3e2c00; pointer-events: none; }
+.dt-plan-check { margin: 4px 0 8px; padding: 6px 10px; border: 1px solid var(--dt-line); border-radius: 6px; font-size: 12px; }
+.dt-plan-check h4 { margin: 0 0 4px; font-size: 12px; }
+.dt-plan-check ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.dt-plan-check li.is-ok b { color: #2e7d32; }
+.dt-plan-check li.is-bad b { color: #c62828; }
+.dt-plan-check li.is-warn b { color: #b26a00; }
+.dt-plan-check li.is-quiet b { color: #80868f; }
