@@ -19,7 +19,7 @@ import os
 import posixpath
 from dataclasses import dataclass
 
-from ..deploy_facts import PLACEHOLDER
+from ..analysis.tools.components.deploy_facts import PLACEHOLDER
 from .folding import ITEMS, Folder, lists_folding
 
 _SUFFIXES = (".yaml", ".yml", ".json", ".toml")

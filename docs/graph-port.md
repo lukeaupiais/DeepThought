@@ -35,7 +35,7 @@ is retained in NOTICE and licenses/deepthought-original-MIT.txt.
 | libs/analysis/.../tools/scip (indexing/indexer_runner.py, parsing/occurrence_processor.py) | deepthought.analysis.tools.scip.indexing + deepthought.analysis.tools.scip.tool + GraphQueryService.get_references/get_file_dependencies | Source-bound TypeScript index, Reference nodes, REFERENCES and file DEPENDS_ON edges with registered `resolved` rules instead of `confidence: 1.0` (see below) |
 | libs/analysis/.../tools/scip/transformation/enhanced_relationship_mapper.py `is_implementation` | deepthought.analysis.tools.scip.tool + GraphQueryService.get_implementations/get_supertypes | Symbol -> IMPLEMENTS -> Symbol under a registered `resolved` rule; the original's doc-keyword EXTENDS guess and TYPE_OF mapping are not ported (see below) |
 | libs/analysis/.../tools/api_contract (string-pattern endpoint detector with confidence tiers; client matching never implemented) | deepthought.service_contracts + deepthought.analysis_tools.service_contracts | HttpRoute nodes with HANDLES and REQUESTS edges from parsed Spring, Flask, FastAPI, Express and Go routes and client calls, linked by declared path-template rules instead of confidence scores (see below) |
-| libs/analysis/.../tools/service_detector (weighted Dockerfile/compose/k8s/serialization/modularity score and `confidence`) | deepthought.components + deepthought.analysis_tools.components + GraphQueryService.list_components/get_file_components/get_component_files | Components that build manifests declare and File -> PART_OF -> Component by nearest root, all `resolved`; no score, port guess or clustering (see below) |
+| libs/analysis/.../tools/service_detector (weighted Dockerfile/compose/k8s/serialization/modularity score and `confidence`) | deepthought.analysis.tools.components.manifests + deepthought.analysis.tools.components.tool + GraphQueryService.list_components/get_file_components/get_component_files | Components that build manifests declare and File -> PART_OF -> Component by nearest root, all `resolved`; no score, port guess or clustering (see below) |
 
 The CLI/MCP adapters call this shared query implementation. They do not implement
 another analyzer or a separate query engine. The original hosted authentication,
@@ -2436,7 +2436,7 @@ and stay unchecked; Maven name matches (guava: 5, plus 12 ambiguous between
 Compose files (`compose.yaml`, `docker-compose.yml` and variants such as
 `docker-compose.prod.yml` or `docker-compose-kafka.yml`) declare
 `compose_service` components, one per service, as compose-go, the loader of
-`docker compose`, loads them (`deepthought.deploy_facts`; the Go toolchain is
+`docker compose`, loads them (`deepthought.analysis.tools.components.deploy_facts`; the Go toolchain is
 required). In each directory, the default file and the override file that
 compose-go's own discovery picks are one project, as `docker compose` reads
 a directory, and its services are declared by the default file (the
@@ -2557,7 +2557,7 @@ application; mixing them would link every Service to every copy.
 ### Declared groups above the components
 
 The groups a repository declares above its components are `Area` nodes
-(`deepthought.declared_areas`), each with `grouped_by` and `name` (and
+(`deepthought.analysis.tools.components.declared_areas`), each with `grouped_by` and `name` (and
 `declared_in`, the file, for owners), and a `GROUPS` edge to each component
 it holds. Only declarations are read, never names:
 
@@ -2575,7 +2575,7 @@ then `DEPLOYS`. Choosing which grouping to draw is the viewer's
 
 Each environment variable a Compose service or a Kubernetes container sets
 is an `EnvironmentVariable` node (one per name in the repository), and the
-unit that sets it has a `SETS_ENV` edge to it (`deepthought.environment`).
+unit that sets it has a `SETS_ENV` edge to it (`deepthought.analysis.tools.components.environment`).
 The values are the deployment tools' own (the Compose loader's
 interpolation, `helm template`, `kustomize build`). The edge says where the
 name and the value are written, so a change to the variable can be followed
@@ -6808,7 +6808,7 @@ a `spring.application.name`) take the name of the deployments that run
 their file (`service_contracts.deployed`), when those share one:
 
 Deployment descriptions are rendered by the tools that define them
-(`deepthought.deploy_facts`, a Go helper built from pinned releases):
+(`deepthought.analysis.tools.components.deploy_facts`, a Go helper built from pinned releases):
 Compose projects by compose-go, the loader of `docker compose` (the default
 file and override file compose-go discovers in a directory are one project,
 every other Compose file is its own, as `docker compose -f FILE` reads it;

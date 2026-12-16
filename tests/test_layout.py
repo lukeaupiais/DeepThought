@@ -15,16 +15,14 @@ PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deepthought"
 LEGACY_ROOT = frozenset(
     """
     answer_format arch_rules architecture_view blast_radius call_facts calls
-    channel_sends checkout_cypher cli code_trace codeowners
-    component_dependencies components consistency contract_checks
-    data_contracts data_view declared_areas deploy_facts deployments
-    document_stores edge_coverage edit_check engine environment
+    channel_sends checkout_cypher cli code_trace consistency contract_checks
+    data_contracts data_view document_stores edge_coverage edit_check engine
     field_store_facts field_view generated_files grammar_gaps graph graph_cli
     graph_map graph_mcp graph_queries impact_groups imports inheritance
-    layer_checks layers lens_view library_env name_texts navigation plan_apply
-    plan_check plan_docs plan_gate plan_layer plan_loop plan_overlay
-    plan_review plan_session plan_shape plan_statements plan_verify plan_view
-    query query_guide result_text result_use scope_view syntax system_view
+    layer_checks layers lens_view name_texts navigation plan_apply plan_check
+    plan_docs plan_gate plan_layer plan_loop plan_overlay plan_review
+    plan_session plan_shape plan_statements plan_verify plan_view query
+    query_guide result_text result_use scope_view syntax system_view
     text_check view_server wire_values
     """.split()
 )
@@ -34,8 +32,7 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 # helper programs of root modules.
 LEGACY_ROOT_FOLDERS = frozenset(
     """
-    analysis_tools bufcheck deployfacts genfiles gocheck oasdiffcheck
-    service_contracts
+    analysis_tools bufcheck genfiles gocheck oasdiffcheck service_contracts
     """.split()
 )
 LAYERS = frozenset(
@@ -111,6 +108,14 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.scip.indexers",
         "deepthought.analysis.adapters.languages.typescript.dependencies",
     ): "language parts of indexing; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.components.deployments",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "language and framework parts of the components tool; move into plugins with registration",
+    (
+        "deepthought.storage.graph.write_coordinator",
+        "deepthought.analysis.tools.components.tool",
+    ): "the write coordinator belongs to the analysis engine and moves there",
 }
 
 

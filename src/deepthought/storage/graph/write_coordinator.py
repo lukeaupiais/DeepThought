@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import json
 
 from ...analysis_tools.declaration_binding import bind_declarations
-from ...analysis_tools.components import (
+from deepthought.analysis.tools.components.tool import (
     bind_components,
     bind_contract_users,
     bind_table_owners,

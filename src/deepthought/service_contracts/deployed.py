@@ -19,8 +19,8 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 import re
 
-from .. import deploy_facts
-from ..component_dependencies import join_directory
+from ..analysis.tools.components import deploy_facts
+from ..analysis.tools.components.dependencies import join_directory
 from .compose import compose_units
 
 _SKIPPED = frozenset({"node_modules", "target", "build", "vendor"})

@@ -11,8 +11,8 @@ repository directories.
 
 from dataclasses import dataclass
 
-from .. import deploy_facts
-from ..component_dependencies import join_directory
+from ..analysis.tools.components import deploy_facts
+from ..analysis.tools.components.dependencies import join_directory
 
 COMPOSE_FILE = deploy_facts.COMPOSE_FILE
 

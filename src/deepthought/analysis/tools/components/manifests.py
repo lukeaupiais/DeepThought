@@ -16,12 +16,12 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
-from .common.path_patterns import matches_any
+from deepthought.common.path_patterns import matches_any
 from . import deploy_facts
-from .core.models import is_relative_file
-from .common.repo_files import LinkOutsideRepository, open_repository_file
-from .syntax import extract_go_module
-from .common.walk import SKIPPED_DIRECTORIES, kept_directories
+from deepthought.core.models import is_relative_file
+from deepthought.common.repo_files import LinkOutsideRepository, open_repository_file
+from deepthought.syntax import extract_go_module
+from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
 
 # Manifest file name -> component kind.
 MANIFESTS = {
@@ -265,7 +265,7 @@ def scan_components(
 ) -> ManifestScan:
     """Read every manifest under ``root`` that the patterns select."""
     root = Path(root).resolve(strict=True)
-    from .component_dependencies import extract_dependencies, maven_coordinates
+    from .dependencies import extract_dependencies, maven_coordinates
 
     from . import deployments
 

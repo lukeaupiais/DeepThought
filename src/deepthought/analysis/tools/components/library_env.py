@@ -733,7 +733,7 @@ class _JavascriptPackage:
     from it."""
 
     def __init__(self, files, root):
-        from .syntax import make_parser
+        from deepthought.syntax import make_parser
 
         self.parser = make_parser("javascript", ".js")
         self.root = Path(root)

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 
-from . import codeowners
+from .analysis.tools.components import codeowners
 from .blast_radius import _CONTRACT_KINDS, _rows
 from .plan_check import BREAKING, check_plan
 from .plan_session import _sessions, _start_uncovered, _status, open_plan
@@ -299,7 +299,7 @@ async def review_plan(
         }
         | {s["file"] for s in report["scope_gap"]["items"] if s.get("file")}
     )
-    from .components import PACKAGE_KINDS
+    from .analysis.tools.components.manifests import PACKAGE_KINDS
 
     async with service.driver.session(
         database=service.database,

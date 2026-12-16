@@ -44,7 +44,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from deepthought.common import scratch as scratch_directories
-from deepthought.component_dependencies import _go_directives
+from deepthought.analysis.tools.components.dependencies import _go_directives
 from deepthought.common.cache import cache_directory
 
 PLACEHOLDER = "\x00"  # gofacts' stand-in for text the code does not fix

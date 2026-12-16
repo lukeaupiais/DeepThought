@@ -11,11 +11,12 @@ Three kinds of facts, each read from one file:
   interface of ``org.springframework.data`` with an entity type argument
   (``Repository``).
 
-A table belongs to the nearest package (see ``deepthought.components``) of
-the file that declares or maps it: one service's ``owners`` table is not
-another's. Names are compared case-insensitively, without schema or quotes.
-SQL and JPQL that Java code runs (``@Query``, ``createQuery``, JdbcTemplate
-and JdbcClient) name the tables they read and write (``SqlUse``).
+A table belongs to the nearest package (see
+``deepthought.analysis.tools.components.manifests``) of the file that declares
+or maps it: one service's ``owners`` table is not another's. Names are compared
+case-insensitively, without schema or quotes. SQL and JPQL that Java code runs
+(``@Query``, ``createQuery``, JdbcTemplate and JdbcClient) name the tables they
+read and write (``SqlUse``).
 """
 
 from collections import Counter, defaultdict
@@ -3468,8 +3469,8 @@ def extract_sqlalchemy(tree, content, file, definitions):
                     "cls",
                 ):
                     # ``self.model``: the model an attribute holds, named
-                    # ``self.model`` and written at ``model`` (see
-                    # ``deepthought.analysis.adapters.frameworks.sqlalchemy.generic_models``).
+                    # ``self.model`` and written at ``model`` (see the
+                    # SQLAlchemy plugin's ``generic_models``).
                     name = argument.child_by_field_name("attribute")
                     access(
                         node,
@@ -4436,8 +4437,8 @@ def extract_typeorm(tree, content, file, definitions):
                         file,
                         model_id,
                         entity,
-                        # Without a name, TypeORM's own naming strategy
-                        # gives it (deepthought.analysis.adapters.frameworks.typeorm.naming).
+                        # Without a name, TypeORM's own naming strategy gives
+                        # it (the TypeORM plugin's naming module).
                         (
                             table_key(f"{schema}.{name}" if schema else name)
                             if name
@@ -7345,7 +7346,8 @@ def apply_rails_inflections(tree, content, inflections):
     return supported
 
 
-# GORM default table names come from GORM's own code (deepthought.analysis.adapters.frameworks.gorm.naming).
+# GORM default table names come from GORM's own code
+# (deepthought.analysis.adapters.frameworks.gorm.naming).
 
 
 @dataclass(frozen=True)

@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import deployments
-from deepthought.components import scan_components
+from deepthought.analysis.tools.components import deployments
+from deepthought.analysis.tools.components.manifests import scan_components
 from go_stubs import go_mod, go_stub_files, needs_go
 
 INSTALLER = """package main

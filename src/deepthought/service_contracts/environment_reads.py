@@ -231,17 +231,17 @@ _IMPORT_ROLE = 0x2
 
 
 def indexed_library_reads(indexes, sources):
-    """EnvReads of the references a Python or JavaScript file makes to a
-    symbol of an installed package whose code, inside that package, reaches
-    a read of a variable (an ingested index's ``library_env``, see
-    ``deepthought.library_env``): the reference reads it through the
-    package, ``via`` the package and where it reads it.
+    """EnvReads of the references a Python or JavaScript file makes to a symbol
+    of an installed package whose code, inside that package, reaches a read of
+    a variable (an ingested index's ``library_env``, see
+    ``deepthought.analysis.tools.components.library_env``): the reference reads
+    it through the package, ``via`` the package and where it reads it.
 
     ``sources`` maps the files to read to their content. A reference on an
     import line reads what the symbol's file reads when it loads; any other
     what the symbol's function reaches. The caller keeps the first in each
     function (or file, outside any function)."""
-    from ..library_env import symbol_key
+    from ..analysis.tools.components.library_env import symbol_key
 
     found = []
     for index, _ in indexes:

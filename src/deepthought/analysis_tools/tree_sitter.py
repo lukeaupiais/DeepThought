@@ -51,7 +51,7 @@ from ..analysis.adapters.languages.python.ast_facts import ast_facts
 from ..analysis.adapters.languages.python.runtime import read_ast_facts
 from ..analysis.tools.scip import uses as scip_uses
 from ..service_contracts import environment_reads
-from .components import environment_name
+from ..analysis.tools.components.tool import environment_name
 from ..analysis.tools.scip import imports as scip_imports
 from ..analysis.adapters.languages.go import callgraph as go_callgraph
 from ..syntax import (

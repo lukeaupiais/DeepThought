@@ -1,5 +1,6 @@
-"""Environment variables the code an installed Python or JavaScript
-package's symbol runs reads (deepthought.library_env), and the references
+"""Environment variables the code an installed Python or JavaScript package's
+symbol runs reads (deepthought.analysis.tools.components.library_env), and the
+references
 that read them through the package (environment_reads.indexed_library_reads)."""
 
 import importlib.util
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from deepthought.library_env import (
+from deepthought.analysis.tools.components.library_env import (
     javascript_symbol_env,
     python_symbol_env,
     symbol_key,
@@ -89,7 +90,7 @@ PYTHON_DISTRIBUTION = {
 
 class DescriptorTests(unittest.TestCase):
     def test_an_empty_backticked_name_is_read(self):
-        from deepthought.library_env import _split
+        from deepthought.analysis.tools.components.library_env import _split
 
         self.assertEqual(
             _split("`lib/index.d.ts`/``#run()."),
