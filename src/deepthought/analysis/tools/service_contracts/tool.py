@@ -47,7 +47,11 @@ from deepthought.analysis.adapters.languages.typescript import (
     dependencies as js_dependencies,
     facts as ts_facts,
 )
-from .contributions import file_route_readers, indexed_route_readers
+from .contributions import (
+    file_route_readers,
+    indexed_route_readers,
+    project_route_readers,
+)
 from . import grpc as grpc_contracts
 from . import jsonrpc as jsonrpc_contracts
 from . import openapi_specs
@@ -177,7 +181,6 @@ from deepthought.analysis.adapters.frameworks.sveltekit.routes import (
     sveltekit_projects,
 )
 from deepthought.analysis.adapters.frameworks.trpc import procedures as trpc_contracts
-from deepthought.analysis.adapters.frameworks.litestar import routes as litestar_routes
 from deepthought.analysis.adapters.frameworks.starlette import (
     routes as starlette_routes,
 )
@@ -6681,15 +6684,15 @@ class ServiceContractTool(AnalysisTool):
             Unread(file, line, "route", reason)
             for file, line, reason in go_route_unread
         )
-        # Litestar: the Routers and apps listing handlers, across files.
-        litestar_found = {
-            coverage.file: litestar_routes.registrations(tree, content)
-            for coverage, content, tree in sources
-            if coverage.language == "python" and b"litestar" in content
-        }
-        litestar_prefixes = (
-            litestar_routes.compose(litestar_found) if litestar_found else {}
-        )
+        # Routes framework plugins read with what other files declare (the
+        # routers mounting them): each reader prepares over the project.
+        project_readers = []
+        for languages, prepare in project_route_readers():
+            read = prepare(
+                [source for source in sources if source[0].language in languages]
+            )
+            if read is not None:
+                project_readers.append((languages, read))
         # Starlette: the Mounts and apps holding routes, across files.
         starlette_found = {
             coverage.file: starlette_routes.scan(tree, content, coverage.file)
@@ -7354,17 +7357,13 @@ class ServiceContractTool(AnalysisTool):
                     dataclasses.replace(r, test_source=True) for r in found[1]
                 )
                 continue
-            if coverage.language == "python" and litestar_found:
-                read, not_read = litestar_routes.extract_litestar(
-                    tree,
-                    content,
-                    repo_url,
-                    coverage.file,
-                    result.definitions,
-                    litestar_prefixes,
-                )
-                found[0].extend(read)
-                found[2].extend(not_read)
+            for languages, read_project in project_readers:
+                if coverage.language in languages:
+                    read, not_read = read_project(
+                        tree, content, repo_url, coverage.file, result.definitions
+                    )
+                    found[0].extend(read)
+                    found[2].extend(not_read)
             if coverage.language == "python" and coverage.file in starlette_found:
                 read, not_read = starlette_routes.extract_starlette(
                     tree,

@@ -11,12 +11,21 @@ facts found and an ``Unread`` for each declaration it could not read.
 file, definitions)`` that finds the routes one source file declares, from
 its syntax tree alone. It is called for each file in the plugin's
 languages and returns ``(routes, unread)`` as above.
+
+``PROJECT_ROUTE_READERS``: for routes whose path depends on other files
+(a router mounted elsewhere), a function ``prepare(sources)`` that scans
+the sources in the plugin's languages (``(coverage, content, tree)``) and
+returns ``None`` when the project does not use the framework, else a
+function ``read(tree, content, repository_id, file, definitions)`` called
+for each non-test file in those languages, returning ``(routes,
+unread)``.
 """
 
 from deepthought.core.plugins import plugin_registry
 
 INDEXED_ROUTE_READERS = "service_contracts.indexed_route_readers"
 FILE_ROUTE_READERS = "service_contracts.file_route_readers"
+PROJECT_ROUTE_READERS = "service_contracts.project_route_readers"
 
 
 def _readers(point):
@@ -34,3 +43,7 @@ def indexed_route_readers():
 
 def file_route_readers():
     return _readers(FILE_ROUTE_READERS)
+
+
+def project_route_readers():
+    return _readers(PROJECT_ROUTE_READERS)

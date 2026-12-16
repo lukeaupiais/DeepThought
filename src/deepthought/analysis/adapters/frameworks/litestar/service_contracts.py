@@ -271,3 +271,24 @@ def extract_litestar(tree, content, repository_id, file, definitions, prefixes):
                         )
                     )
     return routes, unread
+
+
+def prepare(sources):
+    """The Litestar route reader for a project, or None when no source
+    imports Litestar: the routers and apps listing handlers are read
+    across files first, then each file's handlers under their prefixes."""
+    found = {
+        coverage.file: registrations(tree, content)
+        for coverage, content, tree in sources
+        if b"litestar" in content
+    }
+    if not found:
+        return None
+    prefixes = compose(found)
+
+    def read(tree, content, repository_id, file, definitions):
+        return extract_litestar(
+            tree, content, repository_id, file, definitions, prefixes
+        )
+
+    return read
