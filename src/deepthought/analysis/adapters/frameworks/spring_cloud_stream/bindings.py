@@ -35,10 +35,19 @@ import re
 import xml.etree.ElementTree as ElementTree
 
 from deepthought.core.definition_files import in_file
-from .folding import text
-from .http import PLACEHOLDER
-from .messaging import MessageUnread, _typed_names, _walk
-from .spring import _Imports, _annotations, _arguments, _Values
+from deepthought.analysis.tools.service_contracts.folding import text
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.messaging import (
+    MessageUnread,
+    _typed_names,
+    _walk,
+)
+from deepthought.analysis.tools.service_contracts.spring import (
+    _Imports,
+    _annotations,
+    _arguments,
+    _Values,
+)
 
 _FRAMEWORK_CONSTANTS = {
     "Sink.INPUT": "input",
