@@ -1,0 +1,38 @@
+---
+/** One large number with a line of text under it, for use in a `StatGrid`. */
+interface Props {
+	value: string;
+	tone?: 'green' | 'indigo' | 'red';
+}
+
+const { value, tone } = Astro.props;
+---
+
+<div class="stat">
+	<div class:list={['value', tone]}>{value}</div>
+	<p><slot /></p>
+</div>
+
+<style>
+	.stat {
+		border-top: 3px solid var(--sl-color-white);
+		padding-top: 0.5rem;
+	}
+	.value {
+		font-size: 2.75rem;
+		font-weight: 800;
+		line-height: 1;
+	}
+	.green {
+		color: light-dark(#2e7d32, #81c784);
+	}
+	.indigo {
+		color: light-dark(#3949ab, #8c9eff);
+	}
+	.red {
+		color: light-dark(#c62828, #ff6b6b);
+	}
+	p {
+		margin: 0.4em 0 0;
+	}
+</style>
