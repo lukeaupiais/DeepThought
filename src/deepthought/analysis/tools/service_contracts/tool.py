@@ -69,7 +69,7 @@ from .tornado_routes import tornado_routes
 from deepthought.analysis.adapters.frameworks.falcon.routes import falcon_routes
 from .flask_appbuilder import appbuilder_routes
 from .flask_views import flask_view_routes
-from .fastify import FastifyPlugins
+from deepthought.analysis.adapters.frameworks.fastify.plugins import FastifyPlugins
 from .script_proxies import ProxyRoutes
 from .static_folders import origins as static_origins
 from .static_folders import static_folders
