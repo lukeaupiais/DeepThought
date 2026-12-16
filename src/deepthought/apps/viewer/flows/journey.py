@@ -70,7 +70,16 @@ MAX_BRANCHES = 8
 
 
 def assemble_journey(
-    repo_url, snapshot_id, subject, writers, nodes, parent, part_of, complete=True
+    repo_url,
+    snapshot_id,
+    subject,
+    writers,
+    nodes,
+    parent,
+    part_of,
+    complete=True,
+    host=None,
+    fills=(),
 ):
     """Build the journey view from what was read.
 
@@ -81,7 +90,11 @@ def assemble_journey(
     each node's {qualified_name, name, kind, file, start_line, contract,
     contract_kind}, and the first hop back to the datum, (node, edge type,
     line, evidence, ...). ``part_of``: file path -> the drawn part
-    {id, name, kind} it is in, or None.
+    {id, name, kind} it is in, or None. ``host``: the drawn part that runs
+    the database holding the datum (HOSTS_TABLE), its stop's part. ``fills``:
+    {name, file, line, scan_file, scan_line} of each field a row read copies
+    the datum (or, for a table, one of its columns) into (MAPS_COLUMN with the Scan's place): each is named on
+    the stop of that file nearest above the Scan.
     """
     children = {}
     for key, hop in parent.items():
@@ -137,7 +150,7 @@ def assemble_journey(
     stops = []
     datum = {
         "verb": "holds" if subject.get("kind") in DATA else "carries",
-        "part": part_of(subject.get("file")),
+        "part": host or part_of(subject.get("file")),
         "code": {
             "id": subject["id"],
             "name": subject.get("name"),
@@ -165,6 +178,21 @@ def assemble_journey(
     stops = stops[:MAX_STOPS]
     for number, stop in enumerate(stops, 1):
         stop["number"] = number
+    for fill in fills:
+        above = [
+            stop
+            for stop in stops
+            if stop is not datum
+            and stop["file"] == fill.get("scan_file")
+            and (stop["line"] or 0) <= (fill.get("scan_line") or 0)
+        ]
+        if above:
+            into = max(above, key=lambda stop: stop["line"] or 0).setdefault(
+                "fills", []
+            )
+            field = {k: fill.get(k) for k in ("name", "file", "line")}
+            if field not in into:
+                into.append(field)
     at_of = {}
     for stop in stops:
         if stop["code"]:

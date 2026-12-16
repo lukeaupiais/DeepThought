@@ -150,9 +150,11 @@ goes as one card per stop, in the order the value reaches each place: the
 code that writes it, where it is kept, the code that reads it, the route it
 is answered on and the client that gets it. Each card holds the line of
 code, and the arrow keys step through the stops. Other branches of the same
-walk fold below the line.
+walk fold below the line. A table's stop is the database service that holds
+it, and a stop that reads a row names the fields it copies the value into
+(`into Item.Price`).
 
-<CodeBeside narrow image={journeyItems} alt="Follow it on the items table: worker writes it in reprice.py line 12, schema.sql holds it, catalog reads it in main.go line 24 and answers in main.go line 32, then across GET /items/{id} web receives it in api.ts line 8 and uses it in page.ts line 4.">
+<CodeBeside narrow image={journeyItems} alt="Follow it on the items table: worker writes it in reprice.py line 12, the db service holds it, catalog reads it in main.go line 24 into Item.ID, Item.Name and Item.Price and answers in main.go line 32, then across GET /items/{id} web receives it in api.ts line 8 and uses it in page.ts line 4.">
 
 ```python title="worker/reprice.py"
 conn.execute("UPDATE items SET price = %s WHERE id = %s", (price, item_id))

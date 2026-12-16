@@ -492,7 +492,7 @@ def journey_node(name, file=None, line=None, contract=False, kind=None):
 
 
 class JourneyTests(unittest.TestCase):
-    def journey(self):
+    def args(self):
         # col <-READS_COLUMN- load <-CALLS- handler -HANDLES-> route
         # <-REQUESTS- client <-CALLS- page; load <-DISPATCHES_TO- iface.
         nodes = {
@@ -531,9 +531,10 @@ class JourneyTests(unittest.TestCase):
             "file": "db.sql",
             "line": 2,
         }
-        return assemble_journey(
-            "r", "s", subject, writers, nodes, parent, JOURNEY_PARTS.get
-        )
+        return ("r", "s", subject, writers, nodes, parent, JOURNEY_PARTS.get)
+
+    def journey(self):
+        return assemble_journey(*self.args())
 
     def test_main_line_follows_the_value_across_parts(self):
         view = self.journey()
@@ -574,6 +575,32 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(view["branches"][1]["stops"][0]["verb"], "implements")
         self.assertEqual(view["left_out"], 0)
         self.assertTrue(view["complete"])
+
+    def test_the_database_host_and_the_fields_a_read_fills(self):
+        view = assemble_journey(
+            *self.args(),
+            host={"id": "db", "name": "db", "kind": "compose_service"},
+            fills=[
+                {
+                    "name": "Item.Col",
+                    "file": "api/m.go",
+                    "line": 7,
+                    "scan_file": "api/a.go",
+                    "scan_line": 23,
+                },
+                # A scan in a file no stop is in names nothing.
+                {"name": "X.Col", "file": "x.go", "line": 1, "scan_file": "x.go"},
+            ],
+        )
+        holds = view["stops"][1]
+        self.assertEqual((holds["verb"], holds["part"]["name"]), ("holds", "db"))
+        self.assertEqual(
+            [(s["line"], s.get("fills")) for s in view["stops"][2:4]],
+            [(22, [{"name": "Item.Col", "file": "api/m.go", "line": 7}]), (31, None)],
+        )
+        self.assertEqual(
+            [p["name"] for p in view["parts"]], ["worker", "db", "api", "web"]
+        )
 
     def test_a_datum_nothing_reads_is_its_writers_and_itself(self):
         view = assemble_journey(
