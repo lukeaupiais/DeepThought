@@ -18,6 +18,7 @@ from ...analysis_tools.components import (
     bind_table_owners,
     bind_shared_settings,
 )
+from ...analysis_tools.saved_field_writes import saved_field_writes
 from ...analysis_tools.contracts import (
     NodeData,
     StandardizedOutput,
@@ -273,6 +274,12 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
             for rel in bind_shared_settings(nodes.values(), list(edges.values()))
         }
         edges = {k: rel for k, rel in edges.items() if id(rel) not in dropped}
+    # Field writes an ORM stores only on save, where the object never
+    # reaches one (a field blanked before a reply).
+    unsaved, saved_counts = saved_field_writes(nodes.values(), list(edges.values()))
+    if unsaved:
+        dropped = {id(rel) for rel in unsaved}
+        edges = {k: rel for k, rel in edges.items() if id(rel) not in dropped}
     # Packages joined by the contracts between them (pattern matched).
     consumes, consumers = bind_contract_users(
         nodes.values(), list(edges.values()), repo_url
@@ -326,6 +333,7 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
             **({"component_membership": membership} if part_of else {}),
             **({"component_contracts": consumers} if consumes else {}),
             **({"table_owners": ownership} if owns else {}),
+            **({"saved_field_writes": saved_counts} if saved_counts else {}),
             # Tools that crashed: the snapshot holds the others' facts.
             **(
                 {"failed_tools": [dict(f) for f in failed_tools]}
