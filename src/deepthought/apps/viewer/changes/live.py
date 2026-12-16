@@ -124,10 +124,13 @@ def index_command(
     write=None,
     keys=None,
     replace=None,
+    changed_only=False,
 ):
     """The ``deepthought-graph index`` command for one workspace: with
     ``keys``, the written records' keys are kept there; with ``replace``
-    too, that snapshot is changed into the new one in place."""
+    too, that snapshot is changed into the new one in place. With
+    ``changed_only``, a code indexer whose kept index differs from the
+    workspace in a few source files indexes just those again."""
     command = [
         sys.executable,
         "-m",
@@ -147,6 +150,8 @@ def index_command(
         ]
     if write is not None:
         command += ["--write-artifact", str(write)]
+    if changed_only:
+        command.append("--changed-only")
     if keys is not None:
         command += ["--record-keys", str(keys)]
         if replace is not None and Path(keys).is_file():
@@ -213,6 +218,9 @@ class LiveWorkspace:
         self._lock = asyncio.Lock()
         self._seen = {}
         self._made = set()  # Live snapshots this watcher wrote.
+        # The next index must be whole: a clean checkout is indexed to be
+        # linked to its commit.
+        self._whole = True
         self.version = 0
         self.state = "starting"
         self.error = None
@@ -330,11 +338,14 @@ class LiveWorkspace:
                         write=self._artifact,
                         keys=self._keys,
                         replace=replace,
+                        # A save is indexed quickly, from the files it changed.
+                        changed_only=not self._whole,
                     )
                 )
             except Exception as error:  # noqa: BLE001 -- shown to the person
                 self.state, self.error = "failed", str(error)
                 return
+            self._whole = False
             self.seconds = round(time.monotonic() - started, 1)
             self.indexed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             previous, snapshot = self.snapshot_id, report["snapshot_id"]
@@ -389,8 +400,9 @@ class LiveWorkspace:
             head_commit, self.workspace
         ):
             if not await asyncio.to_thread(changed_since, self.workspace, commit):
-                # A clean working copy is its commit: indexing it links it.
-                self._seen = {}
+                # A clean working copy is its commit: indexing it whole
+                # links it.
+                self._seen, self._whole = {}, True
                 self._wake.set()
                 return
         if found is None:

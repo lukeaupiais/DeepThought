@@ -160,7 +160,15 @@ def _digest(value):
 # than about the run that made it: the source files' digests, the index's own
 # digest and the documents it holds.
 _RUN_INPUTS = frozenset(
-    {"files", "index_sha256", "documents", "dropped_outside_workspace"}
+    {
+        "files",
+        "index_sha256",
+        "documents",
+        "dropped_outside_workspace",
+        # The files a live save indexed again (``_index_changed``): the
+        # rest of the facts keep the kept index's stamp.
+        "changed_only",
+    }
 )
 
 
@@ -897,6 +905,9 @@ class IndexRun:
     # Node's heap limit stopped it, with no room for a larger one: the
     # workspace-wide run is then indexed in parts (``_index_in_parts``).
     heap_exhausted: bool = False
+    # Only these files were indexed again; the rest is the kept index's
+    # (``_index_changed``).
+    changed_only: tuple = ()
 
     def to_dict(self):
         return {
@@ -928,6 +939,7 @@ class IndexRun:
             ),
             **({"protocols": self.protocols} if self.protocols is not None else {}),
             **({"crashed": list(self.crashed)} if self.crashed else {}),
+            **({"changed_only": list(self.changed_only)} if self.changed_only else {}),
         }
 
 
@@ -1211,6 +1223,46 @@ def run_indexer(
             ):
                 if crashes is not None:
                     crashes.files += [f for f in run.crashed if f not in crashes.files]
+                run.wall_seconds = time.monotonic() - started
+                return run
+            kept = (
+                _kept(
+                    slot,
+                    spec,
+                    executable,
+                    toolchain,
+                    installed=_without_logs(run.dependencies),
+                )
+                if spec.name in _PART_BY_PREFIX
+                and part is None
+                and files is None
+                and module is None
+                and (environ if environ is not None else os.environ).get(
+                    CHANGED_ONLY_VARIABLE
+                )
+                == "1"
+                else None
+            )
+            if kept is not None and _index_changed(
+                kept,
+                before,
+                output,
+                receipt_path,
+                run,
+                spec,
+                lambda path: run_indexer(
+                    spec,
+                    root,
+                    Path(scratch)
+                    / f"changed-{sha256(path.encode()).hexdigest()[:16]}.scip",
+                    project_name=project_name,
+                    timeout=timeout,
+                    environ=environ,
+                    files=[path],
+                    part=path,
+                    installed=dependencies,
+                ),
+            ):
                 run.wall_seconds = time.monotonic() - started
                 return run
         env = _environment(spec, root, environ, platform, dependencies, base, tags)
@@ -1843,15 +1895,127 @@ def _reuse(
     toolchain, and, for an indexer kept after its install, with these
     ``installed`` dependencies (interpreter version and pinned packages);
     False otherwise."""
-    if slot is None:
+    kept = _kept(slot, spec, executable, toolchain, installed)
+    if kept is None or kept[1].get("files") != before:
         return False
+    data, receipt = kept
+    _write_pair(output, data, receipt_path, receipt)
+    _fill(run, spec, receipt)
+    run.index = str(output)
+    return True
+
+
+# Live saves (``deepthought-graph view --live``) set this: a run whose kept
+# index differs from the workspace only in a few source files indexes just
+# those files and takes the rest from the kept index (``_index_changed``).
+CHANGED_ONLY_VARIABLE = "DEEPTHOUGHT_SCIP_CHANGED_ONLY"
+# The most changed files indexed that way; past it the run is indexed whole.
+CHANGED_ONLY_MOST = 20
+# Indexers that index a part of a run on its own (``part``) by the path
+# prefix of its files, with the whole run's import path.
+_PART_BY_PREFIX = {"scip-python"}
+
+
+def _changed_files(spec, kept_files, before):
+    """The source files of ``spec`` that differ between the kept index's
+    inputs and the workspace's, or None when anything else differs (a
+    configuration file, a lock file) or too many do."""
+    changed = sorted(
+        path
+        for path in kept_files.keys() | before.keys()
+        if kept_files.get(path) != before.get(path)
+    )
+    if not changed or len(changed) > CHANGED_ONLY_MOST:
+        return None
+    if any(Path(path).suffix not in spec.source_suffixes for path in changed):
+        return None
+    return changed
+
+
+def _index_changed(kept, before, output, receipt_path, run, spec, index_part):
+    """Write the kept index with the documents of the changed files indexed
+    again (``index_part(path)``, one IndexRun per file still in the
+    workspace) to ``output``, and fill ``run`` from it. The documents of
+    other files are the kept index's: a symbol a changed file renamed stays
+    named the old way where an unchanged file uses it, until the next whole
+    run. The result is never kept as the run's index; its receipt names the
+    kept index and the files indexed again. False when a part fails."""
+    from .proto import scip_pb2
+
+    data, receipt = kept
+    changed = _changed_files(spec, receipt["files"], before)
+    if changed is None:
+        return False
+    index = scip_pb2.Index()
+    index.ParseFromString(data)
+    documents = [d for d in index.documents if d.relative_path not in changed]
+    external = {symbol.symbol: symbol for symbol in index.external_symbols}
+    for path in changed:
+        if path not in before:
+            continue
+        part = index_part(path)
+        if part.status != "indexed":
+            return False
+        fresh = scip_pb2.Index()
+        fresh.ParseFromString(Path(part.index).read_bytes())
+        documents += [d for d in fresh.documents if d.relative_path == path]
+        for symbol in fresh.external_symbols:
+            external.setdefault(symbol.symbol, symbol)
+    del index.documents[:]
+    index.documents.extend(documents)
+    del index.external_symbols[:]
+    index.external_symbols.extend(external.values())
+    merged = canonical_bytes(index)
+    receipt = {
+        **receipt,
+        "index_sha256": sha256(merged).hexdigest(),
+        "files": before,
+        "documents": sorted(
+            d.relative_path for d in documents if d.relative_path in before
+        ),
+        "changed_only": {
+            "kept_index_sha256": receipt["index_sha256"],
+            "files": changed,
+        },
+    }
+    _write_pair(output, merged, receipt_path, receipt)
+    _fill(run, spec, receipt)
+    run.index = str(output)
+    run.changed_only = tuple(changed)
+    return True
+
+
+def _fill(run, spec, receipt):
+    """Fill ``run`` from the receipt of the index it reads."""
+    producer = receipt["producer"]
+    run.status = "indexed"
+    run.receipt_sha256 = _digest(receipt)
+    run.stamp_sha256 = _stamp(receipt)
+    run.position_encoding = spec.position_encoding
+    run.documents = tuple(receipt.get("documents", ()))
+    if "dependencies" in producer:
+        run.dependencies = producer["dependencies"]
+    run.library_env = producer.get("library_env")
+    run.put_methods = producer.get("put_methods")
+    run.fixture_probes = producer.get("fixture_probes")
+    run.protocols = producer.get("protocols")
+    run.crashed = tuple(producer.get("crashed", ()))
+
+
+def _kept(slot, spec, executable, toolchain, installed=None):
+    """The kept index of this run and its receipt, ``(data, receipt)``,
+    when it was built by this indexer and toolchain (and, for an indexer
+    kept after its install, with these ``installed`` dependencies), from
+    whatever inputs; None otherwise."""
+    if slot is None:
+        return None
     try:
         data = (slot / "index.scip").read_bytes()
         receipt = json.loads((slot / "index.scip.sources.json").read_text())
         producer = receipt["producer"]
         if (
             receipt.get("schema_version") != PROFILE_VERSION
-            or receipt.get("files") != before
+            or not isinstance(receipt.get("files"), dict)
             or receipt.get("index_sha256") != sha256(data).hexdigest()
             or (producer.get("name"), producer.get("version"))
             != (spec.name, spec.version)
@@ -1878,23 +2042,10 @@ def _reuse(
                 and producer.get("put_methods_version") != PUT_METHODS_VERSION
             )
         ):
-            return False
+            return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
-    _write_pair(output, data, receipt_path, receipt)
-    run.status, run.index = "indexed", str(output)
-    run.receipt_sha256 = _digest(receipt)
-    run.stamp_sha256 = _stamp(receipt)
-    run.position_encoding = spec.position_encoding
-    run.documents = tuple(receipt.get("documents", ()))
-    if "dependencies" in producer:
-        run.dependencies = producer["dependencies"]
-    run.library_env = producer.get("library_env")
-    run.put_methods = producer.get("put_methods")
-    run.fixture_probes = producer.get("fixture_probes")
-    run.protocols = producer.get("protocols")
-    run.crashed = tuple(producer.get("crashed", ()))
-    return True
+        return None
+    return data, receipt
 
 
 def _dependencies_complete(dependencies):

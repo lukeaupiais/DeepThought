@@ -60,12 +60,14 @@ class Store:
         self.dropped = []
         self.replaced = []
         self.indexed = []
+        self.changed_only = []
         # Snapshots plans were made on.
         self.planned = set()
 
     async def index(self, command):
         workspace = Path(command[4])
         self.indexed.append((workspace, "--previous-artifact" in command))
+        self.changed_only.append("--changed-only" in command)
         if "--write-artifact" in command:
             Path(command[command.index("--write-artifact") + 1]).write_text("{}")
         files = watched_files(workspace)
@@ -74,7 +76,10 @@ class Store:
             digest.update(name.encode() + b"\0" + (workspace / name).read_bytes())
         snapshot = digest.hexdigest()
         commit = git(workspace, "rev-parse", "HEAD")
-        clean = not git(workspace, "status", "--porcelain")
+        # A snapshot made partly from an earlier index is linked to no commit.
+        clean = not git(workspace, "status", "--porcelain") and (
+            "--changed-only" not in command
+        )
         self.commits.setdefault(snapshot, [])
         if clean and commit not in self.commits[snapshot]:
             self.commits[snapshot].append(commit)
@@ -218,8 +223,11 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                 first = live.snapshot_id
                 self.assertEqual(live.saved, ["a.py"])
                 self.assertEqual(live.status()["changed_files"], ["a.py"])
-                # The kept analysis is passed on from the second run.
+                # The kept analysis is passed on from the second run, and
+                # a save indexes the files it changed; the first run, which
+                # links the clean checkout, is whole.
                 self.assertTrue(store.indexed[-1][1])
+                self.assertEqual(store.changed_only[:2], [False, True])
                 # The clean checkout is the base: it is never changed in place.
                 self.assertEqual(store.replaced, [])
                 (root / "c.py").write_text("x = 1\n")
@@ -248,6 +256,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                     )
                 )
                 self.assertEqual(live.base["snapshot_id"], live.snapshot_id)
+                self.assertFalse(store.changed_only[-1])
                 self.assertNotIn(clean, store.dropped)
             finally:
                 task.cancel()
