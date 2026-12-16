@@ -911,7 +911,10 @@ the chat model. The port answers from stored edges only:
   changes the signature) and answers or takes (the contract's CARRIES in
   the handler's process or a shared schema, never a copy in the code of a
   client that requests or publishes the contract), plus the calls in it nothing resolved for
-  a reason other than a library (blind). Flows join across services: a send
+  a reason other than a library (blind). A Go call the call graph shows
+  running a function literal records the declarations holding the literals
+  it can run (`UnresolvedCall.literal_in`): when the flow runs one of them,
+  the literal's facts are already on the card and the call is not blind. Flows join across services: a send
   continues in the flows serving its contract, and a write is shared with
   the flows reading the same table or column. `signature(card)` gives a
   flow's signature without places, for comparing two versions of it.

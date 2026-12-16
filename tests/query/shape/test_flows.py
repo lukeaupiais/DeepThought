@@ -370,3 +370,35 @@ class PayloadKeyTests(unittest.TestCase):
         before, after = card(["id"]), card(["id", "price"])
         self.assertNotEqual(signature(before), signature(after))
         self.assertIn("price-changed (keys id, price)", card_text(after))
+
+
+class FunctionLiteralTests(unittest.TestCase):
+    def test_a_call_running_a_literal_of_code_in_the_flow_is_not_blind(self):
+        def blind(holders):
+            card = build_cards(
+                [ENTRY],
+                {},
+                {"h": {"h": [], "repo": []}},
+                {
+                    "repo": [
+                        _fact(
+                            "HAS_UNRESOLVED_CALL",
+                            "updateFn",
+                            ["UnresolvedCall"],
+                            reason="scip_target_not_declaration",
+                            literal_in=holders,
+                        )
+                    ]
+                },
+                {},
+                {},
+                set(),
+            )[0]
+            return [e["what"] for e in card["blind"]]
+
+        # The literal is written in the handler the flow starts from (the
+        # call graph also lists another caller's literal).
+        self.assertEqual(blind(["h", "other"]), [])
+        # Written in setup code the flow never runs: still a blind spot.
+        self.assertEqual(blind(["setup"]), ["updateFn"])
+        self.assertEqual(blind(None), ["updateFn"])

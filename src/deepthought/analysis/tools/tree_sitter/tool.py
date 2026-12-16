@@ -1266,7 +1266,9 @@ CALL_RULES.update(
 
 def _go_dynamic_calls(result, root):
     """{"targets": {call site id: declaration ids}, "instances": {(site,
-    declaration): "caller|callee" type argument pairs}, "failures": {package
+    declaration): "caller|callee" type argument pairs}, "literals": {call
+    site id: ids of the declarations holding the function literals it runs},
+    "failures": {package
     directory: error}} from the pinned Go call graph tool, for the Go
     modules of the analyzed files; none without Go modules. The tool is
     required where there are any."""
@@ -1275,6 +1277,7 @@ def _go_dynamic_calls(result, root):
         return {
             "targets": {},
             "instances": {},
+            "literals": {},
             "failures": {},
             "without_tests": {},
             "packages": 0,
@@ -1283,6 +1286,7 @@ def _go_dynamic_calls(result, root):
     return {
         "targets": go_callgraph.bind_dynamic_calls(result, calls),
         "instances": go_callgraph.dynamic_call_instances(result, calls),
+        "literals": go_callgraph.literal_calls(result, calls),
         "failures": failures,
         "without_tests": without_tests,
         "packages": sum(len(p) for p in packages.values()),
@@ -2047,6 +2051,7 @@ class TreeSitterTool(AnalysisTool):
         sites = {site.id: site for site in result.call_sites}
         call_counts, resolver_counts = {}, {}
         binding = _bind(result, scip_indexes, self.repo_path)
+        unlinked_calls = {}
         for resolution in binding.resolutions:
             producer = binding.producers.get(resolution.call_id)
             key = resolution.status + (
@@ -2077,39 +2082,42 @@ class TreeSitterTool(AnalysisTool):
                 # can be counted together.
                 call_name = f"{repo_url}::{site.file}::call::{site.id}"
                 nodes.append(
-                    NodeData(
-                        ["UnresolvedCall"],
-                        {
-                            "qualified_name": call_name,
-                            "repo_url": repo_url,
-                            "call_id": site.id,
-                            "callee": site.callee,
-                            "name": _call_name(site.callee),
-                            "call_kind": site.kind,
-                            "file_path": site.file,
-                            "line": at_line,
-                            "column": at_column,
-                            "end_line": site.end_line,
-                            "end_column": site.end_column,
-                            "status": resolution.status,
-                            # Which resolver left it unlinked, and why.
-                            "resolver": binding.resolver(resolution.call_id),
-                            **_produced(producer),
-                            **(
-                                {"reason": resolution.reason}
-                                if resolution.reason
-                                else {}
-                            ),
-                            **(
-                                {
-                                    "candidates": [
-                                        qualified[c] for c in resolution.candidates
-                                    ]
-                                }
-                                if resolution.candidates
-                                else {}
-                            ),
-                        },
+                    unlinked_calls.setdefault(
+                        site.id,
+                        NodeData(
+                            ["UnresolvedCall"],
+                            {
+                                "qualified_name": call_name,
+                                "repo_url": repo_url,
+                                "call_id": site.id,
+                                "callee": site.callee,
+                                "name": _call_name(site.callee),
+                                "call_kind": site.kind,
+                                "file_path": site.file,
+                                "line": at_line,
+                                "column": at_column,
+                                "end_line": site.end_line,
+                                "end_column": site.end_column,
+                                "status": resolution.status,
+                                # Which resolver left it unlinked, and why.
+                                "resolver": binding.resolver(resolution.call_id),
+                                **_produced(producer),
+                                **(
+                                    {"reason": resolution.reason}
+                                    if resolution.reason
+                                    else {}
+                                ),
+                                **(
+                                    {
+                                        "candidates": [
+                                            qualified[c] for c in resolution.candidates
+                                        ]
+                                    }
+                                    if resolution.candidates
+                                    else {}
+                                ),
+                            },
+                        ),
                     )
                 )
                 relationships.append(
@@ -2642,6 +2650,14 @@ class TreeSitterTool(AnalysisTool):
                 )
             )
         go_dynamic = _go_dynamic_calls(result, self.repo_path)
+        # A call that runs a function literal runs code of the declaration
+        # the literal is written in; a flow through that declaration holds
+        # it, so the call is no blind spot there.
+        for site_id, holders in go_dynamic["literals"].items():
+            if site_id in unlinked_calls:
+                unlinked_calls[site_id].properties["literal_in"] = [
+                    qualified[h] for h in holders
+                ]
         for site_id, targets in go_dynamic["targets"].items():
             site = sites[site_id]
             source = (

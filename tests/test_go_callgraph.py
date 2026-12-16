@@ -18,6 +18,7 @@ from deepthought.analysis.adapters.languages.go.callgraph import (
     DynamicCall,
     GoCallgraphUnavailable,
     bind_dynamic_calls,
+    literal_calls,
     dynamic_calls,
     locate_go_callgraph,
 )
@@ -616,6 +617,48 @@ class BindTests(unittest.TestCase):
                 for s, targets in bound.items()
             },
             {"s.Area": [("Circle.Area", 11), ("Square.Area", 7)], "f": [("one", 21)]},
+        )
+
+
+LITERALS = """package main
+
+func update(id int, fn func(int) int) int {
+	return fn(id)
+}
+
+func handle() int {
+	return update(1, func(v int) int {
+		return v + 1
+	})
+}
+"""
+
+
+class LiteralTests(unittest.TestCase):
+    def test_a_call_running_a_function_literal_names_the_code_holding_it(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(root, {"main.go": LITERALS})
+        result = analyze_repository(root, repository_id="r", languages=("go",))
+        lines = LITERALS.splitlines()
+        fn_column = lines[3].index("fn(")
+        literal_column = lines[7].index("func(v")
+        calls = [
+            # fn(id) runs the literal handle passes (named handle$1).
+            DynamicCall(
+                "main.go", 4, fn_column + 2, "main.go", 8, literal_column, "handle$1"
+            ),
+            # A named callee is not a literal.
+            DynamicCall("main.go", 4, fn_column + 2, "main.go", 7, 5, "handle"),
+            # A literal outside every declaration holds nothing.
+            DynamicCall("main.go", 4, fn_column + 2, "main.go", 1, 0, "init$1"),
+        ]
+        found = literal_calls(result, calls)
+        sites = {s.id: s for s in result.call_sites}
+        names = {d.id: d.symbol for d in result.definitions}
+        self.assertEqual(
+            {sites[s].callee: [names[d] for d in held] for s, held in found.items()},
+            {"fn": ["handle"]},
         )
 
 
