@@ -155,9 +155,14 @@ def _edit(root, request):
         if where is None:
             return Outcome(False, f"{request.name} is not on line {request.line}")
         run = _gopls(root, "rename", "-w", where, request.new_name)
-        if run.returncode != 0:
+        if run.returncode == 0:
+            return Outcome(True)
+        if "has errors" not in run.stderr:
             return Outcome(False, f"gopls: {run.stderr.strip()}")
-        return Outcome(True)
+        # gopls renames only in a workspace that type-checks; the helper
+        # renames from what the checker could type and says what it could
+        # not.
+        return _helper(root, request)
     if request.op == REMOVE_PARAMETER:
         where = _parameter_line(
             root, request.file, request.line, short, request.parameter.name
@@ -190,6 +195,7 @@ def _helper(root, request):
         "line": request.line or 0,
         "name": request.name or "",
         "destination": request.destination or "",
+        "new_name": request.new_name or "",
         "parameter": {
             "name": p.name if p else "",
             "type": (p.type or "") if p else "",

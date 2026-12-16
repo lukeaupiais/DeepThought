@@ -67,6 +67,26 @@ class GoEngineTest(unittest.TestCase):
         )
         self.assertIn("store.Sum(1, 2)", self.read("api/api.go"))
 
+    def test_rename_in_a_workspace_that_does_not_compile(self):
+        (self.root / "api/broken.go").write_text(
+            "package api\n\nfunc broken() int { return missing() }\n"
+        )
+        with (self.root / "api/api.go").open("a") as api:
+            api.write("\n//Unformatted keeps its spacing.\nvar  spaced = 1\n")
+        result = run(
+            self.root,
+            [EditRequest("rename", "store/store.go", 9, "Get", new_name="Fetch")],
+        )
+        self.done(result)
+        self.assertTrue(result.outcomes[0][1].notes)
+        self.assertIn("Fetch(id string) string\n}", self.read("store/store.go"))
+        self.assertIn("func (m *Memory) Fetch(", self.read("store/store.go"))
+        self.assertIn('s.Fetch("x") + m.Fetch("y")', self.read("api/api.go"))
+        self.assertIn("missing()", self.read("api/broken.go"))
+        self.assertIn(
+            "//Unformatted keeps its spacing.\nvar  spaced", self.read("api/api.go")
+        )
+
     def test_add_parameter_to_an_interface_family(self):
         result = run(
             self.root,
