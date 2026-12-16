@@ -3654,7 +3654,7 @@ a change to code a fixture calls reaches every test that requests it.
 
 `Depends(get_db)` and `Security(auth)` hand FastAPI a function or class to
 call when an endpoint runs, so the endpoint depends on it without calling it
-(`deepthought.fastapi_dependencies`). Each such use is a USES_DEPENDENCY
+(`deepthought.analysis.adapters.frameworks.fastapi.dependencies`). Each such use is a USES_DEPENDENCY
 edge to the dependency, with the `line` and UTF-8 byte `column` where it is
 written, its `name`, the `injector` (`Depends` or `Security`), and the
 indexer that resolved it (`producer`, `receipt`):

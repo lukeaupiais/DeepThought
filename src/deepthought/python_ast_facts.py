@@ -15,7 +15,7 @@ import os
 import sys
 
 try:
-    from .fastapi_dependencies import dependency_facts
+    from .analysis.adapters.frameworks.fastapi.dependencies import dependency_facts
     from .python_parameter_calls import parameter_facts
     from .pytest_fixtures import fixture_uses
 except ImportError:  # Run as a script by another interpreter.
