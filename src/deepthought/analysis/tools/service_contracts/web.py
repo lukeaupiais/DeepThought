@@ -528,6 +528,144 @@ def _python_origin(function, imports, content):
     return origin + ("." + rest if rest else "")
 
 
+# The standard library's ways of listing a package's modules
+# (``pkgutil.iter_modules(pkg.__path__)``: its direct modules;
+# ``walk_packages``: those of its subpackages too) and of importing one by
+# its dotted name.
+_MODULE_LISTINGS = {"pkgutil.iter_modules": False, "pkgutil.walk_packages": True}
+_MODULE_IMPORT = "importlib.import_module"
+
+
+def _module_listing(call, imports, content):
+    """(name of the package whose ``__path__`` a ``pkgutil`` listing call
+    reads, whether it recurses), or None."""
+    if call is None or call.type != "call":
+        return None
+    origin = _python_origin(call.child_by_field_name("function"), imports, content)
+    if origin not in _MODULE_LISTINGS:
+        return None
+    _, positional = _keyword_arguments(call.child_by_field_name("arguments"), content)
+    path = positional[0] if positional else None
+    if (
+        path is None
+        or path.type != "attribute"
+        or text(path.child_by_field_name("attribute"), content) != "__path__"
+        or path.child_by_field_name("object").type != "identifier"
+    ):
+        return None
+    return text(path.child_by_field_name("object"), content), _MODULE_LISTINGS[origin]
+
+
+def _imports_listed_modules(loop, imports, content):
+    """The ``pkgutil`` listing a for loop iterates, when its body imports
+    the listed modules (``importlib.import_module``): (package name,
+    recursive), or None."""
+    listing = _module_listing(loop.child_by_field_name("right"), imports, content)
+    if listing is None:
+        return None
+    for node in _walk(loop.child_by_field_name("body")):
+        if (
+            node.type == "call"
+            and _python_origin(node.child_by_field_name("function"), imports, content)
+            == _MODULE_IMPORT
+        ):
+            return listing
+    return None
+
+
+def python_module_lister(function, content, imports):
+    """(index of the parameter, recursive) when a module-level function
+    returns the modules of the package that parameter holds: it loops over
+    ``pkgutil.iter_modules(param.__path__)`` (or ``walk_packages``),
+    importing each listed module, and returns a value. None otherwise."""
+    parameters = _python_parameters(function, content)
+    listed, returns = None, False
+    for node in _walk(function.child_by_field_name("body")):
+        if node.type == "for_statement" and listed is None:
+            listed = _imports_listed_modules(node, imports, content)
+        elif node.type == "return_statement" and node.named_children:
+            returns = True
+    if listed is None or not returns or listed[0] not in parameters:
+        return None
+    return parameters.index(listed[0]), listed[1]
+
+
+def python_module_listers(trees, found):
+    """``lister(file, callee)`` for ``compose_python_prefixes``: the
+    ``python_module_lister`` of the module-level function ``callee`` (a
+    local name, else a dotted origin) names from ``file``. ``trees`` maps
+    each Python file to (tree, content), ``found`` to its
+    ``python_routers`` result."""
+    files = set(trees)
+
+    def lister(file, callee):
+        module, _, name = callee.rpartition(".")
+        target = file if not module else _python_module_file(file, module, files)
+        if target not in trees:
+            return None
+        tree, content = trees[target]
+        function = _module_functions(tree.root_node, content).get(name)
+        if function is None:
+            return None
+        imports = found[target][2] if target in found else {}
+        return python_module_lister(function, content, imports)
+
+    return lister
+
+
+def _looped_modules(name, at, content, imports, bound):
+    """What a name used at ``at`` holds when a for loop around it binds it
+    to each module of a package: ("package", package origin, recursive)
+    when the loop lists the package itself and imports each module into
+    the name; ("call", callee origin, argument origin) when the loop walks
+    what a function returns for a package (``for m in load(pkg)``, or a
+    name bound once to that call); None otherwise."""
+    loop = at.parent
+    while loop is not None and loop.type != "for_statement":
+        loop = loop.parent
+    while loop is not None:
+        left = loop.child_by_field_name("left")
+        if (
+            left is not None
+            and left.type == "identifier"
+            and text(left, content) == name
+        ):
+            iterable = loop.child_by_field_name("right")
+            if iterable is not None and iterable.type == "identifier":
+                values = bound.get(text(iterable, content), [])
+                iterable = values[0] if len(values) == 1 else None
+            if iterable is None or iterable.type != "call":
+                return None
+            _, positional = _keyword_arguments(
+                iterable.child_by_field_name("arguments"), content
+            )
+            callee = _python_origin(
+                iterable.child_by_field_name("function"), imports, content
+            )
+            if (
+                callee is None
+                and iterable.child_by_field_name("function").type == "identifier"
+            ):
+                callee = text(iterable.child_by_field_name("function"), content)
+            package = positional[0] if len(positional) == 1 else None
+            if callee is None or package is None or package.type != "identifier":
+                return None
+            origin = imports.get(text(package, content))
+            return None if origin is None else ("call", callee, origin)
+        listing = _imports_listed_modules(loop, imports, content)
+        if listing is not None and any(
+            text(v, content).startswith(("importlib.", "import_module"))
+            for v in bound.get(name, [])
+            if v is not None
+        ):
+            origin = imports.get(listing[0])
+            return None if origin is None else ("package", origin, listing[1])
+        loop = loop.parent
+        while loop is not None and loop.type != "for_statement":
+            loop = loop.parent
+    return None
+
+
 # Mounting one router in another: (framework, keyword giving the prefix).
 _PY_MOUNTS = {
     "include_router": ("fastapi", "prefix"),
@@ -553,7 +691,10 @@ def python_routers(tree, content, typed=None):
     ``parent.include_router(child, prefix=...)`` and
     ``parent.register_blueprint(child, url_prefix=...)`` whose parent is a
     name and whose child is a name or ``name.attribute``; the child is the
-    dotted origin through the file's imports, or the local name. ``imports``
+    dotted origin through the file's imports, or the local name. A child
+    ``module.attribute`` whose ``module`` a for loop binds to each module of
+    a package is a tuple (``_looped_modules``, then the attribute), which
+    ``compose_python_prefixes`` expands to each module's attribute. ``imports``
     maps the file's imported names to their origins. ``typed``
     (``typed_python_routers``) gives the class of a router whose
     constructor is not one of _PY_FRAMEWORKS."""
@@ -568,7 +709,8 @@ def python_routers(tree, content, typed=None):
                 bound.setdefault(text(left, content), []).append(
                     node.child_by_field_name("right")
                 )
-        elif node.type == "call":
+    for node in _walk(root):
+        if node.type == "call":
             function = node.child_by_field_name("function")
             arguments = node.child_by_field_name("arguments")
             if function is None or function.type != "attribute" or arguments is None:
@@ -607,6 +749,16 @@ def python_routers(tree, content, typed=None):
             written = text(child, content)
             head, dot, rest = written.partition(".")
             if dot and head not in imports:
+                looped = _looped_modules(head, node, content, imports, bound)
+                if looped is not None and "." not in rest:
+                    # Each module the loop walks mounts its own ``rest``.
+                    mounts.append(
+                        (
+                            text(parent, content),
+                            (*looped, rest),
+                            None if prefix is None else folder.evaluate(prefix),
+                        )
+                    )
                 continue
             origin = imports[head] + dot + rest if head in imports else written
             mounts.append(
@@ -691,10 +843,43 @@ def _python_module_file(file, module, files):
 _UNKNOWN_BASE = ("", "")
 
 
-def compose_python_prefixes(found):
+def _package_modules(file, package, files, recursive):
+    """The dotted names of the modules of ``package`` (imported from
+    ``file``) among ``files``, as ``pkgutil`` lists them: its direct
+    modules and subpackages, or with ``recursive`` every module below."""
+    init = _python_module_file(file, package, files)
+    if init is None or not init.endswith("/__init__.py"):
+        return []
+    directory = init[: -len("/__init__.py")]
+    names = set()
+    for candidate in files:
+        if not candidate.startswith(directory + "/") or not candidate.endswith(".py"):
+            continue
+        parts = candidate[len(directory) + 1 : -len(".py")].split("/")
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+            if not parts:
+                continue
+        elif "__init__" in parts:
+            continue
+        if not recursive and len(parts) > 1:
+            continue
+        if (
+            len(parts) > 1
+            and directory + "/" + "/".join(parts[:-1]) + "/__init__.py" not in files
+        ):
+            continue  # not inside a package pkgutil walks
+        names.add(package + "." + ".".join(parts))
+    return sorted(names)
+
+
+def compose_python_prefixes(found, lister=None):
     """Full route prefixes of mounted Python routers.
 
-    ``found`` maps each Python file to its ``python_routers`` result. Returns
+    ``found`` maps each Python file to its ``python_routers`` result;
+    ``lister(file, callee)`` tells whether a function a file calls returns
+    the modules of the package given to it (``python_module_lister``), for
+    routers mounted in a loop over those modules. Returns
     {(file, router name): sorted full prefixes} for each router mounted in
     another: FastAPI joins the parent's prefix, the ``include_router`` prefix
     and the router's own; Flask joins the parent's prefix and the
@@ -723,19 +908,38 @@ def compose_python_prefixes(found):
             return resolve(target, imports[name], depth + 1)
         return None
 
+    def expand(file, origin):
+        """The child origins a mount names: for a mount in a loop over a
+        package's modules, the attribute of each of its modules."""
+        if not isinstance(origin, tuple):
+            return [origin]
+        if origin[0] == "call":
+            _, callee, package, attribute = origin
+            listed = None if lister is None else lister(file, callee)
+            if listed is None or listed[0] != 0:
+                return []
+            recursive = listed[1]
+        else:
+            _, package, recursive, attribute = origin
+        return [
+            f"{module}.{attribute}"
+            for module in _package_modules(file, package, files, recursive)
+        ]
+
     parents = {}
     for file, (routers, mounts, _) in found.items():
-        for parent, origin, prefix in mounts:
-            child = resolve(file, origin)
-            if child is None:
-                continue
-            framework = found[child[0]][0][child[1]][0]
-            key = (file, parent) if parent in routers else None
-            if key is None and framework == "ninja":
-                # A Ninja API this reader does not know (a subclass, a
-                # parameter) is served under a Django URL it does not follow.
-                key = _UNKNOWN_BASE
-            parents.setdefault(child, []).append((key, framework, prefix))
+        for parent, written, prefix in mounts:
+            for origin in expand(file, written):
+                child = resolve(file, origin)
+                if child is None:
+                    continue
+                framework = found[child[0]][0][child[1]][0]
+                key = (file, parent) if parent in routers else None
+                if key is None and framework == "ninja":
+                    # A Ninja API this reader does not know (a subclass, a
+                    # parameter) is served under a Django URL it does not follow.
+                    key = _UNKNOWN_BASE
+                parents.setdefault(child, []).append((key, framework, prefix))
 
     def full(key, active):
         own = found[key[0]][0][key[1]][1]

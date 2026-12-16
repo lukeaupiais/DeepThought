@@ -193,6 +193,7 @@ from .web import (
     express_routers,
     extract_web,
     nest_settings,
+    python_module_listers,
     python_routers,
     typed_python_routers,
     python_router_parameters,
@@ -4278,9 +4279,17 @@ def _python_mounts(sources, typed=None, scope=None):
             found[coverage.file] = python_routers(
                 tree, content, (typed or {}).get(coverage.file)
             )
+    trees = {
+        coverage.file: (tree, content)
+        for coverage, content, tree in sources
+        if coverage.language == "python"
+    }
+
     mounts = {}
     if any(m for _, m, _ in found.values()):
-        for (file, name), prefixes in compose_python_prefixes(found).items():
+        for (file, name), prefixes in compose_python_prefixes(
+            found, python_module_listers(trees, found)
+        ).items():
             mounts.setdefault(file, {})[name] = prefixes
     routers = {
         (file, name): (framework, mounts.get(file, {}).get(name, [own]))
@@ -4290,11 +4299,6 @@ def _python_mounts(sources, typed=None, scope=None):
     # Routers reaching a function as an argument (``setup_routes(app)``).
     parameters = {}
     if found:
-        trees = {
-            coverage.file: (tree, content)
-            for coverage, content, tree in sources
-            if coverage.language == "python"
-        }
         held = python_router_parameters(trees, found, routers)
         for (file, function, parameter), values in held.items():
             parameters.setdefault(file, {})[(function, parameter)] = values
