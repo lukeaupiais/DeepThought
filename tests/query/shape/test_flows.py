@@ -316,3 +316,30 @@ class LibraryCheckTests(unittest.TestCase):
         self.assertEqual(card["blind"], [])
         self.assertIn(f"checks session.get answer:stops {stop}", signature(card))
         self.assertIn(f"then the flow stops: {stop}", card_text(card))
+
+
+class PassedBackTests(unittest.TestCase):
+    def test_a_failure_handed_back_as_held_is_counted_not_listed(self):
+        def check(stop):
+            return _fact("CALLS", "load", decides="failure:stops", stops_with=stop)
+
+        card = build_cards(
+            [ENTRY],
+            {},
+            {"h": {"h": []}},
+            {
+                "h": [
+                    dict(check("return nil, err"), line=3),
+                    dict(check("throw e;"), line=4),
+                    dict(check('return nil, errors.New("closed")'), line=5),
+                    dict(check("return"), line=6),
+                ]
+            },
+            {},
+            {},
+            set(),
+        )[0]
+        text = card_text(card)
+        self.assertIn("2 more failures only handed back", text)
+        self.assertIn('errors.New("closed")', text)
+        self.assertIn("stops: return  (", text)

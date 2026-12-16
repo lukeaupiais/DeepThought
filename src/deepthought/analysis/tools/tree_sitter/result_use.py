@@ -1029,11 +1029,30 @@ def tested(call, content, go=False, cache=None):
     if not exits:
         return kind, None
     first = min(exits, key=lambda e: e.start_byte)
-    return kind + ":stops", _statement_text(first, content)
+    return kind + ":stops", _stop_text(first, content)
 
 
 # A stop's text is cut to this many characters.
 STOP_TEXT = 120
+
+
+def _stop_text(node, content):
+    """What a stop answers, as written: the statement, and when it returns
+    nothing (a bare ``return``, ``return None``) the statement just before
+    it in its block too, which is where such code writes its answer
+    (``httperr.BadRequest(w, r); return``, ``res.status(404).send();
+    return``)."""
+    text = _statement_text(node, content)
+    values = [v for v in node.named_children if v.type != "comment"]
+    if node.type in _RETURNS and all(
+        content[v.start_byte : v.end_byte] in _NOTHING for v in values
+    ):
+        before = node.prev_named_sibling
+        while before is not None and before.type == "comment":
+            before = before.prev_named_sibling
+        if before is not None:
+            return _statement_text(before, content).rstrip(";") + "; " + text
+    return text
 
 
 def _statement_text(node, content):
