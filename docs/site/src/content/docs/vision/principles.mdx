@@ -1,0 +1,113 @@
+---
+title: Principles
+description: The principles DeepThought is built on, from a compiler-grade graph to plans that can be trusted like code.
+sidebar:
+  order: 3
+---
+
+import '../../../styles/design-document.css';
+import {
+	CompilerGradeGraph,
+	GranularityLadder,
+	OneRule,
+	PluginLayers,
+	ProvenAndLookHere,
+	ShapeOverFunctions,
+	ToolVersusGate,
+} from '../../../components/vision';
+
+## 1. A compiler-grade graph is the foundation
+
+Large enterprise refactors have long relied on whole-system analysis tools,
+such as CAST Imaging, that model an application from its code rather than from
+what people remember about it. DeepThought takes the same stance. The graph
+is built by the tools that know the code best: compilers, type checkers, code
+indexers, schema and protocol parsers and deployment renderers. Every link
+records how it was made, so a reader always knows how far to trust it.
+
+<CompilerGradeGraph>Sources in four languages, schemas and deployment files, read by the tools that understand them, become one graph. Each link says whether a tool resolved it or a documented pattern matched it.</CompilerGradeGraph>
+
+The aim is a model of structure, data flow and behaviour so exact that
+consequences can be computed rather than guessed, inside one repository and
+across services.
+
+## 2. Plans you can trust like code
+
+A plan should be something you can rely on almost as you rely on the code
+itself, and refine before the code is touched. That is only honest if the
+plan is clear about what it knows:
+
+- **Structure and wiring** (who calls what, which contract connects which
+  services, where data flows) can be known completely.
+- **Changes of shape and failure** (a removed field, a changed signature, a
+  new error, an altered contract) have consequences that can be computed
+  exactly before any code exists.
+- **Changes of meaning** ("now returns at most fifty") cannot be decided by
+  any tool. The graph can still say exactly where the meaning matters, and
+  fence the question to a small set of named places instead of the whole
+  system.
+
+<ProvenAndLookHere>One planned change, three kinds of consequence. Structure and shape are proven; the change of meaning is fenced to named places to look at; what the graph cannot see is named as a blind spot.</ProvenAndLookHere>
+
+Every consequence the graph can know is known and complete. Every one it
+cannot decide is named and fenced in. Silence is never presented as safety.
+
+## 3. Shape and behaviour, not functions
+
+A large change touches hundreds of functions, and no one can judge it by
+reading them. A developer judges the shape of the software (its services,
+contracts and data) and its behaviour (its flows, rules, checks and side
+effects). DeepThought presents a change at that level, with the functions
+underneath for the engine and for anyone who wants to drill down.
+
+<ShapeOverFunctions>The same change twice. As functions it is a wall of edits. As shape and behaviour it is a flow that gains a step, a contract that gains a field and a check that moves to another service.</ShapeOverFunctions>
+
+## 4. Granularity that rolls up and down
+
+A change planned at the code level rolls up into what it means for flows,
+contracts, data and services. A decision made at the top, such as splitting a
+service or adding a field to a contract, rolls down into exact steps. At every
+level the picture marks what is **proven** and what needs a **look**.
+
+<GranularityLadder>Four levels of the same change. Edits at the bottom roll up into what they mean above; decisions at the top roll down into steps. Each level marks what is proven and what needs a person.</GranularityLadder>
+
+A reviewer inspects the level where assurance holds and drills down only
+where a level asks for it. That is how a change of thousands of lines stays
+reviewable.
+
+## 5. The plan is a visual contract
+
+The approved plan is the agreement between the developer and the agent about
+what will change. Its decisions and rules stay on the graph, so they steer
+the current implementation and every one after it. See
+[a contract that steers future work](/vision/direction/#a-contract-that-steers-future-work).
+
+## 6. A gate, not a navigation tool
+
+Agents prefer their own tools for reading code, and a graph offered as one
+more optional tool is easy to ignore. DeepThought earns its place by sitting
+in the workflow: a plan has to resolve on the graph before code is written,
+and the change has to match the plan before it is done.
+
+<ToolVersusGate>An optional tool beside the path is skipped. A gate on the path is not: the plan must resolve before the code, and the change must match the plan after it.</ToolVersusGate>
+
+## 7. Deterministic first, and general
+
+Facts come from compilers, indexers and documented language, library and
+protocol behaviour before any heuristic, and never from a guess presented as
+a fact. Every rule is general: it must work the same way on code nobody tuned
+it on, across Python, Go, TypeScript and JavaScript and across their
+frameworks.
+
+<OneRule>One rule stated once and applied in every language and framework. A rule keyed on one project's names would only describe that project, so it is not allowed.</OneRule>
+
+## 8. Modular by design
+
+The core engine (the graph model, evidence rules, storage and planning)
+contains no language-specific code. Analysis tools are language-free too.
+Each language is a self-contained plugin that contributes grammars and
+indexers to the tools, and each framework is a plugin that extends its
+language. A plugin registers what it adds when it is loaded, so support for a
+new framework never reaches into the core.
+
+<PluginLayers>The core engine at the bottom, language-free analysis tools above it, language plugins that contribute to the tools, and framework plugins that extend a language.</PluginLayers>
