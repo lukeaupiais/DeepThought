@@ -74,3 +74,22 @@ class StopsWithTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BareReturnTests(unittest.TestCase):
+    def test_a_bare_return_names_the_answer_written_before_it(self):
+        source = (
+            "package a\n\n"
+            "func (h server) create(w http.ResponseWriter, r *http.Request) {\n"
+            "\tif err := decode(r); err != nil {\n"
+            '\t\thttperr.BadRequest("invalid", err, w, r)\n'
+            "\t\treturn\n"
+            "\t}\n"
+            "}\n"
+        )
+        tree, content = _tree("a.go", source)
+        node = _call(tree, content, "decode")
+        self.assertEqual(
+            tested(node, content, go=True),
+            ("failure:stops", 'httperr.BadRequest("invalid", err, w, r); return'),
+        )
