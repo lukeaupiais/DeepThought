@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+from importlib import resources
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -313,7 +314,11 @@ def _go_run(go, root, module, timeout):
         modfile = module_files(module, scratch)
         download(go, module, modfile)
         command = module_toolchain(go, _info(go), (module / "go.mod").read_text())
-        binary, goroot = build(command, program="gocheck")
+        binary, goroot = build(
+            command,
+            program="gocheck",
+            directory=resources.files(__package__).joinpath("gocheck"),
+        )
         completed = subprocess.run(
             [str(binary), str(module)],
             cwd=module,

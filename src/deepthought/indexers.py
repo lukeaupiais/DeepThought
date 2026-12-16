@@ -17,6 +17,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from hashlib import sha256
 import importlib
+from importlib import resources
 import json
 import math
 import os
@@ -222,7 +223,13 @@ def _scip_go_build(environ):
     if go is None:
         return None
     try:
-        return build(go, timeout=900, program="scipgo", package=SCIP_GO_PACKAGE)[0]
+        return build(
+            go,
+            timeout=900,
+            program="scipgo",
+            package=SCIP_GO_PACKAGE,
+            directory=resources.files(__package__).joinpath("scipgo"),
+        )[0]
     except (OSError, subprocess.SubprocessError):
         return None
 

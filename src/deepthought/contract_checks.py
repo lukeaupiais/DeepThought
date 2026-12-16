@@ -35,6 +35,7 @@ the result is marked incomplete, never silently empty.
 
 from __future__ import annotations
 
+from importlib import resources
 import json
 import os
 import shutil
@@ -92,9 +93,13 @@ def locate(spec, environ=None):
     from .go_facts import build
 
     try:
-        return build(go, timeout=900, program=spec["program"], package=spec["package"])[
-            0
-        ]
+        return build(
+            go,
+            timeout=900,
+            program=spec["program"],
+            package=spec["package"],
+            directory=resources.files(__package__).joinpath(spec["program"]),
+        )[0]
     except (OSError, subprocess.SubprocessError) as error:
         detail = getattr(error, "stderr", None) or error
         raise ContractToolMissing(
