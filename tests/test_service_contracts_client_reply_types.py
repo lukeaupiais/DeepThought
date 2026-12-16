@@ -207,6 +207,45 @@ class ScriptClientReplyTests(unittest.TestCase):
         )
 
 
+AWAITED_FILES = {
+    **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
+    "src/api.ts": (
+        'import axios from "axios";\n'
+        "export interface Item { name: string; }\n"
+        "export async function load(base: string) {\n"
+        "  const item = (\n"
+        "    await axios.get<Item>(base + '/items')\n"
+        "  ).data;\n"
+        "  return item.name;\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class AwaitedTypedCallTests(unittest.TestCase):
+    def test_an_awaited_calls_type_argument_is_the_reply(self):
+        # The grammar reads `await axios.get<Item>(...)` as a call of
+        # `await axios.get`; the compiler's call starts after `await`.
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, AWAITED_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertIn(
+            (
+                "src/api.ts",
+                "Item",
+                "response",
+                None,
+                "service-contracts.client-reply-type-argument",
+            ),
+            client_side(output),
+        )
+
+
 PY_FILES = {
     "server/go.mod": "module example.com/svc\n\ngo 1.22\n",
     "server/main.go": GO_SERVER,

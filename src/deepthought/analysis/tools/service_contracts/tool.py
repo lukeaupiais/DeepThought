@@ -5496,6 +5496,22 @@ def _byte_offset(content, line, column):
     return at + column
 
 
+def _typed_call_start(tree, request, at):
+    """The byte where the compiler starts the request's call. The grammar
+    reads ``await client.get<T>(...)`` as a call of ``await client.get``
+    with type arguments, so the call it records starts at ``await``; the
+    compiler's call starts after it."""
+    call = _innermost(tree, request.line, request.column, ("call_expression",))
+    callee = None if call is None else call.child_by_field_name("function")
+    if call is None or call.start_byte != at or callee is None:
+        return at
+    if callee.type == "await_expression":
+        inner = [c for c in callee.named_children if c.type != "comment"]
+        if len(inner) == 1:
+            return inner[0].start_byte
+    return at
+
+
 def _client_reply_types(linked, trees, scripts, go_calls, python_index, declaration):
     """What each linked request's code takes the reply as: {"links":
     [(route name, request, declaration id, rule)], "unresolved": count}.
@@ -5518,15 +5534,18 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                 (scripts.compiler.typed_calls, "script-type-argument"),
                 (scripts.compiler.returns, "script-return"),
             ):
-                holding = [
-                    span
-                    for span in facts.get(request.file, {})
-                    if span[0] <= at < span[1]
-                ]
                 if rule == "script-type-argument":
                     # The request call itself, not a call holding it.
-                    holding = [span for span in holding if span[0] == at]
+                    start = _typed_call_start(tree, request, at)
+                    holding = [
+                        span for span in facts.get(request.file, {}) if span[0] == start
+                    ]
                 else:
+                    holding = [
+                        span
+                        for span in facts.get(request.file, {})
+                        if span[0] <= at < span[1]
+                    ]
                     # The innermost function holding the request, not one
                     # around it (spans end where the syntax tree's do; a
                     # decorated method's start differs).
