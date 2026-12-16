@@ -14120,6 +14120,209 @@ def extract_script_sql(tree, content, file, definitions, references=None):
     return found
 
 
+# SQL text anywhere ------------------------------------------------------------
+# A string or template the code builds may be run far from where it is
+# written: handed to a helper in another file, kept in a constant, sent to
+# another service. Whatever runs it, text that is a whole SQL statement
+# names the tables it reads and writes.
+
+# The string expressions of each language that may hold SQL text.
+_TEXT_NODES = {
+    "python": {"string", "concatenated_string", "binary_operator", "call"},
+    "script": {"string", "template_string", "binary_expression"},
+    "go": {"interpreted_string_literal", "raw_string_literal", "binary_expression"},
+}
+# Bind markers of drivers ($1, %s, %(name)s, @name) and text the code does
+# not fix: none of them names a table, so each reads as a parameter.
+_BIND_MARKERS = re.compile(
+    r"\$\d+|%(?:\([^)]*\))?s|(?<![@\w])@[A-Za-z_]\w*|" + re.escape(PLACEHOLDER)
+)
+
+
+def _sql_structure():
+    from sqlglot import exp
+
+    return (
+        exp.Where,
+        exp.Join,
+        exp.Order,
+        exp.Group,
+        exp.Limit,
+        exp.Star,
+        exp.Placeholder,
+        exp.Func,
+        exp.Dot,
+    )
+
+
+_UNFIXED_NAME = "unfixed_name_part"
+
+
+def _statement_shaped(tree, upper):
+    """Whether a statement sqlglot parsed has the clauses SQL needs and
+    prose lacks: a FROM for a query, the inserted rows, the SET of an
+    update, the target and condition of a delete, the source of a merge;
+    a delete without condition and a truncate only in capitals
+    (``upper``)."""
+    from sqlglot import exp
+
+    if isinstance(tree, exp.SetOperation):
+        return _statement_shaped(tree.left, upper) and _statement_shaped(
+            tree.right, upper
+        )
+    if isinstance(tree, exp.Subquery):
+        return _statement_shaped(tree.this, upper)
+    if isinstance(tree, exp.Select):
+        # A lower-case query must hold more than "select ... from ...", which
+        # a sentence can be ("select a file from disk").
+        return bool(tree.args.get("from_")) and (
+            upper
+            or tree.find(*_sql_structure()) is not None
+            or any(c.table for c in tree.find_all(exp.Column))
+            or len(tree.expressions) > 1
+        )
+    if isinstance(tree, exp.Insert):
+        return bool(tree.args.get("expression"))
+    if isinstance(tree, exp.Update):
+        return bool(tree.args.get("expressions"))
+    if isinstance(tree, exp.Delete):
+        # A delete with no condition reads like a sentence ("delete from
+        # cache") unless written in capitals.
+        return tree.this is not None and (
+            upper or any(tree.args.get(k) for k in ("where", "using", "returning"))
+        )
+    if isinstance(tree, exp.Merge):
+        return tree.args.get("using") is not None
+    return isinstance(tree, exp.TruncateTable) and upper
+
+
+def sql_text_statement(text):
+    """The Statement of text that is one or more whole SQL statements, or
+    None. The text must start with a statement verb written in one case
+    (SELECT or select, never the Select of a sentence), every dialect's
+    parse is strict (no token reading), and each statement must have the
+    clauses that make it SQL rather than prose (``_statement_shaped``)
+    and name a table."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
+    masked = _COMMENT_OR_STRING.sub(_blank, text)
+    first = re.search(r"[A-Za-z_]+", masked)
+    if first is None or first.group().lower() not in SQL_VERBS:
+        return None
+    verb = first.group()
+    if verb != verb.upper() and verb != verb.lower():
+        return None
+    # Text the code does not fix inside a name (level${n}) leaves the name
+    # unknown; elsewhere it is a value. Bind markers outside quoted SQL
+    # text become parameters.
+    text = re.sub(
+        rf"(?<=\w){re.escape(PLACEHOLDER)}|{re.escape(PLACEHOLDER)}(?=\w)",
+        _UNFIXED_NAME,
+        text,
+    )
+    spans = [m.span() for m in _COMMENT_OR_STRING.finditer(text)]
+    normalized = _BIND_MARKERS.sub(
+        lambda m: m.group() if any(a <= m.start() < b for a, b in spans) else "?",
+        text,
+    ).replace(PLACEHOLDER, "x")  # text the code does not fix inside a quote
+    for dialect in SQL_DIALECTS:
+        try:
+            trees = [
+                t for t in sqlglot.parse(normalized, read=dialect) if t is not None
+            ]
+        except (SqlglotError, ValueError, RecursionError):
+            continue
+        if not trees or any(isinstance(t, exp.Command) for t in trees):
+            continue
+        if not all(_statement_shaped(t, verb == verb.upper()) for t in trees):
+            return None
+        statement = statement_tables(normalized)
+        if statement.reader != "sqlglot":
+            return None
+        statement = replace(
+            statement,
+            reads=tuple(n for n in statement.reads if _UNFIXED_NAME not in n),
+            writes=tuple(n for n in statement.writes if _UNFIXED_NAME not in n),
+        )
+        if statement.reads or statement.writes or statement.catalogs:
+            return statement
+        return None
+    return None
+
+
+def _text_of(node, content, language, imports, aliases):
+    if language == "python":
+        if (
+            node.type == "string"
+            and node.parent is not None
+            and (node.parent.type == "expression_statement")
+        ):
+            return None  # A docstring or a bare string: nothing runs it.
+        return _python_sql_text(node, content, imports, aliases)
+    if language == "script":
+        return _script_sql_text(node, content)
+    return _go_string(node, content)
+
+
+# A common table expression a text defines ("WITH name AS (", ", name AS (",
+# or a fragment that starts "name AS (" to be joined after a WITH).
+_CTE_NAME = re.compile(
+    r"(?:^\s*|\bwith\s+(?:recursive\s+)?|,\s*)\"?([A-Za-z_]\w*)\"?\s+as\s+"
+    r"(?:not\s+)?(?:materialized\s+)?\(",
+    re.IGNORECASE,
+)
+
+
+def extract_sql_text(tree, content, file, definitions, language):
+    """SQL statements written as text anywhere in one Python, JavaScript,
+    TypeScript or Go file (``sql-text``): each outermost string expression
+    (literals, templates, + joins, Python's implicit concatenation,
+    f-strings and %/format templates) whose text ``sql_text_statement``
+    reads as whole SQL statements naming tables, held by the innermost
+    declaration around it. Whether a driver, a helper in another file or
+    another service runs the text, it reads and writes those tables. A
+    name any text of the file defines as a common table expression is not
+    a table there: SQL built from fragments names the other fragment's."""
+    root = tree.root_node
+    if language == "python":
+        imports = _python_imports(root, content)
+        aliases = _module_aliases(root, content)
+    else:
+        imports = aliases = {}
+    kinds = _TEXT_NODES[language]
+    found, ctes = [], set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type in kinds:
+            text = _text_of(node, content, language, imports, aliases)
+            if text is not None:
+                ctes.update(table_key(m) for m in _CTE_NAME.findall(text))
+                statement = sql_text_statement(text)
+                if statement is not None:
+                    found.append(
+                        SqlUse(
+                            file,
+                            _innermost(definitions, file, node),
+                            "sql-text",
+                            False,
+                            statement,
+                            node.start_point.row + 1,
+                            node.start_point.column,
+                        )
+                    )
+                continue  # The outermost text expression holds its parts.
+        stack.extend(reversed(node.named_children))
+    kept = []
+    for use in found:
+        reads = tuple(r for r in use.statement.reads if r not in ctes)
+        if reads or use.statement.writes or use.statement.catalogs:
+            kept.append(replace(use, statement=replace(use.statement, reads=reads)))
+    return kept
+
+
 # Kysely query builder ---------------------------------------------------------
 KYSELY_MODULE = "kysely"
 # Kysely methods whose first argument names tables: (reads, writes).

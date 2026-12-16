@@ -3856,8 +3856,9 @@ class ScriptOrmTests(unittest.TestCase):
             self.assertIsNotNone(get_rule(relationship.properties["rule_id"]))
 
     def test_typeorm_entity_schema(self):
-        # An entity in a schema maps to the schema's table, the one raw SQL
-        # names the same way.
+        # An entity in a schema maps to the schema's table. SQL keys a table
+        # by its name alone, as every SQL reader does, so the raw SQL here
+        # (read as whole SQL text) names its own table.
         files = {
             "src/workflow-version.entity.ts": (
                 "import { Entity, PrimaryColumn } from 'typeorm';\n\n"
@@ -3885,7 +3886,7 @@ class ScriptOrmTests(unittest.TestCase):
         tables = sorted(
             n.properties["name"] for n in output.nodes if "DbTable" in n.labels
         )
-        self.assertEqual(tables, ["core.workflowversion"])
+        self.assertEqual(tables, ["core.workflowversion", "workflowversion"])
 
     def test_typeorm_release_of_an_entity(self):
         from deepthought.typeorm_naming import project_release
@@ -4494,7 +4495,7 @@ export class Users {
 }
 """,
     "other/package.json": "{}",
-    "other/map.js": """// No SQL driver: a query method here is not read.
+    "other/map.js": """// No SQL driver: the query call is not read, its whole SQL text is.
 export const run = (db) => db.query('SELECT * FROM votes');
 """,
 }
@@ -4518,7 +4519,7 @@ class ScriptSqlTests(unittest.TestCase):
                 r.properties["rule_id"],
             )
             for r in output.relationships
-            if r.type != "CONTAINS"
+            if r.type not in ("CONTAINS", "POSSIBLY_SHARED")
         )
         rule = "data-contracts.script-sql"
         self.assertEqual(
@@ -4526,6 +4527,7 @@ class ScriptSqlTests(unittest.TestCase):
             [
                 ("READS", "Users.byEmail", "users", rule),
                 ("READS", "getVotes", "votes", rule),
+                ("READS", "run", "votes", "data-contracts.sql-text"),
                 ("WRITES", "Users.remove", "wallets", rule),
                 ("WRITES", "record", "audit", rule),
                 ("WRITES", "record", "votes", rule),
@@ -4660,6 +4662,8 @@ class GoSqlTests(unittest.TestCase):
             edges,
             [
                 ("MAPS_TO", "User", "accounts", "gorm-table-name"),
+                # Not run by a SQL package, but whole SQL text all the same.
+                ("READS", "Get", "nothing", "sql-text"),
                 ("READS", "Store.Find", "accounts", "go-sql"),
                 ("WRITES", "Store.Purge", "sessions", "go-sql"),
             ],
@@ -4719,6 +4723,8 @@ class GoSqlTests(unittest.TestCase):
         self.assertEqual(
             tables,
             [
+                # The SQL text of a file running no SQL package.
+                ("db/go/go.mod", "nothing"),
                 ("db/package.json", "accounts"),
                 ("db/package.json", "sessions"),
                 ("db/tools/package.json", "accounts"),
@@ -4734,6 +4740,7 @@ class GoSqlTests(unittest.TestCase):
             edges,
             [
                 ("MAPS_TO", "r::db/package.json::db-table::accounts"),
+                ("READS", "r::db/go/go.mod::db-table::nothing"),
                 ("READS", "r::db/package.json::db-table::accounts"),
                 ("WRITES", "r::db/package.json::db-table::sessions"),
             ],
@@ -5014,9 +5021,14 @@ class GoTypeFactsTests(unittest.TestCase):
             go_edges(output),
             [
                 ("MAPS_TO", "User", "users", "gorm-table-name-types"),
+                # Whole SQL text whoever runs it: a method of the code's own
+                # type, and a package constant (no declaration here, so its
+                # file) that a typed call also runs.
+                ("READS", "Lookup", "cached", "sql-text"),
                 ("READS", "Queries.GetAccount", "accounts", "go-sql-types"),
                 ("READS", "Queries.Steps", "categories", "go-sql-types"),
                 ("READS", "Queries.Steps", "jobs", "go-sql-types"),
+                ("READS", "store/queries.go", "accounts", "sql-text"),
                 ("WRITES", "Purge", "tokens", "go-sql-types"),
                 ("WRITES", "Queries.Archive", "archive", "go-sql-types"),
                 ("WRITES", "Queries.Steps", "feeds", "go-sql-types"),
@@ -5027,6 +5039,9 @@ class GoTypeFactsTests(unittest.TestCase):
             ],
         )
         metrics = output.metadata.custom_metrics
+        self.assertEqual(
+            metrics["sql_text_anywhere"], {"linked": 2, "linked_already": 8}
+        )
         # The loop's query is assigned in the loop: not known. Two calls
         # may run text the code does not fix (on one path or all), which
         # the token reader reads.
@@ -5274,15 +5289,29 @@ func use() { _ = tagTable }
         )
 
     def test_same_calls_unchecked(self):
-        # In files go/types did not check none of these is read: the files
+        # In files go/types did not check no SQL call is read (the files
         # that run SQL do not import a SQL package, and the TableName is a
-        # constant.
+        # constant), but each whole SQL text is, from its declaration.
         def unchecked(root, files, modules):
             return GoFacts(uncovered=dict.fromkeys(files, "not_checked"))
 
         with mock.patch("deepthought.go_facts.collect", side_effect=unchecked):
             output = self.analyze(GO_TYPED)
-        self.assertEqual(go_edges(output), [])
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Lookup", "cached", "sql-text"),
+                ("READS", "Queries.Steps", "categories", "sql-text"),
+                ("READS", "Queries.Steps", "jobs", "sql-text"),
+                ("READS", "store/queries.go", "accounts", "sql-text"),
+                ("WRITES", "Purge", "tokens", "sql-text"),
+                ("WRITES", "Queries.Archive", "archive", "sql-text"),
+                ("WRITES", "Queries.Steps", "feeds", "sql-text"),
+                ("WRITES", "Queries.Twice", "audit", "sql-text"),
+                ("WRITES", "Queries.Twice", "sessions", "sql-text"),
+                ("WRITES", "store/migrations.go", "schema_version", "sql-text"),
+            ],
+        )
 
     def test_untyped_calls_fall_back_to_tree_sitter(self):
         files = {
