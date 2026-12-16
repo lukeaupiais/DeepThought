@@ -951,7 +951,15 @@ the chat model. The port answers from stored edges only:
   a class whose constructor it does not define itself (a decorator, base or
   metaclass gives one, or its `__init__` hands arguments on); `setattr`
   with a computed name or a written `vars(o)` / `o.__dict__` makes every
-  Python field of the repository count as written. A field of a language
+  Python field of the repository count as written. TypeScript's and
+  JavaScript's are every field that is not `private` or `#name` (any
+  object can be given any public property), a private field's initializer
+  unless it is `null` or `undefined`, constructor parameter properties,
+  every field of a class that writes its own without a name
+  (`Object.assign(this, ...)`, `Object.defineProperty(this, ...)`,
+  `this[k] = v`), and the literal keys `Object.assign` copies; an
+  `Object.assign` from anything but an object literal into anything but a
+  new one makes every field of the language count as written. A field of a language
   with no such scan is never marked. WRITES_FIELD counts the sites that
   assign a null literal (`empty_sites`: `None`, `nil`, `null`,
   `undefined`). A field marked so is empty when each of its writes assigns
