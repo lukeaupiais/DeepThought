@@ -67,7 +67,9 @@ from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings impor
 from deepthought.analysis.adapters.frameworks.django.urls import django_routes
 from .tornado_routes import tornado_routes
 from deepthought.analysis.adapters.frameworks.falcon.routes import falcon_routes
-from .flask_appbuilder import appbuilder_routes
+from deepthought.analysis.adapters.frameworks.flask_appbuilder.routes import (
+    appbuilder_routes,
+)
 from .flask_views import flask_view_routes
 from deepthought.analysis.adapters.frameworks.fastify.plugins import FastifyPlugins
 from .script_proxies import ProxyRoutes

@@ -24,11 +24,16 @@ A ``<converter:name>`` is a path variable.
 
 import re
 
-from ..tree_sitter.syntax import identifier
-from .flask_views import _Reader, _arguments, _name_node, _walk
-from .folding import text
-from .http import join_paths
-from .model import HttpRoute, Unread
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.flask_views import (
+    _Reader,
+    _arguments,
+    _name_node,
+    _walk,
+)
+from deepthought.analysis.tools.service_contracts.folding import text
+from deepthought.analysis.tools.service_contracts.http import join_paths
+from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 _LIBRARY = (
     r"^scip-python python [Ff]lask-[Aa]pp[Bb]uilder \S+ `flask_appbuilder[\w.]*`/"
