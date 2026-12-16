@@ -82,11 +82,25 @@ FACTS = (
     "count(DISTINCT CASE WHEN m.kind IN $function_kinds THEN m END) AS functions"
 )
 
+# Clients of the contracts the code serves: a handler that reaches it
+# within two calls, or a route whose handling runs it first as middleware
+# (the HANDLES link lists the middleware declarations that run before the
+# handler, whatever framework registered them), or the function such
+# middleware returns, so a changed check in front of a route reaches that
+# route's clients.
 _CLIENTS = (
     "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
     "MATCH (h)-[:CALLS*0..2]->(x) "
     "WHERE h.repo_url = $repo_url AND h.snapshot_id = $snapshot_id "
-    "MATCH (h)-[:HANDLES|PUBLISHES]->(c:Contract)<-[r:REQUESTS|CONSUMES]-(d) "
+    "WITH DISTINCT h "
+    "CALL (h) { "
+    "MATCH (h)-[:HANDLES|PUBLISHES]->(c:Contract) RETURN c "
+    "UNION "
+    "MATCH (o)-[:CONTAINS*0..1]->(h) WHERE o.qualified_name IS NOT NULL "
+    "MATCH (c:Contract)<-[g:HANDLES]-() "
+    "WHERE o.qualified_name IN g.middleware "
+    "AND c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id RETURN c } "
+    "MATCH (c)<-[r:REQUESTS|CONSUMES]-(d) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN DISTINCT c.name AS via, r.line AS line, " + _NODE
 )
