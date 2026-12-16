@@ -6,6 +6,7 @@ import { Drawn } from './Drawn';
 import { headline, splitNotes, Focused, Skeleton } from './Focused';
 import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
+import { useLiveSnapshot } from './Live';
 import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
 import type { Jump } from './Search';
@@ -708,10 +709,18 @@ function Loading({ name, width }: { name: string; width?: number }) {
 function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null; error: string | null } {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A re-index after a save (the live snapshot changed) refreshes the
+  // picture in place: the last one stays until the new one is read.
+  const snapshot = useLiveSnapshot();
+  const loadedFor = useRef(snapshot);
   useEffect(() => {
     let live = true;
-    setValue(null);
-    setError(null);
+    const refresh = loadedFor.current !== snapshot;
+    loadedFor.current = snapshot;
+    if (!refresh) {
+      setValue(null);
+      setError(null);
+    }
     load()
       .then((v) => live && setValue(v))
       .catch((e: Error) => live && setError(e.message));

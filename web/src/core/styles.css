@@ -506,3 +506,21 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
   .dt-j-across { margin-left: 46px; }
 }
 .dt-j-switch { margin: 4px 0 2px; width: fit-content; display: flex; }
+
+/* The live picture (view --live): the bar above it and changed boxes. */
+.dt-live { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 12px; font-size: 12px; border-bottom: 1px solid var(--dt-line); background: #fff8e1; color: #5d4300; }
+.dt-live.is-busy .dt-live-dot { animation: dt-live-pulse 1s ease-in-out infinite; }
+.dt-live.is-bad { background: #fdecea; color: #8e1c1c; }
+.dt-live-dot { color: #f9a825; }
+.dt-live.is-ok .dt-live-dot { color: #2e7d32; }
+.dt-live.is-bad .dt-live-dot { color: #c62828; }
+.dt-live-base { display: inline-flex; gap: 6px; align-items: center; }
+.dt-live-base form { display: inline; }
+.dt-live-base input { font: inherit; font-size: 12px; width: 16ch; padding: 0 4px; }
+.dt-live-count { margin-left: auto; font-weight: 600; }
+.dt-live .dt-link { font: inherit; background: none; border: 0; padding: 0; color: inherit; text-decoration: underline dotted; cursor: pointer; }
+@keyframes dt-live-pulse { 50% { opacity: 0.25; } }
+svg g.dt-change rect.dt-change-ring { fill: none; stroke: #f9a825; stroke-width: 2.5; stroke-dasharray: none; pointer-events: none; }
+svg g.dt-change.is-inside rect.dt-change-ring { stroke-dasharray: 5 3; stroke-width: 2; }
+svg g.dt-change rect.dt-change-chip { fill: #f9a825; stroke: #fff; stroke-width: 1; stroke-dasharray: none; }
+svg g.dt-change text { font-size: 11px; font-weight: 600; fill: #3e2c00; pointer-events: none; }

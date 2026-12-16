@@ -2,6 +2,7 @@ import type { ELK } from 'elkjs/lib/elk-api';
 import { useEffect, useMemo, useState } from 'react';
 import { DRAWN_HEIGHT, GUTTER, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, routePath, type DrawnPlaced } from './drawn';
 import type { Box, Layer, Line } from './view';
+import { ChangeRing } from './Live';
 
 const LAYER_SHORT: Record<Layer, string> = {
   clients: 'Clients',
@@ -166,6 +167,7 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
           >
             <title>{[box.name, box.role, box.root ? `${box.root}/` : null].filter(Boolean).join('\n')}</title>
             <rect width={at.width} height={DRAWN_HEIGHT} rx={box.layer === 'data' && !box.files ? 14 : 5} />
+            <ChangeRing box={box} width={at.width} height={DRAWN_HEIGHT} rx={box.layer === 'data' && !box.files ? 14 : 5} />
             <text className="dt-drawn-name" x={at.width / 2} y={19} textAnchor="middle">
               {clip(box.name, placed.wide ? STAR_NAME_MAX : NAME_MAX)}
             </text>

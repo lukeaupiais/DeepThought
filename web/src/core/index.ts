@@ -8,3 +8,4 @@ export { Drawn, type DrawnProps } from './Drawn';
 export { CodePane, chipWords, chipsByLine, type CodePaneProps, type CodeSpot } from './CodePane';
 export { Search, jumpFor, parsePlace, resultKind, type Jump, type SearchProps } from './Search';
 export { Journey, JourneyOf, type JourneyProps, type JourneyOfProps, type JourneyPlace } from './Journey';
+export { LiveBar, LiveContext, useLive, markFor, type Live, type LiveMarks } from './Live';
