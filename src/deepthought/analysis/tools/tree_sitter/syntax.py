@@ -228,6 +228,34 @@ def identifier(
     return sha256(key.encode()).hexdigest()
 
 
+def declaration_owners(definitions):
+    """(declaration, owner) for each of ``definitions``, file by file: its
+    owner is the innermost other declaration whose span strictly encloses
+    it in the same file, or None. Parse-tree spans nest, so a stack of open
+    spans gives each owner."""
+    spans = {}
+    for d in definitions:
+        spans.setdefault(d.file, []).append(
+            ((d.line, d.column), (d.end_line, d.end_column), d)
+        )
+    for items in spans.values():
+        items.sort(key=lambda item: (item[0], tuple(-v for v in item[1])))
+        open_spans = []
+        for start, end, inner in items:
+            while open_spans and open_spans[-1][1] < end:
+                open_spans.pop()
+            owner = next(
+                (
+                    outer
+                    for _, outer_end, outer in reversed(open_spans)
+                    if (outer_end, outer.line, outer.column) != (end, *start)
+                ),
+                None,
+            )
+            open_spans.append((start, end, inner))
+            yield inner, owner
+
+
 def make_parser(language: str, suffix: str):
     from tree_sitter import Language, Parser
 

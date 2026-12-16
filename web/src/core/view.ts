@@ -964,6 +964,8 @@ export interface ChangesView {
   lines?: LineChange[];
   /** Parts the base has and the snapshot in view no longer has. */
   removed_parts?: { id: string; name: string }[];
+  /** Files saved since the snapshot was indexed, read alone and marked already. */
+  read_since?: string[];
 }
 
 /** A watched workspace (`deepthought-graph view --live`), as `/api/live` reports it. */
@@ -984,6 +986,8 @@ export interface LiveStatus {
   base: { ref: string; commit: string | null; snapshot_id: string | null; state: string; error: string | null };
   changed_files: string[];
   changed_count: number;
+  /** Saved files whose declarations are marked already, while the re-index catches up. */
+  read_since?: { version: number; files: string[]; count: number; seconds: number | null };
 }
 
 /** A host's workspace folder in the viewer (``/api/workspace``). */

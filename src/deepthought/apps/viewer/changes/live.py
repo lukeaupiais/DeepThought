@@ -38,6 +38,9 @@ from deepthought.core.revisions import head_commit, is_commit
 # before it is indexed (an editor's save can write a file in several steps).
 INTERVAL_SECONDS = 1.0
 SETTLE_SECONDS = 0.4
+# Saved files read alone at most (more is a checkout or a pull: the
+# re-index follows).
+READ_MOST = 50
 # Files listed per status; the count is always given.
 LISTED_FILES = 200
 
@@ -216,7 +219,16 @@ class LiveWorkspace:
         self._keys = self._scratch / "records.json"
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
-        self._seen = {}
+        self._seen = {}  # The files the live snapshot was indexed from.
+        self._polled = {}  # The files at the last look.
+        self._pending = []  # Saved since the running or last index began.
+        self._indexing = None  # The running re-index.
+        self._kept_reads = {}
+        # Saved files read since the live snapshot was indexed
+        # (``quick.read_saved``), and for which snapshot.
+        self.read_since, self._read_for = {}, None
+        self.read_version = 0
+        self.read_seconds = None
         self._made = set()  # Live snapshots this watcher wrote.
         # The next index must be whole: a clean checkout is indexed to be
         # linked to its commit.
@@ -256,6 +268,14 @@ class LiveWorkspace:
             "seconds": self.seconds,
             "written": self.written,
             "saved": self.saved[:LISTED_FILES],
+            # Saved files whose declarations are marked already, read alone
+            # while the re-index catches up (``quick.py``).
+            "read_since": {
+                "version": self.read_version,
+                "files": sorted(self.reads())[:LISTED_FILES],
+                "count": len(self.reads()),
+                "seconds": self.read_seconds,
+            },
             "base": dict(self.base),
             "changed_files": changed[:LISTED_FILES],
             "changed_count": len(changed),
@@ -265,7 +285,9 @@ class LiveWorkspace:
         """Index now, then on every save, until cancelled."""
         try:
             await self._set_base(self.base["ref"])
-            await self._reindex(list(watched_files(self.workspace)))
+            self._polled = await asyncio.to_thread(watched_files, self.workspace)
+            self._pending = []
+            await self._reindex(sorted(self._polled), seen=self._polled)
             while True:
                 try:
                     await asyncio.wait_for(self._wake.wait(), self.interval)
@@ -273,20 +295,59 @@ class LiveWorkspace:
                     pass
                 self._wake.clear()
                 now = await asyncio.to_thread(watched_files, self.workspace)
-                saved = changed_between(self._seen, now)
+                saved = changed_between(self._polled, now)
                 if saved:
                     # Wait for the save to finish: the files must stay still.
                     await asyncio.sleep(self.settle)
                     later = await asyncio.to_thread(watched_files, self.workspace)
                     if later != now:
                         continue
-                    await self._reindex(saved, seen=now)
+                    self._polled = now
+                    self._pending = sorted(set(self._pending) | set(saved))
+                    # Marked within seconds; the re-index follows.
+                    await self._read_saved()
+                if self._pending and (self._indexing is None or self._indexing.done()):
+                    pending, self._pending = self._pending, []
+                    self._indexing = asyncio.ensure_future(
+                        self._reindex(pending, seen=self._polled)
+                    )
                 if self.base["ref"] == "HEAD" and self.base["state"] != "indexing":
                     commit = await asyncio.to_thread(head_commit, self.workspace)
                     if commit and commit != self.base["commit"]:
                         await self._set_base("HEAD")
         finally:
+            if self._indexing is not None:
+                self._indexing.cancel()
             shutil.rmtree(self._scratch, ignore_errors=True)
+
+    def reads(self):
+        """``read_since`` while it still reads over the live snapshot."""
+        return self.read_since if self._read_for == self.snapshot_id else {}
+
+    async def _read_saved(self):
+        """Read the files that differ from what the live snapshot was
+        indexed from, when they are few (``quick.read_saved``)."""
+        from .quick import read_saved
+
+        snapshot = self.snapshot_id
+        differ = changed_between(self._seen, self._polled)
+        if snapshot is None or not differ or len(differ) > READ_MOST:
+            reads = {}
+        else:
+            started = time.monotonic()
+            reads = await asyncio.to_thread(
+                read_saved,
+                self.workspace,
+                self.repo_url,
+                [(path, self._polled.get(path)) for path in differ],
+                kept=self._kept_reads,
+            )
+            self.read_seconds = round(time.monotonic() - started, 2)
+        if snapshot != self.snapshot_id:
+            return
+        if reads != self.reads():
+            self.read_version += 1
+        self.read_since, self._read_for = reads, snapshot
 
     def touch(self):
         """Look at the workspace now (a host that knows a file was saved)."""
@@ -314,7 +375,7 @@ class LiveWorkspace:
 
     async def _reindex(self, saved, seen=None):
         async with self._lock:
-            self._seen = (
+            seen = (
                 seen
                 if seen is not None
                 else await asyncio.to_thread(watched_files, self.workspace)
@@ -346,6 +407,7 @@ class LiveWorkspace:
                 self.state, self.error = "failed", str(error)
                 return
             self._whole = False
+            self._seen = seen
             self.seconds = round(time.monotonic() - started, 1)
             self.indexed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             previous, snapshot = self.snapshot_id, report["snapshot_id"]
@@ -362,6 +424,9 @@ class LiveWorkspace:
             if linked and self.base["ref"] == "HEAD" and not self.base["snapshot_id"]:
                 self.base.update(snapshot_id=snapshot, state="ready", error=None)
             self.state, self.error = "ready", None
+            # What the new snapshot does not hold yet is read over it again.
+            await self._read_saved()
+            self._wake.set()
 
     async def _disposable(self, snapshot):
         """Whether ``snapshot`` is a live snapshot this watcher wrote that
@@ -402,7 +467,8 @@ class LiveWorkspace:
             if not await asyncio.to_thread(changed_since, self.workspace, commit):
                 # A clean working copy is its commit: indexing it whole
                 # links it.
-                self._seen, self._whole = {}, True
+                self._whole = True
+                self._pending = sorted(self._polled)
                 self._wake.set()
                 return
         if found is None:

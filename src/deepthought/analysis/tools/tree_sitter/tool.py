@@ -63,6 +63,7 @@ from ..components.tool import environment_name
 from ..scip import imports as scip_imports
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
 from .syntax import (
+    declaration_owners,
     DEFAULT_LANGUAGES,
     LANGUAGES,
     RustExpander,
@@ -1811,64 +1812,20 @@ class TreeSitterTool(AnalysisTool):
             )
         # Each declaration's owner is the innermost other declaration whose span
         # strictly encloses it in the same file.
-        spans = {}
-        for d in result.definitions:
-            spans.setdefault(d.file, []).append(
-                ((d.line, d.column), (d.end_line, d.end_column), d)
-            )
         owned = set()
-        for file, items in spans.items():
-            # Parse-tree spans nest, so a stack of open spans gives each owner.
-            items.sort(key=lambda item: (item[0], tuple(-v for v in item[1])))
-            open_spans = []
-            for start, end, inner in items:
-                while open_spans and open_spans[-1][1] < end:
-                    open_spans.pop()
-                owner = next(
-                    (
-                        outer
-                        for _, outer_end, outer in reversed(open_spans)
-                        if (outer_end, outer.line, outer.column) != (end, *start)
-                    ),
-                    None,
-                )
-                open_spans.append((start, end, inner))
-                if inner.function_value:
-                    # The code around a named function literal holds it as a
-                    # value: what reaches the literal reaches that code.
-                    relationships.append(
-                        RelationshipData(
-                            scip_uses.REFERENCES_FUNCTION,
-                            ["File"] if owner is None else [owner.kind, "Symbol"],
-                            {
-                                "qualified_name": files[file]
-                                if owner is None
-                                else f"{repo_url}::{owner.file}::{owner.symbol}::{owner.id}",
-                                "repo_url": repo_url,
-                            },
-                            [inner.kind, "Symbol"],
-                            {
-                                "qualified_name": f"{repo_url}::{inner.file}::{inner.symbol}::{inner.id}",
-                                "repo_url": repo_url,
-                            },
-                            {
-                                "file_path": file,
-                                "line": inner.line,
-                                "column": inner.column,
-                                "sites": 1,
-                                **_evidence(LITERAL_VALUE_RULE),
-                            },
-                        )
-                    )
-                if owner is None:
-                    continue
-                owned.add(inner.id)
+        for inner, owner in declaration_owners(result.definitions):
+            file = inner.file
+            if inner.function_value:
+                # The code around a named function literal holds it as a
+                # value: what reaches the literal reaches that code.
                 relationships.append(
                     RelationshipData(
-                        "CONTAINS",
-                        [owner.kind, "Symbol"],
+                        scip_uses.REFERENCES_FUNCTION,
+                        ["File"] if owner is None else [owner.kind, "Symbol"],
                         {
-                            "qualified_name": f"{repo_url}::{owner.file}::{owner.symbol}::{owner.id}",
+                            "qualified_name": files[file]
+                            if owner is None
+                            else f"{repo_url}::{owner.file}::{owner.symbol}::{owner.id}",
                             "repo_url": repo_url,
                         },
                         [inner.kind, "Symbol"],
@@ -1876,9 +1833,34 @@ class TreeSitterTool(AnalysisTool):
                             "qualified_name": f"{repo_url}::{inner.file}::{inner.symbol}::{inner.id}",
                             "repo_url": repo_url,
                         },
-                        {"line": inner.line, **_evidence(NESTS_RULE)},
+                        {
+                            "file_path": file,
+                            "line": inner.line,
+                            "column": inner.column,
+                            "sites": 1,
+                            **_evidence(LITERAL_VALUE_RULE),
+                        },
                     )
                 )
+            if owner is None:
+                continue
+            owned.add(inner.id)
+            relationships.append(
+                RelationshipData(
+                    "CONTAINS",
+                    [owner.kind, "Symbol"],
+                    {
+                        "qualified_name": f"{repo_url}::{owner.file}::{owner.symbol}::{owner.id}",
+                        "repo_url": repo_url,
+                    },
+                    [inner.kind, "Symbol"],
+                    {
+                        "qualified_name": f"{repo_url}::{inner.file}::{inner.symbol}::{inner.id}",
+                        "repo_url": repo_url,
+                    },
+                    {"line": inner.line, **_evidence(NESTS_RULE)},
+                )
+            )
         # A Go method is declared outside its type: the type is the
         # receiver's, which the language requires in the same package.
         relationships.extend(

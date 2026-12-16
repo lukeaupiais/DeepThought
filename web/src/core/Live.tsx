@@ -157,6 +157,8 @@ export function useLive(client: GraphClient, repo: string | null): Live {
   const ours = status && status.repo_url === repo ? status : null;
   const snapshot = ours?.snapshot_id ?? null;
   const base = ours?.base.state === 'ready' ? ours.base.snapshot_id : null;
+  // Saves read alone since the snapshot are marked before it is re-indexed.
+  const reads = ours?.read_since?.version ?? 0;
   useEffect(() => {
     if (!client.changes || !repo || !snapshot || !base) {
       setChanges(null);
@@ -170,7 +172,7 @@ export function useLive(client: GraphClient, repo: string | null): Live {
     return () => {
       stop = true;
     };
-  }, [client, repo, snapshot, base]);
+  }, [client, repo, snapshot, base, reads]);
   return {
     status: ours,
     snapshot,
@@ -204,6 +206,11 @@ function fileName(path: string): string {
 export function liveWords(s: LiveStatus, now = Date.now()): { tone: string; text: string } {
   const saved = s.saved.length === 1 ? fileName(s.saved[0]) : `${s.saved.length} files`;
   if (s.state === 'starting') return { tone: 'busy', text: 'Indexing your working copy…' };
+  const read = s.read_since;
+  if (s.state === 'indexing' && read?.count) {
+    const took = read.seconds != null ? ` in ${read.seconds} s` : '';
+    return { tone: 'busy', text: `${saved} saved → code changes marked${took} → links and contracts re-indexing…` };
+  }
   if (s.state === 'indexing') return { tone: 'busy', text: `${saved} saved → re-indexing… (the picture is behind)` };
   if (s.state === 'failed') return { tone: 'bad', text: `Re-index failed: ${s.error ?? 'unknown error'} (the picture is behind)` };
   const when = ago(s.indexed_at, now);

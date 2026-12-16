@@ -305,14 +305,22 @@ HOMES = (
 )
 
 
-async def read_changes(rows, repo_url, snapshot_id, base_snapshot_id):
+async def read_changes(rows, repo_url, snapshot_id, base_snapshot_id, saved=None):
     """``assemble_changes`` over two stored snapshots; ``rows(query,
-    repo_url, snapshot_id, **parameters)`` reads one complete snapshot."""
+    repo_url, snapshot_id, **parameters)`` reads one complete snapshot.
+    ``saved`` (``quick.read_saved``) holds files read since ``snapshot_id``
+    was indexed: they stand over its rows (``quick.overlay``), and the view
+    lists them as ``"read_since"``."""
+    from .quick import overlay
+
     files = {}
     for side, snapshot in (("base", base_snapshot_id), ("head", snapshot_id)):
         files[side] = {
             r["path"]: r["sha"] for r in await rows(FILES, repo_url, snapshot)
         }
+    saved = saved or {}
+    if saved:
+        files["head"], _, _ = overlay(repo_url, files["head"], {}, [], saved)
     touched = sorted(
         p
         for p in files["base"].keys() | files["head"].keys()
@@ -330,7 +338,11 @@ async def read_changes(rows, repo_url, snapshot_id, base_snapshot_id):
         (r["holder"], r["held"])
         for r in await rows(CONTAINS, repo_url, snapshot_id, files=touched)
     ]
-    return assemble_changes(
+    if saved:
+        _, declarations["head"], contains = overlay(
+            repo_url, {}, declarations["head"], contains, saved
+        )
+    view = assemble_changes(
         repo_url,
         snapshot_id,
         base_snapshot_id,
@@ -339,3 +351,6 @@ async def read_changes(rows, repo_url, snapshot_id, base_snapshot_id):
         contains,
         {path: sorted(found) for path, found in homes.items()},
     )
+    if saved:
+        view["read_since"] = sorted(saved)
+    return view
