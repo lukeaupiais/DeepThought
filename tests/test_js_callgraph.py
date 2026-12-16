@@ -167,6 +167,55 @@ class PointsToTests(unittest.TestCase):
         )
 
 
+LITERAL = """export function run(fn: () => number) {
+  return fn();
+}
+export function handle() {
+  return run(() => 1);
+}
+"""
+
+
+class LiteralTests(unittest.TestCase):
+    def test_a_call_running_an_arrow_function_names_the_code_holding_it(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / "a.ts").write_text(LITERAL)
+        result = analyze_repository(root, repository_id="r", languages=("typescript",))
+        (site,) = [s for s in result.call_sites if s.callee == "fn"]
+        arrow = LITERAL.splitlines()[4].index("() => 1")
+
+        def call(line, start, end_line, end):
+            return js_callgraph.PointsToCall(
+                "a.ts",
+                site.line,
+                site.column,
+                site.end_line,
+                site.end_column,
+                "a.ts",
+                line,
+                start,
+                end_line,
+                end,
+            )
+
+        found = js_callgraph.literal_points_to_calls(
+            result,
+            [
+                call(5, arrow, 5, arrow + 7),
+                # A declared function is bound, not a literal.
+                call(1, 7, 3, 1),
+            ],
+            root,
+        )
+        names = {d.id: d.symbol for d in result.definitions}
+        self.assertEqual(
+            {s: [names[d] for d in held] for s, held in found.items()},
+            {site.id: ["handle"]},
+        )
+
+
 class MemoryTests(unittest.TestCase):
     def test_heap_limit_follows_free_memory(self):
         # Jelly's heap gets a share of the memory free when it starts, so a

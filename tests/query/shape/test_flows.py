@@ -402,3 +402,23 @@ class FunctionLiteralTests(unittest.TestCase):
         # Written in setup code the flow never runs: still a blind spot.
         self.assertEqual(blind(["setup"]), ["updateFn"])
         self.assertEqual(blind(None), ["updateFn"])
+
+
+class LinkedAfterAllTests(unittest.TestCase):
+    def test_a_site_a_call_graph_linked_is_not_blind(self):
+        import asyncio
+
+        from deepthought.query.shape.flows import _drop_linked
+
+        async def read(query, **params):
+            return [{"id": "d", "sites": ["s1"]}]
+
+        facts = {
+            "d": [
+                _fact("HAS_UNRESOLVED_CALL", "(…).get", call_id="s1"),
+                _fact("HAS_UNRESOLVED_CALL", "callback", call_id="s2"),
+                _fact("WRITES", "items", call_id=None),
+            ]
+        }
+        asyncio.run(_drop_linked(read, ["d"], facts))
+        self.assertEqual([r["target"] for r in facts["d"]], ["callback", "items"])

@@ -914,7 +914,10 @@ the chat model. The port answers from stored edges only:
   a reason other than a library (blind). A Go call the call graph shows
   running a function literal records the declarations holding the literals
   it can run (`UnresolvedCall.literal_in`): when the flow runs one of them,
-  the literal's facts are already on the card and the call is not blind. Flows join across services: a send
+  the literal's facts are already on the card and the call is not blind;
+  JavaScript and TypeScript calls get the same from Jelly's call graph. An
+  unlinked call whose site a call graph linked after all (a CALLS link with
+  the same `call_id`) is not blind either: the walk follows that link. Flows join across services: a send
   continues in the flows serving its contract, and a write is shared with
   the flows reading the same table or column. `signature(card)` gives a
   flow's signature without places, for comparing two versions of it.

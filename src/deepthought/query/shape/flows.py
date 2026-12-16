@@ -96,7 +96,7 @@ _FACTS = (
     "r.stops_with AS stops_with, r.payload_keys AS payload_keys, "
     "r.catch_handling AS handling, "
     "coalesce(x.callee, x.name) AS target, x.reason AS reason, "
-    "x.literal_in AS literal_in, "
+    "x.literal_in AS literal_in, x.call_id AS call_id, "
     "[l IN labels(x) WHERE NOT l IN ['GraphNode', 'Contract']] AS kinds"
 )
 
@@ -380,6 +380,30 @@ def _join(cards):
         card["shares_data_with"] = sorted(shared)
 
 
+_LINKED_SITES = (
+    "MATCH (d)-[c:CALLS]->() WHERE elementId(d) IN $ids AND c.call_id IS NOT NULL "
+    "RETURN elementId(d) AS id, collect(DISTINCT c.call_id) AS sites"
+)
+
+
+async def _drop_linked(read, ids, facts):
+    """Drop the unlinked-call rows of the call sites another resolver
+    linked after all (a call graph's CALLS of the same site): the walk
+    follows that link, so the call is no blind spot."""
+    linked = {}
+    for at in range(0, len(ids), 500):
+        for row in await read(_LINKED_SITES, ids=ids[at : at + 500]):
+            linked[row["id"]] = set(row["sites"])
+    for node, rows in facts.items():
+        sites = linked.get(node)
+        if sites:
+            rows[:] = [
+                r
+                for r in rows
+                if r["how"] != "HAS_UNRESOLVED_CALL" or r.get("call_id") not in sites
+            ]
+
+
 _KEYED = (
     "MATCH (n) WHERE n.qualified_name IN $keys "
     "RETURN n.qualified_name AS key, elementId(n) AS id"
@@ -456,6 +480,7 @@ async def flow_cards(
             checks=list(CHECK_LINKS),
         ):
             facts[row["id"]].append(row)
+    await _drop_linked(read, ids, facts)
     await _literal_holders(read, facts)
     contracts = sorted({e["contract_id"] for e in entries})
     carries, users = defaultdict(list), defaultdict(list)
