@@ -14,7 +14,7 @@ It adds nothing to the graph, so it has no `tool.py`: the planner calls
 | --- | --- |
 | `model.py` | `EditRequest` (op, declaration, arguments), `Outcome`, `Result` |
 | `contributions.py` | The `RefactorEngine` interface and its registry |
-| `run.py` | Runs requests in a workspace and records them as one patch |
+| `run.py` | Runs requests in a workspace (or a copy of it, `run_on_copy`) and records them as one patch |
 | `generate.py` | `regenerate`: runs again every generator the repository configures to read a changed contract (buf built in; others from plugins) |
 
 ## Contribution points

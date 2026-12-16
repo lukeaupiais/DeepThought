@@ -498,7 +498,132 @@ RETURN id, n.source_code AS code, coalesce(n.source_start_line, n.start_line) AS
 """
 
 
-async def _mechanical(plan):
+_STEP_TARGETS = """
+UNWIND $qns AS qn
+MATCH (n:GraphNode {repo_url: $repo_url, snapshot_id: $snapshot_id,
+                    qualified_name: qn})
+RETURN qn, coalesce(n.file_path, n.path) AS file,
+       coalesce(n.source_start_line, n.start_line) AS line,
+       n.name AS name, n.signature AS signature
+"""
+
+
+async def _refactored(plan):
+    """The steps of the plan that each language's refactoring tool carries
+    out (``analysis.tools.refactor``), run on a copy of the snapshot's
+    source: renames, moves to a file, and signature changes that only
+    remove parameters or add ones with a default. Returns the report part
+    and the ids of the steps it covers (the engine's own text edits skip
+    them), or (None, set()) without a workspace or such steps."""
+    from deepthought.analysis.tools.refactor.generate import generations, reads
+    from deepthought.analysis.tools.refactor.model import EditRequest, Parameter
+    from deepthought.analysis.tools.refactor.run import run_on_copy
+
+    workspace = getattr(plan["service"], "workspace", None)
+    if workspace is None or "repo_url" not in plan:
+        return None, set()
+    wanted = [
+        c
+        for c in _changes(plan)
+        if c.get("op") == "modify"
+        and c.get("aspect") in ("name", "location", "signature")
+        and c.get("target")
+    ]
+    if not wanted:
+        return None, set()
+    rows = await _read(
+        plan["service"],
+        _STEP_TARGETS,
+        qns=sorted({c["target"] for c in wanted}),
+        repo_url=plan["repo_url"],
+        snapshot_id=plan["snapshot_id"],
+    )
+    nodes = {r["qn"]: r for r in rows if r["file"]}
+    requests, owners, covered, left, files = [], [], set(), [], set()
+    for c in wanted:
+        n = nodes.get(c["target"])
+        if n is None:
+            continue
+        files.add(n["file"])
+        short = (n["name"] or c["target"]).rsplit(".", 1)[-1]
+        aspect = c["aspect"]
+        if aspect == "name" and c.get("to"):
+            requests.append(
+                EditRequest(
+                    "rename",
+                    n["file"],
+                    n["line"],
+                    short,
+                    new_name=str(c["to"]).rsplit(".", 1)[-1],
+                )
+            )
+        elif (
+            aspect == "location"
+            and c.get("to")
+            and "." in str(c["to"]).rsplit("/", 1)[-1]
+        ):
+            requests.append(
+                EditRequest(
+                    "move", n["file"], n["line"], short, destination=str(c["to"])
+                )
+            )
+        elif aspect == "signature" and c.get("signature") and n["signature"]:
+            found, open_ = apply_.parameter_requests(
+                n["file"], n["line"], short, n["signature"], c["signature"]
+            )
+            if not found or open_:
+                continue
+            for r in found:
+                requests.append(
+                    EditRequest(
+                        r["op"],
+                        r["file"],
+                        r["line"],
+                        r["name"],
+                        parameter=Parameter(**r["parameter"]),
+                    )
+                )
+        else:
+            continue
+        owners += [c["id"]] * (len(requests) - len(owners))
+        covered.add(c["id"])
+    regenerate = []
+    try:
+        configured = generations(workspace)
+    except Exception:  # noqa: BLE001 - a part of the report, never a failure
+        configured = []
+    for file in sorted(files):
+        tools = sorted({f"{g.tool} ({g.config})" for g in configured if reads(g, file)})
+        if tools:
+            regenerate.append(
+                f"{file}: after editing it, regenerate with {', '.join(tools)}"
+            )
+    if not requests and not regenerate:
+        return None, set()
+    out = {}
+    if requests:
+        result = await asyncio.to_thread(run_on_copy, workspace, requests)
+        out["patch"] = result.patch
+        out["edits"] = (
+            f"{sum(o.done for _, o in result.outcomes)} of {len(requests)} "
+            "step edit(s) written by the language's refactoring tool"
+        )
+        for owner, (request, outcome) in zip(owners, result.outcomes, strict=True):
+            if not outcome.done:
+                # The step stays with the engine's own edits and the agent.
+                left.append(
+                    f"{request.file}:{request.line} {request.name}: {outcome.reason}"
+                )
+                covered.discard(owner)
+            left += [f"{request.file}: {note}" for note in outcome.notes]
+    if left:
+        out["left_to_you"] = left
+    if regenerate:
+        out["regenerate"] = regenerate
+    return out, covered
+
+
+async def _mechanical(plan, skip=frozenset()):
     """The part of the plan the engine writes itself (``plan_apply``): each
     added member copied into the code that copies its record member by
     member, and each added parameter passed on by callers that already have
@@ -509,6 +634,8 @@ async def _mechanical(plan):
     session = ps._session(plan["service"], plan["session_id"])
     work = []
     for c in _changes(plan):
+        if c["id"] in skip:
+            continue
         state = session["edits"].get(c["id"]) or {}
         forced = state.get("forced") or {}
         if c.get("op") == "add" and c.get("name"):
@@ -4571,7 +4698,13 @@ async def _check_plan(
         out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
         if not missing and _exact():
             try:
-                applied = await _mechanical(record)
+                refactored, covered = await _refactored(record)
+            except Exception:  # noqa: BLE001 - a part of the report, never a failure
+                refactored, covered = None, set()
+            if refactored:
+                out["refactor"] = refactored
+            try:
+                applied = await _mechanical(record, skip=covered)
             except Exception:  # noqa: BLE001 - a part of the report, never a failure
                 applied = None
             if applied and (applied["patch"] or applied.get("left_to_you")):
