@@ -2369,45 +2369,43 @@ PART_FLOOR = 200
 PART_DEPTH = 3
 
 
-def _parts(files, most, directories_only):
-    """``files`` (workspace-relative paths) in groups of at most ``most``,
-    each ``(part, files)`` with ``part`` the directory (or file) holding
-    them: a directory's subdirectories are split off until each fits. With
-    ``directories_only`` (scip-python, which checks what lies under one
-    path) a directory's own files are parts of one file each, or one part
-    of the directory's whole tree when it has many."""
+def _parts(files, most, by_prefix):
+    """``files`` (workspace-relative paths) in groups of at most ``most``
+    (where they can be), each ``(part, files)``.
+
+    With ``by_prefix`` (scip-python, which checks the files whose path
+    starts with its --target-only) a part is every file starting with one
+    string, ``part``: the shortest strings holding at most ``most`` files.
+    Otherwise ``part`` is unused (``"."``) and the sorted files are cut into
+    even groups, so files of one directory mostly stay together."""
+    files = sorted(files)
+    if not by_prefix:
+        count = max(1, math.ceil(len(files) / most))
+        size = math.ceil(len(files) / count)
+        return [(".", files[i : i + size]) for i in range(0, len(files), size)]
     parts = []
 
-    def split(prefix, group, force=False):
-        if len(group) <= most and not force:
-            parts.append((prefix or ".", group))
+    def split(prefix, group):
+        common = posixpath.commonprefix(group)
+        # A path ending in "." or ".." would name another directory.
+        if len(group) <= most and prefix and not {".", ".."} & set(prefix.split("/")):
+            parts.append((prefix, group))
             return
-        children, direct = {}, []
+        if len(common) > len(prefix):
+            split(common, group)
+            return
+        following = {}
         for path in group:
-            rest = path[len(prefix) + 1 :] if prefix else path
-            head, separator, _ = rest.partition("/")
-            if separator:
-                children.setdefault(head, []).append(path)
-            else:
-                direct.append(path)
-        for head in sorted(children):
-            split(f"{prefix}/{head}" if prefix else head, children[head])
-        if not direct:
+            following.setdefault(path[len(prefix) : len(prefix) + 1], []).append(path)
+        if len(following) == 1:
+            # One file, or files that cannot be told apart by a prefix.
+            parts.append((prefix, group))
             return
-        if not directories_only:
-            for start in range(0, len(direct), most):
-                parts.append((prefix or ".", direct[start : start + most]))
-        elif len(direct) <= PART_FILES_ALONE:
-            parts.extend((path, [path]) for path in direct)
-        else:
-            parts.append((prefix or ".", direct))
+        for character in sorted(following):
+            split(prefix + character, following[character])
 
-    split("", sorted(files), force=True)
+    split("", files)
     return parts
-
-
-# A directory with more files of its own than this is one scip-python part.
-PART_FILES_ALONE = 16
 
 
 def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **options):

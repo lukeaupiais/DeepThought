@@ -64,12 +64,13 @@ FAKE = textwrap.dedent(
     # Only files under the directory it runs in, as a real indexer.
     documents = [path for path in documents if os.path.isfile(path)]
     if "--target-only" in argv:
-        # As scip-python: only files under the target, relative to it.
-        target = argv[argv.index("--target-only") + 1]
+        # As scip-python: only files whose path starts with the target
+        # (as a string), relative to it.
+        target = os.path.normpath(argv[argv.index("--target-only") + 1])
         documents = [
             os.path.relpath(path, target) if path != target else ""
             for path in documents
-            if path == target or path.startswith(target.rstrip("/") + "/")
+            if path.startswith(target)
         ]
     # As scip-go: a file for another platform builds only there.
     documents = [
@@ -241,31 +242,29 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(run["reason"], "indexer_failed", run)
         self.assertIn("heap limit (8192 MB) was too small", run["detail"])
 
-    def test_parts_split_directories_until_each_fits(self):
+    def test_parts_are_the_shortest_prefixes_that_fit(self):
         files = [f"a/x/{n}.py" for n in range(3)] + ["a/y/1.py", "a/1.py", "b/1.py"]
-        files += ["top.py"]
+        files += ["top.py", ".hidden/1.py", ".hidden/2.py"]
+        parts = indexers._parts(files, 3, True)
         self.assertEqual(
-            indexers._parts(files, 3, True),
+            parts,
             [
+                (".hidden/", [".hidden/1.py", ".hidden/2.py"]),
+                ("a/1", ["a/1.py"]),
                 ("a/x", ["a/x/0.py", "a/x/1.py", "a/x/2.py"]),
                 ("a/y", ["a/y/1.py"]),
-                ("a/1.py", ["a/1.py"]),
                 ("b", ["b/1.py"]),
-                ("top.py", ["top.py"]),
+                ("t", ["top.py"]),
             ],
         )
-        # Chosen files need no path of their own: a directory's own files
-        # are grouped.
+        # Each part holds exactly the files that start with it.
+        for prefix, chosen in parts:
+            self.assertEqual(chosen, [f for f in sorted(files) if f.startswith(prefix)])
+        # Chosen files need no prefix: even groups of the sorted files.
         self.assertEqual(
-            indexers._parts(files, 3, False)[-3:],
-            [("a", ["a/1.py"]), ("b", ["b/1.py"]), (".", ["top.py"])],
+            [len(chosen) for _, chosen in indexers._parts(files, 3, False)],
+            [3, 3, 3],
         )
-        # Every file is in exactly one part.
-        for alone in (True, False):
-            listed = [
-                f for _, chosen in indexers._parts(files, 2, alone) for f in chosen
-            ]
-            self.assertEqual(sorted(listed), sorted(files))
 
     def test_a_workspace_package_part_compiles_with_its_own_tsconfig(self):
         with tempfile.TemporaryDirectory() as scratch:
