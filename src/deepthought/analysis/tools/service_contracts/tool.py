@@ -5820,6 +5820,47 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
     return {"links": links, "unresolved": unresolved}
 
 
+def _passed_body(compiler, trees, site):
+    """The declarations of the body a shared helper's caller ``site`` sends
+    through the calls it reaches the helper by (``CallSite.through``): from
+    the innermost, the parameters of the function around each call, as
+    written, else as the type parameter of its function or class that the
+    calls further out (a subclass declaration among them) give. None when
+    none of them names a type."""
+    chain = (*reversed(site.through), site)
+    for at, call in enumerate(chain):
+        file, _, line = call.rpartition(":")
+        tree, content = trees.get(file, (None, None))
+        span = (
+            None
+            if tree is None or not line.isdigit()
+            else _line_span(content, int(line))
+        )
+        if span is None:
+            return None
+        column = max(len(content[span[0] : span[1]].rstrip()) - 1, 0)
+        function = _innermost(tree, int(line), column, _FUNCTION_NODES["script"])
+        if function is None:
+            continue
+        written = [
+            types
+            for (_, last), types in compiler.takes.get(file, {}).items()
+            if last == function.end_byte
+        ]
+        if written:
+            return tuple(t for types in written for t in types)
+        for (_, last), held in compiler.takes_parameters.get(file, {}).items():
+            if last != function.end_byte:
+                continue
+            for holder, index in held:
+                given = _substituted(
+                    compiler, trees, (file, holder), index, chain[at + 1 :]
+                )
+                if given:
+                    return given
+    return None
+
+
 def _client_body_types(linked, trees, scripts, declaration):
     """{"links": [(route name, request, type id, rule)]}: the types a
     JavaScript or TypeScript client sends as the body of each linked
@@ -5835,15 +5876,27 @@ def _client_body_types(linked, trees, scripts, declaration):
         if (request.method or "").upper() not in _BODY_METHODS:
             continue
         sites = (
-            [(request.file, request.line, request.column)]
+            [(request.file, request.line, request.column, None)]
             if not request.argument_from
             else [
-                (file, int(line), None)
-                for file, _, line in (a.rpartition(":") for a in request.argument_from)
-                if line.isdigit()
+                (a.rpartition(":")[0], int(a.rpartition(":")[2]), None, a)
+                for a in request.argument_from
+                if a.rpartition(":")[2].isdigit()
             ]
         )
-        for file, line, column in sites:
+        for file, line, column, site in sites:
+            if site is not None and getattr(site, "through", ()):
+                given = _passed_body(scripts.compiler, trees, site)
+                if given:
+                    links += [
+                        (route_name, request, i, CLIENT_BODY_RULES["script-parameter"])
+                        for i in dict.fromkeys(
+                            declaration(type_file, type_name, type_line)
+                            for type_file, type_name, type_line, _ in given
+                        )
+                        if i is not None
+                    ]
+                    continue
             if not file.endswith(_SCRIPT_SUFFIXES):
                 continue
             tree, content = trees.get(file, (None, None))

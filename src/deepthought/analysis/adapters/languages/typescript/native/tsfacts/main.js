@@ -1479,6 +1479,8 @@ const ARRAY_CALLBACKS = new Set([
   "every",
 ]);
 
+// Builtin types that keep the members of the type they are given.
+const MEMBER_KEEPING = new Set(["Partial", "Required", "Readonly"]);
 const WRAPPERS = new Set([
   "Promise",
   "PromiseLike",
@@ -1964,6 +1966,41 @@ function declaredTypes(checker, file, offset, out) {
           file: out,
           takes: { start: offset(node.getStart(file)), end: offset(node.end) },
           types: taken,
+        });
+      }
+      // The parameters written as a type parameter of the function or a
+      // class around it, also through a builtin that keeps its members
+      // (`payload: Partial<UpdateType>`): what each caller or subclass gives
+      // that parameter is what the function is given.
+      const parameters = [];
+      for (const parameter of node.parameters) {
+        let written = parameter.type;
+        while (
+          written &&
+          ts.isTypeReferenceNode(written) &&
+          written.typeArguments &&
+          written.typeArguments.length === 1 &&
+          ts.isIdentifier(written.typeName) &&
+          MEMBER_KEEPING.has(written.typeName.text)
+        ) {
+          written = written.typeArguments[0];
+        }
+        const held =
+          written && ts.isTypeReferenceNode(written) && !written.typeArguments
+            ? typeParameterOf(written.typeName)
+            : null;
+        if (held) {
+          parameters.push({
+            holder: { start: offset(held.parent.getStart(file)), end: offset(held.parent.end) },
+            index: held.parent.typeParameters.indexOf(held),
+          });
+        }
+      }
+      if (parameters.length > 0) {
+        emit({
+          file: out,
+          takes_parameters: { start: offset(node.getStart(file)), end: offset(node.end) },
+          parameters,
         });
       }
     }

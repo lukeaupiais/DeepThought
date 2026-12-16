@@ -91,6 +91,10 @@ class TsFacts:
     # whose written return type is its own type parameter at that index,
     # also inside a Promise (``fetcher<T>(): Promise<T>``).
     return_parameters: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a function: (((start byte, end
+    # byte) of a function or class, index), ...)}}: the type parameters its
+    # parameters are written as (``payload: CreateType``).
+    takes_parameters: dict = field(default_factory=dict)
     # {(file, type name, line of the name): ((field name or None, line,
     # ((file, name, line, column), ...), unresolved), ...)}: the fields of
     # a class, interface or object type alias and the repository's
@@ -249,6 +253,13 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
                 None
                 if p is None
                 else ((p["holder"]["start"], p["holder"]["end"]), p["index"])
+                for p in item["parameters"]
+            )
+        elif "takes_parameters" in item:
+            facts.takes_parameters.setdefault(item["file"], {})[
+                (item["takes_parameters"]["start"], item["takes_parameters"]["end"])
+            ] = tuple(
+                ((p["holder"]["start"], p["holder"]["end"]), p["index"])
                 for p in item["parameters"]
             )
         elif "return_parameter" in item:

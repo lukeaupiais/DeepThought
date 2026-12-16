@@ -3049,8 +3049,11 @@ class Folder:
         cls, name = unset
         if cls.id not in self.substitutions:
             # Each subclass gives it a value (``ScriptCalls.calls`` of the
-            # class, through ``fold_through_calls``).
+            # class, through ``fold_through_calls``). Recorded as read, so
+            # an argument built from it is told apart from others that
+            # other parameters leave unknown.
             self.parameters_seen[cls.id] = cls
+            self.indexes_seen.setdefault(cls.id, set())
             return PLACEHOLDER
         value = self.substitutions[cls.id].get(name)
         return PLACEHOLDER if value is None else value
