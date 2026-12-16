@@ -5291,7 +5291,7 @@ def _carry_field_types(
         if members_of is None or definition is None:
             return None
         sending = (direction == "response") == (side is None)
-        found = members_of(definition, sending)
+        found = members_of(definition, sending, bases_of)
         if found is None:
             return None
         members, fold_case = found
@@ -5300,6 +5300,17 @@ def _carry_field_types(
         )
         marked += 1
         return members
+
+    def bases_of(definition):
+        """The repository's declarations a type extends, as its fields read
+        them (members named None)."""
+        return [
+            definitions[i]
+            for field, _, _, ids, _, _ in fields_of(definition)[0]
+            if field is None
+            for i in ids
+            if i in definitions
+        ]
 
     def wire_hop(members, field, line, embedded):
         """(name, flattened) the field followed travels under in its
@@ -10096,14 +10107,32 @@ class ServiceContractTool(AnalysisTool):
         readers = wire_names()
         parsed = {c.file: (c.language, content, tree) for c, content, tree in sources}
 
-        def members_of(definition, sending):
+        def members_of(definition, sending, bases_of):
             language, content, tree = parsed.get(definition.file, (None, None, None))
-            names = wire_fields.readers_for(readers, language)
-            if names is None:
-                return None
-            return names.members(
-                tree, content, definition.line, sending
-            ), names.fold_case
+
+            def place(d, seen):
+                """(tree, content, line, bases) of a declaration."""
+                _, content, tree = parsed[d.file]
+                return (
+                    tree,
+                    content,
+                    d.line,
+                    lambda: [
+                        place(b, (*seen, b.id))
+                        for b in bases_of(d)
+                        if b.file in parsed and b.id not in seen
+                    ],
+                )
+
+            return wire_fields.members_for(
+                readers,
+                language,
+                tree,
+                content,
+                definition.line,
+                sending,
+                place(definition, (definition.id,))[3] if tree is not None else None,
+            )
 
         field_carried, field_unresolved, wire_marked = _carry_field_types(
             carried_roots,

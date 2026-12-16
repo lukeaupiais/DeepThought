@@ -37,12 +37,26 @@ WIRE_FIELD_RULE = register_rule(
 )
 
 
-def readers_for(readers, language):
-    """The ``WireNames`` of a language, or None."""
+def members_for(readers, language, tree, content, line, sending, bases=None):
+    """(members, fold case) of the type named on ``line``, read by the
+    first plugin of the language that reads members and renamed by every
+    plugin that renames them; None when no plugin reads the language.
+    ``bases()`` gives (tree, content, line, bases) of each declaration of
+    the repository the type extends."""
+    found, fold_case = None, False
     for languages, names in readers:
-        if language in languages:
-            return names
-    return None
+        if language not in languages or names.members is None or found is not None:
+            continue
+        found = names.members(tree, content, line, sending)
+        fold_case = names.fold_case
+    if found is None:
+        return None
+    for languages, names in readers:
+        if language in languages and names.rename is not None:
+            found = names.rename(
+                tree, content, line, found, sending, bases or (lambda: [])
+            )
+    return found, fold_case
 
 
 def edge_properties(file, members, path, fold_case):

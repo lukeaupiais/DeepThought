@@ -55,7 +55,13 @@ fields the serializer flattens into the holder (an embedded type, or the
 body entry of a map of replies by status code) is listed with name None,
 member None for an embedded type; a field never sent is left out.
 ``fold_case``: the serializer matches names case-insensitively when it
-reads a document.
+reads a document. A framework plugin that renames fields gives
+``rename(tree, content, line, members, sending, bases)`` instead of
+``members`` (``bases()``: ``(tree, content, line, bases)`` of each
+declaration of the repository the type extends, as the index resolves
+them): it returns the members the language plugin read, with the names
+the framework's serializer gives them (leaving out one whose name it
+cannot tell); renames apply in the order the plugins loaded.
 """
 
 from dataclasses import dataclass
@@ -80,8 +86,9 @@ class GeneratedClients:
 
 @dataclass(frozen=True)
 class WireNames:
-    members: Callable
+    members: Callable | None = None
     fold_case: bool = False
+    rename: Callable | None = None
 
 
 def _readers(point):
