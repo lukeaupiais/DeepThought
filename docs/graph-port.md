@@ -7662,7 +7662,7 @@ pom's own. Without `apiPackage`, the generator's default applies
 (`org.openapitools.api` for spring, `org.openapitools.client.api` for java).
 
 Gradle builds that apply `org.openapi.generator` are read the same way
-(`deepthought.analysis.tools.service_contracts.openapi_gradle`): the `openApiGenerate { }`
+(`deepthought.analysis.adapters.frameworks.openapi_generator.gradle`): the `openApiGenerate { }`
 block and each task of type `GenerateTask` (Groovy `task x(type: ...)`,
 Kotlin `tasks.register<GenerateTask>`, `tasks.register("x", GenerateTask::class)`
 and `by tasks.registering(GenerateTask::class)`), with comments skipped.

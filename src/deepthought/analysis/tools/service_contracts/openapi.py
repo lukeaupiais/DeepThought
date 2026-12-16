@@ -44,7 +44,9 @@ import re
 import xml.etree.ElementTree as ElementTree
 
 from .http import PLACEHOLDER
-from .openapi_gradle import gradle_executions
+from deepthought.analysis.adapters.frameworks.openapi_generator.gradle import (
+    gradle_executions,
+)
 
 HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 _JAVA_KEYWORDS = frozenset(
