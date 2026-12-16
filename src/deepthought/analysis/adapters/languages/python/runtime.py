@@ -211,12 +211,13 @@ def interpreter_for(root, environ=None, timeout=600):
     return Interpreter(newest[1], newest[0], declared, tuple(errors))
 
 
-def read_ast_facts(root, sources, environ=None, timeout=600):
+def read_ast_facts(root, sources, environ=None, timeout=600, interpreter=None):
     """``python_ast_facts.ast_facts`` of ``sources`` read by
-    ``interpreter_for(root)``, and that interpreter. If the other
-    interpreter fails, the running one reads them and the failure is added
-    to the interpreter's ``errors``."""
-    interpreter = interpreter_for(root, environ, timeout)
+    ``interpreter`` (``interpreter_for(root)`` by default), and that
+    interpreter. If the other interpreter fails, the running one reads them
+    and the failure is added to the interpreter's ``errors``."""
+    if interpreter is None:
+        interpreter = interpreter_for(root, environ, timeout)
     if interpreter.executable is None:
         return python_ast_facts.ast_facts(sources), interpreter
     with tempfile.TemporaryDirectory() as scratch:
