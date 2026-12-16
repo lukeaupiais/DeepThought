@@ -27,7 +27,7 @@ from __future__ import annotations
 import difflib
 import re
 
-from . import plan_shape as shape
+from . import shape as shape
 
 _WORD = r"(?<![\w$]){}(?![\w$])"
 

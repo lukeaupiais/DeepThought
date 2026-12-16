@@ -41,7 +41,7 @@ CHANGES = ("change",)
 
 
 def _is_test(path):
-    from .plan_session import _is_test as is_test
+    from .session import _is_test as is_test
 
     return is_test(path or "")
 

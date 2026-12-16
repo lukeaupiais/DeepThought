@@ -1,7 +1,7 @@
 import unittest
 
 from deepthought.query import answer_format as fmt
-from deepthought import plan_loop
+from deepthought.planning import loop as plan_loop
 
 
 def _row(file, name, kind, auto=None, test=False):

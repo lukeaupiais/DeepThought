@@ -39,20 +39,20 @@ import os
 import re
 from uuid import uuid4
 
-from .query import answer_format as fmt
-from .query import blast_radius as br
-from .common import call_budget
-from .core import code_identity as ci
-from . import plan_apply as apply_
-from . import plan_check as pc
-from . import plan_docs as docs_
-from . import plan_layer as pl
-from . import plan_overlay as ov
-from . import plan_shape as shape
-from . import plan_statements as st
-from . import plan_session as ps
-from .analysis.tools.tree_sitter import result_use as result_use_mod
-from .analysis.tools.tree_sitter.result_use import result_use, value_flow
+from ..query import answer_format as fmt
+from ..query import blast_radius as br
+from ..common import call_budget
+from ..core import code_identity as ci
+from . import apply as apply_
+from . import check as pc
+from . import docs as docs_
+from . import layer as pl
+from . import overlay as ov
+from . import shape as shape
+from . import statements as st
+from . import session as ps
+from ..analysis.tools.tree_sitter import result_use as result_use_mod
+from ..analysis.tools.tree_sitter.result_use import result_use, value_flow
 
 VERDICTS = ("change", "covered", "not_affected")
 BRANCHES = ("draft", "main")
@@ -5462,7 +5462,7 @@ async def conform_plan(service, plan, after_snapshot, branch="draft"):
     of the same repository) with the plan's proposed code, and every place
     the plan holds a verdict on with what happened to its code
     (``plan_verify``)."""
-    from .plan_verify import check_decisions
+    from .verify import check_decisions
 
     record = await _load(service, plan, branch)
     out = await ov.conform(

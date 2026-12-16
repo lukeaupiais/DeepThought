@@ -7,7 +7,7 @@ from uuid import uuid4
 import test_plan_check
 from test_plan_check import READY
 
-from deepthought import arch_rules, layer_checks, layers
+from deepthought.planning import arch_rules, layer_checks, layers
 
 
 class DecisionTests(unittest.TestCase):

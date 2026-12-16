@@ -185,7 +185,7 @@ def main(argv=None) -> int:
             print(json.dumps(listed, sort_keys=True))
             return 0 if all(item["installed"] for item in listed) else 1
         if args.command == "check-edit":
-            from .edit_check import check_edit
+            from .planning.edit_check import check_edit
 
             if args.diff == "-":
                 text = sys.stdin.read()

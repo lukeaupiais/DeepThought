@@ -436,6 +436,6 @@ def a_found(located, key):
 
 
 def _anchor_key(anchor):
-    from . import plan_docs
+    from . import docs as plan_docs
 
     return plan_docs._key(anchor)

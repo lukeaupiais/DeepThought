@@ -42,8 +42,8 @@ import shutil
 import subprocess
 import tempfile
 
-from .common.npm import enclosing_directories, npm_view, read_json
-from .common.cache import cache_directory
+from ..common.npm import enclosing_directories, npm_view, read_json
+from ..common.cache import cache_directory
 
 PYRIGHT_RELEASE = "1.1.409"
 TOP_LEVEL = "(top level of file)"
@@ -301,7 +301,7 @@ def _go_run(go, root, module, timeout):
     and ``go vet`` stop there and report nothing for them). The module's
     dependencies are downloaded into the module cache first, through a copy
     of its go.mod, so nothing of the workspace is written."""
-    from .analysis.adapters.languages.go.facts import (
+    from ..analysis.adapters.languages.go.facts import (
         _environment,
         _info,
         build,
@@ -317,7 +317,7 @@ def _go_run(go, root, module, timeout):
         binary, goroot = build(
             command,
             program="gocheck",
-            directory=resources.files(__package__).joinpath("gocheck"),
+            directory=resources.files(__package__).joinpath("native", "gocheck"),
         )
         completed = subprocess.run(
             [str(binary), str(module)],
@@ -372,7 +372,7 @@ def _go_unbuilt(root, module):
 
 
 def _check_go(root, edited_root, files, timeout):
-    from .analysis.adapters.languages.go.facts import toolchain
+    from ..analysis.adapters.languages.go.facts import toolchain
 
     go = toolchain()
     checks = []
@@ -1392,8 +1392,8 @@ def _declarations(root, file, cache):
     """[(start line, end line, name)] of the declarations in ``file``."""
     if file in cache:
         return cache[file]
-    from .analysis.engine.orchestrator import _source_language
-    from .analysis.tools.tree_sitter.syntax import (
+    from ..analysis.engine.orchestrator import _source_language
+    from ..analysis.tools.tree_sitter.syntax import (
         LANGUAGES,
         extract,
         make_parser,

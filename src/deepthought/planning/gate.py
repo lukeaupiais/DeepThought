@@ -29,9 +29,9 @@ from __future__ import annotations
 import asyncio
 import json
 
-from .query.blast_radius import _CONTRACT_KINDS, _rows
+from ..query.blast_radius import _CONTRACT_KINDS, _rows
 from .edit_check import parse_diff
-from .plan_check import _order, _scope, _site_out, parse_plan
+from .check import _order, _scope, _site_out, parse_plan
 
 # The innermost declaration (else the file) holding each changed line.
 _TOUCHED = (

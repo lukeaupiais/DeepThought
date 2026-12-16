@@ -1704,7 +1704,7 @@ class GraphQueryService:
         change with its breaking edits that no edit covers, its first
         unplanned break, and each edit's retest scope
         (``plan_check.check_plan``)."""
-        from ..plan_check import check_plan
+        from ..planning.check import check_plan
 
         return await check_plan(
             self, plan, repo_url, snapshot_id=snapshot_id, **options
@@ -1714,33 +1714,33 @@ class GraphQueryService:
         """``check_plan`` as an agent reads it: missed places by component,
         each edit in one line, completeness and the next edit
         (``plan_session.check``)."""
-        from ..plan_session import check
+        from ..planning.session import check
 
         return await check(self, plan, repo_url, snapshot_id=snapshot_id, **options)
 
     async def open_plan(self, repo_url, *, snapshot_id, **options):
         """Start a plan session that answers each edit as it is added
         (``plan_session.open_plan``)."""
-        from ..plan_session import open_plan
+        from ..planning.session import open_plan
 
         return await open_plan(self, repo_url, snapshot_id=snapshot_id, **options)
 
     async def add_plan_edit(self, session_id, edit):
         """Add one edit to a plan session; the answer is what it changes."""
-        from ..plan_session import add_edit
+        from ..planning.session import add_edit
 
         return await add_edit(self, session_id, edit)
 
     async def add_plan_edits(self, session_id, edits, *, brief=False):
         """Add several edits to a plan session in one call (``brief``: a
         short acknowledgement instead of every place)."""
-        from ..plan_session import add_edits
+        from ..planning.session import add_edits
 
         return await add_edits(self, session_id, edits, brief=brief)
 
     async def drop_plan_edit(self, session_id, edit_id):
         """Drop one edit from a plan session; the answer is what reopens."""
-        from ..plan_session import drop_edit
+        from ..planning.session import drop_edit
 
         return await drop_edit(self, session_id, edit_id)
 
@@ -1748,13 +1748,13 @@ class GraphQueryService:
         """A whole-plan review: coverage per layer, gap, blind spots,
         re-test scope, components and owners, risks
         (``plan_review.review_plan``)."""
-        from ..plan_review import review_plan
+        from ..planning.review import review_plan
 
         return await review_plan(self, **options)
 
     def plan_status(self, session_id, **options):
         """The whole plan a session holds, with its coverage and gap."""
-        from ..plan_session import plan_status
+        from ..planning.session import plan_status
 
         return plan_status(self, session_id, **options)
 
@@ -1762,7 +1762,7 @@ class GraphQueryService:
         """Whether an implementation carries out a plan: planned edits not
         done, changes not in the plan, and users of changed code left as
         they were (``plan_gate.gate_plan``)."""
-        from ..plan_gate import gate_plan
+        from ..planning.gate import gate_plan
 
         return await gate_plan(
             self, plan, diff, repo_url, snapshot_id=snapshot_id, **options

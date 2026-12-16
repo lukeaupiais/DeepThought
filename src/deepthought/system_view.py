@@ -251,7 +251,7 @@ class SystemViews:
         from .plan_view import graph_plan_entry
 
         _text(repo_url, "repo_url")
-        from . import plan_layer
+        from .planning import layer as plan_layer
 
         rows = await plan_layer.plans(self._plans_service(), repo_url)
         return [graph_plan_entry(row) for row in rows]
@@ -277,7 +277,7 @@ class SystemViews:
         """A graph plan's commits on its draft, and what the draft changes
         from what a person last merged (``main``): steps added or removed and
         decisions changed. Read only."""
-        from . import plan_loop
+        from .planning import loop as plan_loop
 
         plan_id = await self._graph_plan_in(repo_url, name)
         service = self._plans_service()
@@ -292,7 +292,7 @@ class SystemViews:
         """A person accepts the draft: the plan's ``main`` moves to the
         draft's head, recorded with their name. Only when the viewer was
         started with merging allowed; agents never reach this."""
-        from . import plan_loop
+        from .planning import loop as plan_loop
 
         if not self.merging:
             raise PermissionError(
@@ -309,7 +309,7 @@ class SystemViews:
         """A graph plan's places with the decision in force for each. The
         plan's steps are replayed in memory once per head commit; nothing is
         written."""
-        from . import plan_loop
+        from .planning import loop as plan_loop
         from .plan_view import (
             PLANNED_ROLES,
             graph_plan_places,

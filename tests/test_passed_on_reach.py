@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from deepthought.query import blast_radius
-from deepthought import plan_session
+from deepthought.planning import session as plan_session
 
 
 def _call(target, caller, values, receiver=None, file="svc.go", dispatched=False):

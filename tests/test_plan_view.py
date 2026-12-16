@@ -756,7 +756,7 @@ class FieldPlanTests(unittest.TestCase):
         import asyncio
         from unittest import mock
 
-        from deepthought import plan_loop
+        from deepthought.planning import loop as plan_loop
         from deepthought.system_view import SystemViews
 
         views = SystemViews(None)

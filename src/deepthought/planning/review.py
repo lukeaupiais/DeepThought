@@ -24,10 +24,10 @@ from __future__ import annotations
 
 import json
 
-from .analysis.tools.components import codeowners
-from .query.blast_radius import _CONTRACT_KINDS, _rows
-from .plan_check import BREAKING, check_plan
-from .plan_session import _sessions, _start_uncovered, _status, open_plan
+from ..analysis.tools.components import codeowners
+from ..query.blast_radius import _CONTRACT_KINDS, _rows
+from .check import BREAKING, check_plan
+from .session import _sessions, _start_uncovered, _status, open_plan
 
 # Relations by which a dependent reaches code across a contract or a store.
 _ACROSS = {
@@ -270,7 +270,7 @@ async def review_plan(
             raise ValueError(
                 "review a plan session, or a plan with its repository and snapshot"
             )
-        from .plan_check import parse_plan
+        from .check import parse_plan
 
         title, edits = parse_plan(plan)
         opened = await open_plan(
@@ -299,7 +299,7 @@ async def review_plan(
         }
         | {s["file"] for s in report["scope_gap"]["items"] if s.get("file")}
     )
-    from .analysis.tools.components.manifests import PACKAGE_KINDS
+    from ..analysis.tools.components.manifests import PACKAGE_KINDS
 
     async with service.driver.session(
         database=service.database,

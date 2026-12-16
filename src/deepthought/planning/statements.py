@@ -315,7 +315,7 @@ def _parameter_position(signature, kind, name):
     """The position callers give the parameter ``name`` of the header
     ``signature`` at (a Python method's first parameter is its instance,
     which callers do not pass), or None when it has no such parameter."""
-    from .plan_shape import _header, _split_top
+    from .shape import _header, _split_top
 
     header = _header(signature)
     if header is None:

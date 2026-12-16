@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from deepthought.edit_check import (
+from deepthought.planning.edit_check import (
     TOP_LEVEL,
     check_edit,
     check_working_copy,
@@ -643,7 +643,7 @@ if __name__ == "__main__":
 
 class PyrightRangelessErrorTests(unittest.TestCase):
     def test_an_error_without_a_range_is_kept_at_line_zero(self):
-        from deepthought.edit_check import _pyright_files
+        from deepthought.planning.edit_check import _pyright_files
 
         report = (
             '{"generalDiagnostics": ['

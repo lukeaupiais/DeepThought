@@ -28,9 +28,9 @@ components, tables, configuration keys) and links are its edges.
 
 from __future__ import annotations
 
-from .common import call_budget
-from .query.blast_radius import _seeds
-from .plan_check import _is_place
+from ..common import call_budget
+from ..query.blast_radius import _seeds
+from .check import _is_place
 
 PRIMITIVES = ("add", "remove", "modify", "link", "unlink", "replace")
 ASPECTS = {
@@ -621,7 +621,7 @@ async def _declared(service, repo, snapshot):
 
 
 def _is_test(path):
-    from .plan_session import _is_test as is_test
+    from .session import _is_test as is_test
 
     return is_test(path or "")
 
