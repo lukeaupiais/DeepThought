@@ -917,8 +917,8 @@ class AnalysisResult:
     compiler_modules: object = field(default=None, compare=False, repr=False)
     # The environment variables the symbols of installed packages the index
     # names reach in their own package, from the index's receipt
-    # (``deepthought.library_env``): {(manager, package, descriptors):
-    # ((variable, where), ...)}.
+    # (``deepthought.analysis.tools.components.library_env``): {(manager,
+    # package, descriptors): ((variable, where), ...)}.
     library_env: object = field(default=None, compare=False, repr=False)
     # The installed packages' method symbols the index names that put their
     # argument into the object they are called on, from the index's receipt

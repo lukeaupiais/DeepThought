@@ -91,7 +91,7 @@ from ..service_contracts.go_payloads import client_replies, handler_payloads
 from ..service_contracts import environment_reads
 from ..service_contracts.dotenv_files import dotenv_units, with_dotenv
 
-from .components import config_key_name, environment_name
+from ..analysis.tools.components.tool import config_key_name, environment_name
 from ..service_contracts import go_modules
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import (

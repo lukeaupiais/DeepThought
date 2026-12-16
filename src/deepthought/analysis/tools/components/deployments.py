@@ -16,8 +16,8 @@ import shlex
 from pathlib import Path, PurePosixPath
 import posixpath
 
-from .component_dependencies import Dependency, join_directory
-from .components import Component
+from .dependencies import Dependency, join_directory
+from .manifests import Component
 from .deploy_facts import PLACEHOLDER
 
 UNKNOWN = "{?}"  # how text no variable sets is written in an image
@@ -195,7 +195,11 @@ def _image_command(root, context, dockerfile):
     Dockerfile builds last, a stage it starts FROM giving what it does not
     set; copies are (repository path, container path) of what it COPYs or
     ADDs from the build context. None when the Dockerfile cannot be read."""
-    from .service_contracts.deployed import _image_path, _instructions, _words
+    from deepthought.service_contracts.deployed import (
+        _image_path,
+        _instructions,
+        _words,
+    )
 
     try:
         text = (Path(root) / dockerfile).read_text(encoding="utf-8", errors="replace")
@@ -424,7 +428,7 @@ def dockerfile_sources(root, context, dockerfile):
     copy, in turn. None when the Dockerfile cannot be read, or copies a
     path written with a pattern or a variable (what it holds is not known
     then)."""
-    from .service_contracts.deployed import _instructions, _words
+    from deepthought.service_contracts.deployed import _instructions, _words
 
     try:
         text = (Path(root) / dockerfile).read_text(encoding="utf-8", errors="replace")
@@ -486,8 +490,8 @@ def _holds_code(root, source, package_roots, limit=_CODE_SCAN_LIMIT):
     a source file of a language the engine reads, outside folders that are
     package roots of their own. A folder too large to look through holds
     code."""
-    from .common.walk import SKIPPED_DIRECTORIES
-    from .syntax import LANGUAGES
+    from deepthought.common.walk import SKIPPED_DIRECTORIES
+    from deepthought.syntax import LANGUAGES
 
     path = Path(root) / source
     if not path.is_dir():
@@ -524,7 +528,7 @@ def resolve_deployments(components, root=None):
     runs; a file under a subdirectory no package holds names none, and an
     image of only such files deploys none. Otherwise, or with nothing read,
     its build context is the component's root."""
-    from .components import PACKAGE_KINDS
+    from .manifests import PACKAGE_KINDS
 
     by_root = {}
     for component in components:
@@ -795,7 +799,7 @@ def resolve_selectors(components):
 def resolve_workload_deployments(components):
     """(workload, package component, rule): the package whose root is the
     workload's Skaffold context."""
-    from .components import PACKAGE_KINDS
+    from .manifests import PACKAGE_KINDS
 
     by_root = {}
     for component in components:
@@ -934,8 +938,8 @@ def go_kubernetes(root, skipped=frozenset()):
     are under its Chart.yaml. A document keeps the fields the source fixes;
     text it does not fix is PLACEHOLDER. A namespace that is not fixed is
     left out, and an object whose name is not fixed is skipped."""
-    from .analysis.adapters.languages.go import facts as go_facts
-    from .analysis.tools.scip.indexers import go_modules
+    from deepthought.analysis.adapters.languages.go import facts as go_facts
+    from ..scip.indexers import go_modules
 
     root = Path(root)
     modules = []

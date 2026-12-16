@@ -6,7 +6,7 @@ import threading
 import unittest
 import unittest.mock
 
-from deepthought import deploy_facts
+from deepthought.analysis.tools.components import deploy_facts
 from deepthought.service_contracts.compose import compose_units
 from deepthought.service_contracts.deployed import kubernetes_units
 from deploy_tools_ready import needs_deploy_tools

@@ -14,7 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from . import checkout_cypher
-from .components import PACKAGE_KINDS
+from .analysis.tools.components.manifests import PACKAGE_KINDS
 from .core.source_roles import GENERATED_ROLE, ROLE_PATTERNS, exclusion_pattern
 from .text_check import CODE, COMMENT, declaration_lines, mentions
 

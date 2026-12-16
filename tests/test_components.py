@@ -9,10 +9,10 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought import deploy_facts
+from deepthought.analysis.tools.components import deploy_facts
 from deepthought.analysis_tools import ComponentsTool, TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.components import (
+from deepthought.analysis.tools.components.manifests import (
     Component,
     enclosing_components,
     extract_components,
@@ -22,7 +22,7 @@ from deepthought.storage.graph.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,
 )
-from deepthought.deployments import compose_declarations
+from deepthought.analysis.tools.components.deployments import compose_declarations
 from deploy_tools_ready import needs_deploy_tools
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -291,11 +291,11 @@ class DependencyTests(unittest.TestCase):
         # A Go program that builds Kubernetes objects gives them its go.mod
         # as their manifest and no root; the module's replace directories
         # and requirements are the module's, not theirs.
-        from deepthought.component_dependencies import (
+        from deepthought.analysis.tools.components.dependencies import (
             Dependency,
             resolve_dependencies,
         )
-        from deepthought.components import Component
+        from deepthought.analysis.tools.components.manifests import Component
 
         app = Component("go_module", "install/installer/go.mod", "example/installer")
         lib = Component("go_module", "common/go.mod", "example/common")
@@ -677,7 +677,7 @@ class SharedClientTests(unittest.TestCase):
 
 class MessagingContractTests(unittest.TestCase):
     def test_consumers_use_the_publishers_package(self):
-        from deepthought.analysis_tools.components import bind_contract_users
+        from deepthought.analysis.tools.components.tool import bind_contract_users
         from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def package(root):
@@ -748,7 +748,7 @@ class MessagingContractTests(unittest.TestCase):
         self.assertEqual(counts, {"contract_links": 2})
 
     def test_code_in_no_package_counts_in_its_build_context_units(self):
-        from deepthought.analysis_tools.components import bind_contract_users
+        from deepthought.analysis.tools.components.tool import bind_contract_users
         from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def component(kind, manifest, name, root=None):
@@ -1607,8 +1607,10 @@ if __name__ == "__main__":
 
 class WorkloadPackageTests(unittest.TestCase):
     def _resolve(self, *workloads):
-        from deepthought.components import Component
-        from deepthought.deployments import resolve_workload_deployments
+        from deepthought.analysis.tools.components.manifests import Component
+        from deepthought.analysis.tools.components.deployments import (
+            resolve_workload_deployments,
+        )
 
         packages = [
             Component("node_package", "bridge/package.json", "@acme/bridge"),
@@ -1622,7 +1624,7 @@ class WorkloadPackageTests(unittest.TestCase):
     def test_a_workload_is_not_linked_by_its_names(self):
         # An image or workload named like a package is a naming convention,
         # not a build: without a build context nothing links them.
-        from deepthought.components import Component
+        from deepthought.analysis.tools.components.manifests import Component
 
         by_image = Component(
             "k8s_workload",
@@ -1641,7 +1643,7 @@ class WorkloadPackageTests(unittest.TestCase):
 
 class TableOwnerTests(unittest.TestCase):
     def test_the_declaring_code_owns_the_table(self):
-        from deepthought.analysis_tools.components import bind_table_owners
+        from deepthought.analysis.tools.components.tool import bind_table_owners
         from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def component(kind, manifest, name, root=None):

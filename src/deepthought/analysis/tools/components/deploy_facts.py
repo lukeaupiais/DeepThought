@@ -49,8 +49,8 @@ import re
 import shutil
 import subprocess
 
-from .common import scratch as scratch_directories
-from .common.cache import cache_directory
+from deepthought.common import scratch as scratch_directories
+from deepthought.common.cache import cache_directory
 
 PLACEHOLDER = "\x00"  # text a variable nothing sets would have held
 # The helper's placeholder: compose-go reads NUL as the end of a volume spec.
@@ -222,7 +222,7 @@ def _building():
 
 def _build(timeout):
     go = _go()
-    package = resources.files(__package__).joinpath("deployfacts")
+    package = resources.files(__package__).joinpath("native", "deployfacts")
     sources = {name: package.joinpath(name).read_bytes() for name in _SOURCES}
     environment = dict(os.environ)
     environment.update(

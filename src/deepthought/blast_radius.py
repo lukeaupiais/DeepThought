@@ -44,7 +44,7 @@ from .edge_coverage import EXTERNAL_REASONS
 from . import impact_groups
 from .analysis.adapters.frameworks.observability import libraries as observability
 from .core.source_roles import source_roles
-from .components import PACKAGE_KINDS
+from .analysis.tools.components.manifests import PACKAGE_KINDS
 
 # ``tree-sitter.function-literal-value``: code holding a named function
 # literal (``syntax.function_literal``) as a value.

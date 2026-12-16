@@ -47,7 +47,7 @@ from ..name_texts import Family as name_texts_family
 from ..analysis.adapters.frameworks.typeorm.naming import (
     table_names as typeorm_table_names,
 )
-from ..components import PACKAGE_KINDS, scan_components
+from ..analysis.tools.components.manifests import PACKAGE_KINDS, scan_components
 from ..common.walk import SKIPPED_DIRECTORIES, kept_directories
 from ..service_contracts.http import PLACEHOLDER
 from ..data_contracts import (
@@ -170,12 +170,15 @@ from ..calls import name_bindings
 from ..engine import DEFAULT_MAX_FILES, analyze_repository
 from ..analysis.adapters.frameworks.prisma.schema import SchemaRead, read_schemas
 from ..analysis.tools.scip.calls import ScipReferences
-from .. import deploy_facts
-from ..deployments import compose_databases, compose_init_scripts
+from ..analysis.tools.components import deploy_facts
+from ..analysis.tools.components.deployments import (
+    compose_databases,
+    compose_init_scripts,
+)
 from ..service_contracts.spring import SpringConfig, _module_root, java_constants
 from ..syntax import make_parser, parse_source, script_source
 from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
-from .components import _nearest_packages
+from ..analysis.tools.components.tool import _nearest_packages
 from ..core.tools.contracts import (
     NodeData,
     RelationshipData,

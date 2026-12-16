@@ -39,12 +39,12 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
-from .common.path_patterns import matches_any
+from deepthought.common.path_patterns import matches_any
 from . import codeowners
-from .core.tools.contracts import NodeData, RelationshipData
-from .core.tools.evidence import EvidenceRule, register_rule
-from .components import PACKAGE_KINDS
-from .common.walk import kept_directories
+from deepthought.core.tools.contracts import NodeData, RelationshipData
+from deepthought.core.tools.evidence import EvidenceRule, register_rule
+from .manifests import PACKAGE_KINDS
+from deepthought.common.walk import kept_directories
 
 GROUPINGS = ("owner", "namespace", "compose_profile")
 # Where Kubernetes puts an object that names no namespace, and the release
@@ -167,7 +167,7 @@ def declared_areas(repo_url, root, components, include=("*",), exclude=()):
     """(nodes, relationships, identity, counts) of the declared areas.
 
     ``identity`` lists every area and its members, for the snapshot id."""
-    from .analysis_tools.components import component_name
+    from .tool import component_name
 
     areas = {}
 

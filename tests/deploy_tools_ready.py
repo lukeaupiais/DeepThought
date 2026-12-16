@@ -13,7 +13,7 @@ import functools
 import shutil
 import unittest
 
-from deepthought import deploy_facts
+from deepthought.analysis.tools.components import deploy_facts
 
 
 @functools.lru_cache(maxsize=None)

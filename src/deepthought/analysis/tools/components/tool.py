@@ -3,7 +3,7 @@
 The original service detector added weighted points for Dockerfiles, exposed
 ports, serialization calls and call-graph modularity, and reported a
 confidence. This tool records only what manifests declare (see
-deepthought.components); each edge names the rule that made it.
+deepthought.analysis.tools.components.manifests); each edge names the rule that made it.
 """
 
 from hashlib import sha256
@@ -12,27 +12,27 @@ import json
 import re
 import time
 
-from .._version import __version__
-from .. import component_dependencies as deps
-from .. import declared_areas
-from .. import deployments
-from .. import environment
-from ..components import (
+from deepthought._version import __version__
+from . import dependencies as deps
+from . import declared_areas
+from . import deployments
+from . import environment
+from .manifests import (
     COMPONENT_KINDS,
     PACKAGE_KINDS,
     Component,
     enclosing_components,
     scan_components,
 )
-from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
-from ..core.tools.contracts import (
+from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from ..core.tools.evidence import EvidenceRule, register_rule
-from ..core.tools.registry import register_tool
+from deepthought.core.tools.evidence import EvidenceRule, register_rule
+from deepthought.core.tools.registry import register_tool
 
 CONTAINS_RULE = register_rule(
     EvidenceRule(
@@ -510,7 +510,7 @@ def bind_shared_settings(nodes, relationships):
     service, so the code reading it reaches the service. Run when tool
     outputs are combined, as the reads come from another tool.
     """
-    from ..core.source_roles import source_roles
+    from deepthought.core.source_roles import source_roles
 
     by_component, paths, functions = {}, {}, {}
     for node in nodes:

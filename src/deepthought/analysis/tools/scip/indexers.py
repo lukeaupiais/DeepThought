@@ -875,9 +875,9 @@ class IndexRun:
     fixture_probes: dict | None = None
     protocols: dict | None = None
     # The environment variables the symbols of installed packages the index
-    # names reach in their own package (``deepthought.library_env``):
-    # {package: {descriptors: [[name, where]]}}. Kept in the receipt, not
-    # the report.
+    # names reach in their own package
+    # (``deepthought.analysis.tools.components.library_env``): {package:
+    # {descriptors: [[name, where]]}}. Kept in the receipt, not the report.
     library_env: dict | None = None
     # scip-typescript: the installed packages' method symbols the index
     # names that put their argument into the object they are called on
@@ -1691,7 +1691,7 @@ def _library_env(spec, parsed, dependencies, directories):
     """{package: {descriptors: [[variable, where]]}} for the symbols of
     installed packages the index names whose code reaches a read of a
     variable inside its package, while the packages are on disk."""
-    from deepthought.library_env import (
+    from deepthought.analysis.tools.components.library_env import (
         javascript_symbol_env,
         python_symbol_env,
         referenced_symbols,
