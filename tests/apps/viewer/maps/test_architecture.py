@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepthought.apps.viewer.architecture_view import (
+from deepthought.apps.viewer.maps.architecture import (
     INFRASTRUCTURE_AREA,
     assemble_architecture,
     choose_opening,
@@ -134,7 +134,7 @@ class LayersAndLines(unittest.TestCase):
 
 class ConnectionWords(unittest.TestCase):
     def test_address_says_scheme_and_port_and_nothing_else(self):
-        from deepthought.apps.viewer.system_view import wire_words
+        from deepthought.apps.viewer.maps.system import wire_words
 
         self.assertEqual(wire_words("http://backend:8000"), "HTTP :8000")
         self.assertEqual(
@@ -645,7 +645,7 @@ class DeclaredGroups(unittest.TestCase):
 
 class TestPartsTests(unittest.TestCase):
     def test_a_part_in_test_or_example_code_is_counted_not_drawn(self):
-        from deepthought.apps.viewer.architecture_view import _test_or_example
+        from deepthought.apps.viewer.maps.architecture import _test_or_example
 
         self.assertTrue(_test_or_example("pkg/plugins/manager/testdata/app"))
         self.assertTrue(_test_or_example("examples/hello"))

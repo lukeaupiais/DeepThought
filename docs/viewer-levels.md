@@ -162,7 +162,7 @@ serves, calls, reads and writes (from the lines of the picture), and Open.
 
 ## The drawn architecture
 
-`architecture_view.py` builds the system and area levels from the service
+`maps/architecture.py` builds the system and area levels from the service
 map and the contract roles of the code inside each component:
 
 1. **Runnable boxes.** A deploy unit that deploys one package is drawn as

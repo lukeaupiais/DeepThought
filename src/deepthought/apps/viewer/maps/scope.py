@@ -18,7 +18,7 @@ relationships with their evidence type and rule. Nothing here depends on a
 language, framework or repository.
 """
 
-from .system_view import DEPLOYMENT_KINDS, VIEW_FORMAT, line_id, strongest
+from .system import DEPLOYMENT_KINDS, VIEW_FORMAT, line_id, strongest
 
 # Code-to-code relationships drawn inside a component, grouped into the kinds
 # a person filters by. A line between two boxes takes the first group of this
@@ -162,11 +162,11 @@ def assemble_inside(
     ``memberships``: file path -> components it is part of, for files outside
     the component.
     ``keep_links_of``: a line id whose links are kept in full (evidence).
-    ``marks``: places a plan names (see ``plan_view``), as dicts with
+    ``marks``: places a plan names (see ``changes.plan``), as dicts with
     ``role`` and an ``endpoint`` like a link's; each is counted on the box it
     is drawn in, by role, under ``marks`` in the view.
     ``planned_lines``: links a plan proposes to add or take away
-    (``plan_view.overlay_places``), each drawn between the boxes its two
+    (``changes.plan.overlay_places``), each drawn between the boxes its two
     ends fall in, under ``planned_lines``.
     ``ends``: contract id -> the drawn boxes at its other ends, as dicts with
     ``relation`` (their link to it), ``id``, ``name`` and ``kind``. Given,
@@ -549,7 +549,7 @@ def assemble_inside(
         line["contracts"].sort(key=lambda c: (c["kind"], c["name"], c["id"]))
         ordered.append(line)
 
-    from .plan_view import new_part_id, plan_notes, planned_boxes
+    from ..changes.plan import new_part_id, plan_notes, planned_boxes
 
     marked, placed = {}, []
     for mark in marks:

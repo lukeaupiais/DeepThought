@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
-from deepthought.apps.viewer.live import (
+from deepthought.apps.viewer.changes.live import (
     LiveWorkspace,
     changed_between,
     changed_since,
@@ -295,11 +295,12 @@ if __name__ == "__main__":
 )
 class DropTests(unittest.IsolatedAsyncioTestCase):
     async def test_drop_deletes_one_complete_snapshot(self):
+        from test_components import DEPENDENCIES, write
+
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
         from deepthought.analysis.tools.components.tool import ComponentsTool
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
         from deepthought.storage.graph.writer import GraphWriter
-        from test_components import DEPENDENCIES, write
 
         manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

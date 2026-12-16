@@ -1,11 +1,11 @@
-"""Marks for what changed between two snapshots (change_view)."""
+"""Marks for what changed between two snapshots (changes.diff)."""
 
 import asyncio
 import json
 import tempfile
 import unittest
 
-from deepthought.apps.viewer.change_view import (
+from deepthought.apps.viewer.changes.diff import (
     CONTAINS,
     DECLARATIONS,
     FILES,

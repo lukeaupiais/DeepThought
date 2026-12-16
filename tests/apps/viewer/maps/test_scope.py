@@ -1,14 +1,9 @@
 import os
-import sys
 import tempfile
 import unittest
-from pathlib import Path
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from deepthought.apps.viewer.scope_view import assemble_inside, common_dir, sibling_path
+from deepthought.apps.viewer.maps.scope import assemble_inside, common_dir, sibling_path
 
 try:
     import neo4j  # noqa: F401
@@ -380,10 +375,11 @@ class DeclarationTests(unittest.TestCase):
 )
 class StoredInsideTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
-        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
-        from deepthought.apps.viewer.system_view import SystemViews
         from test_components import contract_outputs
+
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
+        from deepthought.apps.viewer.maps.system import SystemViews
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

@@ -10,10 +10,8 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from deepthought.apps.viewer.journey_view import assemble_journey
-from deepthought.apps.viewer.server import ViewServer
-from deepthought.apps.viewer.source_view import read_source, source_roots
-from deepthought.apps.viewer.system_view import (
+from deepthought.apps.viewer.flows.journey import assemble_journey
+from deepthought.apps.viewer.maps.system import (
     VIEW_FORMAT,
     SystemViews,
     assemble_service_map,
@@ -21,6 +19,8 @@ from deepthought.apps.viewer.system_view import (
     parsed_declarations,
     strongest,
 )
+from deepthought.apps.viewer.server import ViewServer
+from deepthought.apps.viewer.source import read_source, source_roots
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec("neo4j")
 JAVA = importlib.util.find_spec("tree_sitter_java")
@@ -601,7 +601,7 @@ class StoredViewTests(unittest.IsolatedAsyncioTestCase):
 
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
         from deepthought.analysis.tools.components.tool import ComponentsTool
-        from deepthought.apps.viewer.system_view import SystemViews
+        from deepthought.apps.viewer.maps.system import SystemViews
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 
         self.manager = Neo4jConnectionManager(
@@ -810,7 +810,7 @@ class SourceTests(unittest.TestCase):
 
 class SearchResultTests(unittest.TestCase):
     def test_keeps_one_result_per_declaration(self):
-        from deepthought.apps.viewer.system_view import _one_per_place
+        from deepthought.apps.viewer.maps.system import _one_per_place
 
         rows = [
             {"name": "Item", "file": "a.go", "line": 3, "kind": "Symbol", "uses": 0},

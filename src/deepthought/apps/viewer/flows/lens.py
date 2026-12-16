@@ -20,9 +20,9 @@ specific to a language or framework: the relationships are the graph's own
 types, and each row keeps the evidence type of the link it comes from.
 """
 
-from .scope_view import CODE_LINKS, CONTRACT_WORDS, home_component
+from ..maps.scope import CODE_LINKS, CONTRACT_WORDS, home_component
 from deepthought.core.source_roles import source_roles
-from .system_view import VIEW_FORMAT, strongest
+from ..maps.system import VIEW_FORMAT, strongest
 
 FLOW_RELATIONS = tuple(sorted(k for k, v in CODE_LINKS.items() if v == "CALLS"))
 # Rows listed per list; counts are always given.

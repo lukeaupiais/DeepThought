@@ -197,7 +197,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
     # The asking mode: every reached place is a decision to make.
     @ASKING
     async def test_the_viewer_reads_a_graph_plan_without_writing(self):
-        from deepthought.apps.viewer.system_view import SystemViews
+        from deepthought.apps.viewer.maps.system import SystemViews
 
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1641,7 +1641,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app.py", text, text)
 
     async def test_a_person_merges_a_plan_from_the_viewer(self):
-        from deepthought.apps.viewer.system_view import SystemViews
+        from deepthought.apps.viewer.maps.system import SystemViews
 
         plan, names = await self.open()
         await plan_loop.edit_plan(

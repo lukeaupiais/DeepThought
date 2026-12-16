@@ -42,7 +42,7 @@ drawing.
 import re
 from collections import Counter
 
-from .system_view import VIEW_FORMAT, line_id
+from .system import VIEW_FORMAT, line_id
 
 # Contract kinds by what flows through them.
 REQUEST_KINDS = ("GraphqlField", "GrpcMethod", "HttpRoute", "JsonRpcMethod")

@@ -1,12 +1,8 @@
 import os
-import sys
 import unittest
-from pathlib import Path
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from deepthought.apps.viewer.field_view import assemble_field_path
+from deepthought.apps.viewer.maps.field import assemble_field_path
 
 try:
     import neo4j  # noqa: F401
@@ -168,7 +164,7 @@ class StoredFieldPathTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from neo4j import AsyncGraphDatabase
 
-        from deepthought.apps.viewer.system_view import SystemViews
+        from deepthought.apps.viewer.maps.system import SystemViews
 
         self.driver = AsyncGraphDatabase.driver(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],
