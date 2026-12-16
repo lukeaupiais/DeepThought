@@ -93,8 +93,8 @@ from ..components.tool import config_key_name, environment_name
 from . import go_modules
 from . import go_routes as go_routes_module
 from deepthought.analysis.adapters.frameworks.aws_cdk import constructs as aws_cdk
+from deepthought.analysis.adapters.frameworks.aws_sdk import messaging as aws_messaging
 from . import (
-    aws_messaging,
     datastores,
     error_codes,
     faststream_brokers,
