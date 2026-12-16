@@ -4650,8 +4650,10 @@ def _assigned_keys(function, name, before, content, prefix, out):
                     else [rights]
                 )
                 if len(ls) == len(rs):
-                    for l, r in zip(ls, rs):
-                        _assigned_one(l, r, name, content, bound, fields)
+                    for left_item, right_item in zip(ls, rs):
+                        _assigned_one(
+                            left_item, right_item, name, content, bound, fields
+                        )
             continue
         if left is not None:
             _assigned_one(left, right, name, content, bound, fields)
