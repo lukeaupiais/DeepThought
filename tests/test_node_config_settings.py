@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.analysis.tools.service_contracts.config_documents import NodeConfig
 
 from deploy_tools_ready import needs_deploy_tools

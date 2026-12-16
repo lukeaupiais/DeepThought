@@ -111,7 +111,9 @@ class GeneratedFilesTests(unittest.TestCase):
 
 class TreeSitterGeneratedFileTests(unittest.TestCase):
     def test_file_nodes_say_which_generator_rule_marked_them(self):
-        from deepthought.analysis_tools import tool_registry
+        from deepthought.analysis.engine.tools import load_tools
+
+        tool_registry = load_tools()
 
         with tempfile.TemporaryDirectory() as root:
             _write(

@@ -13,11 +13,9 @@ import unittest
 from unittest import mock
 from uuid import uuid4
 
-from deepthought.analysis_tools import (
-    ComponentsTool,
-    DataContractTool,
-    TreeSitterTool,
-)
+from deepthought.analysis.tools.components.tool import ComponentsTool
+from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
 from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.adapters.languages.go.facts import GoFacts, GoMissing

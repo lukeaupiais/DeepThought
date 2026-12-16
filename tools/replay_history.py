@@ -105,7 +105,7 @@ def export(repo, revision, target):
 
 
 def replay(repo, language, count=40, max_files=12, max_depth=3, revision="HEAD"):
-    from deepthought.analysis_tools import TreeSitterTool
+    from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
     suffixes = EXTENSIONS[language]
     predictors = ("impact", "impact_injection", "search")

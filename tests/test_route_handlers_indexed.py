@@ -1,6 +1,6 @@
 """Route handlers and middleware written as names their file does not
 declare (an imported controller's method, an imported check), resolved
-through the SCIP index (analysis_tools.service_contracts._indexed_handlers)."""
+through the SCIP index (the service-contracts tool's _indexed_handlers)."""
 
 from types import SimpleNamespace
 import unittest

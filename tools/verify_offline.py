@@ -58,8 +58,8 @@ assert GraphSnapshot.from_json(graph.to_json()) == graph
 query = query_graph(graph, QueryRequest('definitions', 'core'))
 assert query.status in {'failed', 'unavailable'} and not query.matches
 assert query.to_dict()['analysis_status'] == 'failed'
-from deepthought.analysis_tools import tool_registry
-tool = tool_registry.get_tool('tree-sitter', root / 'python')
+from deepthought.analysis.engine.tools import load_tools
+tool = load_tools().get_tool('tree-sitter', root / 'python')
 assert tool is not None
 assert not asyncio.run(tool.check_availability())
 output = asyncio.run(tool.analyze('core', languages={'python'}))

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import ScipAnalysisTool
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 import test_scip_tool as fixtures
 
 FIXTURE = Path(__file__).parent / "fixtures" / "scip_implementations"

@@ -728,7 +728,7 @@ class JavaScriptDifferentialTests(unittest.TestCase):
         )
 
     def test_import_edges_match_scip_witnessed_file_dependencies(self):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         output = asyncio.run(
             TreeSitterTool(FIXTURE).analyze("r", languages=["javascript"])

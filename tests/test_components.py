@@ -10,7 +10,8 @@ import unittest
 from uuid import uuid4
 
 from deepthought.analysis.tools.components import deploy_facts
-from deepthought.analysis_tools import ComponentsTool, TreeSitterTool
+from deepthought.analysis.tools.components.tool import ComponentsTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
 from deepthought.analysis.tools.components.manifests import (
     Component,

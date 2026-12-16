@@ -17,7 +17,7 @@ from deepthought.planning import (
     statements as plan_statements,
 )
 from deepthought.common import call_budget
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 # Why a test's shape step changes every user.

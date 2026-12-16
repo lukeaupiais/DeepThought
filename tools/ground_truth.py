@@ -899,7 +899,7 @@ def score_routes(corpus, workspace, examples=10):
     """
     import asyncio
 
-    from deepthought.analysis_tools import ServiceContractTool
+    from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
     labels = json.loads((CORPUS / corpus["labels"]).read_text("utf-8"))
     tool = ServiceContractTool(Path(workspace))
@@ -1362,7 +1362,7 @@ def score_messages(corpus, workspace, examples=10):
     """
     import asyncio
 
-    from deepthought.analysis_tools import ServiceContractTool
+    from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
     tool = ServiceContractTool(Path(workspace))
     asyncio.run(tool.analyze("messages"))

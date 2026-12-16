@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 import deepthought
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
 from typescript_ready import needs_typescript
 

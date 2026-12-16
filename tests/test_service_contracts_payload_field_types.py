@@ -11,7 +11,7 @@ import re
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from typescript_ready import needs_typescript
 from go_stubs import needs_go
 

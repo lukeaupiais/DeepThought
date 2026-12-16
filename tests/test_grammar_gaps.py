@@ -203,8 +203,8 @@ class ContractToolGrammarGapTests(unittest.TestCase):
         )
 
     def test_contract_tools_publish_over_grammar_gaps(self):
-        from deepthought.analysis_tools import (
-            DataContractTool,
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
             ServiceContractTool,
         )
 
@@ -221,8 +221,8 @@ class ContractToolGrammarGapTests(unittest.TestCase):
                     )
 
     def test_a_partial_run_names_the_broken_file(self):
-        from deepthought.analysis_tools import (
-            DataContractTool,
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
             ServiceContractTool,
         )
 

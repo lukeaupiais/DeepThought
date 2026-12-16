@@ -235,7 +235,7 @@ class AnalysisTests(unittest.TestCase):
     def analyze(self, files):
         import asyncio
 
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as root:
             write(root, files)

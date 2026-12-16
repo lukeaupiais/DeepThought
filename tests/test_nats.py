@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.scip import indexers
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.analysis.tools.service_contracts import nats
 from deepthought.analysis.tools.service_contracts.messaging import MessageEndpoint
 from go_stubs import go_mod, go_stub_files, needs_go

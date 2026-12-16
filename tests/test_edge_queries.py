@@ -144,7 +144,7 @@ class EdgeQueryContractTests(unittest.TestCase):
 )
 class EdgeQueryNeo4jTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 

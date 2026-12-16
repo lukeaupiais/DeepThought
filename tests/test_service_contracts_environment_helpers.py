@@ -11,7 +11,7 @@ from pathlib import Path
 
 from typescript_ready import needs_typescript
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 READY = all(
     importlib.util.find_spec(name)

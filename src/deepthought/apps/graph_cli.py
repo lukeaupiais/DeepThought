@@ -655,10 +655,12 @@ async def _execute(args, scip_report, scip_indexes):
     try:
         if args.command == "index":
             from dataclasses import asdict
-            from ..analysis_tools import tool_registry
+            from ..analysis.engine.tools import load_tools
             from ..analysis.engine.write_coordinator import WriteCoordinator
 
             from ..storage.graph.schema import setup_schema
+
+            tool_registry = load_tools()
 
             await setup_schema(driver, database=config["database"])
             names = args.tool or list(DEFAULT_TOOLS)

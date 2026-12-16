@@ -4,7 +4,8 @@ import os
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.query.service import GraphQueryService
 from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 from deepthought.analysis.engine.write_coordinator import WriteCoordinator
@@ -109,7 +110,7 @@ class ScipGraphTests(unittest.IsolatedAsyncioTestCase):
         self.writer = WriteCoordinator(
             self.manager.driver, database=self.manager.database
         )
-        from deepthought.analysis_tools import ScipAnalysisTool
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
 
         self.output = await ScipAnalysisTool(self.fixture.root).analyze(
             self.repo, languages={"typescript"}

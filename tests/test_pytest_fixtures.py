@@ -244,7 +244,7 @@ def test_other(db):
 )
 class FixtureEdgeTests(unittest.TestCase):
     def test_uses_fixture_edges_join_tests_to_their_fixtures(self):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

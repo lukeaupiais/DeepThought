@@ -507,9 +507,9 @@ def prepare(
     else:
         raise ValueError("Verified source is not this scenario's workspace")
     if registry is None:
-        from deepthought.analysis_tools import tool_registry
+        from deepthought.analysis.engine.tools import load_tools
 
-        registry = tool_registry
+        registry = load_tools()
     tool = registry.get_tool(scenario["tool"], Path(before["workspace"]))
     if tool is None:
         raise ValueError("Unknown analysis tool: " + scenario["tool"])

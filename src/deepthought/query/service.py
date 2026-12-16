@@ -2890,8 +2890,10 @@ class GraphQueryService:
         """
         if not isinstance(edge_id, str) or not re.fullmatch(r"[0-9a-f]{64}", edge_id):
             raise ValueError("edge_id must be a 64-character lowercase hex identity")
-        # Importing the tools registers their rules in this process.
-        from .. import analysis_tools  # noqa: F401
+        # Loading the tools registers their rules in this process.
+        from ..analysis.engine.tools import load_tools
+
+        load_tools()
         from ..core.tools.evidence import EVIDENCE_MEANINGS, registered_rules
 
         summary = (

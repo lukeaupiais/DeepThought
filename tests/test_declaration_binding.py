@@ -110,7 +110,8 @@ class BindingRuleTests(unittest.TestCase):
 @unittest.skipUnless(READY, "Provision the typescript and scip extras")
 class CombinedBindingTests(unittest.TestCase):
     def combine(self):
-        from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
         from deepthought.analysis.engine.write_coordinator import (
             WriteCoordinatorConfig,
             _combine,
@@ -168,7 +169,8 @@ class BoundContextTests(unittest.IsolatedAsyncioTestCase):
         from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
-        from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
+        from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],

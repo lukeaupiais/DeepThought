@@ -1,7 +1,7 @@
 # Public tool evaluation
 
 This first increment ports the independent `AnalysisTool` interface and registry
-without changing the existing SDK. `deepthought.analysis_tools.TreeSitterTool`
+without changing the existing SDK. `deepthought.analysis.tools.tree_sitter.tool.TreeSitterTool`
 uses the SDK's Python/TypeScript/TSX declaration extractor. Its capabilities are
 syntax extraction and symbol indexing, not execution, call resolution, Go
 analysis, control/data flow or architectural inference. Original interface and

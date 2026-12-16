@@ -121,7 +121,7 @@ class SnapshotDiffNeo4jTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.close()
 
     async def analyze(self, files):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as directory:
             for name, text in files.items():

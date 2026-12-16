@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
 from deepthought.analysis.tools.data_contracts.tables import satisfies, workspace_links
 from deepthought.analysis.tools.service_contracts.connect_clients import (

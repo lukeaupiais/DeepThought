@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from go_stubs import go_stub_files, stub_directory
 from deepthought.core.tools.evidence import get_rule
 from deepthought.analysis.tools.service_contracts.oapi_codegen import (

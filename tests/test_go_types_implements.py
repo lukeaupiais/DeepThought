@@ -9,7 +9,7 @@ import unittest
 
 from go_stubs import needs_go
 
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.adapters.languages.go.types_implements import (
     GO_TYPES_IMPLEMENTATION,
 )

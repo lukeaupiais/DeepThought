@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.core.tools.evidence import registered_rules
 from deepthought.analysis.tools.tree_sitter.inheritance import (
     BASE_IMPORTED_NAME,

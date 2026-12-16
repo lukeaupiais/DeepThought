@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.analysis.tools.service_contracts.grpc import CSHARP_SERVICE_BASE
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
