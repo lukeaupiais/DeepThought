@@ -408,6 +408,53 @@ class IndexersTest(unittest.TestCase):
         report, whole = index(12000)
         self.assertEqual(whole, 2)
 
+    def test_a_workspace_run_the_kernel_stops_is_indexed_in_parts(self):
+        self.fake("scip-python")
+        calls = self.out.parent / "calls.log"
+        environ = self.environ(
+            FAKE_KILLED_ONCE=str(self.out.parent / "killed"),
+            FAKE_DOCUMENTS="src/pkg/a.py,src/pkg/b.py",
+            FAKE_CALLS=str(calls),
+        )
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
+            mock.patch.object(indexers, "PART_FLOOR", 1),
+        ):
+            report = indexers.index_workspace(
+                self.root, self.out, languages=("python",), environ=environ
+            )
+            self.assertTrue(report["runs"][0]["heap_exhausted"])
+            for path in ("src/pkg/a.py", "src/pkg/b.py"):
+                self.assertEqual(report["coverage"][path]["pass"], "part", path)
+            # The kernel stopped this process too during the next run's
+            # workspace-wide run: the run after it goes straight to parts.
+            slot = indexers._heap_slot(indexers.INDEXERS["scip-python"], self.root)
+            gone = subprocess.run(
+                [sys.executable, "-c", "import os; print(os.getpid())"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            slot.write_text(
+                json.dumps({"heap_mb": 8192, "files": 99, "running": int(gone.stdout)})
+            )
+            self.assertEqual(
+                indexers._heap_exhausted_before(
+                    indexers.INDEXERS["scip-python"], self.root, ["x"] * 99
+                ),
+                8192,
+            )
+            # ... but not while the process that wrote it still runs.
+            slot.write_text(
+                json.dumps({"heap_mb": 8192, "files": 99, "running": os.getpid()})
+            )
+            self.assertIsNone(
+                indexers._heap_exhausted_before(
+                    indexers.INDEXERS["scip-python"], self.root, ["x"] * 99
+                )
+            )
+
     def test_heap_limit_set_replaces_one_already_given(self):
         env = indexers._with_heap({"NODE_OPTIONS": "--a --max-old-space-size=100"}, 7)
         self.assertEqual(env["NODE_OPTIONS"], "--a --max-old-space-size=7")

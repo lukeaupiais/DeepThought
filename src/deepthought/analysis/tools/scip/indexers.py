@@ -1317,8 +1317,9 @@ def run_indexer(
             # no less room than this one has: go straight to the parts.
             run.reason, run.heap_exhausted = "indexer_failed", True
             run.detail = (
-                f"An earlier run over this workspace ran out of Node's heap"
-                f" limit ({exhausted} MB), and this one would get no more."
+                f"An earlier run over this workspace ran out of memory with"
+                f" Node's heap limit at {exhausted} MB, and this one would get"
+                f" no more."
             )
             run.wall_seconds = time.monotonic() - started
             return run
@@ -1346,6 +1347,12 @@ def run_indexer(
         if crashed and spec.name == "scip-python":
             index_copy()
         while True:
+            if whole and spec.name in NODE_INDEXERS:
+                # Kept until the run ends: one the kernel stops for memory,
+                # with this process, is found by the next run.
+                _remember_heap_exhausted(
+                    spec, root, before, _node_heap_limit_mb(env), running=True
+                )
             try:
                 with _running_alone() if alone else _running_beside_others():
                     result = subprocess.run(
@@ -1359,6 +1366,8 @@ def run_indexer(
                         preexec_fn=_before_the_analysis,
                     )
             except subprocess.TimeoutExpired:
+                if whole:
+                    _forget_heap_exhausted(spec, root)
                 run.reason = "indexer_timeout"
                 run.detail = timeout_detail(timeout)
                 run.wall_seconds = time.monotonic() - started
@@ -1437,11 +1446,14 @@ def run_indexer(
             aliases = _inferred_aliases_written(indexed_root)
             if aliases:
                 run.dependencies["inferred_import_aliases"] = aliases
+        if whole:
+            _forget_heap_exhausted(spec, root)
         if result.returncode or not temporary.is_file():
             run.reason, run.detail = "indexer_failed", log
-            run.heap_exhausted = (
-                spec.name in NODE_INDEXERS
-                and HEAP_EXHAUSTED in result.stdout + result.stderr
+            run.heap_exhausted = spec.name in NODE_INDEXERS and (
+                HEAP_EXHAUSTED in result.stdout + result.stderr
+                # Stopped by the kernel for the machine's memory.
+                or (whole and result.returncode == -signal.SIGKILL)
             )
             if run.heap_exhausted and whole:
                 _remember_heap_exhausted(spec, root, before, _node_heap_limit_mb(env))
@@ -2213,17 +2225,36 @@ def _heap_slot(spec, root):
     return cache_directory() / "scip-heap" / f"{name}.json"
 
 
-def _remember_heap_exhausted(spec, root, inputs, limit):
+def _remember_heap_exhausted(spec, root, inputs, limit, running=False):
     """Note that a workspace-wide run of ``spec`` over ``root`` (with these
-    ``inputs``) ran out of Node's heap ``limit`` megabytes."""
+    ``inputs``) ran out of memory with Node's heap limit at ``limit``
+    megabytes, or, ``running``, that this process runs it now: the note
+    counts once this process is gone without ending the run."""
     if limit is None:
         return
+    note = {"heap_mb": limit, "files": len(inputs)}
+    if running:
+        note["running"] = os.getpid()
     slot = _heap_slot(spec, root)
     try:
         slot.parent.mkdir(parents=True, exist_ok=True)
-        slot.write_text(json.dumps({"heap_mb": limit, "files": len(inputs)}))
+        slot.write_text(json.dumps(note))
     except OSError:
         pass
+
+
+def _forget_heap_exhausted(spec, root):
+    _heap_slot(spec, root).unlink(missing_ok=True)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _heap_exhausted_before(spec, root, inputs):
@@ -2234,6 +2265,9 @@ def _heap_exhausted_before(spec, root, inputs):
         return None
     try:
         noted = json.loads(_heap_slot(spec, root).read_text())
+        if "running" in noted and _alive(noted["running"]):
+            # Running now, or the note of this very process.
+            return None
         if len(inputs) >= noted["files"] * HEAP_REMEMBERED_SHARE:
             return int(noted["heap_mb"])
     except (OSError, ValueError, KeyError, TypeError):
