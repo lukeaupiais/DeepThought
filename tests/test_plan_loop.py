@@ -4288,6 +4288,136 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["green"], "yes", report["green"])
         self.assertNotIn("Not green yet", report["final_answer"])
 
+    async def test_places_are_decided_only_once_every_step_stands(self):
+        repo, snapshot, names = await self.write(
+            {
+                "box.py": "from dataclasses import dataclass\n"
+                "\n"
+                "@dataclass\n"
+                "class Box:\n"
+                "    width: int\n"
+                "    height: int\n",
+                "use.py": "from box import Box\n"
+                "\n"
+                "def grow(b: Box) -> Box:\n"
+                "    return Box(width=b.width + 1, height=b.height)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Boxes get a depth",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["Box"]}],
+        )
+        self.assertIn("not_added", refused, refused)
+        self.assertEqual(refused["phase"]["now"], "refine", refused)
+        held = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[{"places": ["use.py"], "verdict": "change", "reason": "x"}],
+        )
+        self.assertIn("not_decided", held, held)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertEqual(report["phase"]["now"], "refine", report["phase"])
+        self.assertTrue(report["green"].startswith("not yet"), report["green"])
+        # Withdrawing the refused step ends the refine phase.
+        await plan_loop.edit_plan(self.service, plan=plan, remove_step=[names["Box"]])
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotEqual(report["phase"]["now"], "refine", report["phase"])
+
+    async def green_report(self, files, intent, steps):
+        repo, snapshot, names = await self.write(files)
+        opened = await plan_loop.edit_plan(
+            self.service, intent=intent, repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(self.service, plan=plan, steps=steps(names))
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        undecided = [
+            p["file"] + ":" + str(p["line"])
+            for p in exported["places"]
+            if p.get("kind") == "stated"
+        ]
+        if undecided:
+            await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                decide=[
+                    {"places": undecided, "verdict": "change", "reason": "follows"}
+                ],
+            )
+        report = await plan_loop.check_plan(
+            self.service, plan, report=True, parts=["apply"]
+        )
+        self.assertEqual(report["green"], "yes", report["green"])
+        return report
+
+    async def test_a_green_plan_writes_an_added_member_into_each_copy(self):
+        report = await self.green_report(
+            {
+                "package.json": '{"name": "views", "version": "1.0.0"}\n',
+                "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                "src/filter.ts": "export interface Filter {\n"
+                "  id: string;\n  value: string;\n}\n",
+                "src/save.ts": 'import { Filter } from "./filter";\n\n'
+                "export function copy(f: Filter): Filter {\n"
+                "  return {\n    id: f.id,\n    value: f.value,\n  };\n}\n",
+            },
+            "Filters remember a target",
+            lambda names: [
+                {"op": "add", "name": "target", "target": "src/filter.ts:1"}
+            ],
+        )
+        patch = report["apply"]["patch"]
+        self.assertIn("+++ b/src/save.ts", patch)
+        self.assertIn("+    target: f.target,", patch)
+
+    async def test_a_green_plan_passes_a_new_parameter_where_callers_have_it(self):
+        report = await self.green_report(
+            {
+                "lib.py": "def pick(items):\n    return items\n",
+                "use.py": "from lib import pick\n"
+                "\n"
+                "def page(items, limit):\n"
+                "    return pick(items)\n"
+                "\n"
+                "def top(items):\n"
+                "    return pick(items)\n",
+            },
+            "Pick takes a limit",
+            lambda names: [
+                {
+                    "op": "change_signature",
+                    "target": names["pick"],
+                    "signature": "def pick(items, limit)",
+                    "callers": "change",
+                }
+            ],
+        )
+        applied = report["apply"]
+        self.assertIn("+    return pick(items, limit)", applied["patch"])
+        self.assertTrue(
+            any("top" in line and "limit" in line for line in applied["left_to_you"]),
+            applied,
+        )
+
     async def test_a_green_plan_lists_the_calls_the_graph_could_not_place(self):
         repo, snapshot, names = await self.write(SHARED)
         async with self.service.driver.session(database=self.service.database) as s:
