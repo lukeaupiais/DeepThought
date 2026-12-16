@@ -21,6 +21,7 @@ export default defineConfig({
 			plugins: [starlightLinksValidator()],
 			// Pages are listed by directory and ordered by their `sidebar.order`.
 			sidebar: [
+				{ label: 'Vision', items: [{ autogenerate: { directory: 'vision' } }] },
 				{ label: 'Getting started', items: [{ autogenerate: { directory: 'getting-started' } }] },
 				{ label: 'Architecture', items: [{ autogenerate: { directory: 'architecture' } }] },
 				{ label: 'Design', items: [{ autogenerate: { directory: 'design' } }] },
