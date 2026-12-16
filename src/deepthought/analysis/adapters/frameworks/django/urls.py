@@ -37,7 +37,9 @@ except ImportError:  # pragma: no cover
     import sre_parse as _sre_parse
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.drf_routers import DrfRouters
+from deepthought.analysis.adapters.frameworks.django_rest_framework.routers import (
+    DrfRouters,
+)
 from deepthought.analysis.tools.service_contracts.folding import Folder, name_at, text
 from deepthought.analysis.tools.service_contracts.http import (
     ANY_METHOD,
