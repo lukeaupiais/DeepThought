@@ -3,7 +3,8 @@ the property's own name, as JSON.stringify writes an object's own
 enumerable properties and JSON.parse reads them back
 (https://tc39.es/ecma262/#sec-json.stringify). The fields of an
 interface, a class (its instance fields and constructor parameter
-properties; not static or #private ones) or an object type alias. A
+properties; not static or #private ones), an object type alias, or the
+object type literals of an alias's intersection or union. A
 type keyed only by HTTP status codes holds one reply document per status;
 its 2xx entries are the body."""
 
@@ -75,6 +76,32 @@ def members(tree, content, line, sending):
     statuses = _status_map(body, content)
     if statuses is not None:
         return statuses
+    if body is not None and body.type in _COMBINED:
+        return _literal_parts(body, content)
+    return _members_of(body, content)
+
+
+# An alias's type made of parts (``Base & { name: string }``, a union of
+# object types): the members of its object type literals are its own.
+_COMBINED = ("intersection_type", "union_type", "parenthesized_type")
+
+
+def _literal_parts(body, content):
+    """The members of the object type literals among ``body``'s parts; a
+    name written in more than one of them is left out, as the indexer's
+    symbols leave it (``literal_members``). Named parts are not read."""
+    found, stack = [], [body]
+    while stack:
+        node = stack.pop()
+        if node.type in _COMBINED:
+            stack.extend(reversed(node.named_children))
+        elif node.type == "object_type":
+            found.extend(_members_of(node, content))
+    names = [name for _, _, name in found]
+    return [m for m in found if names.count(m[2]) == 1]
+
+
+def _members_of(body, content):
     found = []
     for member in [] if body is None else body.named_children:
         at = member.start_point[0] + 1
