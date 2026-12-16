@@ -16,7 +16,7 @@ from deepthought.analysis.adapters.languages.python.protocols import (
     link_protocols,
     satisfied,
 )
-from deepthought.analysis.adapters.languages.python.pyright_calls import (
+from deepthought.analysis.adapters.languages.python.toolchain.pyright_calls import (
     PyrightUnavailable,
     locate_pyright,
 )

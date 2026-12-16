@@ -487,7 +487,7 @@ function nested in a method by the class alone, `Group#decorator().`, so
 same-named nested functions in different methods share one symbol). Those calls, and Python calls the index records no
 occurrence for (scip-python skips code it treats as unreachable) or whose
 target no declaration names (a local variable), are answered
-by pinned pyright 1.1.409 instead (`deepthought.analysis.adapters.languages.python.pyright_calls`): its
+by pinned pyright 1.1.409 instead (`deepthought.analysis.adapters.languages.python.toolchain.pyright_calls`): its
 language server's go-to-definition at the callee's last name gives the
 declaration, linked as `pyright.call-definition` with `producer:
 pyright@1.1.409`. When pyright names a local instead (its own assignment), a

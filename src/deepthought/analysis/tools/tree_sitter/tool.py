@@ -40,7 +40,7 @@ from ..scip import calls as scip_calls
 from deepthought.analysis.adapters.languages.python import (
     value_calls as python_value_calls,
 )
-from deepthought.analysis.adapters.languages.python.pyright_calls import (
+from deepthought.analysis.adapters.languages.python.toolchain.pyright_calls import (
     PyrightDefinitions,
 )
 from ..scip.signature_types import signature_types

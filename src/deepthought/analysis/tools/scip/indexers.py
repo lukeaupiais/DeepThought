@@ -1848,7 +1848,7 @@ def _link_protocols(parsed, cwd, env, environ, scratch, timeout):
     index was made in
     (``deepthought.analysis.adapters.languages.python.protocols``). Pyright is
     required here as wherever Python calls are bound."""
-    from deepthought.analysis.adapters.languages.python.pyright_calls import (
+    from deepthought.analysis.adapters.languages.python.toolchain.pyright_calls import (
         PYRIGHT_VERSION,
         locate_pyright,
     )

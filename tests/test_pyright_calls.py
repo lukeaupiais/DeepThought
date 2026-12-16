@@ -7,7 +7,7 @@ import stat
 import tempfile
 import unittest
 
-from deepthought.analysis.adapters.languages.python.pyright_calls import (
+from deepthought.analysis.adapters.languages.python.toolchain.pyright_calls import (
     PYRIGHT_ENVIRONMENT_VARIABLE,
     PYRIGHT_VERSION,
     PyrightDefinitions,
