@@ -479,7 +479,9 @@ async def _mechanical(plan):
             if n and n["signature"]:
                 headers[x] = c["signature"]
                 if n["code"] and n["signature"] in text(x):
-                    current[x] = text(x).replace(n["signature"], c["signature"].rstrip(" {:"), 1)
+                    current[x] = text(x).replace(
+                        n["signature"], c["signature"].rstrip(" {:"), 1
+                    )
 
     for kind, c, node, site, seeds in work:
         if kind == "member":
@@ -494,13 +496,16 @@ async def _mechanical(plan):
                     spans.append((int(first), int(last), names.split(",")))
             changed = None
             for first, last, names in spans:
-                changed = apply_.add_member(
-                    text(node),
-                    first - n["start"] + 1,
-                    last - n["start"] + 1,
-                    names,
-                    c["name"],
-                ) or changed
+                changed = (
+                    apply_.add_member(
+                        text(node),
+                        first - n["start"] + 1,
+                        last - n["start"] + 1,
+                        names,
+                        c["name"],
+                    )
+                    or changed
+                )
             if changed:
                 current[node] = changed
                 done += 1
@@ -512,7 +517,11 @@ async def _mechanical(plan):
                 )
             continue
         old = next(
-            (nodes[x]["signature"] for x in seeds if x in nodes and nodes[x]["signature"]),
+            (
+                nodes[x]["signature"]
+                for x in seeds
+                if x in nodes and nodes[x]["signature"]
+            ),
             None,
         )
         callee = next((nodes[x]["name"] for x in seeds if x in nodes), None)
@@ -522,7 +531,12 @@ async def _mechanical(plan):
         short = callee.rsplit(".", 1)[-1]
         for caller, place in site.items():
             n = nodes.get(caller)
-            if not n or not n["code"] or not n["start"] or "CALLS" not in place["relations"]:
+            if (
+                not n
+                or not n["code"]
+                or not n["start"]
+                or "CALLS" not in place["relations"]
+            ):
                 continue
             missing = [
                 name
@@ -1205,7 +1219,11 @@ def _phase_refine(waiting):
     return {
         "now": "refine",
         "waiting": [f"{t}: {why}" for t, why in shown]
-        + ([f"and {len(waiting) - len(shown)} more"] if len(waiting) > len(shown) else []),
+        + (
+            [f"and {len(waiting) - len(shown)} more"]
+            if len(waiting) > len(shown)
+            else []
+        ),
         "next": (
             f"{len(waiting)} refused step(s) wait for an answer. Add each "
             "again with what its refusal asks, or withdraw it "

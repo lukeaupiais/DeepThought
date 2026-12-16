@@ -226,9 +226,7 @@ def diff(path, start_line, old, new):
     for group in difflib.SequenceMatcher(None, a, b).get_grouped_opcodes(2):
         i1, i2 = group[0][1], group[-1][2]
         j1, j2 = group[0][3], group[-1][4]
-        out.append(
-            f"@@ -{start_line + i1},{i2 - i1} +{start_line + j1},{j2 - j1} @@"
-        )
+        out.append(f"@@ -{start_line + i1},{i2 - i1} +{start_line + j1},{j2 - j1} @@")
         for tag, x1, x2, y1, y2 in group:
             if tag == "equal":
                 out.extend(" " + x for x in a[x1:x2])

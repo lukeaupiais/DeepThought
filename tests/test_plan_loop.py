@@ -4297,7 +4297,10 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         opened = await plan_loop.edit_plan(
-            self.service, intent="Boxes get a depth", repo_url=repo, snapshot_id=snapshot
+            self.service,
+            intent="Boxes get a depth",
+            repo_url=repo,
+            snapshot_id=snapshot,
         )
         plan = opened["plan"]
         self.addAsyncCleanup(
@@ -4337,9 +4340,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             plan,
             "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
-        answer = await plan_loop.edit_plan(
-            self.service, plan=plan, steps=steps(names)
-        )
+        answer = await plan_loop.edit_plan(self.service, plan=plan, steps=steps(names))
         self.assertNotIn("not_added", answer, answer)
         exported = await plan_loop.export_plan(self.service, plan)
         undecided = [
@@ -4373,7 +4374,9 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 "  return {\n    id: f.id,\n    value: f.value,\n  };\n}\n",
             },
             "Filters remember a target",
-            lambda names: [{"op": "add", "name": "target", "target": "src/filter.ts:1"}],
+            lambda names: [
+                {"op": "add", "name": "target", "target": "src/filter.ts:1"}
+            ],
         )
         patch = report["apply"]["patch"]
         self.assertIn("+++ b/src/save.ts", patch)
