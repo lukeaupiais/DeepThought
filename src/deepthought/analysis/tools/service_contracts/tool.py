@@ -93,6 +93,7 @@ from .python_constants import ModuleConstants
 from .script_returns import ScriptReturns
 from .go_payloads import client_replies, handler_payloads
 from . import environment_reads
+from . import suspects as suspect_sites
 from .dotenv_files import dotenv_units, with_dotenv
 
 from ..components.tool import config_key_name, environment_name
@@ -10324,6 +10325,60 @@ class ServiceContractTool(AnalysisTool):
         for item in messaging_unread:
             for family in _MESSAGING_UNREAD.get(item.role, ("PUBLISHES", "CONSUMES")):
                 unread_sites[(family, "messaging")].append(item.file)
+        # Places that look like a link no reader made, from the innermost
+        # declaration around them (else the file).
+        linked_lines = defaultdict(set)
+        for item in [*routes, *requests, *endpoints, *environment_found]:
+            linked_lines[item.file].add(item.line)
+        suspect_found = suspect_sites.suspects(
+            (
+                (coverage.language, coverage.file, content, tree)
+                for coverage, content, tree in sources
+            ),
+            linked_lines,
+        )
+        for suspect in suspect_found:
+            point = (suspect.line, suspect.column)
+            around = [
+                d
+                for d in enclosing[suspect.file]
+                if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+            ]
+            if around:
+                source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
+            else:
+                source = file_node(suspect.file)
+            name = (
+                f"{repo_url}::suspect::{suspect.file}::{suspect.line}::"
+                f"{suspect.column}::{suspect.kind}"
+            )
+            nodes.append(
+                NodeData(
+                    ["SuspectSite"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "kind": suspect.kind,
+                        "text": suspect.text,
+                        "file_path": suspect.file,
+                        "line": suspect.line,
+                        "column": suspect.column,
+                    },
+                )
+            )
+            relationships.append(
+                RelationshipData(
+                    "HAS_SUSPECT_SITE",
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["SuspectSite"],
+                    {"qualified_name": name, "repo_url": repo_url},
+                    {
+                        "evidence_type": "pattern_matched",
+                        "rule_id": suspect_sites.RULES[suspect.kind].rule_id,
+                    },
+                )
+            )
         coverage_nodes = contract_coverage(
             repo_url,
             source_languages(
@@ -10389,6 +10444,9 @@ class ServiceContractTool(AnalysisTool):
                 "coverage": artifact["coverage"],
                 "diagnostics": diagnostics,
                 "http_routes": len(routes),
+                "suspect_sites": dict(
+                    sorted(Counter(x.kind for x in suspect_found).items())
+                ),
                 "http_requests": len(requests),
                 "http_request_resolution": dict(sorted(counts.items())),
                 "unread": dict(sorted(unread_counts.items())),

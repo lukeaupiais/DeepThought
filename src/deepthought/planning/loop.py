@@ -38,6 +38,7 @@ from uuid import uuid4
 
 from ..query import answer_format as fmt
 from ..query import blast_radius as br
+from ..query import suspects
 from ..common import call_budget
 from ..core import code_identity as ci
 from . import apply as apply_
@@ -862,9 +863,20 @@ async def _blind_spots(plan):
                 plan["snapshot_id"],
                 br.EXTERNAL_REASONS,
             )
+            suspect, more = await suspects.look_here(
+                s, ids, plan["repo_url"], plan["snapshot_id"]
+            )
     except Exception:  # noqa: BLE001 - a note on the report, never a failure
         return None
     out = {}
+    if suspect:
+        out["look_here"] = suspects.lines(suspect, more)
+        out["look_here_read"] = (
+            "Each of these names a route, table, message or setting the plan "
+            "reaches, written the way a link would be, but the graph holds no "
+            "link from it: read it, and a place that does depend on the "
+            "change goes in the plan (editPlan add a step on it)."
+        )
     calls = found["calls"]
     if calls:
         shown = calls[: st.BLIND_LIMIT]
