@@ -1,0 +1,69 @@
+/* Scoped port of the document's own stylesheet: every rule is limited to .dt-graph. */
+.dt-graph{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#eee);--mute:light-dark(#5d5d5d,#a8a8a8);--line:light-dark(#d9d9d9,#333);--red:light-dark(#c62828,#ff6b6b);--ind:light-dark(#3949ab,#8c9eff);--grn:light-dark(#2e7d32,#81c784);--soft:light-dark(#f3f3f3,#1a1a1a);--indsoft:light-dark(#e8eaf6,#1c2040);--redsoft:light-dark(#fdecea,#3a1616)}
+:root[data-theme=light] .dt-graph{color-scheme:light}
+:root[data-theme=dark] .dt-graph{color-scheme:dark}
+.dt-graph *{box-sizing:border-box;min-width:0}
+.dt-graph{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 'Archivo Variable',Archivo,system-ui,sans-serif;overflow-x:clip}
+.dt-graph pre,.dt-graph .scroll{overflow-x:auto}
+.dt-graph code{overflow-wrap:anywhere;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace}
+.dt-graph{max-width:1240px;margin:0 auto;padding:0 20px 80px}
+.dt-graph header.top{border-top:10px solid var(--ink);padding:28px 0 8px}
+.dt-graph h1{font-size:clamp(32px,5vw,52px);line-height:1.05;font-weight:800;font-stretch:112%;margin:.2em 0 .3em;max-width:22ch}
+.dt-graph h2{font-size:clamp(24px,3vw,32px);line-height:1.1;font-weight:800;font-stretch:112%;margin:2.2em 0 .5em;padding-top:14px;border-top:3px solid var(--ink)}
+.dt-graph h3{font-size:19px;margin:1.6em 0 .3em;font-weight:750}
+.dt-graph p,.dt-graph li{max-width:76ch}
+.dt-graph .lede{font-size:19px;max-width:70ch}
+.dt-graph .meta{color:var(--mute);font-size:14px}
+.dt-graph nav.scroll{display:flex;gap:18px;white-space:nowrap;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}
+.dt-graph nav.scroll a{color:var(--ink);text-decoration:none;flex:none}
+.dt-graph nav.scroll a:hover{color:var(--red)}
+@media(min-width:900px){.dt-graph nav.scroll{position:sticky;top:0;background:var(--bg);z-index:5}}
+.dt-graph figure{margin:24px 0}
+.dt-graph figure svg{width:100%;height:auto;display:block}
+.dt-graph figcaption{font-size:14px;color:var(--mute);margin-top:8px;max-width:84ch}
+.dt-graph .ask{border-left:6px solid var(--red);background:var(--redsoft);padding:14px 18px;margin:18px 0}
+.dt-graph .ask b{color:var(--red)}
+.dt-graph .note-box{border-left:6px solid var(--ind);background:var(--indsoft);padding:12px 18px;margin:18px 0}
+.dt-graph .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:22px}
+.dt-graph .card{border-top:3px solid var(--ink);padding-top:8px}
+.dt-graph .card p{margin:.4em 0}
+.dt-graph .big{font-size:44px;font-weight:800;font-stretch:112%;line-height:1}
+.dt-graph .big.red{color:var(--red)}
+.dt-graph .big.ind{color:var(--ind)}
+.dt-graph .big.grn{color:var(--grn)}
+.dt-graph table{border-collapse:collapse;width:100%;font-size:14.5px;margin:12px 0}
+.dt-graph th,.dt-graph td{border-bottom:1px solid var(--line);padding:7px 10px 7px 0;text-align:left;vertical-align:top}
+.dt-graph th{font-weight:750;border-bottom:2px solid var(--ink)}
+.dt-graph td code{font-size:13px}
+.dt-graph pre{background:var(--soft);padding:14px 16px;border-left:3px solid var(--ind);margin:10px 0}
+.dt-graph .codehead{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--mute);margin-top:16px}
+.dt-graph button.copy{font:inherit;font-size:13px;min-height:36px;padding:4px 12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.dt-graph button.copy:focus-visible{outline:2px solid var(--ind)}
+.dt-graph .ev{display:inline-block;font-size:12px;padding:0 7px;border:1px solid currentColor;white-space:nowrap}
+.dt-graph .ev.r{color:var(--grn)}
+.dt-graph .ev.p{color:var(--ind)}
+.dt-graph .ev.n{color:var(--red)}
+.dt-graph .ev.s{color:var(--mute)}
+.dt-graph .bars{margin:14px 0}
+.dt-graph .bar{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 4em;gap:10px;align-items:center;margin:6px 0;font-size:14px}
+.dt-graph .bar i{display:block;height:22px}
+.dt-graph .bar b{text-align:right}
+.dt-graph .layerhead{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.dt-graph .layerhead .num{font-size:15px;font-weight:800;color:var(--mute)}
+.dt-graph .note{font-size:14px;color:var(--mute)}
+.dt-graph ol.check{padding-left:0;list-style:none;counter-reset:c}
+.dt-graph ol.check li{counter-increment:c;padding:10px 0 10px 44px;position:relative;border-bottom:1px solid var(--line);max-width:none}
+.dt-graph ol.check li::before{content:counter(c);position:absolute;left:0;top:8px;font-weight:800;font-size:22px;width:32px;text-align:right}
+@media(max-width:600px){.dt-graph table{font-size:13px}
+.dt-graph .stack thead{display:none}
+.dt-graph .stack tr{display:grid;padding-block:10px}
+.dt-graph .stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}
+.dt-graph .stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:700}
+.dt-graph .stack td:empty{display:none}}
+.dt-graph .stack td:first-child code{word-break:keep-all;overflow-wrap:normal}
+.dt-graph details.ref{margin:14px 0 8px;border-top:1px solid var(--line)}
+.dt-graph details.ref>summary{cursor:pointer;font-weight:750;padding:10px 0;min-height:36px;color:var(--ind)}
+.dt-graph details.ref>summary:focus-visible{outline:2px solid var(--ind)}
+/* Fit the site around the document. */
+.dt-graph{--bg:var(--sl-color-bg);background:transparent;padding:0 0 80px}
+@media(min-width:900px){.dt-graph nav.scroll{top:var(--sl-nav-height)}}
