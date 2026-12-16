@@ -216,7 +216,16 @@ def _reached(plan):
         )
         put(r["id"], place, "stated", [r["step"]])
         row = out.get(_anchor(place))
-        if row is not None and row["kind"] == "stated":
+        tier = r.get("tier") or st.tier(r["statement"]["kind"])
+        if (
+            row is not None
+            and row["kind"] == "stated"
+            and (
+                # A place an exact rule reaches is decided by that rule, at its
+                # line: a grouped statement reaching it too does not regroup it.
+                row.get("tier") != "exact" or tier == "exact"
+            )
+        ):
             gkey = json.dumps(
                 [r["step"], r["statement"]["kind"], r.get("via") or "", _area(place)]
                 # Calls that give the part and calls that leave it out are
@@ -225,8 +234,9 @@ def _reached(plan):
                 default=str,
             )
             row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
+            row["tier"] = tier
             row["group_label"] = (
-                f"step {r['step']} {_statement_words(r['statement'])}"
+                f"{row['tier']}: step {r['step']} {_statement_words(r['statement'])}"
                 + (f", via {r['via']}" if r.get("via") else "")
                 + f", in {_area(place)}"
                 + (f", calls that {r['gives']}" if r.get("gives") else "")
@@ -361,7 +371,9 @@ def _statement_words(x):
         "users": "changes what it uses",
         "seam": "shares data, a contract or an interface with",
         "range": "says what it returns or answers changes",
-        "check": "says a check it makes changes",
+        "failure": "says how it fails or what it refuses changes",
+        "effects": "says what it writes, sends or deletes changes",
+        "order": "says when it runs, or what runs before it, changes",
         "input": "says it needs more from what it is given",
         "every": "says the change applies to every user of",
     }[x["kind"]]
@@ -435,7 +447,7 @@ async def _refresh_stated(plan):
                 database=service.database, default_access_mode="READ"
             ) as s:
                 found = await st.reached(s, x, ids, of_ids, repo, snap)
-            if x["kind"] in ("users", "range", "check"):
+            if x["kind"] in ("users", "range", "failure"):
                 # Who uses the changed code, and the callers a changed
                 # answer or check reaches, are sorted by what each does
                 # with the call; ``input`` callers must give more whatever
@@ -472,7 +484,9 @@ async def _refresh_stated(plan):
             }
             if given:
                 r["gives"] = f"{given} {str(x['part']).rsplit('.', 1)[-1]}"
-            rows.append({**r, "step": ident, "statement": x})
+            rows.append(
+                {**r, "step": ident, "statement": x, "tier": st.tier(x["kind"])}
+            )
     plan["stated"] = {"key": key, "rows": rows, "proven": proven}
 
 
@@ -704,13 +718,13 @@ def _changed_channels(said, go, answers):
     ``check``'s to name). A call with no answer (a Go function returning
     only ``error``) changes in its failure whatever is said."""
     said = set(said or ())
-    if not said or said - {"range", "input", "shape", "check"}:
+    if not said or said - {"range", "input", "shape", "failure"}:
         out = {"answer"} | ({"failure"} if go else set())
     else:
         out = set()
         if said & {"range", "input", "shape"}:
             out.add("answer")
-        if "check" in said:
+        if "failure" in said:
             # A refusal can be an answer too (a false, a nothing, an error
             # value, Go's zero value beside a failure): a changed check
             # changes both.
@@ -3168,7 +3182,7 @@ async def _vague(plan, c, edit, shaped):
     """Refuse a behaviour step whose statements cannot stand: a step on a
     data record (members, no code of its own) other files use must give
     the record's members, unless it says a member accepts other values
-    (check or range); a lone shape statement needs the header. Every other
+    (failure or range); a lone shape statement needs the header. Every other
     behaviour step is added: the graph lists who sees a difference
     (``users`` in ``_refresh_stated``). Returns what the step was refused
     with, or None."""
@@ -3193,7 +3207,7 @@ async def _vague(plan, c, edit, shaped):
     state = ps._session(service, session_id)["edits"].get(c["id"]) or {}
     facts = await _seam_facts(plan, state.get("seeds") or ())
     held = st.records(st.seams(facts))
-    if held and not any(x["kind"] in ("range", "check") for x in stated):
+    if held and not any(x["kind"] in ("range", "failure") for x in stated):
         if not (c.get("signature") or edit.get("signature") or c.get("signatures")):
             return await refuse(st.record_question(sorted({f["name"] for f in held})))
         # A record header that adds no member changes what its members
@@ -3207,7 +3221,7 @@ async def _vague(plan, c, edit, shaped):
                 "exactly shape: give the new header in signature (or "
                 "signatures per part), or the record's members, so the "
                 "engine can tell which users break; a header that keeps the "
-                "shape is a range, check or input statement instead"
+                "shape is a range, failure or input statement instead"
             )
         return None
     return None
@@ -5135,6 +5149,9 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 # (tests aside): it is theirs to keep or remove.
                 "only": list(row.get("only") or ()),
                 "how": p.mechanism or "",
+                # How exactly a rule sorts this place (``statements.TIERS``).
+                "tier": row.get("tier"),
+                "group_label": row.get("group_label"),
                 "generated": bool(p.generated),
             }
         )

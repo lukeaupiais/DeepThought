@@ -12,9 +12,16 @@ that says none of them is asked "what exactly?" instead of being added.
 - ``range``: what it returns or answers now means something else or covers
   more or less (results capped, a new case possible). Reaches the clients
   of the contracts it serves or reaches within two calls, else its callers.
-- ``check``: a check it makes is added, removed or moved. Reaches the code
-  that reads what it writes (fields, columns, configuration), the clients
-  of the contracts it serves, else its callers.
+- ``failure``: how it fails, what it refuses, or a check it makes is
+  added, removed or moved. Reaches the code that reads what it writes
+  (fields, columns, tables, configuration), the clients of the contracts it
+  serves, else its callers.
+- ``effects``: what it writes, sends or deletes changes. Reaches the code
+  that reads what it writes and the clients of the contracts it serves or
+  publishes within two calls, else its callers.
+- ``order``: when it runs, or what runs before it, changes. Reaches its
+  callers, the code that reads what it writes and the clients of its
+  contracts.
 - ``input``: it needs more from what it is given. Reaches its callers, and
   theirs through callers that only pass the value on, three calls deep.
 
@@ -25,6 +32,10 @@ passes), so the ones that leave it out are decided as a group of their
 own.
 - ``every``: the same change applies to every user of one shared
   declaration (``of``). Reaches every other user of it.
+
+Shape and failure are exact: each place either reads the changed part or
+handles the failure, or does not. The others change meaning, which only
+the code's intent decides: their places come grouped (``TIERS``).
 
 There is no "nothing changes" statement: whether a user sees a difference
 is the graph's to answer, not the step's. Every behaviour step on shared
@@ -46,11 +57,56 @@ from __future__ import annotations
 
 import re
 
-KINDS = ("shape", "range", "check", "input", "every")
+# What a step can state changes, as one precise rule each:
+# - shape: a field, parameter or member is added, removed or retyped;
+# - range: what it returns or holds covers more or less (a cap, can now be
+#   empty or missing);
+# - failure: it fails, refuses or checks differently (a new error, a new
+#   refusal, a stricter or looser check);
+# - effects: it now writes, sends or deletes something it did not, or no
+#   longer does;
+# - order: when it runs or what runs before it changes (sync to async,
+#   moved before or after another write, a retry);
+# - input: it needs more from what it is given;
+# - every: the change applies to every user of a shared declaration.
+KINDS = ("shape", "range", "failure", "effects", "order", "input", "every")
 # Statements that reach places of their own. ``users`` and ``seam`` are
 # the engine's own: every behaviour step on shared code makes ``users``,
 # and every step makes ``seam``, whatever else the step says.
-REACHING = ("users", "seam", "range", "check", "input", "every")
+REACHING = (
+    "users",
+    "seam",
+    "range",
+    "failure",
+    "effects",
+    "order",
+    "input",
+    "every",
+)
+
+# How exactly the graph can sort the places a kind reaches. ``exact``: the
+# rule names what breaks (a removed field, a new failure), so each place
+# either reads it or handles it, or does not, at a line. ``grouped``: the
+# rule names a change of meaning (a wider answer, a new write, a new order)
+# that only the code's intent decides, so the places come in groups by how
+# they use the changed thing, each with the tests that cover it.
+TIERS = {
+    "shape": "exact",
+    "failure": "exact",
+    "users": "grouped",
+    "seam": "grouped",
+    "range": "grouped",
+    "effects": "grouped",
+    "order": "grouped",
+    "input": "grouped",
+    "every": "grouped",
+}
+
+
+def tier(kind):
+    """``exact`` or ``grouped`` for a statement kind (see ``TIERS``)."""
+    return TIERS.get(kind, "grouped")
+
 
 FUNCTION_KINDS = ("Function", "Method", "Constructor", "StaticMethod")
 
@@ -126,10 +182,12 @@ _CALLERS = (
     "elementId(x) AS callee, " + _NODE
 )
 
+# Code that reads what the code writes: a field, a column, a table or a
+# configuration key.
 _READERS = (
     "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
-    "MATCH (x)-[:WRITES_FIELD|WRITES_COLUMN|SETS_CONFIG]->(v) "
-    "MATCH (d)-[k:READS_FIELD|READS_COLUMN|READS_CONFIG]->(v) "
+    "MATCH (x)-[:WRITES_FIELD|WRITES_COLUMN|WRITES|SETS_CONFIG]->(v) "
+    "MATCH (d)-[k:READS_FIELD|READS_COLUMN|READS|READS_CONFIG]->(v) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "AND NOT elementId(d) IN $ids "
     "RETURN DISTINCT v.name AS via, k.line AS line, " + _NODE
@@ -253,7 +311,7 @@ def record_question(names):
         "signature (every member, the new and changed ones included), and the "
         "engine lists the code that copies or builds it. Where the members "
         "stay but what one accepts changes (a check on it, a wider type), "
-        "say check or range instead; a record nothing changes in needs no "
+        "say failure or range instead; a record nothing changes in needs no "
         "step."
     )
 
@@ -304,10 +362,13 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
                 break
         return out
     rows = await _rows(tx, _CLIENTS, ids=ids, **scope)
-    if kind == "check":
+    if kind in ("failure", "effects", "order"):
         rows += await _rows(tx, _READERS, ids=ids, **scope)
-    if not rows:
-        rows = await _rows(tx, _CALLERS, ids=ids, **scope)
+    if kind == "order" or not rows:
+        # What runs before or after the code is decided by its callers;
+        # with no contract or data between, a changed answer or failure
+        # reaches them too.
+        rows += await _rows(tx, _CALLERS, ids=ids, **scope)
     return rows
 
 
