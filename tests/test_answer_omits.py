@@ -155,7 +155,14 @@ class AnswerDecisionsTests(unittest.TestCase):
 class FinalAnswerTests(unittest.TestCase):
     def test_the_answer_is_written_from_the_plan(self):
         out = plan_loop.final_answer(EXPORT)
-        changes, _, left = out.partition("## Reached by the change")
+        # The second section lists what the change reaches without a step;
+        # its heading depends on whether the exact rules are on.
+        head = (
+            "## Uses what the change changes"
+            if plan_loop._exact()
+            else "## Reached by the change"
+        )
+        changes, _, left = out.partition(head)
         self.assertIn("`svc/check.go`: `Check` (1): Check tightens", changes)
         self.assertIn(
             "`svc/api.go`: `API.getThing` (1): getThing checks first", changes
