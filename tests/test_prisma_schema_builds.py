@@ -4,7 +4,7 @@
 import unittest
 from unittest import mock
 
-from deepthought import prisma_schema
+from deepthought.analysis.adapters.frameworks.prisma import schema as prisma_schema
 
 PUBLISHED = ["4.17.0-18.a", "4.17.0-26.b", "5.0.0-1.c", "5.10.0-34.d"]
 

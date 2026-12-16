@@ -158,7 +158,7 @@ from ..data_contracts import (
 )
 from ..calls import name_bindings
 from ..engine import DEFAULT_MAX_FILES, analyze_repository
-from ..prisma_schema import SchemaRead, read_schemas
+from ..analysis.adapters.frameworks.prisma.schema import SchemaRead, read_schemas
 from ..scip_calls import ScipReferences
 from .. import deploy_facts
 from ..deployments import compose_databases, compose_init_scripts

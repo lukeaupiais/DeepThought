@@ -4169,7 +4169,9 @@ model Peer {
 
 class PrismaVersionTests(unittest.TestCase):
     def test_installed_and_locked_versions_win_over_declared_ranges(self):
-        from deepthought.prisma_schema import project_version
+        from deepthought.analysis.adapters.frameworks.prisma.schema import (
+            project_version,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             write(directory, PRISMA_FOLDER)
@@ -4249,7 +4251,7 @@ class PrismaSchemaTests(unittest.TestCase):
         )
 
     def test_folders_rejections_and_missing_versions(self):
-        from deepthought.prisma_schema import read_schemas
+        from deepthought.analysis.adapters.frameworks.prisma.schema import read_schemas
 
         with tempfile.TemporaryDirectory() as directory:
             files = {k: v for k, v in PRISMA_FOLDER.items() if k.endswith(".prisma")}

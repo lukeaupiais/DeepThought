@@ -40,9 +40,9 @@ import shutil
 import subprocess
 import tempfile
 
-from .data_contracts import PrismaModel
-from .common.cache import cache_directory
-from .common.npm import enclosing_directories, npm_view, read_json
+from deepthought.data_contracts import PrismaModel
+from deepthought.common.cache import cache_directory
+from deepthought.common.npm import enclosing_directories, npm_view, read_json
 
 _PACKAGE = "@prisma/prisma-schema-wasm"
 _CLIENTS = ("prisma", "@prisma/client")
@@ -205,7 +205,7 @@ def install(npm, build, environ):
 
 
 def _engine(node, package, op, schemas):
-    script = resources.files(__package__).joinpath("prismaschema/dmmf.js")
+    script = resources.files(__package__).joinpath("native/dmmf.js")
     with resources.as_file(script) as path:
         completed = subprocess.run(
             [node, str(path), str(package)],
