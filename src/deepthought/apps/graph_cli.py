@@ -394,6 +394,20 @@ def parser():
         help="Where a repository's source is read for the code pane (repeatable; a bare DIR is every repository's)",
     )
     view.add_argument(
+        "--live",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Watch this workspace: index it again on every save and compare "
+        "it with its HEAD commit (needs --repository-id; its source is read "
+        "for the code pane too)",
+    )
+    view.add_argument(
+        "--repository-id",
+        default=None,
+        help="The repository id --live indexes the workspace as",
+    )
+    view.add_argument(
         "--allow-merge",
         action="store_true",
         help="Let the person at the viewer merge a graph plan's draft (writes plan nodes)",
@@ -1235,6 +1249,15 @@ async def _serve_view(args, driver, database):
 
             webbrowser.open(url)
 
+    sources = source_roots(args.source)
+    live = None
+    if args.live is not None:
+        from .viewer.live import for_store
+
+        if not args.repository_id:
+            raise ValueError("--live needs --repository-id")
+        live = for_store(driver, database, args.live, args.repository_id)
+        sources.setdefault(args.repository_id, live.workspace)
     try:
         await serve(
             SystemViews(
@@ -1242,11 +1265,12 @@ async def _serve_view(args, driver, database):
                 database=database,
                 plans=args.plans,
                 merging=args.allow_merge,
-                sources=source_roots(args.source),
+                sources=sources,
             ),
             port=args.port,
             app_dir=args.app or APP_DIR,
             ready=ready,
+            live=live,
         )
     except asyncio.CancelledError:
         pass
