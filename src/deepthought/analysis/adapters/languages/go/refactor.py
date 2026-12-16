@@ -67,13 +67,15 @@ def _position(root, file, line, name):
     """``file:line:column`` (column in bytes, from 1) of ``name`` on
     ``line``, as gopls takes a location; None when it is not there."""
     lines = (Path(root) / file).read_text(encoding="utf-8").split("\n")
-    if not line or not 1 <= line <= len(lines):
+    if not line:
         return None
-    found = re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", lines[line - 1])
-    if not found:
-        return None
-    column = len(lines[line - 1][: found.start()].encode("utf-8")) + 1
-    return f"{Path(root).resolve() / file}:{line}:{column}"
+    # The graph may give the line a declaration's doc comment starts on.
+    for at in range(max(line, 1), min(len(lines), line + 20) + 1):
+        found = re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", lines[at - 1])
+        if found and not lines[at - 1].lstrip().startswith("//"):
+            column = len(lines[at - 1][: found.start()].encode("utf-8")) + 1
+            return f"{Path(root).resolve() / file}:{at}:{column}"
+    return None
 
 
 def _gopls(root, *args):

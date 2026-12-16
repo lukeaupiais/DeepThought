@@ -165,19 +165,31 @@ func offset(fset *token.FileSet, pos token.Pos) int { return fset.Position(pos).
 
 // declared finds the declaration named name whose name is on line of file.
 func declared(pkgs []*packages.Package, file string, line int, name string) (*packages.Package, types.Object) {
+	// The name is on line, or a few lines below when line is where the
+	// declaration's doc comment starts.
 	short := name[strings.LastIndex(name, ".")+1:]
+	var best *packages.Package
+	var found types.Object
+	nearest := -1
 	for _, p := range pkgs {
 		for ident, obj := range p.TypesInfo.Defs {
 			if obj == nil || ident.Name != short {
 				continue
 			}
 			pos := p.Fset.Position(ident.Pos())
-			if pos.Filename == file && (line == 0 || pos.Line == line) {
-				return p, obj
+			if pos.Filename != file {
+				continue
+			}
+			gap := pos.Line - line
+			if line == 0 {
+				gap = 0
+			}
+			if gap >= 0 && gap <= 20 && (nearest < 0 || gap < nearest) {
+				best, found, nearest = p, obj, gap
 			}
 		}
 	}
-	return nil, nil
+	return best, found
 }
 
 // family is the method and every method it must keep the same signature
@@ -426,6 +438,11 @@ func declare(fset *token.FileSet, file string, src []byte, ft *ast.FuncType, ind
 	if len(slots) > 0 && !named {
 		written = p.Type
 	}
+	var starts []int
+	for _, field := range list.List {
+		starts = append(starts, offset(fset, field.Pos()))
+	}
+	sep := separator(src, starts)
 	switch {
 	case index < len(slots):
 		s := slots[index]
@@ -435,16 +452,42 @@ func declare(fset *token.FileSet, file string, src []byte, ft *ast.FuncType, ind
 			kind := string(src[offset(fset, s.field.Type.Pos()):offset(fset, s.field.Type.End())])
 			comma := bytes.LastIndexByte(src[:at], ',')
 			c.add(file, edit{comma, comma, " " + kind})
+			sep = ", "
 		}
-		c.add(file, edit{at, at, written + ", "})
+		c.add(file, edit{at, at, written + sep})
 	case len(slots) > 0:
 		last := list.List[len(list.List)-1]
 		at := offset(fset, last.End())
-		c.add(file, edit{at, at, ", " + written})
+		c.add(file, edit{at, at, sep + written})
 	default:
 		at := offset(fset, list.Opening) + 1
 		c.add(file, edit{at, at, written})
 	}
+}
+
+// ownLines is the indentation the positions share when each starts a line
+// of its own (a list written one item a line), else "" and false.
+func ownLines(src []byte, starts []int) (string, bool) {
+	indent, set := "", false
+	for _, at := range starts {
+		lineStart := bytes.LastIndexByte(src[:at], '\n') + 1
+		before := string(src[lineStart:at])
+		if lineStart == 0 || strings.TrimSpace(before) != "" {
+			return "", false
+		}
+		if set && before != indent {
+			return "", false
+		}
+		indent, set = before, true
+	}
+	return indent, set
+}
+
+func separator(src []byte, starts []int) string {
+	if indent, ok := ownLines(src, starts); ok {
+		return ",\n" + indent
+	}
+	return ", "
 }
 
 // pass inserts value as argument index of call; it returns a note when it
@@ -457,9 +500,14 @@ func pass(fset *token.FileSet, file string, call *ast.CallExpr, index int, value
 	if index > len(call.Args) {
 		return fmt.Sprintf("%s:%d: the call passes a multi-value result; pass %s by hand", filepath.Base(pos.Filename), pos.Line, value)
 	}
+	var starts []int
+	for _, a := range call.Args {
+		starts = append(starts, offset(fset, a.Pos()))
+	}
+	sep := separator(source(file), starts)
 	if index < len(call.Args) {
 		at := offset(fset, call.Args[index].Pos())
-		c.add(file, edit{at, at, value + ", "})
+		c.add(file, edit{at, at, value + sep})
 		return ""
 	}
 	if len(call.Args) == 0 {
@@ -468,7 +516,7 @@ func pass(fset *token.FileSet, file string, call *ast.CallExpr, index int, value
 		return ""
 	}
 	at := offset(fset, call.Args[len(call.Args)-1].End())
-	c.add(file, edit{at, at, ", " + value})
+	c.add(file, edit{at, at, sep + value})
 	return ""
 }
 
@@ -532,7 +580,8 @@ func move(pkgs []*packages.Package, file, destination string, req request, c cha
 
 func declares(fset *token.FileSet, d ast.Decl, name string, line int) bool {
 	at := func(id *ast.Ident) bool {
-		return id.Name == name && (line == 0 || fset.Position(id.Pos()).Line == line)
+		at := fset.Position(id.Pos()).Line
+		return id.Name == name && (line == 0 || (at >= line && at <= line+20))
 	}
 	switch d := d.(type) {
 	case *ast.FuncDecl:
