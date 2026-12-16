@@ -6431,7 +6431,13 @@ which only client requests are read:
   (method, path, handler)` on its `Router`, which has no groups; on four
   untuned repositories (audiodeck, open-local, go-auth, watchdog) they read
   27 routes (none before; watchdog's helper registering a path parameter
-  is unread, the path not literal). gorilla/mux routes (rule
+  is unread, the path not literal). PocketBase routes (rule
+  `pocketbase-route`, `tools/router` under either module path) are the
+  verbs `GET`/.../`OPTIONS(path, action)`, `Any(path, action)` and
+  `Route(method, path, action)` on a `Router` or `RouterGroup`; `Group
+  (prefix)` adds a prefix and `Bind`/`BindFunc`/`Unbind` keep it; on an
+  untuned repository (beszel) they read 25 routes (none before).
+  gorilla/mux routes (rule
   `gorilla-mux-route`) are `Handle`/`HandleFunc(path, handler)` on its
   `Router`, with the methods of a `Methods(...)` call on the `Route` they
   return (any method without one), and `Handler`/`HandlerFunc(handler)` on
