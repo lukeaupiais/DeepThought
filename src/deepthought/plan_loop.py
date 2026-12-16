@@ -209,6 +209,7 @@ def _reached(plan):
             name=r.get("name") or r["file"],
             mechanism=f"step {r['step']} {_statement_words(r['statement'])}"
             + (f" (via {r['via']})" if r.get("via") else "")
+            + (f": {r['seam']}" if r.get("seam") else "")
             + (f"; {r['use']} at line {r['line']}" if r.get("use") else "")
             + (f"; the call {r['gives']}" if r.get("gives") else ""),
             test=ps._is_test(r["file"]),
@@ -354,6 +355,7 @@ async def _refresh_holds(plan):
 def _statement_words(x):
     words = {
         "users": "changes what it uses",
+        "seam": "shares data, a contract or an interface with",
         "range": "says what it returns or answers changes",
         "check": "says a check it makes changes",
         "input": "says it needs more from what it is given",
@@ -385,6 +387,9 @@ async def _refresh_stated(plan):
         if c.get("op") == "modify" and c.get("aspect") == "behaviour":
             # The graph, not the step, answers who sees a difference.
             said = [{"kind": "users"}, *said]
+        # Where the change starts is the graph's too: code on the same seam
+        # as what any step changes is reached, whatever the step targets.
+        said = [{"kind": "seam"}, *said]
         for x in said:
             if x["kind"] in st.REACHING:
                 wanted.append((c["id"], x, sorted(state.get("seeds") or ())))
@@ -3284,7 +3289,61 @@ async def _member_adds(plan, c, whole, added, earlier):
     return {"steps": out, "lines": lines}
 
 
+def _note_reached(plan, reached):
+    """Remember every place the plan has held (a must change or a place a
+    statement reaches), so the plan can say which ones its later design
+    took out."""
+    ever = plan.setdefault("ever", {})
+    for a, r in reached.items():
+        p = r["place"]
+        if (r["kind"] in _MUST or r["kind"] == "stated") and not p.test:
+            ever.setdefault(a, f"{p.file}:{p.name}")
+
+
+def _moves(plan, reached):
+    """How the plan got where it is, counted from its commits: steps added
+    by the agent and by the engine, removed, reworded (replaced), places
+    decided and in how many calls, calls that decided ten or more places
+    at once, steps the tools refused, and the places the plan once held
+    and holds no more. Scored beside the plan to show where a design
+    narrowed what the graph had reached."""
+    out = Counter()
+    for commit in plan["commits"]:
+        if commit["commit_id"] in plan["reverted"]:
+            continue
+        change = commit["change"]
+        kind = change.get("kind")
+        if kind == "add_step":
+            who = "engine" if commit.get("author") == "engine" else "agent"
+            out[f"steps_added_by_{who}"] += len(change.get("steps") or ())
+        elif kind == "remove_step":
+            replaced = "(replaced)" in (commit.get("message") or "")
+            out["steps_replaced" if replaced else "steps_removed"] += 1
+        elif kind == "decide":
+            n = len(change.get("places") or ())
+            out["places_decided"] += n
+            out["decide_calls"] += 1
+            if n >= 10:
+                out["bulk_decide_calls"] += 1
+    out["reverts"] = len(plan["reverted"])
+    out.update(plan.get("tries") or {})
+    now = {a for a, r in reached.items() if r["kind"] in _MUST or r["kind"] == "stated"}
+    gone = sorted(v for a, v in (plan.get("ever") or {}).items() if a not in now)
+    result = dict(out)
+    result["places_dropped"] = len(gone)
+    if gone:
+        result["dropped"] = gone[:30]
+    return result
+
+
+def _tried(plan, key, n=1):
+    if n:
+        tries = plan.setdefault("tries", {})
+        tries[key] = tries.get(key, 0) + n
+
+
 def _answer(plan, reached, decided, before=None, says=""):
+    _note_reached(plan, reached)
     open_rows = list(_open(reached, decided).values())
     contradicted = _contradicted(reached, decided)
     out = {
@@ -3464,6 +3523,7 @@ async def _edit_plan(
     covered_by=None,
     revert=None,
     document=None,
+    draft=None,
     author="agent",
     _with_calls=False,
     _bulk=False,
@@ -3530,6 +3590,22 @@ async def _edit_plan(
         }
         if opened.get("start"):
             out["start"] = {k: _retool(v) for k, v in opened["start"].items()}
+        if draft and not kinds and _exact():
+            # The graph drafts the plan from what the intent is about: a
+            # behaviour step on each target with the header it has today.
+            # The agent changes the design on top of it; the draft is what
+            # the plan reaches when it changes nothing.
+            targets = [draft] if isinstance(draft, str) else list(draft)
+            record["draft"] = [t for t in targets if t]
+            steps = await _draft_steps(record, record["draft"])
+            if steps:
+                kinds, author = ["step"], "engine"
+                out["drafted"] = (
+                    "The graph drafted one behaviour step on each target with "
+                    "its current header. Change the design on top of it: give "
+                    "a new header, add members, or reword a step with replaces; "
+                    "a drafted step is reworded, never dropped."
+                )
         if not kinds:
             out["next"] = (
                 "Add the first step at the level the change is thought about "
@@ -3606,6 +3682,7 @@ async def _edit_plan(
             else:
                 lines.extend(ov.lines(ov.entries([c], {})))
             added.append(c)
+        _tried(record, "refused_steps", len(refused))
         says = "; ".join(lines)
         commit = None
         if added:
@@ -3658,6 +3735,16 @@ async def _edit_plan(
         current = _steps(record)
         waiting = record.setdefault("refused", {})
         withdrawn = [r for r in removed if r not in current and r in waiting]
+        if withdrawn and _exact() and record.get("draft"):
+            left = [{"target": t} for t in waiting if t not in withdrawn]
+            lost = _undrafted({"draft": record["draft"]}, list(current.values()) + left)
+            if lost:
+                return {
+                    "plan": plan,
+                    "not_removed": "the graph drafted the plan from the intent's "
+                    "target(s) " + ", ".join(lost) + ": answer what the refused "
+                    "step asks (its header or members) instead of withdrawing it",
+                }
         for r in withdrawn:
             waiting.pop(r)
         removed = [r for r in removed if r not in withdrawn]
@@ -3674,6 +3761,10 @@ async def _edit_plan(
                 "the plan has no step " + ", ".join(repr(r) for r in unknown)
             )
         removed = list(dict.fromkeys(removed))
+        kept = _keeps_draft(record, removed)
+        if kept:
+            _tried(record, "refused_removals")
+            return {"plan": plan, "not_removed": kept}
         # Removing a step is a design choice: the graph re-derives what the
         # plan reaches without it.
         for step_id in removed:
@@ -3715,6 +3806,7 @@ async def _edit_plan(
             # What the change does not affect is the graph's to say: a place
             # leaves the plan only when the plan's design no longer reaches
             # it, never on the agent's word.
+            _tried(record, "refused_dismissals")
             return {
                 "plan": plan,
                 "not_decided": (
@@ -4611,6 +4703,63 @@ def _noted(reached, decided):
     ]
 
 
+async def _draft_steps(plan, targets):
+    """A behaviour step on each target, with the header the graph holds
+    for it today (a step that keeps the shape)."""
+    out = []
+    for t in targets:
+        _, ids = await ov.lookup(
+            plan["service"], t, plan["repo_url"], plan["snapshot_id"]
+        )
+        step = {"op": "change_behaviour", "target": t, "uses": []}
+        if len(ids) == 1:
+            rows = await _read(plan["service"], _NODE_SOURCE, ids=ids)
+            if rows and rows[0].get("signature"):
+                step["signature"] = rows[0]["signature"]
+        out.append(step)
+    return out
+
+
+def _same_target(a, b):
+    """Two step targets name the same code, or one holds the other."""
+    a, b = str(a or ""), str(b or "")
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long_ = sorted((a, b), key=len)
+    return long_.startswith(short) and long_[len(short)] in ".:/#"
+
+
+def _undrafted(plan, remaining):
+    """The drafted targets no remaining step or refused step changes."""
+    targets = [s.get("target") for s in remaining]
+    targets += list((plan.get("refused") or {}).keys())
+    return [
+        t
+        for t in plan.get("draft") or ()
+        if not any(_same_target(t, x) for x in targets)
+    ]
+
+
+def _keeps_draft(plan, step_ids):
+    """Removing the given steps would leave a drafted target unchanged:
+    what the call says instead, else None."""
+    if not _exact() or not plan.get("draft"):
+        return None
+    current = _steps(plan)
+    left = [s for i, s in current.items() if i not in set(step_ids)]
+    lost = _undrafted(plan, left)
+    if not lost:
+        return None
+    return (
+        "the graph drafted the plan from the intent's target(s) "
+        + ", ".join(lost)
+        + ": a drafted step is reworded (a step on the same code, or code "
+        "inside or around it, with replaces=[its id]), never dropped"
+    )
+
+
 async def _replace_steps(plan, given, refused, any_added, author):
     """Drop the steps the given steps replace, in the same change."""
     current = _steps(plan)
@@ -4625,6 +4774,12 @@ async def _replace_steps(plan, given, refused, any_added, author):
         replaced += [i for i in ids if i in current and i not in replaced]
     if not replaced:
         return ""
+    if _keeps_draft(plan, replaced):
+        # A rewording that moves off the drafted code adds the new step but
+        # keeps the drafted one.
+        replaced = [i for i in replaced if not _keeps_draft(plan, [i])]
+        if not replaced:
+            return "kept the drafted step(s): the new step is on other code"
     for step_id in replaced:
         await ps.drop_edit(plan["service"], plan["session_id"], step_id)
         await _commit(
@@ -4862,6 +5017,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
         "branch": branch,
         "steps": list(_steps(record).values()),
         "places": places,
+        "moves": _moves(record, reached),
         "overlay": _overlay(record),
         "documents": [
             {k: v for k, v in d.items() if k != "history"}

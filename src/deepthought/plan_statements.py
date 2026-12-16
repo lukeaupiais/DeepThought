@@ -47,10 +47,10 @@ from __future__ import annotations
 import re
 
 KINDS = ("shape", "range", "check", "input", "every")
-# Statements that reach places of their own. ``users`` is the engine's
-# own: every behaviour step on shared code makes it, whatever else the
-# step says.
-REACHING = ("users", "range", "check", "input", "every")
+# Statements that reach places of their own. ``users`` and ``seam`` are
+# the engine's own: every behaviour step on shared code makes ``users``,
+# and every step makes ``seam``, whatever else the step says.
+REACHING = ("users", "seam", "range", "check", "input", "every")
 
 FUNCTION_KINDS = ("Function", "Method", "Constructor", "StaticMethod")
 
@@ -144,6 +144,45 @@ _USERS_OF = (
     "RETURN DISTINCT t.name AS via, k.line AS line, " + _NODE
 )
 
+# Code on the same seam as what the step changes: code that does the same
+# kind of thing to the same shared thing, so a change to one usually has to
+# be matched in the others. The starting set of a change is the graph's, not
+# only the code the agent named. Four kinds of shared thing, each read from
+# link types alone:
+# - data: other code that writes the field, column, table or configuration
+#   key it writes, and other code that reads a table or column it reads;
+# - an interface: the member it implements and that member's other
+#   implementations;
+# - a contract it serves or publishes: other code serving or publishing it;
+# - a contract it calls or consumes: the code serving it.
+_SEAM = (
+    "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
+    "CALL (x) { "
+    "MATCH (x)-[:WRITES_FIELD|WRITES_COLUMN|WRITES|SETS_CONFIG]->(v)"
+    "<-[k:WRITES_FIELD|WRITES_COLUMN|WRITES|SETS_CONFIG]-(d) "
+    "RETURN d, v, k, 'writes the same data' AS seam "
+    "UNION "
+    "MATCH (x)-[:READS|READS_COLUMN]->(v)<-[k:READS|READS_COLUMN]-(d) "
+    "RETURN d, v, k, 'reads the same table' AS seam "
+    "UNION "
+    "MATCH (v)-[:DISPATCHES_TO]->(x) MATCH (v)-[k:DISPATCHES_TO]->(d) "
+    "RETURN d, v, k, 'implements the same interface member' AS seam "
+    "UNION "
+    "MATCH (v)-[k:DISPATCHES_TO]->(x) WITH v AS d, v, k "
+    "RETURN d, v, k, 'is the interface member it implements' AS seam "
+    "UNION "
+    "MATCH (x)-[:HANDLES|PUBLISHES]->(v:Contract)<-[k:HANDLES|PUBLISHES]-(d) "
+    "RETURN d, v, k, 'serves the same contract' AS seam "
+    "UNION "
+    "MATCH (x)-[:REQUESTS|CONSUMES]->(v:Contract)<-[k:HANDLES|PUBLISHES]-(d) "
+    "RETURN d, v, k, 'serves the contract it calls' AS seam } "
+    "WITH d, v, k, seam "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "AND NOT elementId(d) IN $ids AND d.file_path IS NOT NULL "
+    "AND d.kind IS NOT NULL "
+    "RETURN DISTINCT v.name AS via, k.line AS line, seam, " + _NODE
+)
+
 # Code in other files that uses what the step changes: calls it, takes it
 # as a value, or reads or writes it. Type-only mentions are left out: a
 # change of behaviour reaches the code that runs it, not code that names it.
@@ -226,6 +265,8 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
     ids = sorted(ids)
     if not ids or kind not in REACHING:
         return []
+    if kind == "seam":
+        return await _rows(tx, _SEAM, ids=ids, **scope)
     if kind == "users":
         rows = await _rows(tx, _OTHER_USERS, ids=ids, **scope)
         return rows + await _rows(tx, _CLIENTS, ids=ids, **scope)
