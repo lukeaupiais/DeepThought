@@ -157,6 +157,14 @@ def _name_node(node):
     return node if node is not None and node.type == "identifier" else None
 
 
+def _base_name_node(base):
+    """The name a class base ends with. A subscripted base
+    (``ModelViewSet[Tag]``) is the generic class it subscripts."""
+    while base is not None and base.type == "subscript":
+        base = base.child_by_field_name("value")
+    return _name_node(base)
+
+
 def _arguments(call):
     arguments = call.child_by_field_name("arguments")
     positional, keywords = [], {}
@@ -379,7 +387,7 @@ class DrfRouters:
         for base in superclasses.named_children if superclasses else ():
             if base.type in ("keyword_argument", "comment"):
                 continue
-            name = _name_node(base)
+            name = _base_name_node(base)
             if name is None:
                 return None
             library = None
@@ -504,7 +512,7 @@ class DrfRouters:
         for base in superclasses.named_children if superclasses else ():
             if base.type in ("keyword_argument", "comment"):
                 continue
-            name = _name_node(base)
+            name = _base_name_node(base)
             if name is None:
                 return None
             library = None
