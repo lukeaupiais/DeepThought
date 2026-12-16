@@ -77,7 +77,6 @@ PLUGINS_BEFORE_TEMPLATE = frozenset(
     frameworks/sqlalchemy
     frameworks/sqlc
     frameworks/svelte
-    frameworks/sveltekit
     frameworks/temporal
     frameworks/trpc
     frameworks/ts_rest
@@ -395,7 +394,7 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.laravel.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.adapters.frameworks.sveltekit.routes",
+        "deepthought.analysis.adapters.frameworks.sveltekit.service_contracts",
         "deepthought.analysis.adapters.frameworks.nextjs.service_contracts",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
@@ -425,10 +424,6 @@ KNOWN_EXCEPTIONS = {
     (
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.spring.web",
-    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
-    (
-        "deepthought.analysis.tools.service_contracts.tool",
-        "deepthought.analysis.adapters.frameworks.sveltekit.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
         "deepthought.analysis.adapters.frameworks.falcon.service_contracts",
