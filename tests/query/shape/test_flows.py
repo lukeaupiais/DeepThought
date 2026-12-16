@@ -10,7 +10,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from deepthought.query.shape.cards import cards_text
-from deepthought.query.shape.flows import Processes, build_cards, select, signature
+from deepthought.query.shape.flows import (
+    Processes,
+    _instances,
+    _reach,
+    build_cards,
+    select,
+    signature,
+)
 
 from test_call_facts import _run
 from test_incremental import run_module
@@ -266,3 +273,34 @@ class FlowsOnAStoredGraphTests(unittest.TestCase):
         self.assertEqual(reprice["start"]["how"], "no known caller")
         self.assertIn("items.price", {e["what"] for e in reprice["writes"]})
         self.assertEqual(reprice["shares_data_with"], ["GET /items/{var}"])
+
+
+class InstantiationTests(unittest.TestCase):
+    def test_a_walk_through_generic_code_keeps_its_instantiation(self):
+        # route -> decorator[Cancel] -> decorator.base.Handle, which one
+        # declaration of the decorator calls for every instantiation.
+        callees = {
+            "route": [("decorator", ("|Cancel",))],
+            "decorator": [
+                ("cancel", ("Cancel|",)),
+                ("book", ("Book|",)),
+                ("log", ()),
+            ],
+        }
+        info = {
+            n: (n, f"app/{n}.go", 1)
+            for n in ("route", "decorator", "cancel", "book", "log")
+        }
+        reach, _, _ = _reach(["route"], callees, info, Processes({}, {}), 12, 100)
+        self.assertEqual(set(reach["route"]), {"route", "decorator", "cancel", "log"})
+        # Entered with an unknown instantiation, every one is possible.
+        reach, _, _ = _reach(["decorator"], callees, info, Processes({}, {}), 12, 100)
+        self.assertEqual(
+            set(reach["decorator"]), {"decorator", "cancel", "book", "log"}
+        )
+
+    def test_instances(self):
+        self.assertEqual(_instances((), "A"), {None})
+        self.assertEqual(_instances(("A|", "B|"), "A"), {None})
+        self.assertIsNone(_instances(("B|",), "A"))
+        self.assertEqual(_instances(("|A", "|B"), None), {"A", "B"})

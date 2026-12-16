@@ -5133,12 +5133,13 @@ def _go_dynamic_callers(root, result):
     of "(")]} of the calls through interfaces and function values the
     pinned call graph analyses find reaching it (``go_callgraph``), over
     the analyzed Go packages; a tool it cannot have is an error."""
-    callers = defaultdict(list)
+    callers = defaultdict(set)
+    # One site of generic code calls once per instantiation: one caller.
     for call in go_callgraph.analyzed_calls(result, root)[0]:
-        callers[(call.callee_file, call.callee_line, call.callee_column)].append(
+        callers[(call.callee_file, call.callee_line, call.callee_column)].add(
             (call.file, call.line, call.lparen)
         )
-    return dict(callers)
+    return {callee: sorted(sites) for callee, sites in callers.items()}
 
 
 _FIBER_PACKAGES = ("github.com/gofiber/fiber/v2", "github.com/gofiber/fiber/v3")
