@@ -59,7 +59,6 @@ PLUGINS_BEFORE_TEMPLATE = frozenset(
     frameworks/aws_sdk
     frameworks/connect
     frameworks/django_rest_framework
-    frameworks/falcon
     frameworks/fastapi
     frameworks/fastify
     frameworks/faststream
@@ -375,10 +374,6 @@ KNOWN_EXCEPTIONS = {
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
         "deepthought.analysis.tools.service_contracts.tool",
-        "deepthought.analysis.adapters.frameworks.falcon.routes",
-    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
-    (
-        "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.fastify.plugins",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
@@ -466,7 +461,7 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.sveltekit.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.adapters.frameworks.falcon.routes",
+        "deepthought.analysis.adapters.frameworks.falcon.service_contracts",
         "deepthought.analysis.adapters.frameworks.tornado.service_contracts",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
