@@ -1,0 +1,329 @@
+---
+title: 'The planning engine: how a change is planned on the graph'
+description: 'How a change plan is opened, refined in rounds, stored on the graph as a layer of proposed code, checked, turned into an answer and compared with the code once written.'
+tableOfContents: false
+sidebar:
+  label: Planning engine
+  order: 2
+---
+
+import '../../../styles/design-document.css';
+import { Badge } from '@astrojs/starlight/components';
+import { SectionNav, Stat } from '../../../components/design';
+import {
+	PlanLifecycle,
+	PlanLayers,
+	StepOperations,
+	ReachKinds,
+	CheckPlanDelta,
+	SuggestedEdits,
+	ShapeChecks,
+	GeneratedAnswer,
+	CodeCheck,
+	CodeCheckPlaces,
+	EngineFlow,
+	FlatVersusGrouped,
+	GraphVersusPlanner,
+	ReachFold,
+	RealFold,
+	SharedStepRule,
+	SameKindContracts,
+	DecisionsByKey,
+	StableGroups,
+	GroupDecisions,
+	TableReaderSplit,
+	WorkedExampleGroups,
+	WhoMakesWhat,
+	AgentVersusGraph,
+	WhereReachStarts,
+	UnusedResults,
+	FiveStatements,
+	RefinementRounds,
+	SeamsAndStatements,
+	GreenMeaning,
+	BlockingReplay,
+	ToolRules,
+	FlexibilityCheck,
+	StatementsToSteps,
+	UntunedEvidence,
+} from '../../../components/design/planning';
+
+*Canonical design document · version 10 · 15 December 2026 · describes DeepThought main at commit 749f881*
+
+A plan starts from an intent of any size. Steps say what changes, the graph shows every place they reach, and each place gets a decision. It is all stored on the graph as a layer of proposed code, so it can be reviewed like a branch and checked against the code once written.
+
+<SectionNav
+	links={[
+		{"href": "#a-plans-life", "label": "A plan's life"},
+		{"href": "#plans-are-layers-over-the-extracted-graph", "label": "Layers"},
+		{"href": "#steps-eight-general-operations", "label": "Steps"},
+		{"href": "#reach-what-a-step-touches-and-how", "label": "Reach"},
+		{"href": "#checkplan-only-what-is-new", "label": "checkPlan"},
+		{"href": "#suggested-edits-the-engine-decides-the-shape", "label": "Suggested edits"},
+		{"href": "#shape-checks-in-both-directions", "label": "Shape checks"},
+		{"href": "#the-answer-is-written-from-the-plan", "label": "Answer"},
+		{"href": "#checking-the-code-against-the-plan", "label": "Code check"},
+		{"href": "#the-engine-makes-the-plan-and-the-answer", "label": "Engine answer"},
+		{"href": "#part-2--plan-in-groups-the-way-a-developer-does", "label": "Part 2: groups"},
+		{"href": "#what-the-graph-stores-and-what-the-planner-works-out", "label": "Graph vs planner"},
+		{"href": "#how-groups-are-made-the-fold", "label": "The fold"},
+		{"href": "#what-counts-as-a-use", "label": "Uses"},
+		{"href": "#splitting-by-link-and-by-part", "label": "Link and part"},
+		{"href": "#groups-that-survive-new-code", "label": "Stability"},
+		{"href": "#deciding-per-group-splitting-only-on-disagreement", "label": "Deciding"},
+		{"href": "#worked-example", "label": "Example"},
+		{"href": "#what-the-graph-and-the-planner-each-make", "label": "Who makes what"},
+		{"href": "#the-agent-chooses-the-graph-follows-through", "label": "Part 3: graph decides"},
+		{"href": "#where-the-change-starts", "label": "Where it starts"},
+		{"href": "#document-history", "label": "History"},
+	]}
+/>
+
+**Part 1 · The engine**
+
+## A plan's life
+
+<PlanLifecycle>The same small code graph in five frames. Every edit (frames 1, 2, 4) is a commit in the plan's layer; frame 3 is the engine's work, frame 5 only reads the layer.</PlanLifecycle>
+
+The agent has four tools: `queryGraph` (raw Cypher), `getBlastRadius`, `editPlan` (one recorded change per call: open, add or remove a step, decide places, add a design note, revert) and `checkPlan` (where the plan stands). The six older plan tools only return for baseline reruns.
+
+## Plans are layers over the extracted graph
+
+<PlanLayers>A plan never edits the extracted graph. It is a layer holding only what changes; a checkout stacks the layer on the snapshot and reads like ordinary code.</PlanLayers>
+
+<details>
+<summary>Cypher: read a plan's changes and its not-affected places</summary>
+
+```cypher title="read a plan's changes and its not-affected places"
+// what the plan changes
+MATCH (n {layer_id:$plan}) WHERE n.plan_verdict IS NOT NULL OR n.deleted
+RETURN n.file, n.name, coalesce(n.plan_verdict,'remove') AS what, n.reason
+// places decided not affected
+MATCH (:Layer {layer_id:$plan})-[c:CLEARS]->(p) RETURN p.file, p.name, c.reason
+// rule added to every node n of an agent query in a checkout
+(n.snapshot_id=$__dt_base AND NOT n.qualified_name IN $__dt_touched) OR elementId(n) IN $__dt_visible
+```
+
+</details>
+
+Two labels (`:Layer`, `:Decision`), three relationships (`ON`, `ABOUT`, `CLEARS`). Every edit is a commit in the layer's log, so plans have history, diff, revert, a draft branch and a merge by a person.
+
+## Steps: eight general operations
+
+<StepOperations>What each operation does to its neighbours. Naming a part (p1) narrows the impact: users of the other part and type-only users drop to re-test. A part can be named with its owner (`Impl.Load`) to mean that declaration only. Whether a change step changes shape is no longer the agent's label: the engine decides it from the header the step gives (below).</StepOperations>
+
+## Reach: what a step touches, and how
+
+<ReachKinds>Reach kinds, strongest first: step, forced, member, exit, re-test. A place reached two ways keeps the stronger kind. Places one link from a step are marked direct.</ReachKinds>
+
+Each reached place also carries a "does:" line (checks it, branches on it, returns it, passes it on), so it can be judged without opening the file. Places a shape step provably breaks are suggested edits. Re-test places are counted, not asked, except one whose only way in is code a step changes: that one stays open. Re-test places are listed by impact group (Part 2).
+
+## checkPlan: only what is new
+
+<CheckPlanDelta>checkPlan answers with what changed since the last check: newly open places, newly contradicted or stale decisions, and a count line.</CheckPlanDelta>
+
+It also runs `buf breaking` and `oasdiff breaking` on proposed contract changes, checks architecture rules on the layer, flags stale design notes, and compares a draft answer with the plan (places named but not planned, planned but not named).
+
+Open re-test places are listed one line per impact group, with examples that differ by file and by what each does with the result; one decision on a group id covers its open places. The full report can list every open group (`open_groups`). The answer written from the plan is returned only when asked for (`final_answer`), because it is long and the agent never works from it.
+
+## Suggested edits: the engine decides the shape
+
+<SuggestedEdits>The agent no longer labels a step as shape or behaviour. It gives the header the code ends with; the engine compares it with the header in the graph, reading only brackets, commas and the markers of parameters callers may leave out. A changed header turns the step into a signature change, and every place it breaks through a compiler- or indexer-resolved link joins the plan as a suggested edit: no decision needed, and it cannot be rejected: only a different design removes it. Weaker links stay open. Places that only use changed behaviour are counted, not asked. Built on main; the old asking mode stays behind a switch.</SuggestedEdits>
+
+Tried and reverted: a gate that required a decision on every place one link from a step before the plan could finish. Answers got worse on all three tasks: agents either cleared hundreds of places with pasted reasons or stopped with thousands undecided.
+
+## Shape checks in both directions
+
+<ShapeChecks>Two checks close the gaps runs showed. A wide break becomes a deliberate choice, so marking many functions reshaped no longer floods the plan with suggestions. A step that keeps its shape but needs something new, such as an injected service, is caught from the graph. Validated on 16 real commits from four projects nobody tuned on: 61 functions checked, 1 flagged and it was right, 0 false.</ShapeChecks>
+
+## The answer is written from the plan
+
+<GeneratedAnswer>One line per file and reason. Steps, suggested edits (with the link that forces them), places decided change, and undecided forced places appear; test code is left out. Places decided covered are not claimed as changes, unless the step that covers them is their only way in; an undecided place whose only way in is a step's code is listed under that step.</GeneratedAnswer>
+
+## Checking the code against the plan
+
+<CodeCheck>The merge gate compares the plan's proposed code with the written code: each change done or missing, and declarations nobody planned.</CodeCheck>
+
+<CodeCheckPlaces>The merge gate checks every decision against the code that was written, not just the plan's proposed code. Measured on real commits in three projects it was not written against (Python, TypeScript, Go): a plan matching the commit gets no false flags; the same plan with its verdicts flipped is flagged throughout.</CodeCheckPlaces>
+
+## The engine makes the plan and the answer
+
+The agent states the change, the code it is about, and the design. The engine does the rest: it drafts the first steps, reaches every place, sorts each from the code, lists what it cannot settle at its line, and writes the answer from the plan.
+
+<EngineFlow>**The engine makes the plan and the answer.** The agent gives the intent, the target and design changes; nothing else is asked of it, and nothing it says takes a place out.</EngineFlow>
+
+Steps stay free-form (add, change or remove anything); there is no menu of change types. Replayed on real commits from four projects nobody tuned on (Python, Go, JavaScript, TypeScript): of 23 places asked in the plan's files, 15 really changed; 39 places outside them fell into 18 groups, none of which the commits changed. Still to do: the same replay by kind of work (UI, configuration, data model, cross-service), which waits on the full-stack UI benchmark.
+
+## Part 2 · Plan in groups, the way a developer does
+
+<Badge text="BUILT: FOLD, LISTING, ASKING AND DECIDING BY GROUP ARE ON MAIN" variant="success" />
+
+The planner folds a change's reach into groups the graph can prove: everything through one shared step, one API, one message, one interface, one table. The agent decides once per group and splits only where it disagrees. Each decision is checked against the finished code at the merge gate.
+
+<FlatVersusGrouped>The left side is one real recent planning run on a large Go + TypeScript server (2,081 places in the plan); red squares were never decided, blue ones share one pasted reason. The right side is the same kind of reach folded into groups that each come from one graph link.</FlatVersusGrouped>
+
+A developer never reads 2,000 functions. They say what changes at the edges, ask who depends on it in groups they recognise ("every read endpoint", "the web app"), decide once per group, and open a group only when unsure.
+
+## What the graph stores, and what the planner works out
+
+<GraphVersusPlanner>Routes, interfaces, tables, services, test files and wiring-only links are facts about the code. Graph construction stores them once. A shared step is different: it only exists relative to one change. So the planner works it out for each plan, from the walk.</GraphVersusPlanner>
+
+## How groups are made: the fold
+
+<ReachFold>The fold in three frames. No names are read. The shared points are routes, messages and tables (contract nodes), interface types, and shared steps that two or more real callers of this change go through.</ReachFold>
+
+<RealFold>Measured on an open-source Python + TypeScript template nobody tuned on. The groups follow the real links: endpoint handlers, the routes they serve, the frontend code calling those routes, two shared steps, and tests that reach the change through the database table.</RealFold>
+
+**Group key** = nearest shared point (route kind, interface type, shared step or the change itself), role, service, link kind into it, part of the changed code it uses, and direct or further. Labels are put together from the key. Tests are always their own group.
+
+## What counts as a use
+
+<SharedStepRule>Real run on an untuned Go + JavaScript repo (100 places). A shared step needs two or more real callers among the change's users. Router registration, tests and the route nodes themselves do not count. The duplicate route nodes this run showed are now merged in graph construction.</SharedStepRule>
+
+<SameKindContracts>This is what turns '40 endpoints, each with its own callers' into the one group a developer names: the web app callers.</SameKindContracts>
+
+## Splitting by link and by part
+
+<DecisionsByKey>Measured on saved benchmark plans against the real fix. The planner reaches 100% by deciding each group once and splitting out the few places that disagree, about 3% of places. That takes 8 to 38% as many decisions as deciding place by place. A finer key makes purer groups but more of them, so the total rises. No extra graph fact we tried (what a caller does with the result, whether it branches on it, where its value comes from, the owning type) lowers the total. The places left to split are scope choices, such as changing the new API path and leaving the old one alone; only the intent and reading the code settle those.</DecisionsByKey>
+
+## Groups that survive new code
+
+<StableGroups>Measured on an untuned Go + JavaScript repo, 27 changes folded on both snapshots. A decision attached to a group survives a rebase when the group key names only the nearest shared point, the role, the service, the link kind and the part used.</StableGroups>
+
+## Deciding per group, splitting only on disagreement
+
+<GroupDecisions>A decision on a group is written onto each of its open places; a place's own decision wins, and anything left is open.</GroupDecisions>
+
+<TableReaderSplit>One decision would hide the two places that matter most. The engine already knows which paths pass the check, so they never share a group.</TableReaderSplit>
+
+The graph pre-decides what it can prove must change: callers of removed or renamed code, implementers of a changed interface, handlers of a removed route. On main these are suggested edits (Part 1): they need no decision, and only their own place can reject one.
+
+## Worked example
+
+### A small change
+
+<WorkedExampleGroups>Intent: only members may read an archived record; add the rule to the shared check every read goes through. B splits by service: the live push sender changes, the audit log does not.</WorkedExampleGroups>
+
+## What the graph and the planner each make
+
+<WhoMakesWhat>The graph holds every fact the groups need, and the planner does the rest: the fold, deciding by group, suggested edits, both shape checks, and checking each decision against the written code. The engine sorts every place, asks by file and by group, and writes the final answer.</WhoMakesWhat>
+
+| Piece | Who makes it |
+| --- | --- |
+| Services, contracts, interfaces and implementers | Graph construction, once per snapshot |
+| Wiring-only links kept apart from calls | Graph construction (separate link types) |
+| Test and mock files | Worked out from the file path when an answer is built |
+| One node per route (a registration read twice is merged) | Graph construction |
+| An owning service for every table | Graph construction (OWNS) |
+| Reach walk with parent and link per place | Planner (blast-radius walk, 8 hops per step target) |
+| Shared steps for this change | Planner, per change |
+| Group fold and flat key | Planner, per change |
+| checkPlan by group; decide by group id | Planner |
+| Suggested edits from shape steps; shape decided from headers; whole types refused | Planner |
+| Callers choice on a break; uses check on a kept shape | Planner |
+| Engine sorts every place; open places become questions; engine writes the final answer | Planner |
+| Each decision checked against the written code | Planner (merge gate) |
+| Every report counts what the engine settled, what the agent decided and what it was asked | Planner |
+
+## Across languages and frameworks
+
+Grouping reads only link types, roles, services and parts. It never reads names, decorators or folders. Frameworks matter only through the extractors that already produce the links. Measured so far on Go, TypeScript, JavaScript and Python code from five repositories, three of them benchmark tasks and two nobody tuned on.
+
+## Risks
+
+- **Groups still mix.** Even with link and part in the key, about a third of the places the real fix changed share a group with unchanged ones. The agent has to split those, and checkPlan has to show it varied examples.
+- **Missing links stay missing.** A place with no link is in no group.
+- **Fine keys make many groups.** The finer key roughly doubles the number of groups.
+- **Scoring.** Group verdicts expand to places, so the sealed grader works unchanged.
+- **Suggestions can be wrong in bulk.** When a step marks a whole type or many functions reshaped, hundreds of places become suggested edits the real change never touches (seen in runs). Whole types are now refused, and the callers choice makes a wide break deliberate.
+- **Agents under-call shape.** Steps that keep every header miss changes that inject a new dependency. The uses check catches the common case from the graph.
+
+**Part 3 · The agent designs, the graph decides scope and consequences**
+
+## The agent chooses, the graph follows through
+
+The agent says what it wants to change and makes the design choices the code cannot settle. The graph decides everything that follows: who uses the changed code, which of them can see a difference, and which places a new header provably breaks. It also decides where the change starts. The agent has no way to take a place out by words: no "nothing changes", no "not affected", no reasons. A place leaves the plan only when the design no longer reaches it. Only a green plan has an answer, and every place the graph reached but cannot prove safe is in it.
+
+<AgentVersusGraph>**Who decides what.** The agent's only job is the design. Everything that follows from it, starting with where the change begins, is the graph's.</AgentVersusGraph>
+
+## Where the change starts
+
+The agent opens the plan with the intent and the code it is about. The graph drafts a behaviour step on each target with its current header, and every step reaches the code on the same seam as what it changes, not only its users. A drafted step can be reworded on the same code, or code inside or around it; it is never removed or withdrawn.
+
+<WhereReachStarts>**The graph drafts the plan and widens the start.** The agent names what the change is about; the graph writes the first steps and adds the code on the same seam, which nothing in the agent's own steps would have reached.</WhereReachStarts>
+
+## Every user, sorted by the graph
+
+<UnusedResults>**The graph sorts the users, the agent does not.** Read from each caller's own syntax, in every focus language: a caller that drops the result cannot see a different answer; one that returns it hands the question to its own callers; one that acts on it is asked, with the line. A proven break is not a question at all.</UnusedResults>
+
+## Statements that send the change further
+
+A step can add a statement when the change travels beyond direct users. Statements only add places; none removes any.
+
+<FiveStatements>**The five statements.** Each one is made at a seam: a record, an endpoint, a check, a function's input, or a rule across a family. Every real break in the four benchmark tasks, and in four more held back for later, fits one of them or is plumbing that a chosen design needs, which follows from statement 1 once the new uses are stated.</FiveStatements>
+
+| Statement | Reaches (link kinds) |
+| --- | --- |
+| seam (the graph's own, on every step) | other code writing the same field, column, table or configuration key, or reading the same table or column; the interface member it implements and its other implementations; code serving the same contract; code serving a contract it calls |
+| users (the graph's own, on every behaviour step) | other-file users (calls, references, field, column and configuration reads and writes), clients of contracts it serves, readers of data it writes; sorted by what each does with the result |
+| shape | copies member by member, builders, callers (the header comparison and record members above) |
+| range | clients of contracts served within two calls (HANDLES/PUBLISHES to REQUESTS/CONSUMES), else callers |
+| check | readers of what it writes (fields, columns, configuration), plus contract clients |
+| input | callers, through callers that only pass a parameter on (CALLS value_from), three deep |
+| every | every other user of one named shared declaration; the groups that match are listed and all count in the answer |
+
+A step on a data record (members, no code of its own) that other files use gives the record's members, so the graph can tell an added member from a widened one; a header that adds nothing counts as a range.
+
+## In steps, from broad to exact
+
+<RefinementRounds>**Refinement in steps.** The agent never has to start precise. The graph names the seams under a broad step and asks only about those.</RefinementRounds>
+
+## Statements pick seam groups
+
+<SeamsAndStatements>**How it fits seams and groups.** Groups say *how* each place is tied to a seam. A statement says *what* changes at that seam. Together they give a deterministic scope: each statement kind maps to the link kinds that it breaks, so it picks whole groups. For statement 5 ("every X") the graph shows the groups that match and the agent's pick becomes the recorded scope, so it can be reviewed like any other plan decision.</SeamsAndStatements>
+
+## The green check
+
+<GreenMeaning>**What green means.** Nothing the graph reached is waved away: what it proves must change is a step, and what it cannot prove safe is in the answer.</GreenMeaning>
+
+Places the graph cannot prove safe do not block green: they count in the answer instead.
+
+<BlockingReplay>**Why unproven places do not block.** Blocking would force edits developers never make; counting them in the answer removes the escape without that cost.</BlockingReplay>
+
+## Making the agent use the graph
+
+<ToolRules>**Making the agent follow the graph.** The tools decide what they accept and what counts as a result; the moves a plan made are scored beside what it found.</ToolRules>
+
+## Design freedom
+
+<FlexibilityCheck>**Does it take away design freedom?** Real developers' designs, replayed as plans, all reach green. The cost of strictness is precision: about one in twelve places listed to check is one the developer edited.</FlexibilityCheck>
+
+## After green
+
+<StatementsToSteps>**After the green check.** The plan is rigid: it names every place and what changes there. Part of it can be applied without an agent, the same way refactoring engines apply a rename. The rest the agent writes, one fixed place at a time.</StatementsToSteps>
+
+## Evidence
+
+<UntunedEvidence>**Size on code nobody tuned on.** Forced lists stay short on ordinary changes. The flip side: on most commits most forced places do not need an edit, and they stay in the answer: there is no group answer that takes them out.</UntunedEvidence>
+
+1. **Meaning is the agent's**: the graph proves who uses the changed code, not that code which still fits does what was meant. Each place that acts on the result is listed in the answer with the line, for whoever writes the code to read.
+2. **Green is only as good as the links**: a client with no link cannot be reached; a green plan lists the unplaced calls and partly linked languages for its own code.
+3. **Strictness costs precision**: about one in twelve places listed to check is one the developer edited; the list is the price of having no way to dismiss a place.
+
+## Document history
+
+| Version | Date | Change |
+| --- | --- | --- |
+| 11 | 16 Dec 2026 | Written as the system is, without planned or built markers. Part 3: the graph drafts the plan from the intent's target and reaches the code on the same seam; no verdict or reason takes a place out; places the graph cannot prove safe count in the answer and do not block green; every plan records its moves. Engine flow redrawn; have-vs-build becomes who makes what; build order removed; measured state brought to the latest runs; design-freedom check extended to a third untuned repository. |
+| 10 | 15 Dec 2026 | Part 3 rewritten: the agent makes design choices, the graph decides the consequences. "Nothing changes" removed; every behaviour step reaches every user of the changed code, sorted by what each does with the result; proven breaks cannot be waved away; records give their members. Design-freedom check on 25 untuned commits (4 rules loosened); green lists what the graph cannot see; first measured runs with statements. |
+| 9 | 15 Dec 2026 | Part 3 added: refine until the graph gives a green check. Five statements at seams, statement groups to decide, the green check, the four enforcement levers, offline evidence and risks. Build state: built, being measured. |
+| 8 | 14 Dec 2026 | Brought up to main. The engine-made plan and answer is built and redrawn as built: questions by file and by impact group, answer on request, no suggestions in generated code, and a count of what the engine settled versus what it asked. Part 2 marked built. Measured state adds the 14 December runs. Still open: replay by kind of work and sealed agent runs. |
+| 7 | 13 Dec 2026 | Checking each decision against the written code is built and drawn. Dropped, with no evidence they help: storing decisions on a group node, the ordered checklist, the levels view and the service-split example. Have-vs-build redrawn. |
+| 6 | 13 Dec 2026 | Shape checks marked built (merged 21:33). New marked section: the engine makes the plan and the answer, with what the engine decides versus what the agent is asked. |
+| 5 | 13 Dec 2026 | Brought up to main at 940efaf. The direct-decision gate is gone (reverted after it lowered answers on all three tasks). New: suggested edits, the engine deciding a step's shape from its header, whole types refused, re-tests counted, places whose only way in is a step kept in the answer, plans listed and decided by group, final answer on request. Shape checks marked in review. Measured state and have-vs-build redrawn. |
+| 4 | 12 Dec 2026 | Score chart corrected: the old best-score chart mostly measured smaller groups (random groups of the same size score high too). It now shows the decisions needed to get every place right, on six saved plans. |
+| 3 | 12 Dec 2026 | Part 2 approved and being built. Seam facts moved to graph construction; the planner keeps per-change grouping, decisions and checklist. New figures from measured runs: a real fold, what counts as a use, splitting by link and part, best group-level score on three benchmark tasks, stability across a refactor. Group key made flat. |
+| 2 | 12 Dec 2026 | Group proposal folded in as Part 2 with a have-vs-build section; links to other documents removed; redrawn as concept pictures with much less text |
+| 1 | 12 Dec 2026 | First canonical version: engine on main at 2ca58b3 |
+
+Sources: DeepThought main (plan_loop, plan_shape, plan_layer, plan_session, checkout_cypher, plan_overlay, plan_docs, arch_rules, blast_radius, impact_groups, graph_mcp), and saved planning runs.
