@@ -21,8 +21,9 @@ from collections import defaultdict
 
 from .walk import hops, is_test, processes, reach
 
-# The links a step is drawn from; a call is a step only where its result
-# decides what the code does next (``CALLS.decides``).
+# The links a step is drawn from; a call, or a read of a field or module
+# value, is a step only where a branch tests what it gives (``decides``).
+CHECK_LINKS = ("CALLS", "READS_FIELD", "READS_VALUE")
 EFFECT_LINKS = (
     "READS",
     "WRITES",
@@ -31,7 +32,7 @@ EFFECT_LINKS = (
     "REQUESTS",
     "PUBLISHES",
     "READS_ENV",
-    "CALLS",
+    *CHECK_LINKS,
 )
 # What answers a request or a message on the other side.
 ANSWERED_BY = {"REQUESTS": "HANDLES", "PUBLISHES": "CONSUMES"}
@@ -78,7 +79,7 @@ _CODE = (
 
 _EFFECTS = (
     "MATCH (s)-[r:" + "|".join(EFFECT_LINKS) + "]->(x) WHERE elementId(s) IN $ids "
-    "AND (type(r) <> 'CALLS' OR r.decides IS NOT NULL) "
+    "AND (NOT type(r) IN $checks OR r.decides IS NOT NULL) "
     "OPTIONAL MATCH (t:Contract)-[:HAS_COLUMN]->(x) "
     "RETURN elementId(s) AS node, elementId(x) AS target, type(r) AS relation, "
     "r.line AS line, r.decides AS decides, x.qualified_name AS id, "
@@ -141,7 +142,7 @@ async def component_rows(read, files, *, max_depth=12, max_nodes=5000):
     nodes = {n for order in reached_by.values() for n in order}
     code = {row["node"]: row for row in await _chunked(read, _CODE, nodes)}
     effects = defaultdict(list)
-    for row in await _chunked(read, _EFFECTS, nodes):
+    for row in await _chunked(read, _EFFECTS, nodes, checks=list(CHECK_LINKS)):
         effects[row["node"]].append(row)
     answers = {}
     targets = {e["target"] for rows in effects.values() for e in rows}
