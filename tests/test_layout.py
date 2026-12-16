@@ -31,9 +31,8 @@ LEGACY_ROOT = frozenset(
     python_parameter_calls python_protocols python_runtime python_value_calls
     query query_guide result_text result_use sa_generic scip scip_bases
     scip_calls scip_implements scip_imports scip_indexing scip_uses scope_view
-    signature_types sqlc_models svelte_sfc syntax system_view text_check
-    ts_facts ts_implements ts_modules ts_receivers view_server vue_sfc
-    wire_values
+    signature_types svelte_sfc syntax system_view text_check ts_facts
+    ts_implements ts_modules ts_receivers view_server vue_sfc wire_values
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
