@@ -16,6 +16,8 @@ from deepthought.analysis.tools.service_contracts import suspects as suspect_sit
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.query import suspects
 
+from go_stubs import needs_go
+
 READY = all(
     importlib.util.find_spec(name)
     for name in (
@@ -417,6 +419,39 @@ class ListingTest(unittest.TestCase):
         self.assertNotIn(("route", "svc/main.py", 14), listed)
         self.assertEqual(len(holders), len(listed))
         self.assertEqual(sum(counts.values()), len(listed))
+
+    @needs_go
+    def test_configuration_keys_are_no_settings_list(self):
+        # The keys a decoded file sets are configuration keys, not
+        # environment variables: a list of the same words lists neither.
+        listed, holders, _ = listing_rows(
+            {
+                "go.mod": "module example.com/lt\n\ngo 1.22\n",
+                "main.go": """package main
+
+import (
+\t"encoding/json"
+\t"fmt"
+\t"os"
+)
+
+type Config struct {
+\tPath string `json:"path"`
+\tName string `json:"name"`
+}
+
+var fields = []string{"path", "name"}
+
+func main() {
+\tdata, _ := os.ReadFile("config.json")
+\tvar c Config
+\t_ = json.Unmarshal(data, &c)
+\tfmt.Println(c.Path, c.Name, fields)
+}
+""",
+            }
+        )
+        self.assertEqual((listed, holders), ({}, []))
 
 
 class EntryTest(unittest.TestCase):

@@ -10897,7 +10897,11 @@ class ServiceContractTool(AnalysisTool):
                 )
             ),
             [(route_names[route.id], route.path) for route in routes],
-            {node.properties["name"]: name for name, node in environment_nodes.items()},
+            {
+                node.properties["name"]: name
+                for name, node in environment_nodes.items()
+                if "EnvironmentVariable" in node.labels
+            },
             sorted((file, sorted(names)) for file, names in deployment_names.items()),
         )
         for listing in listing_found:
