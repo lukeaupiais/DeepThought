@@ -155,7 +155,9 @@ from .messaging import (
     go_broker_file,
     stomp_prefixes,
 )
-from .oapi_codegen import generated_requests
+from deepthought.analysis.adapters.frameworks.oapi_codegen.clients import (
+    generated_requests,
+)
 from .openapi import generated_apis
 from deepthought.analysis.adapters.frameworks.aspnet.routes import extract_aspnet
 from .csharp_http import (
