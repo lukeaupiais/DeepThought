@@ -55,7 +55,8 @@ from .syntax import (
     sources_of_declarations,
     RustExpander,
 )
-from . import svelte_sfc, vue_sfc
+from . import svelte_sfc
+from .analysis.adapters.frameworks.vue import sfc as vue_sfc
 from ._version import __version__
 
 # Diagnostics a parsed file can produce; any other diagnostic for a recorded

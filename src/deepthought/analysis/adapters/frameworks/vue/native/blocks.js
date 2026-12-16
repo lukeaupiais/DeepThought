@@ -1,5 +1,5 @@
 // The script blocks of Vue single-file components, as Vue's own parser
-// (@vue/compiler-sfc) reads them (deepthought.vue_sfc).
+// (@vue/compiler-sfc) reads them (deepthought.analysis.adapters.frameworks.vue.sfc).
 //
 // argv: path of the pinned @vue/compiler-sfc package directory.
 // stdin: {"sources": [component source text, ...]}.

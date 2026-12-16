@@ -1,5 +1,5 @@
 """Vue single-file components read as their script blocks
-(deepthought.vue_sfc)."""
+(deepthought.analysis.adapters.frameworks.vue.sfc)."""
 
 import asyncio
 import hashlib
@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import unittest
 
-from deepthought import vue_sfc
+from deepthought.analysis.adapters.frameworks.vue import sfc as vue_sfc
 from deepthought.analysis.tools.tree_sitter import embedded_scripts
 from deepthought.analysis_tools.data_contracts import DataContractTool
 from deepthought.analysis_tools.service_contracts import ServiceContractTool

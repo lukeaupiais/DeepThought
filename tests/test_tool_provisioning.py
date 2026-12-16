@@ -8,7 +8,8 @@ import stat
 import tempfile
 import unittest
 
-from deepthought import go_callgraph, js_callgraph, vue_sfc
+from deepthought import go_callgraph, js_callgraph
+from deepthought.analysis.adapters.frameworks.vue import sfc as vue_sfc
 from deepthought.common import tool_provisioning
 
 # A stand-in npm: installs "<package>@<version>" under --prefix, and a jelly
