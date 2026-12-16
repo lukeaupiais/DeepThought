@@ -1,9 +1,11 @@
 // Command gorefactor performs the Go refactorings gopls has no command
 // for, type-checked with go/packages and go/types: adding a parameter to
 // a function or method (with every method of its interface family and
-// every call, through interfaces too), and moving a declaration to
-// another file of its package. Imports of each changed file are fixed by
-// golang.org/x/tools/imports, as goimports does.
+// every call, through interfaces too), moving a declaration to another
+// file of its package, and renaming in a workspace that does not fully
+// type-check (gopls refuses to). Imports of each changed file are fixed by
+// golang.org/x/tools/imports, as goimports does; other lines keep their
+// formatting.
 //
 // It reads one JSON request on stdin and writes one JSON result on stdout:
 // {"files": {path: new content}, "notes": [...]} or {"error": "..."}.
@@ -14,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -40,6 +43,7 @@ type request struct {
 	Name        string    `json:"name"`
 	Parameter   parameter `json:"parameter"`
 	Destination string    `json:"destination"`
+	NewName     string    `json:"new_name"`
 }
 
 type result struct {
@@ -89,7 +93,15 @@ func run(req request) (map[string]string, []string, error) {
 		Dir:   filepath.Join(root, filepath.Dir(req.File)),
 		Tests: true,
 	}
-	pkgs, err := packages.Load(cfg, "all")
+	pattern := "all"
+	if !inModule(cfg.Dir) {
+		// A workspace without go.mod is a GOPATH-era tree: load its
+		// folders as packages of their own, as the go command did then.
+		cfg.Dir = root
+		cfg.Env = append(os.Environ(), "GO111MODULE=off", "GOFLAGS=")
+		pattern = "./..."
+	}
+	pkgs, err := packages.Load(cfg, pattern)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -116,6 +128,8 @@ func run(req request) (map[string]string, []string, error) {
 		notes, err = addParameter(local, target, req, c)
 	case "move":
 		err = move(local, target, filepath.Join(root, req.Destination), req, c)
+	case "rename":
+		notes, err = rename(local, target, req, c)
 	default:
 		err = fmt.Errorf("gorefactor does not perform %s", req.Op)
 	}
@@ -142,7 +156,7 @@ func run(req request) (map[string]string, []string, error) {
 		for _, e := range list {
 			text = append(append(append([]byte{}, text[:e.start]...), e.text...), text[e.end:]...)
 		}
-		fixed, err := imports.Process(file, text, nil)
+		fixed, err := importsOnly(file, text)
 		if err != nil {
 			return nil, notes, fmt.Errorf("%s does not parse after the edit: %v", file, err)
 		}
@@ -154,8 +168,11 @@ func run(req request) (map[string]string, []string, error) {
 
 // key identifies a declared object across package variants.
 func key(fset *token.FileSet, obj types.Object) string {
-	if f, ok := obj.(*types.Func); ok {
-		obj = f.Origin()
+	switch o := obj.(type) {
+	case *types.Func:
+		obj = o.Origin()
+	case *types.Var:
+		obj = o.Origin()
 	}
 	p := fset.Position(obj.Pos())
 	return fmt.Sprintf("%s:%d", p.Filename, p.Offset)
@@ -443,6 +460,27 @@ func declare(fset *token.FileSet, file string, src []byte, ft *ast.FuncType, ind
 		starts = append(starts, offset(fset, field.Pos()))
 	}
 	sep := separator(src, starts)
+	// Next to a parameter of the same type, the new one joins its group
+	// ("a, x T"), as gofmt users and gofumpt write adjacent parameters of
+	// one type; lists written one parameter a line keep that shape.
+	typeOf := func(f *ast.Field) string {
+		return string(src[offset(fset, f.Type.Pos()):offset(fset, f.Type.End())])
+	}
+	if named && !strings.Contains(sep, "\n") {
+		if index < len(slots) && typeOf(slots[index].field) == p.Type {
+			at := offset(fset, slots[index].pos)
+			c.add(file, edit{at, at, p.Name + ", "})
+			return
+		}
+		if index > 0 && index <= len(slots) && typeOf(slots[index-1].field) == p.Type {
+			prev := slots[index-1].field
+			if index == len(slots) || slots[index].field != prev {
+				at := offset(fset, prev.Names[len(prev.Names)-1].End())
+				c.add(file, edit{at, at, ", " + p.Name})
+				return
+			}
+		}
+	}
 	switch {
 	case index < len(slots):
 		s := slots[index]
@@ -613,4 +651,145 @@ func docOf(d ast.Decl) *ast.CommentGroup {
 		return d.Doc
 	}
 	return nil
+}
+
+// rename renames the declaration and every use the type checker binds to
+// it, in every workspace package; a method takes the methods it must keep
+// matching (its interface family) with it. It works from whatever the
+// checker could type, so a workspace with errors still gets the uses in
+// the code that checks, and the packages it could not fully check are
+// named in a note.
+func rename(pkgs []*packages.Package, file string, req request, c changes) ([]string, error) {
+	if !token.IsIdentifier(req.NewName) {
+		return nil, fmt.Errorf("%q is not a Go identifier", req.NewName)
+	}
+	_, obj := declared(pkgs, file, req.Line, req.Name)
+	if obj == nil {
+		return nil, fmt.Errorf("%s is not declared on line %d", req.Name, req.Line)
+	}
+	var fset *token.FileSet
+	for _, p := range pkgs {
+		fset = p.Fset
+		break
+	}
+	keys := map[string]bool{key(fset, obj): true}
+	if fn, ok := obj.(*types.Func); ok {
+		keys = family(pkgs, fn)
+	}
+	// A name the new one would collide with in the declaring scope.
+	if parent := obj.Parent(); parent != nil {
+		if other := parent.Lookup(req.NewName); other != nil {
+			return nil, fmt.Errorf("%s is already declared in the same scope", req.NewName)
+		}
+	}
+	if fn, ok := obj.(*types.Func); ok {
+		if recv := fn.Type().(*types.Signature).Recv(); recv != nil {
+			if o, _, _ := types.LookupFieldOrMethod(recv.Type(), true, fn.Pkg(), req.NewName); o != nil {
+				return nil, fmt.Errorf("%s already has %s", recv.Type(), req.NewName)
+			}
+		}
+	}
+	var broken []string
+	for _, p := range pkgs {
+		if len(p.Errors) > 0 || len(p.TypeErrors) > 0 {
+			broken = append(broken, p.PkgPath)
+		}
+		for _, m := range []map[*ast.Ident]types.Object{p.TypesInfo.Defs, p.TypesInfo.Uses} {
+			for ident, o := range m {
+				if o == nil || ident.Name != obj.Name() || !keys[key(p.Fset, o)] {
+					continue
+				}
+				start := offset(p.Fset, ident.Pos())
+				c.add(p.Fset.Position(ident.Pos()).Filename, edit{start, start + len(ident.Name), req.NewName})
+			}
+		}
+	}
+	var notes []string
+	if len(broken) > 0 {
+		sort.Strings(broken)
+		notes = append(notes, fmt.Sprintf("renamed from partial type information: %s did not fully type-check, so a use in code the checker could not type is not renamed", strings.Join(dedupe(broken), ", ")))
+	}
+	return notes, nil
+}
+
+func dedupe(list []string) []string {
+	var out []string
+	for i, s := range list {
+		if i == 0 || s != list[i-1] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// inModule reports whether dir is inside a Go module or workspace.
+func inModule(dir string) bool {
+	for {
+		for _, name := range []string{"go.mod", "go.work"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				return true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// importsOnly fixes the imports of text (adds what an edit newly needs,
+// drops what it no longer uses) and leaves every other line as it is:
+// imports.Process also gofmts the whole file, which would restyle code
+// the edit never touched.
+func importsOnly(file string, text []byte) ([]byte, error) {
+	fixed, err := imports.Process(file, text, nil)
+	if err != nil {
+		return nil, err
+	}
+	before, err := importSpan(text)
+	if err != nil {
+		return nil, err
+	}
+	after, err := importSpan(fixed)
+	if err != nil {
+		return nil, err
+	}
+	was := string(text[before[0]:before[1]])
+	now := string(fixed[after[0]:after[1]])
+	if strings.Join(strings.Fields(was), " ") == strings.Join(strings.Fields(now), " ") {
+		return text, nil
+	}
+	if before[0] == before[1] {
+		now = "\n\n" + now
+	}
+	out := append([]byte{}, text[:before[0]]...)
+	out = append(out, now...)
+	return append(out, text[before[1]:]...), nil
+}
+
+// importSpan is the byte range of a file's import declarations, or the
+// empty range right after its package clause when it has none.
+func importSpan(src []byte) ([2]int, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "", src, parser.ImportsOnly|parser.ParseComments)
+	if err != nil {
+		return [2]int{}, err
+	}
+	var start, end int = -1, -1
+	for _, d := range f.Decls {
+		g, ok := d.(*ast.GenDecl)
+		if !ok || g.Tok != token.IMPORT {
+			continue
+		}
+		if start < 0 {
+			start = fset.Position(g.Pos()).Offset
+		}
+		end = fset.Position(g.End()).Offset
+	}
+	if start < 0 {
+		at := fset.Position(f.Name.End()).Offset
+		return [2]int{at, at}, nil
+	}
+	return [2]int{start, end}, nil
 }

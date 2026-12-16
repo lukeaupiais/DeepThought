@@ -48,6 +48,10 @@ endpoints over ``SystemViews``:
   snapshot ``base`` to ``snapshot`` (``changes.diff``): files, declarations,
   and a mark for every box id a view draws (component, folder, file,
   declaration);
+- ``GET /api/workspace?path=DIR[&retry=1]``: with ``--workspaces ROOT``,
+  the repository the folder DIR under ROOT is shown as, and whether it is
+  ``ready``, ``indexing`` (its first index runs now) or ``failed`` (see
+  ``changes/workspaces.py``);
 - ``GET /api/live``: with ``--live DIR``, the live picture's state (see
   ``changes/live.py``): the snapshot each save was indexed into, the base it is
   compared with and the files changed since; ``{"live": null}`` otherwise.
@@ -86,10 +90,12 @@ _MISSING_APP = (
 
 
 class ViewServer:
-    def __init__(self, views, *, app_dir=APP_DIR, live=None):
+    def __init__(self, views, *, app_dir=APP_DIR, live=None, workspaces=None):
         self.views = views
         # The watched workspace (``changes.live.LiveWorkspace``), with ``--live``.
         self.live = live
+        # The workspaces a framing page may open (``changes.workspaces``).
+        self.workspaces = workspaces
         self.app_dir = Path(app_dir).resolve()
 
     async def handle(self, reader, writer):
@@ -162,6 +168,19 @@ class ViewServer:
                         _required(query, "base"),
                     ),
                 )
+            if path == "/api/workspace":
+                if self.workspaces is None:
+                    return _json(
+                        404,
+                        {"error": "the viewer was not started with --workspaces"},
+                    )
+                try:
+                    opened = await self.workspaces.open(
+                        _required(query, "path"), retry=query.get("retry") == "1"
+                    )
+                except PermissionError as error:
+                    return _json(403, {"error": str(error)})
+                return _json(200, {"workspace": opened})
             if path == "/api/live":
                 return _json(200, {"live": self.live.status() if self.live else None})
             if path == "/api/live/compare":
@@ -443,13 +462,20 @@ def _json(status, payload):
 
 
 async def serve(
-    views, *, host="127.0.0.1", port=8765, app_dir=APP_DIR, ready=None, live=None
+    views,
+    *,
+    host="127.0.0.1",
+    port=8765,
+    app_dir=APP_DIR,
+    ready=None,
+    live=None,
+    workspaces=None,
 ):
     """Serve until cancelled. ``ready`` is called with the bound URL;
     ``live`` (a ``LiveWorkspace``) is watched while serving."""
     if host not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("the viewer serves the loopback interface only")
-    server = ViewServer(views, app_dir=app_dir, live=live)
+    server = ViewServer(views, app_dir=app_dir, live=live, workspaces=workspaces)
     listener = await asyncio.start_server(
         server.handle, host, port, limit=MAX_REQUEST_BYTES
     )

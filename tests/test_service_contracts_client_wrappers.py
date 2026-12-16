@@ -275,5 +275,65 @@ class ProvidedFunctionTest(unittest.TestCase):
         self.assertIn(("contexts/auth.tsx", 9, "PUT", "/api/organization"), found)
 
 
+HOOK_FILES = {
+    "hooks/useApi.ts": """export function useApi() {
+  const getUrl = (url: string) => `/api${url}`
+  return {
+    get: async (url: string, query = '') => fetch(query ? `${getUrl(url)}?${query}` : getUrl(url)),
+    post: async (url: string, body: object) => fetch(getUrl(url), { method: 'POST', body: JSON.stringify(body) }),
+  }
+}
+""",
+    "hooks/useSegments.ts": """import { useApi } from './useApi'
+export function useSegments(id: string) {
+  const { get, post } = useApi()
+  return {
+    list: () => get(`/websites/${id}/segments`),
+    add: (data: object) => post(`/websites/${id}/segments`, data),
+  }
+}
+""",
+}
+GET = "scip-typescript npm r 1.0.0 hooks/`useApi.ts`/get0:"
+POST = "scip-typescript npm r 1.0.0 hooks/`useApi.ts`/post0:"
+HOOK_OCCURRENCES = {
+    "hooks/useApi.ts": [
+        (1, "getUrl", 0, "local 1", DEFINITION),
+        (3, "get", 0, GET, DEFINITION),
+        (3, "getUrl", 0, "local 1", 0),
+        (3, "getUrl", 1, "local 1", 0),
+        (4, "post", 0, POST, DEFINITION),
+        (4, "getUrl", 0, "local 1", 0),
+    ],
+    "hooks/useSegments.ts": [
+        (2, "get", 0, "local 2", DEFINITION),
+        (2, "get", 0, GET, 0),
+        (2, "post", 0, "local 3", DEFINITION),
+        (2, "post", 0, POST, 0),
+        (4, "get", 0, "local 2", 0),
+        (5, "post", 0, "local 3", 0),
+    ],
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter TypeScript grammar is not installed")
+@needs_typescript
+class ReturnedClientTest(unittest.TestCase):
+    def test_methods_of_an_object_a_hook_returns(self):
+        # The hook returns an object literal whose members send the
+        # requests through a URL helper the hook declares; the caller
+        # destructures the members and calls them. The query the read
+        # adds only when given one leaves the path the same.
+        with tempfile.TemporaryDirectory() as scratch:
+            index = scip_index(scratch, HOOK_FILES, HOOK_OCCURRENCES)
+            found = analyze(HOOK_FILES, {"typescript"}, [index])
+        self.assertIn(
+            ("hooks/useApi.ts", 4, "GET", "/api/websites/{?}/segments"), found
+        )
+        self.assertIn(
+            ("hooks/useApi.ts", 5, "POST", "/api/websites/{?}/segments"), found
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

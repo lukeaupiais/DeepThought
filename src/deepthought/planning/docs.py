@@ -529,15 +529,12 @@ def markdown(exported, docs, flagged, history=None):
     if not exported.get("steps"):
         out.append("No steps yet.")
     out.append("")
-    by_verdict = OrderedDict(
-        (v, []) for v in ("change", "covered", "not_affected", "open")
-    )
+    by_verdict = OrderedDict((v, []) for v in ("change", "covered", "open"))
     for p in exported.get("places") or ():
         by_verdict.setdefault(p["verdict"], []).append(p)
     titles = {
         "change": "Places that change",
         "covered": "Places a step covers",
-        "not_affected": "Places decided not affected",
         "open": "Places still without a decision",
     }
     for verdict, places in by_verdict.items():

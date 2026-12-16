@@ -235,3 +235,63 @@ class ScriptRowTypeTests(unittest.TestCase):
             ),
             (("id", ("items", "id")), ("cost", ("items", "price")), ("one", None)),
         )
+
+
+def python(text):
+    from tree_sitter import Language, Parser
+    import tree_sitter_python
+
+    return Parser(Language(tree_sitter_python.language())).parse(text.encode())
+
+
+class PythonRowClassTests(unittest.TestCase):
+    def test_cursors_made_with_or_given_a_row_class(self):
+        from deepthought.analysis.tools.data_contracts.tables import python_row_classes
+
+        tree = python(
+            "async def load(conn):\n"
+            "    async with conn.cursor(row_factory=class_row(Item)) as cur:\n"
+            '        await cur.execute("SELECT id FROM items")\n'
+            '        await conn.execute("SELECT id FROM items")\n'
+            "def scan(conn):\n"
+            "    cur = conn.cursor()\n"
+            '    cur.execute("SELECT 1")\n'
+            "    cur.row_factory = rows.class_row(models.Item)\n"
+            '    cur.execute("SELECT id FROM items")\n'
+        )
+        self.assertEqual(
+            python_row_classes(tree),
+            {(3, 14): ((2, 39), (2, 49)), (9, 4): ((8, 27), (8, 44))},
+        )
+
+    def test_annotated_class_fields(self):
+        from deepthought.analysis.tools.data_contracts.tables import (
+            python_class_fields,
+        )
+
+        tree = python(
+            "@dataclass\n"
+            "class Item:\n"
+            "    id: str\n"
+            "    price: int = 0\n"
+            "    kind: ClassVar[str] = 'x'\n"
+            "    def total(self): return self.price\n"
+        )
+        self.assertEqual(python_class_fields(tree, 2, 6), [("id", 3), ("price", 4)])
+        self.assertIsNone(python_class_fields(tree, 3, 4))
+
+    def test_the_class_row_symbol(self):
+        from deepthought.analysis.tools.data_contracts.tables import (
+            PSYCOPG_CLASS_ROW_SYMBOL,
+        )
+
+        self.assertTrue(
+            PSYCOPG_CLASS_ROW_SYMBOL.fullmatch(
+                "scip-python python psycopg 3.2.3 `psycopg.rows`/class_row()."
+            )
+        )
+        self.assertFalse(
+            PSYCOPG_CLASS_ROW_SYMBOL.fullmatch(
+                "scip-python python mylib 1.0 `mylib.rows`/class_row()."
+            )
+        )

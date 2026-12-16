@@ -3,9 +3,11 @@ folded to the value the function returns.
 
 A call (``apiUrl("/users")``, ``urls.apiUrl("/users")``) is followed to the
 definition of the function it names as the SCIP index resolves the
-reference. When that is a module-level function of an analyzed script (a
-``function`` declaration, or a ``const`` bound to an arrow function or a
-function expression, exported or not) whose body returns one expression
+reference. When that is a function of an analyzed script (a ``function``
+declaration, or a ``const`` bound to an arrow function or a function
+expression, exported or not, at module level or inside another function,
+where a closure's own names fold as any name there does) whose body
+returns one expression
 (an expression body, or a block ending in ``return`` before which only
 ``const`` declarations and calls run), the call folds to that expression,
 folded in the function's own file with the call's arguments, folded where
@@ -69,7 +71,7 @@ class ScriptReturns:
         language, tree, content = self.sources[defined]
         root = tree.root_node
         name = root.descendant_for_point_range((line - 1, column), (line - 1, column))
-        function = _module_function(name, root)
+        function = _declared_function(name)
         if function is None:
             return None
         returned = _returned(function)
@@ -91,9 +93,9 @@ class ScriptReturns:
         return module.returned_value(several, depth + 1)
 
 
-def _module_function(name, root):
-    """The module-level function ``name`` (the identifier a definition
-    names) declares, or None."""
+def _declared_function(name):
+    """The function ``name`` (the identifier a definition names) declares,
+    at module level or in a function's body, or None."""
     if name is None or name.type != "identifier" or name.parent is None:
         return None
     holder = name.parent
@@ -114,9 +116,7 @@ def _module_function(name, root):
             return None
     else:
         return None
-    if statement.parent is not None and statement.parent.type == "export_statement":
-        statement = statement.parent
-    return function if statement.parent == root else None
+    return function
 
 
 def _returned(function):

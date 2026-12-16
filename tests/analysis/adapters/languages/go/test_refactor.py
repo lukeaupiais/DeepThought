@@ -67,6 +67,26 @@ class GoEngineTest(unittest.TestCase):
         )
         self.assertIn("store.Sum(1, 2)", self.read("api/api.go"))
 
+    def test_rename_in_a_workspace_that_does_not_compile(self):
+        (self.root / "api/broken.go").write_text(
+            "package api\n\nfunc broken() int { return missing() }\n"
+        )
+        with (self.root / "api/api.go").open("a") as api:
+            api.write("\n//Unformatted keeps its spacing.\nvar  spaced = 1\n")
+        result = run(
+            self.root,
+            [EditRequest("rename", "store/store.go", 9, "Get", new_name="Fetch")],
+        )
+        self.done(result)
+        self.assertTrue(result.outcomes[0][1].notes)
+        self.assertIn("Fetch(id string) string\n}", self.read("store/store.go"))
+        self.assertIn("func (m *Memory) Fetch(", self.read("store/store.go"))
+        self.assertIn('s.Fetch("x") + m.Fetch("y")', self.read("api/api.go"))
+        self.assertIn("missing()", self.read("api/broken.go"))
+        self.assertIn(
+            "//Unformatted keeps its spacing.\nvar  spaced", self.read("api/api.go")
+        )
+
     def test_add_parameter_to_an_interface_family(self):
         result = run(
             self.root,
@@ -111,6 +131,34 @@ class GoEngineTest(unittest.TestCase):
             "func Total(a int, scale float64, b int) int", self.read("store/store.go")
         )
         self.assertIn("store.Total(1, 1, 2)", self.read("api/api.go"))
+
+    def test_a_parameter_of_a_neighbour_s_type_joins_its_group(self):
+        self.done(
+            run(
+                self.root,
+                [
+                    EditRequest(
+                        "add_parameter",
+                        "store/store.go",
+                        13,
+                        "Total",
+                        parameter=Parameter("c", type="int", value="0"),
+                    ),
+                    EditRequest(
+                        "add_parameter",
+                        "store/store.go",
+                        5,
+                        "Get",
+                        parameter=Parameter("label", type="string", value='""'),
+                    ),
+                ],
+            )
+        )
+        text = self.read("store/store.go")
+        self.assertIn("func Total(a, b, c int) int", text)
+        self.assertIn("Get(id, label string) string\n}", text)
+        self.assertIn("func (m *Memory) Get(id, label string) string", text)
+        self.assertIn("store.Total(1, 2, 0)", self.read("api/api.go"))
 
     def test_go_needs_a_value_for_existing_calls(self):
         result = run(
@@ -210,6 +258,30 @@ class GoEngineTest(unittest.TestCase):
             "package store\n\nfunc Lines(\n\ta int,\n\tb int,\n\tc int,\n) int {\n"
             "\treturn a\n}\n\nfunc use() int {\n\treturn Lines(\n\t\t1,\n\t\t2,\n\t\t3,\n\t)\n}\n",
         )
+
+
+class ModuleFilesTest(unittest.TestCase):
+    def test_an_edit_leaves_module_files_as_they_were(self):
+        from unittest import mock
+
+        from deepthought.analysis.adapters.languages.go import refactor
+        from deepthought.analysis.tools.refactor.model import Outcome
+
+        root = Path(tempfile.mkdtemp())
+        (root / "go.mod").write_text("module example.com/shop\n")
+        (root / "shop.go").write_text("package shop\n")
+
+        def tidy(root, request):
+            (root / "go.mod").write_text("module example.com/shop\n\ngo 1.27\n")
+            (root / "go.sum").write_text("example.com/x v1 h1:x=\n")
+            (root / "shop.go").write_text("package shop\n\nvar X = 1\n")
+            return Outcome(True)
+
+        with mock.patch.object(refactor, "_edit", tidy):
+            refactor.edit(root, EditRequest("rename", "shop.go", 1, "X", "Y"))
+        self.assertEqual((root / "go.mod").read_text(), "module example.com/shop\n")
+        self.assertFalse((root / "go.sum").exists())
+        self.assertIn("var X", (root / "shop.go").read_text())
 
 
 if __name__ == "__main__":

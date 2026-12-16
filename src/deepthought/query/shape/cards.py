@@ -8,6 +8,8 @@ are, how many nothing in the code calls and whether any walk was cut.
 
 from __future__ import annotations
 
+import re
+
 _HOW = {
     "handles": "served by",
     "consumes": "consumed by",
@@ -60,6 +62,8 @@ def _check(e):
     text += "stops" if stops else "branches"
     if e.get("handling"):
         text += f" ({e['handling']})"
+    if e.get("stops_with"):
+        text += f": {e['stops_with']}"
     return text
 
 
@@ -76,10 +80,20 @@ def _line(kind, e):
     return f"  {_LABEL[kind]:<8} {body}  ({where}){_sure(e.get('evidence'))}"
 
 
+# A stop that hands back only values already held (``return nil, err``,
+# ``raise``, ``throw e``): names, no call, literal or new value.
+_HANDS_BACK = re.compile(r"^(?:return|raise|throw)(?:\s+[\w.]+(?:\s*,\s*[\w.]+)*)?;?$")
+
+
 def _passed_back(e):
     """A failure the flow only hands back to its caller: it decides nothing
     of its own, so the text counts it instead of listing it."""
-    return e["decides"] == "failure:stops" and e.get("handling") == "returns the error"
+    if e["decides"] != "failure:stops":
+        return False
+    if e.get("handling") == "returns the error":
+        return True
+    stop = e.get("stops_with")
+    return bool(stop) and stop != "return" and bool(_HANDS_BACK.match(stop))
 
 
 def _one_test(elements):
@@ -90,7 +104,7 @@ def _one_test(elements):
         if e.get("link") not in ("READS_FIELD", "READS_VALUE"):
             out.append(e)
             continue
-        key = (e["at"], e["decides"], e.get("within"))
+        key = (e["at"], e["decides"], e.get("within"), e.get("stops_with"))
         if key in held:
             held[key]["what"] += f", {e['what']}"
             held[key]["many"] = True

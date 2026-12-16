@@ -831,6 +831,8 @@ export interface FlowStep {
   detail?: string | null;
   /** A check that stops the flow when it holds. */
   stops?: boolean;
+  /** The statement it stops by, as written (`raise HTTPException(status_code=404)`). */
+  stops_with?: string | null;
   file: string | null;
   line: number | null;
   /** The declaration the step is in. */
@@ -963,4 +965,13 @@ export interface LiveStatus {
   base: { ref: string; commit: string | null; snapshot_id: string | null; state: string; error: string | null };
   changed_files: string[];
   changed_count: number;
+}
+
+/** A host's workspace folder in the viewer (``/api/workspace``). */
+export interface WorkspaceState {
+  /** The repository it is shown as. */
+  repo: string;
+  /** In the graph, being indexed for the first time, or failed to index. */
+  state: 'ready' | 'indexing' | 'failed';
+  error: string | null;
 }

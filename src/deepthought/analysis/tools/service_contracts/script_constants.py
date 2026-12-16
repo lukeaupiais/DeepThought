@@ -876,6 +876,10 @@ class ScriptCalls:
                 # A function value given to a wrapper call whose result a
                 # name holds (``const get = useCallback((url) => ..., [])``).
                 self._found[key] = self._indexed_value_calls(file, method, depth)
+            elif method is not None and _member_value(method):
+                # A function value an object literal's member holds (``{ get:
+                # (url) => ... }`` returned by a hook).
+                self._found[key] = self._indexed_value_calls(file, method, depth)
             elif method is not None:
                 self._found[key] = self._method_calls(file, name, method, depth)
             else:
@@ -1179,20 +1183,30 @@ class ScriptCalls:
         if self.indexed is None:
             return []
         named = script_function_name(function)
-        if named is None or named.type != "identifier":
+        if named is None:
             return []
         declarator = named.parent
-        if declarator is None or declarator.type != "variable_declarator":
+        if declarator is None or (
+            not (
+                named.type == "identifier" and declarator.type == "variable_declarator"
+            )
+            and not (named.type == "property_identifier" and declarator.type == "pair")
+        ):
             return []
         tree, content, _ = self.constants.sources[file]
         folder = self._folder(file)
-        scope = folder.scope_of(declarator)
+        # A member's calls are all made through the object it is in.
+        scope = folder.scope_of(declarator) if declarator.type != "pair" else None
         site = (file, named.start_point.row + 1, named.start_point.column)
         found = []
         for caller, call, resolved in self.indexed._callers(text(named, content), site):
             if not resolved:
                 continue
-            if caller == file and scope.start_byte <= call.start_byte < scope.end_byte:
+            if (
+                scope is not None
+                and caller == file
+                and scope.start_byte <= call.start_byte < scope.end_byte
+            ):
                 callee = _callee(call)
                 if callee is not None and callee.type == "identifier":
                     continue  # a call of the name itself: ``_local_calls``
@@ -1335,6 +1349,19 @@ def _has_unknown(value):
 
 
 _SCRIPT_VALUES = ("arrow_function", "function_expression", "function")
+
+
+def _member_value(function):
+    """Whether ``function`` is the value an object literal's member holds,
+    directly or through a wrapper call (``{ get: (url) => ... }``, ``{ get:
+    useCallback((url) => ..., []) }``)."""
+    named = script_function_name(function)
+    return (
+        named is not None
+        and named.type == "property_identifier"
+        and named.parent is not None
+        and named.parent.type == "pair"
+    )
 
 
 def _local_function(function):

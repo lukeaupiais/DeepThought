@@ -10,7 +10,6 @@ layer's code is what the plan proposes:
   ``plan_verdict``, ``plan_steps`` and ``reason``;
 * what a step removes is a tombstone, what it adds is a new node, and the
   links it adds or removes are the copy's own links;
-* a place decided ``not_affected`` is a ``CLEARS`` link with the reason;
 * each decision document is a ``Decision`` with its markdown, ``ABOUT`` the
   code it names.
 
@@ -173,9 +172,9 @@ def _added_key(plan, name):
 
 
 async def desired(plan, reached, decided, overlay):
-    """What the layer should hold: ``(ops by key, links, clears by key)``."""
+    """What the layer should hold: ``(ops by key, links)``."""
     service = plan["service"]
-    ops, links, clears = {}, [], {}
+    ops, links = {}, []
     ids = [r["node"] for r in reached.values() if r.get("node")]
     keys = await _keys(service, plan, ids)
     added = {
@@ -242,9 +241,7 @@ async def desired(plan, reached, decided, overlay):
         reason = (d or {}).get("reason") or (
             "planned" if row["auto"] == "step" else "a step covers it"
         )
-        if verdict == "not_affected":
-            clears[key] = reason
-        elif verdict in ("change", "covered") and (
+        if verdict in ("change", "covered") and (
             key not in ops or ops[key]["op"] == "change"
         ):
             _merge_op(
@@ -257,7 +254,7 @@ async def desired(plan, reached, decided, overlay):
                 },
                 reason,
             )
-    return ops, links, clears
+    return ops, links
 
 
 def _op(item):
@@ -308,7 +305,7 @@ async def sync(plan, reached, decided, overlay):
     service = plan["service"]
     lid = layer_id(plan["plan_id"], plan["branch"])
     info = await lay.layer(service, lid)
-    ops, links, clears = await desired(plan, reached, decided, overlay)
+    ops, links = await desired(plan, reached, decided, overlay)
     want = {
         k: (v["op"], json.dumps(v["props"], sort_keys=True)) for k, v in ops.items()
     }
@@ -341,18 +338,6 @@ async def sync(plan, reached, decided, overlay):
         )
         new_links = [x for x in new_links if x["to"] in ops or found.get(x["to"])]
         await lay.edit_layer(service, lid, todo + new_links)
-    await _run(
-        service,
-        "MATCH (l:Layer {layer_id:$id})-[c:CLEARS]->() WHERE NOT c.key IN $keep"
-        " DELETE c",
-        id=lid,
-        keep=list(clears),
-    )
-    by_reason = {}
-    for key, reason in clears.items():
-        by_reason.setdefault(reason, []).append(key)
-    for reason, keys in by_reason.items():
-        await lay.clear(service, lid, keys, reason)
     plan["_layer_state"] = {
         "base": plan["snapshot_id"],
         "ops": want,

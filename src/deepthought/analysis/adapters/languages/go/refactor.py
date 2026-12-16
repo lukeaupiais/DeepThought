@@ -116,8 +116,37 @@ def _parameter_line(root, file, line, name, parameter):
     return None
 
 
+_MODULE_FILES = frozenset({"go.mod", "go.sum", "go.work", "go.work.sum"})
+_SKIPPED = frozenset({".git", "node_modules", "vendor", "testdata"})
+
+
+def _module_files(root):
+    """The workspace's module files and their bytes. Loading packages with
+    ``-mod=mod`` may tidy them; an edit never means to, so they are put
+    back afterwards."""
+    found = {}
+    for folder, folders, files in os.walk(root):
+        folders[:] = [f for f in folders if f not in _SKIPPED]
+        for name in _MODULE_FILES.intersection(files):
+            path = Path(folder) / name
+            found[path] = path.read_bytes()
+    return found
+
+
 def edit(root, request):
     root = Path(root)
+    before = _module_files(root)
+    try:
+        return _edit(root, request)
+    finally:
+        for path, data in _module_files(root).items():
+            if path not in before:
+                path.unlink()
+            elif data != before[path]:
+                path.write_bytes(before[path])
+
+
+def _edit(root, request):
     if not (root / request.file).is_file():
         return Outcome(False, f"{request.file} does not exist")
     short = request.name.rsplit(".", 1)[-1] if request.name else None
@@ -126,9 +155,14 @@ def edit(root, request):
         if where is None:
             return Outcome(False, f"{request.name} is not on line {request.line}")
         run = _gopls(root, "rename", "-w", where, request.new_name)
-        if run.returncode != 0:
+        if run.returncode == 0:
+            return Outcome(True)
+        if "has errors" not in run.stderr:
             return Outcome(False, f"gopls: {run.stderr.strip()}")
-        return Outcome(True)
+        # gopls renames only in a workspace that type-checks; the helper
+        # renames from what the checker could type and says what it could
+        # not.
+        return _helper(root, request)
     if request.op == REMOVE_PARAMETER:
         where = _parameter_line(
             root, request.file, request.line, short, request.parameter.name
@@ -161,6 +195,7 @@ def _helper(root, request):
         "line": request.line or 0,
         "name": request.name or "",
         "destination": request.destination or "",
+        "new_name": request.new_name or "",
         "parameter": {
             "name": p.name if p else "",
             "type": (p.type or "") if p else "",

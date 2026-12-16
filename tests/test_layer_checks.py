@@ -137,15 +137,14 @@ class LayerGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [u["key"] for u in found[0]["unplanned"]], ["cli.show", "web.load"]
         )
-        # Changing one client and clearing the other covers the contract.
+        # Changing a client takes it off the list.
         await layers.edit_layer(
             self.service,
             plan,
             [{"op": "change", "key": "web.load", "links": [], "reason": "no list"}],
         )
-        await layers.clear(self.service, plan, ["cli.show"], "reads a cached copy")
         found = await layer_checks.contract_changes(self.service, plan)
-        self.assertEqual(found[0]["unplanned"], [])
+        self.assertEqual([u["key"] for u in found[0]["unplanned"]], ["cli.show"])
 
     async def test_a_stacked_layer_sees_the_users_its_parent_left(self):
         repo, snap = await self.graph()
@@ -247,6 +246,3 @@ class LayerGraphTests(unittest.IsolatedAsyncioTestCase):
             sorted((v["rule"], v["file"]) for v in found),
             [("web-no-cli", "web/extra.ts"), ("web-no-cli", "web/load.ts")],
         )
-        await layers.clear(self.service, plan, ["web.load"], "approved exception")
-        found = await layer_checks.check_layer(self.service, plan)
-        self.assertEqual([v["file"] for v in found["rule_breaks"]], ["web/extra.ts"])

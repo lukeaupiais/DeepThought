@@ -57,10 +57,10 @@ PLAN_IN_ROUNDS = (
     "is for reading code at that lowest level. "
     "Refine the plan by its steps: add the preparations, consumers and "
     "contracts the impact calls for. A must-change place needs a step; if "
-    "it really stays as it is, narrow the step that forces it. For an area "
-    "that uses changed code but does not change, note why (decide the "
-    "area, verdict not_affected, reason): a note never removes its places "
-    "from the plan's impact. When removing a step takes places out of the "
+    "it really stays as it is, narrow the step that forces it. What a "
+    "change does not affect is the graph's to say: places leave the plan "
+    "only when its steps no longer reach them. When removing a step takes "
+    "places out of the "
     "plan, the answer lists them: check they really stay as they are.\n"
     "4. Repeat: each new step reaches further. checkPlan shows what is new "
     "since the last check. Stop when every area has a step or a note and "
@@ -529,7 +529,7 @@ def create_server(instructions=None):
         remove_step: str | list[str] | None = None,
         decide: list[str | dict] | None = None,
         steps: list[dict] | None = None,
-        verdict: Literal["change", "covered", "not_affected"] | None = None,
+        verdict: Literal["change", "covered"] | None = None,
         reason: str | None = None,
         covered_by: str | None = None,
         revert: str | None = None,
@@ -614,9 +614,8 @@ def create_server(instructions=None):
           handles the failure, or not); the others come grouped by how
           they use the changed thing. A step on a data
           record other files use gives the record's members. Each place
-          reached this way is listed by group, each to decide (change
-          or not_affected with a reason); the report's final answer is
-          given once none is left undecided (``green``). A step that changes a check (code
+          reached this way is listed by group, to check; decide
+          change where code there changes. A step that changes a check (code
           whose callers act on its answer) lists, past the check's
           direct users, the callers that hand it what it decides on,
           nearest levels first; ``reach`` (a number of caller levels)
@@ -631,17 +630,11 @@ def create_server(instructions=None):
         - a decision: ``decide`` (places as ``file:line``, whole files,
           impact group ids, areas or component names), ``verdict`` change (needs its own
           work), covered (a step handles it; ``covered_by`` names the
-          step) or not_affected: a note with a ``reason`` (required) on
-          an area that uses changed code but does not change; its places
-          stay in the plan's impact. A place a step makes a must change
-          stays open instead, and the answer names the step to narrow.
-          Several decisions go in one call as ``{"places": [...],
-          "reason": ...}`` items (``verdict`` and ``covered_by`` too,
-          else the call's): write each reason once, with every place it
-          fits. Each place is still noted on its own, and a place
-          making library calls the planned code makes gets those calls
-          recorded after the reason. ``{"place", "reason"}`` gives one
-          place a reason of its own.
+          step). There is no not_affected verdict: places leave the plan
+          only when its steps no longer reach them. Several decisions go
+          in one call as ``{"places": [...], "reason": ...}`` items
+          (``verdict`` and ``covered_by`` too, else the call's);
+          ``{"place", "reason"}`` gives one place a reason of its own.
         - a decision document: ``document`` with ``title``,
           ``rationale``, ``context``, ``constraints`` and ``acceptance``
           (lists), ``about`` (the code it concerns, named as for
@@ -652,11 +645,8 @@ def create_server(instructions=None):
         - ``remove_step`` (a step id, or a list of them to remove at
           once) or ``revert`` (a commit id). To reword a step, add the
           new wording with ``replaces`` (the ids it replaces) instead
-          of removing and adding again. With the exact plan rules (the
-          default), the graph alone says what a change reaches: there
-          is no ``not_affected`` verdict and no reason is asked; places
-          leave the plan only when its design (its steps) no longer
-          reaches them, and places that use a changed result are always
+          of removing and adding again. The graph alone says what a
+          change reaches; places that use a changed result are always
           listed to check.
 
         Every change is a commit: nothing is overwritten, and the code
@@ -748,14 +738,12 @@ def create_server(instructions=None):
         (every place the plan changes, one line per file, to report as
         is), ``changes`` (the same places grouped by reason, each reason
         once with the files and names it changes:
-        ``{why: ["path: A, B", ...]}``) and
-        ``noted_not_affected`` (areas noted as not affected,
-        with their reasons). A report gives ``plan_places`` and
-        every short part whole, and names the long parts
+        ``{why: ["path: A, B", ...]}``). A report gives every short
+        part whole, and names the long parts
         (``changes``, ``steps``, ``open``, ``open_groups`` (the open
         re-test places by impact group, every group, to decide by id),
-        ``open_tests_and_generated``, ``overlay``,
-        ``noted_not_affected``, ``documents``) with their line counts
+        ``open_tests_and_generated``, ``overlay``, ``documents``,
+        ``plan_places``) with their line counts
         in ``more_parts``: ``parts=["open", ...]`` lists those,
         ``full=true`` every part. Every report names
         ``final_answer`` (the answer written from the plan, to hand in
@@ -778,8 +766,8 @@ def create_server(instructions=None):
         plan is
         kept in the graph as a layer of proposed code beside the
         snapshot: a ``Layer`` (``layer_id`` = the plan id) with changed
-        copies of the code it changes, ``CLEARS`` for places decided not
-        affected and ``Decision`` nodes ``ABOUT`` code. ``answer`` (your
+        copies of the code it changes and ``Decision`` nodes ``ABOUT``
+        code. ``answer`` (your
         draft final answer): ``answer_not_in_plan`` lists, per file, the
         declarations it names that the plan does not change (no step
         targets or reaches them); add a step for each that really
@@ -794,10 +782,10 @@ def create_server(instructions=None):
         (``answer_recorded``); then every place a step names or a
         decision says changes, and the places the change forces or
         reaches in files the plan changes with no decision yet (they
-        count as changing until decided not affected). The plan keeps the checked draft: to
+        count as changing). The plan keeps the checked draft: to
         check again, send only the lines of the files you changed (they
-        replace those files' lines; write a file as not affected to drop
-        it), or answer="same" to check the kept draft as it is."""
+        replace those files' lines), or answer="same" to check the kept
+        draft as it is."""
         from ..planning import loop as plan_loop
 
         try:

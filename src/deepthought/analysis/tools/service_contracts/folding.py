@@ -3532,6 +3532,14 @@ class Folder:
             first, second = (self.evaluate(b, depth) for b in branches)
             if first == second and PLACEHOLDER not in first:
                 return first
+            if (
+                isinstance(first, str)
+                and isinstance(second, str)
+                and _shared_resource(first, second)
+            ):
+                # Branches that differ only in a query or fragment (``q ?
+                # `${path}?${q}` : path``) address the same resource.
+                return _shared_resource(first, second)
             if _CHOICES.get() and all(
                 isinstance(v, str) and v and PLACEHOLDER not in v and ITEMS not in v
                 for v in (first, second)
@@ -4082,14 +4090,33 @@ _NESTED_SCOPES = frozenset(
 )
 
 
+def _shared_resource(first, second):
+    """The resource two texts share when they differ only after a query or
+    fragment mark, else None."""
+    resources = {re.split(r"[?#]", v, maxsplit=1)[0] for v in (first, second)}
+    if len(resources) != 1:
+        return None
+    resource = resources.pop()
+    return resource if resource and ITEMS not in resource else None
+
+
 def one_of(values):
-    """The value of several returned texts: their one value; the resource
-    they share when they differ only after a query or fragment (``path``,
+    """The value of several returned texts: their one value; the same path
+    under an unknown base when they differ only in whether one is joined in
+    front (``path`` beside ``${base}${path}``); the resource they share when
+    they differ only after a query or fragment (``path``,
     ``url.pathname + url.search``); or, where a value is used one at a time
     (``alternatives_fold``), each of them; else unknown text."""
     distinct = list(dict.fromkeys(values))
     if len(distinct) == 1:
         return distinct[0]
+    rests = {v[1:] if v.startswith(PLACEHOLDER) else v for v in distinct}
+    if len(rests) == 1:
+        # The same text, under a base not known in some of them (a
+        # configured address joined in front, or none): an unknown base.
+        rest = rests.pop()
+        if rest and rest.startswith("/") and ITEMS not in rest:
+            return PLACEHOLDER + rest
     resources = {re.split(r"[?#]", v, maxsplit=1)[0] for v in distinct}
     if len(resources) == 1:
         resource = resources.pop()

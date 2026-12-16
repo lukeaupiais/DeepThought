@@ -10,8 +10,8 @@ effects, for a view to lay out as steps.
 Row fields: ``entry``, ``entry_name``, ``entry_file``, ``entry_line``,
 ``triggers`` [{relation, id, name, line, carries [{direction, name, file,
 line}]}], ``code`` {id, name, file, start, end}, ``order`` (call lines on
-the first path that reaches it), ``effects`` [{relation, line, decides, id,
-name, table {id, name}, answer {id, name, file, line}}] and ``unresolved``
+the first path that reaches it), ``effects`` [{relation, line, decides,
+stops_with, id, name, table {id, name}, answer {id, name, file, line}}] and ``unresolved``
 (calls the analysis could not link).
 """
 
@@ -21,9 +21,10 @@ from collections import defaultdict
 
 from .walk import hops, is_test, processes, reach
 
-# The links a step is drawn from; a call, or a read of a field or module
-# value, is a step only where a branch tests what it gives (``decides``).
-CHECK_LINKS = ("CALLS", "READS_FIELD", "READS_VALUE")
+# The links a step is drawn from; a call (linked, or to a library), or a
+# read of a field or module value, is a step only where a branch tests
+# what it gives (``decides``).
+CHECK_LINKS = ("CALLS", "HAS_UNRESOLVED_CALL", "READS_FIELD", "READS_VALUE")
 EFFECT_LINKS = (
     "READS",
     "WRITES",
@@ -82,8 +83,10 @@ _EFFECTS = (
     "AND (NOT type(r) IN $checks OR r.decides IS NOT NULL) "
     "OPTIONAL MATCH (t:Contract)-[:HAS_COLUMN]->(x) "
     "RETURN elementId(s) AS node, elementId(x) AS target, type(r) AS relation, "
-    "r.line AS line, r.decides AS decides, x.qualified_name AS id, "
-    "coalesce(x.display_name, x.name) AS name, t.qualified_name AS table_id, "
+    "r.line AS line, r.decides AS decides, r.stops_with AS stops_with, "
+    "x.qualified_name AS id, "
+    "coalesce(x.callee, x.display_name, x.name) AS name, "
+    "t.qualified_name AS table_id, "
     "coalesce(t.display_name, t.name) AS table_name"
 )
 
@@ -204,6 +207,7 @@ def _effect(row, answers):
         "relation": row["relation"],
         "line": row["line"],
         "decides": row["decides"],
+        "stops_with": row["stops_with"],
         "id": row["id"],
         "name": row["name"],
         "table": table,
