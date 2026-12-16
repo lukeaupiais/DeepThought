@@ -287,6 +287,10 @@ KNOWN_EXCEPTIONS = {
         "deepthought.apps.graph_cli",
         "deepthought.evaluation.neo4j",
     ): "records queries for evaluation runs; the recorder moves into query",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.aspnet.routes",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
 
 
