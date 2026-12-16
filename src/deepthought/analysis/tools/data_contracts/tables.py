@@ -14690,7 +14690,25 @@ _CTE_NAME = re.compile(
 )
 
 
-def extract_sql_text(tree, content, file, definitions, language):
+# A string that is the relative path of a SQL file.
+_SQL_FILE_PATH = re.compile(r"(?!/)[\w.@+\-/]+\.sql")
+
+
+def sql_file_paths(text):
+    """The relative SQL file paths a string or a Go ``//go:embed``
+    directive names: the whole string, or each pattern of the directive
+    that names one file."""
+    text = text.strip()
+    if text.startswith("//go:embed"):
+        return [
+            word
+            for word in text[len("//go:embed") :].split()
+            if _SQL_FILE_PATH.fullmatch(word)
+        ]
+    return [text] if _SQL_FILE_PATH.fullmatch(text) else []
+
+
+def extract_sql_text(tree, content, file, definitions, language, sql_file=None):
     """SQL statements written as text anywhere in one Python, JavaScript,
     TypeScript or Go file (``sql-text``): each outermost string expression
     (literals, templates, + joins, Python's implicit concatenation,
@@ -14699,7 +14717,12 @@ def extract_sql_text(tree, content, file, definitions, language):
     declaration around it. Whether a driver, a helper in another file or
     another service runs the text, it reads and writes those tables. A
     name any text of the file defines as a common table expression is not
-    a table there: SQL built from fragments names the other fragment's."""
+    a table there: SQL built from fragments names the other fragment's.
+
+    A string that is the path of a SQL file of the repository (and a Go
+    ``//go:embed`` directive naming one) is that file's text, read where
+    the path is written: ``sql_file(file, path)`` gives ``(how, text)``
+    of the file it names, or None."""
     root = tree.root_node
     if language == "python":
         imports = _python_imports(root, content)
@@ -14711,8 +14734,40 @@ def extract_sql_text(tree, content, file, definitions, language):
     stack = [root]
     while stack:
         node = stack.pop()
+        if (
+            sql_file is not None
+            and language == "go"
+            and node.type == "comment"
+            and node.next_named_sibling is not None
+        ):
+            # The variable the directive embeds the file in holds it.
+            holder = node.next_named_sibling
+            spec = next(
+                (c for c in holder.named_children if c.type == "var_spec"), None
+            )
+            if spec is not None and spec.child_by_field_name("name") is not None:
+                holder = spec.child_by_field_name("name")
+            for path in sql_file_paths(_text(node, content)):
+                read = sql_file(file, path)
+                statement = None if read is None else sql_text_statement(read[1])
+                if statement is not None:
+                    found.append(
+                        SqlUse(
+                            file,
+                            _innermost(definitions, file, holder),
+                            read[0],
+                            False,
+                            statement,
+                            node.start_point.row + 1,
+                            node.start_point.column,
+                        )
+                    )
         if node.type in kinds:
             text = _text_of(node, content, language, imports, aliases)
+            how = "sql-text"
+            if text is not None and sql_file is not None and sql_file_paths(text):
+                read = sql_file(file, text.strip())
+                how, text = read if read is not None else (how, text)
             if text is not None:
                 ctes.update(table_key(m) for m in _CTE_NAME.findall(text))
                 statement = sql_text_statement(text)
@@ -14721,7 +14776,7 @@ def extract_sql_text(tree, content, file, definitions, language):
                         SqlUse(
                             file,
                             _innermost(definitions, file, node),
-                            "sql-text",
+                            how,
                             False,
                             statement,
                             node.start_point.row + 1,
