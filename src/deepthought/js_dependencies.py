@@ -628,7 +628,7 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         command = [corepack, f"pnpm@{pinned}"]
         extra = _corepack_environment(env)
     elif manager == "yarn":
-        from .tool_provisioning import ToolInstallFailed, locate_yarn
+        from .common.tool_provisioning import ToolInstallFailed, locate_yarn
 
         try:
             command = [str(locate_yarn(env))]
@@ -717,7 +717,7 @@ def untyped_packages(directory):
 def _types_registry(environ):
     """{DefinitelyTyped name: {dist-tag: version}} of the pinned
     types-registry, installed into the engine's cache when missing."""
-    from .tool_provisioning import npm_package
+    from .common.tool_provisioning import npm_package
 
     directory = npm_package("types-registry", TYPES_REGISTRY_VERSION, environ)
     index = directory / "node_modules" / "types-registry" / "index.json"
@@ -729,7 +729,7 @@ def acquire_types(directory, environ, timeout):
     into its ``node_modules``. Returns ``{"status", "packages", "detail"}``:
     ``none`` (nothing to acquire), ``acquired`` with the ``@types/<name>@
     <version>`` installed, or ``failed``."""
-    from .tool_provisioning import ToolInstallFailed
+    from .common.tool_provisioning import ToolInstallFailed
 
     result = {"status": "none", "packages": [], "detail": None}
     untyped = untyped_packages(directory)

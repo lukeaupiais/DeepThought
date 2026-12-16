@@ -286,7 +286,7 @@ def default_plugins(requirements, services):
 def _install_plugin(plugin, environ=None):
     """The path of ``plugin`` built into the engine's cache."""
     from .go_facts import module_cache
-    from .tool_provisioning import ToolInstallFailed, _install, tools_directory
+    from .common.tool_provisioning import ToolInstallFailed, _install, tools_directory
 
     environ = dict(os.environ if environ is None else environ)
     install = plugin.package

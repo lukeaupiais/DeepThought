@@ -1516,7 +1516,7 @@ class TypeAcquisitionTest(unittest.TestCase):
         self.assertFalse((self.root / "node_modules").exists())
 
     def test_a_failed_acquisition_makes_the_install_partial(self):
-        from deepthought.tool_provisioning import ToolInstallFailed
+        from deepthought.common.tool_provisioning import ToolInstallFailed
 
         def unreachable(environ):
             raise ToolInstallFailed("installing types-registry failed: offline")

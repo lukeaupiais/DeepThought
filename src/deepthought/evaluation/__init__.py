@@ -766,7 +766,7 @@ def _keep_output(key, indexed, output, data, recorded):
     directory = _kept_path(key)
     # Writing pays off only on a later run: a child process writes it while
     # this one goes on, when memory holds a copy of this process.
-    from ..tool_processes import affordable_children
+    from ..common.tool_processes import affordable_children
 
     _wait_for_writers()
     if affordable_children(1):
