@@ -165,7 +165,10 @@ from .csharp_http import (
     typed_client_bases,
     typed_client_registrations,
 )
-from .laravel import extract_laravel, route_loaders
+from deepthought.analysis.adapters.frameworks.laravel.routes import (
+    extract_laravel,
+    route_loaders,
+)
 from .nextjs import extract_nextjs, next_projects, route_of
 from . import nitro
 from .sveltekit import endpoint_paths, extract_sveltekit, sveltekit_projects

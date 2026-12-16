@@ -29,9 +29,9 @@ the file's ``use`` imports, else by its unique short name.
 import posixpath
 import re
 
-from ..tree_sitter.syntax import identifier
-from .http import ANY_METHOD, PLACEHOLDER
-from .model import HttpRoute, Unread
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.http import ANY_METHOD, PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 FACADE = "Illuminate\\Support\\Facades\\Route"
 _VERBS = {
