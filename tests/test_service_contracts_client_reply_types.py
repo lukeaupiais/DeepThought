@@ -411,6 +411,60 @@ class WrappedRequestReplyTests(unittest.TestCase):
         )
 
 
+GENERIC_BODY_FILES = {
+    **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
+    "src/http.ts": (
+        'import axios from "axios";\n'
+        "export async function post<T>(url: string, data: unknown) {\n"
+        "  const res = await axios.post<T>(url, data);\n"
+        "  return res.data;\n"
+        "}\n"
+    ),
+    "src/base.ts": (
+        'import { post } from "./http";\n'
+        "export abstract class CrudApi<Create, Read> {\n"
+        "  abstract baseRoute: string;\n"
+        "  createOne(payload: Partial<Create>) {\n"
+        "    return post<Read>(this.baseRoute, payload);\n"
+        "  }\n"
+        "}\n"
+    ),
+    "src/items.ts": (
+        'import { CrudApi } from "./base";\n'
+        "export interface ItemCreate { name: string; }\n"
+        "export interface Item { name: string; }\n"
+        "export class ItemApi extends CrudApi<ItemCreate, Item> {\n"
+        "  baseRoute = '/items';\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class GenericBaseBodyTests(unittest.TestCase):
+    def test_the_subclass_type_argument_is_the_body(self):
+        # The base method takes the body as its class's type parameter,
+        # which each subclass gives.
+        with tempfile.TemporaryDirectory() as directory:
+            files = dict(GENERIC_BODY_FILES)
+            write(directory, files)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertIn(
+            (
+                "src/items.ts",
+                "ItemCreate",
+                "request",
+                None,
+                "service-contracts.client-body-parameter",
+            ),
+            client_side(output),
+        )
+
+
 PY_FILES = {
     "server/go.mod": "module example.com/svc\n\ngo 1.22\n",
     "server/main.go": GO_SERVER,
