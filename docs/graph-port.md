@@ -487,7 +487,7 @@ function nested in a method by the class alone, `Group#decorator().`, so
 same-named nested functions in different methods share one symbol). Those calls, and Python calls the index records no
 occurrence for (scip-python skips code it treats as unreachable) or whose
 target no declaration names (a local variable), are answered
-by pinned pyright 1.1.409 instead (`deepthought.pyright_calls`): its
+by pinned pyright 1.1.409 instead (`deepthought.analysis.adapters.languages.python.pyright_calls`): its
 language server's go-to-definition at the callee's last name gives the
 declaration, linked as `pyright.call-definition` with `producer:
 pyright@1.1.409`. When pyright names a local instead (its own assignment), a
@@ -3716,7 +3716,7 @@ output budget not compared) over the whole template backend.
 A call written as a parameter's name that no other rule links gets a CALLS
 edge to each function, method or class passed to that parameter (rule
 `python.call-parameter-value`, evidence type `resolved`, `dispatch:
-parameter`; `src/deepthought/python_value_calls.py`, facts read by
+parameter`; `src/deepthought/analysis/adapters/languages/python/value_calls.py`, facts read by
 `python_parameter_calls.py` with Python's `ast`).
 
 - A call that the index or pyright links to a parsed function binds its
@@ -3799,7 +3799,7 @@ helper); on immich nothing changes.
 
 The pytest fixture and FastAPI dependency rules read sources with Python's
 `ast`, which parses only the syntax of the interpreter it runs in
-(`deepthought.python_ast_facts`, `deepthought.python_runtime`). So the
+(`deepthought.analysis.adapters.languages.python.ast_facts`, `deepthought.analysis.adapters.languages.python.runtime`). So the
 sources are read by the newest Python the repository declares: the first
 entry of each `.python-version` file and each `pyproject.toml`'s
 `requires-python` (virtual environments and `node_modules` are skipped).
@@ -5458,7 +5458,7 @@ rose from 15,543 to 18,205.
 
 scip-python types a call into a library only when the library is importable,
 so before it runs the project's declared dependencies are installed
-(`deepthought.python_dependencies`), read from the workspace root and every
+(`deepthought.analysis.adapters.languages.python.dependencies`), read from the workspace root and every
 directory below it (hidden directories, `node_modules` and virtual
 environments aside): `requirements*.txt`,
 `pyproject.toml` `[project]` dependencies and optional dependencies,

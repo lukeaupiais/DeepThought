@@ -365,7 +365,7 @@ def python_source_roots(root):
     A project's own directory is not added: pyright already resolves a flat
     layout's imports from the importing file's directory, and two services'
     ``app`` packages on one path would bind to whichever came first."""
-    from .python_dependencies import project_directories
+    from .analysis.adapters.languages.python.dependencies import project_directories
 
     root = Path(root)
     sources = []
@@ -1143,7 +1143,10 @@ def run_indexer(
             )
             dependencies = {"modcache": prepared["modcache"], "workfile": workfile}
         if spec.name == "scip-python":
-            from .python_dependencies import install, workspace_distributions
+            from .analysis.adapters.languages.python.dependencies import (
+                install,
+                workspace_distributions,
+            )
 
             # A nested project's own declarations, not the whole workspace's;
             # the workspace's own packages are read from its source.
@@ -1702,10 +1705,14 @@ def _library_env(spec, parsed, dependencies, directories):
 def _link_protocols(parsed, cwd, env, environ, scratch, timeout):
     """Record in ``parsed`` the classes that satisfy a Protocol of it
     structurally, as the pinned pyright checks them in the environment the
-    index was made in (``deepthought.python_protocols``). Pyright is
+    index was made in
+    (``deepthought.analysis.adapters.languages.python.protocols``). Pyright is
     required here as wherever Python calls are bound."""
-    from .pyright_calls import PYRIGHT_VERSION, locate_pyright
-    from .python_protocols import candidates, link_protocols
+    from .analysis.adapters.languages.python.pyright_calls import (
+        PYRIGHT_VERSION,
+        locate_pyright,
+    )
+    from .analysis.adapters.languages.python.protocols import candidates, link_protocols
 
     if not candidates(parsed):
         return None
@@ -1733,7 +1740,7 @@ _KEPT_AFTER_INSTALL = {"scip-python"}
 _DEPENDENCY_STEPS = {
     "scip-typescript": ("deepthought.js_dependencies",),
     "scip-go": ("deepthought.go_dependencies",),
-    "scip-python": ("deepthought.python_dependencies",),
+    "scip-python": ("deepthought.analysis.adapters.languages.python.dependencies",),
 }
 
 
@@ -2002,7 +2009,10 @@ def _prepared_packages(root, directory, environ, timeout):
 def _prepared_python(root, directory, environ, timeout):
     """The workspace's Python environment for scip-python
     (``python_dependencies.install``), installed once per ``directory``."""
-    from .python_dependencies import install, workspace_distributions
+    from .analysis.adapters.languages.python.dependencies import (
+        install,
+        workspace_distributions,
+    )
 
     record = directory / "python-environment.json"
     if record.is_file():

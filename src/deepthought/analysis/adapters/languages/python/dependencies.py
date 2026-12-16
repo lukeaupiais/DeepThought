@@ -619,7 +619,7 @@ def _environment_slot(requirements, env):
         pip_version = version("pip")
     except Exception:
         return None
-    from .common.cache import cache_directory
+    from deepthought.common.cache import cache_directory
 
     name = sha256(
         json.dumps(

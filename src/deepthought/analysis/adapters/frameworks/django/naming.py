@@ -24,7 +24,7 @@ import sys
 import tempfile
 
 from deepthought.common.cache import cache_directory
-from deepthought.python_dependencies import declared
+from deepthought.analysis.adapters.languages.python.dependencies import declared
 
 _TIMEOUT = 300
 _DJANGO = re.compile(r"^django(\[[^\]]*\])?\s*([<>=!~;].*)?$", re.I)

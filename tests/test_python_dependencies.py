@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 from deepthought import indexers
-from deepthought.python_dependencies import (
+from deepthought.analysis.adapters.languages.python.dependencies import (
     _one_release_each,
     _drop_standard_modules,
     declared,
@@ -188,7 +188,7 @@ class LockfileTest(unittest.TestCase):
         )
 
     def test_a_removed_pin_gets_the_nearest_release(self):
-        from deepthought.python_dependencies import (
+        from deepthought.analysis.adapters.languages.python.dependencies import (
             _available_versions,
             _nearest_version,
         )
@@ -519,7 +519,7 @@ if __name__ == "__main__":
 
 class KeptEnvironmentTests(unittest.TestCase):
     def test_an_install_is_closed_only_when_requirements_pin_every_package(self):
-        from deepthought.python_dependencies import _closed
+        from deepthought.analysis.adapters.languages.python.dependencies import _closed
 
         pinned = {
             "requirements": ["Attrs==25.3.0", "fastapi[standard]>=0.1", "fastapi==0.2"],
@@ -581,7 +581,10 @@ class OneReleaseEachTest(unittest.TestCase):
 
 class StandInTest(unittest.TestCase):
     def test_a_removed_locked_release_is_replaced_without_moving_other_pins(self):
-        from deepthought.python_dependencies import _closed, install
+        from deepthought.analysis.adapters.languages.python.dependencies import (
+            _closed,
+            install,
+        )
 
         with tempfile.TemporaryDirectory() as scratch:
             base = Path(scratch)

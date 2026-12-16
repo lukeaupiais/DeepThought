@@ -10,13 +10,16 @@ import tempfile
 import unittest
 
 from deepthought._scip import scip_pb2
-from deepthought.python_protocols import (
+from deepthought.analysis.adapters.languages.python.protocols import (
     candidates,
     check_source,
     link_protocols,
     satisfied,
 )
-from deepthought.pyright_calls import PyrightUnavailable, locate_pyright
+from deepthought.analysis.adapters.languages.python.pyright_calls import (
+    PyrightUnavailable,
+    locate_pyright,
+)
 
 PREFIX = "scip-python python app 0 "
 PROTOCOL = "scip-python python python-stdlib 3.11 typing/Protocol#"

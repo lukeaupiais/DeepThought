@@ -139,9 +139,10 @@ class Definition:
     implements: tuple[str, ...] | None = None
     # SCIP definitions: the symbols of other packages the index records as
     # implementing this one (``is_implementation`` relationships of its
-    # external symbols: an installed class satisfying a Python Protocol of
-    # the repository, as ``deepthought.python_protocols`` records it). None
-    # elsewhere, or when there is none.
+    # external symbols: an installed class satisfying a Python Protocol of the
+    # repository, as
+    # ``deepthought.analysis.adapters.languages.python.protocols`` records it).
+    # None elsewhere, or when there is none.
     implemented_by: tuple[str, ...] | None = None
     # Go, JavaScript, TypeScript and Python: True for a function literal
     # named by where it is written (``syntax.function_literal``): passed to

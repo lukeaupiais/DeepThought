@@ -3,9 +3,10 @@ sources with ``ast``, as plain data.
 
 Python's ``ast`` parses only the syntax of the interpreter it runs in, so a
 project written for a newer Python is read by that newer interpreter
-(``deepthought.python_runtime``). This module therefore uses the standard
-library only and also runs as a script: it reads ``{path: text}`` as JSON on
-standard input and writes the facts as JSON on standard output.
+(``deepthought.analysis.adapters.languages.python.runtime``). This module
+therefore uses the standard library only and also runs as a script: it reads
+``{path: text}`` as JSON on standard input and writes the facts as JSON on
+standard output.
 """
 
 import ast
@@ -15,9 +16,11 @@ import os
 import sys
 
 try:
-    from .analysis.adapters.frameworks.fastapi.dependencies import dependency_facts
-    from .python_parameter_calls import parameter_facts
-    from .analysis.adapters.frameworks.pytest.fixtures import fixture_uses
+    from deepthought.analysis.adapters.frameworks.fastapi.dependencies import (
+        dependency_facts,
+    )
+    from .parameter_calls import parameter_facts
+    from deepthought.analysis.adapters.frameworks.pytest.fixtures import fixture_uses
 except ImportError:  # Run as a script by another interpreter.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from fastapi_dependencies import dependency_facts

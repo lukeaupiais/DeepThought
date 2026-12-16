@@ -4,11 +4,12 @@ through the parameter they are bound to, as plain data.
 ``def apply(f, x): return f(x)`` called as ``apply(double, 3)`` runs
 ``double``: Python binds the argument to the parameter ``f``, and the call
 ``f(x)`` calls whatever ``f`` holds. No maintained tool answers this for
-Python: pyright and scip-python resolve names, not the values flowing into
-a parameter, and the points-to call graph tools (PyCG, archived in 2023;
-pytype, retired in 2024) do not run on current Python. So this rule is
-written here, as Python's own argument binding over the parse tree, and
-links only names an index resolves (``deepthought.python_value_calls``).
+Python: pyright and scip-python resolve names, not the values flowing into a
+parameter, and the points-to call graph tools (PyCG, archived in 2023; pytype,
+retired in 2024) do not run on current Python. So this rule is written here, as
+Python's own argument binding over the parse tree, and links only names an
+index resolves
+(``deepthought.analysis.adapters.languages.python.value_calls``).
 
 Per file, it reads:
 
@@ -26,10 +27,10 @@ Per file, it reads:
   its last name is written), with the function it decorates, which Python
   passes to it.
 
-Calls are known by where they start and end, other names by where they
-are written, in 1-based lines and 0-based UTF-8 byte columns. This module
-uses the standard library only, so it also runs in the Python that the
-repository declares (``deepthought.python_ast_facts``).
+Calls are known by where they start and end, other names by where they are
+written, in 1-based lines and 0-based UTF-8 byte columns. This module uses the
+standard library only, so it also runs in the Python that the repository
+declares (``deepthought.analysis.adapters.languages.python.ast_facts``).
 """
 
 import ast

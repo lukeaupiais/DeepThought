@@ -23,7 +23,7 @@ mcp = [
   "neo4j-rust-ext==5.28.8.0; python_version < '3.14'",
 ]
 # uv provides the Python a project declares, so its sources are read by the
-# syntax they are written in (deepthought.python_runtime).
+# syntax they are written in (deepthought.analysis.adapters.languages.python.runtime).
 python = [
   "tree-sitter==0.25.2",
   "tree-sitter-python==0.25.0",

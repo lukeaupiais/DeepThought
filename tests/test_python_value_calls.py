@@ -1,5 +1,5 @@
 """Python calls through a parameter link to the functions passed to it
-(deepthought.python_value_calls)."""
+(deepthought.analysis.adapters.languages.python.value_calls)."""
 
 import asyncio
 import importlib.util
@@ -11,7 +11,9 @@ from uuid import uuid4
 
 from deepthought import indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
-from deepthought.python_parameter_calls import parameter_facts
+from deepthought.analysis.adapters.languages.python.parameter_calls import (
+    parameter_facts,
+)
 
 SOURCE = """\
 import functools
