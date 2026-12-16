@@ -104,7 +104,7 @@ class GraphPlanTests(unittest.TestCase):
                 "line": 9,
                 "name": "B",
                 "kind": "retest",
-                "verdict": "not_affected",
+                "verdict": "covered",
                 "reason": "reads only",
                 "steps": ["s-1"],
             },
@@ -145,15 +145,11 @@ class GraphPlanTests(unittest.TestCase):
 
     def test_each_place_is_drawn_with_its_decision(self):
         places = graph_plan_places(self.EXPORT)
-        self.assertEqual(
-            [p["role"] for p in places], ["change", "not_affected", "open"]
-        )
+        self.assertEqual([p["role"] for p in places], ["change", "covered", "open"])
         self.assertEqual(places[1]["reason"], "reads only")
         self.assertTrue(places[2]["endpoint"]["is_file"])
         summary = graph_plan_summary("graph:plan-1", self.EXPORT, places, "s2")
-        self.assertEqual(
-            summary["places"], {"change": 1, "covered": 0, "not_affected": 1, "open": 1}
-        )
+        self.assertEqual(summary["places"], {"change": 1, "covered": 1, "open": 1})
         self.assertEqual(summary["steps"], 2)
         self.assertTrue(summary["other_snapshot"])
 

@@ -35,7 +35,6 @@ place the plan reaches with the decision in force for it:
 - ``change``: the place needs its own work (a step's own target, or
   decided so);
 - ``covered``: a step already handles it;
-- ``not_affected``: decided unaffected, with a reason;
 - ``open``: the plan reaches it and nothing has been decided yet.
 """
 
@@ -45,7 +44,7 @@ from pathlib import Path
 # Places listed per kind; the totals are always given.
 PLAN_PLACES = 500
 ROLES = ("edit", "gap", "covered")
-GRAPH_ROLES = ("change", "covered", "not_affected", "open")
+GRAPH_ROLES = ("change", "covered", "open")
 GRAPH_PREFIX = "graph:"
 REVIEW_ROLES = ("done", "missing", "unplanned")
 DIFF_SUFFIXES = (".diff", ".patch")
@@ -447,7 +446,6 @@ NOTE_ORDER = (
     "change",
     "open",
     "covered",
-    "not_affected",
 )
 NOTES_PER_BOX = 6
 # Within one decision, a place a step names comes before one it reaches.

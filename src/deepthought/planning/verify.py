@@ -9,7 +9,6 @@ made on with the snapshot after the change:
 - **missed**: a place the plan says changes (a step, a suggested edit, a
   decision ``change``, or an undecided place in a file the plan changes, as
   the plan's final answer counts it) whose code is exactly as it was;
-- **contradicted**: a place decided ``not_affected`` whose code changed;
 - **open, changed**: a place the plan left open whose code changed;
 - **unplanned, changed**: a declaration whose code changed that the plan
   holds no verdict on (tests left out).
@@ -141,7 +140,7 @@ def compare(places, before_rows, after_rows, *, is_test=_is_test):
         p["file"] for p in places if p.get("verdict") in CHANGES and p.get("file")
     }
     claimed = set()
-    out = {"missed": [], "contradicted": [], "open_changed": [], "done": 0, "kept": 0}
+    out = {"missed": [], "open_changed": [], "done": 0}
     unmatched = 0
     for p in places:
         if is_test(p.get("file")):
@@ -169,11 +168,6 @@ def compare(places, before_rows, after_rows, *, is_test=_is_test):
                 out["missed"].append(line)
             elif st != "unknown":
                 out["done"] += 1
-        elif verdict == "not_affected":
-            if st in ("changed", "gone"):
-                out["contradicted"].append(line)
-            else:
-                out["kept"] += 1
         elif verdict == "open" and st in ("changed", "gone"):
             out["open_changed"].append(line)
 
@@ -193,7 +187,6 @@ def compare(places, before_rows, after_rows, *, is_test=_is_test):
     out["summary"] = (
         f"{out['done']} of {must} place(s) the plan changes were changed, "
         f"{len(out['missed'])} left as they were; "
-        f"{len(out['contradicted'])} decided not affected changed anyway; "
         f"{len(out['open_changed'])} open place(s) changed; "
         f"{len(unplanned)} declaration(s) changed that the plan holds no "
         "verdict on (tests left out)."
