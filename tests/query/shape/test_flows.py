@@ -63,9 +63,34 @@ class BuildCardsTests(unittest.TestCase):
             facts,
             options.pop("carries", {}),
             options.pop("users", {}),
-            set(),
+            options.pop("truncated", set()),
             options.pop("left", {}),
+            options.pop("before", None),
         )
+
+    def test_a_route_runs_its_middleware_before_the_handler(self):
+        auth = _fact("CALLS", "verify", line=3, decides="answer:stops")
+        (card,) = self.cards(
+            {"check": [auth]},
+            reach={"guard": {"guard": [], "check": [3]}},
+            before={("h", "c"): ["guard"]},
+            truncated={"guard"},
+            left={"guard": 2},
+        )
+        self.assertEqual(card["runs"], 4)
+        self.assertEqual([c["what"] for c in card["checks"]], ["verify"])
+        # The middleware's walk counts toward the flow's own.
+        self.assertFalse(card["complete"])
+        self.assertEqual(card["left_process"], 2)
+
+    def test_middleware_of_another_contract_is_not_run(self):
+        (card,) = self.cards(
+            {"check": [_fact("CALLS", "verify", decides="answer:stops")]},
+            reach={"guard": {"guard": [], "check": [3]}},
+            before={("h", "other"): ["guard"]},
+        )
+        self.assertEqual(card["runs"], 2)
+        self.assertEqual(card["checks"], [])
 
     def test_a_flow_collects_what_its_declarations_do(self):
         (card,) = self.cards(
