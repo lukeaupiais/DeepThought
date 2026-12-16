@@ -1,0 +1,43 @@
+---
+/**
+ * A design-document figure: a full-width SVG drawing with a caption.
+ *
+ * Put the SVG in the default slot and the caption in the `caption` slot. The
+ * drawings use `currentColor` for ink and `var(--bg)` / `var(--soft)` for
+ * fills, so they follow the site's light and dark themes. Their labels are set
+ * in Archivo, which the site serves itself.
+ *
+ * ```astro
+ * <Figure>
+ *   <svg viewBox="0 0 1200 400">…</svg>
+ *   <Fragment slot="caption">What the drawing shows.</Fragment>
+ * </Figure>
+ * ```
+ */
+import '@fontsource-variable/archivo/wdth.css';
+---
+
+<figure class="design-figure">
+	<slot />
+	<figcaption><slot name="caption" /></figcaption>
+</figure>
+
+<style>
+	.design-figure {
+		--bg: var(--sl-color-bg);
+		--soft: light-dark(#f3f3f3, #1a1a1a);
+		color: var(--sl-color-white);
+		margin-block: 1.5rem;
+	}
+	.design-figure :global(svg) {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	figcaption {
+		margin-top: 0.5rem;
+		max-width: 84ch;
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-sm);
+	}
+</style>

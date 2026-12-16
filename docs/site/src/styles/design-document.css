@@ -1,0 +1,32 @@
+/*
+ * Styles for the design documents in src/content/docs/design/. Import this
+ * file from a design document's MDX page; it applies only to pages that do.
+ */
+
+/* Design documents carry full-width drawings with small labels: give them a
+   wider content column. */
+:root {
+	--sl-content-width: 77.5rem;
+}
+
+/* How a link was made, as a small outlined label: resolved, pattern matched,
+   name matched or skipped. */
+.ev {
+	display: inline-block;
+	padding: 0 0.45em;
+	border: 1px solid currentColor;
+	font-size: 0.75rem;
+	white-space: nowrap;
+}
+.ev.r {
+	color: light-dark(#2e7d32, #81c784);
+}
+.ev.p {
+	color: light-dark(#3949ab, #8c9eff);
+}
+.ev.n {
+	color: light-dark(#c62828, #ff6b6b);
+}
+.ev.s {
+	color: var(--sl-color-gray-3);
+}

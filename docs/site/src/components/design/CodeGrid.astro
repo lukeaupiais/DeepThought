@@ -1,0 +1,17 @@
+---
+/** Code blocks side by side, one column each, stacking on narrow screens. */
+---
+
+<div class="code-grid"><slot /></div>
+
+<style>
+	.code-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+		gap: 1rem;
+		align-items: start;
+	}
+	.code-grid > :global(*) {
+		margin-top: 0 !important;
+	}
+</style>

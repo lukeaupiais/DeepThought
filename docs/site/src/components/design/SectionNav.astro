@@ -1,0 +1,43 @@
+---
+/**
+ * A row of links to a long page's sections. On wide screens it stays under
+ * the site header while the page scrolls.
+ */
+interface Props {
+	links: { href: string; label: string }[];
+}
+
+const { links } = Astro.props;
+---
+
+<nav class="section-nav" aria-label="Sections">
+	{links.map(({ href, label }) => <a href={href}>{label}</a>)}
+</nav>
+
+<style>
+	.section-nav {
+		display: flex;
+		gap: 1.125rem;
+		overflow-x: auto;
+		padding-block: 0.625rem;
+		border-bottom: 1px solid var(--sl-color-hairline);
+		background: var(--sl-color-bg);
+		font-size: var(--sl-text-sm);
+		white-space: nowrap;
+	}
+	a {
+		flex: none;
+		color: var(--sl-color-white);
+		text-decoration: none;
+	}
+	a:hover {
+		color: var(--sl-color-text-accent);
+	}
+	@media (min-width: 50em) {
+		.section-nav {
+			position: sticky;
+			top: var(--sl-nav-height);
+			z-index: 5;
+		}
+	}
+</style>
