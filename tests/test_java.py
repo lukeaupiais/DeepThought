@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought import AnalysisResult, analyze_repository
-from deepthought.models import CallSite, Definition
+from deepthought.core.models import CallSite, Definition
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.calls import (
     CALL_SELF_METHOD,

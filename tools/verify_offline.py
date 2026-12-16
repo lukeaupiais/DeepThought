@@ -72,7 +72,7 @@ for name in ('tree_sitter', 'google.protobuf', 'neo4j', 'torch', 'sentence_trans
 from hashlib import sha256
 import subprocess, tempfile
 from deepthought import AnalysisResult, check_source_consistency
-from deepthought.models import FileCoverage
+from deepthought.core.models import FileCoverage
 content = (root / 'python/main.py').read_bytes()
 source = AnalysisResult('core', 'core-snapshot', 'succeeded', (),
     (FileCoverage('python/main.py', 'python', 'analyzed', sha256(content).hexdigest()),),

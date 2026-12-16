@@ -2,7 +2,7 @@ import json
 import math
 import unittest
 
-from deepthought.analysis_tools.contracts import NodeData, RelationshipData, _json
+from deepthought.core.tools.contracts import NodeData, RelationshipData, _json
 
 
 class _Text(str):

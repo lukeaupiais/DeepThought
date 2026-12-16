@@ -41,8 +41,8 @@ from uuid import uuid4
 
 from . import answer_format as fmt
 from . import blast_radius as br
-from . import call_budget
-from . import code_identity as ci
+from .common import call_budget
+from .core import code_identity as ci
 from . import plan_apply as apply_
 from . import plan_check as pc
 from . import plan_docs as docs_

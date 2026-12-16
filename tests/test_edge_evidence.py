@@ -16,7 +16,7 @@ from deepthought.analysis_tools import (
     ToolExecutionMetadata,
     TreeSitterTool,
 )
-from deepthought.analysis_tools.evidence import (
+from deepthought.core.tools.evidence import (
     EVIDENCE_TYPES,
     EvidenceRule,
     get_rule,

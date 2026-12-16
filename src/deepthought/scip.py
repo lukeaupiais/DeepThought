@@ -13,8 +13,8 @@ import stat
 
 from dataclasses import fields as _dataclass_fields, replace
 
-from .canonical_json import Records, json_sha256
-from .models import (
+from .common.canonical_json import Records, json_sha256
+from .core.models import (
     AnalysisResult,
     Definition,
     Diagnostic,

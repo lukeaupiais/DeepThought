@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import deepthought
 from deepthought import analyze_repository
-from deepthought.analysis_tools.evidence import registered_rules
+from deepthought.core.tools.evidence import registered_rules
 from deepthought.calls import (
     CALL_IMPORTED_NAME,
     CALL_JS_MEMBER_CHAIN,
@@ -30,7 +30,7 @@ from deepthought.calls import (
     PYTHON_CALL_SUPER,
     resolve_calls,
 )
-from deepthought.models import AnalysisResult, CallSite, FileCoverage
+from deepthought.core.models import AnalysisResult, CallSite, FileCoverage
 from deepthought.ts_modules import with_compiler_modules
 
 FIXTURES = Path(__file__).parent / "fixtures"

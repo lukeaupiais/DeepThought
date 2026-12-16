@@ -16,7 +16,7 @@ scip-python index resolves the receiver name to; URLs are folded by
 from collections import defaultdict
 import re
 
-from ..definition_files import in_file
+from ..core.definition_files import in_file
 from ..syntax import decorated_members, identifier
 from .folding import (
     ALTERNATIVES,

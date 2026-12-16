@@ -3,7 +3,7 @@
 import re
 import unittest
 
-from deepthought.source_roles import ROLE_PATTERNS, exclusion_pattern, source_roles
+from deepthought.core.source_roles import ROLE_PATTERNS, exclusion_pattern, source_roles
 
 PATHS = {
     "src/main.py": [],

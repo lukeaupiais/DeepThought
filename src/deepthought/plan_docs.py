@@ -37,7 +37,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import code_identity as ci
+from .core import code_identity as ci
 
 STATUSES = ("proposed", "accepted", "superseded", "rejected")
 _TEXT = ("title", "context", "rationale", "status", "supersedes")

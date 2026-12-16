@@ -13,8 +13,8 @@ import subprocess
 import tempfile
 import time
 
-from . import scratch as scratch_directories
-from .models import is_relative_file
+from .common import scratch as scratch_directories
+from .core.models import is_relative_file
 
 
 def _digest(value):

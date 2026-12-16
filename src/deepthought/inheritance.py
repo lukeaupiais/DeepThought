@@ -18,7 +18,7 @@ from .calls import (
     _RustPaths,
     name_bindings,
 )
-from .models import AnalysisResult
+from .core.models import AnalysisResult
 
 BASE_LEXICAL_NAME = "tree-sitter.base-lexical-name"
 BASE_IMPORTED_NAME = "tree-sitter.base-imported-name"

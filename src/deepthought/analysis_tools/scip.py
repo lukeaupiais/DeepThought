@@ -17,21 +17,21 @@ import re
 from pathlib import Path
 import time
 
-from ..path_patterns import matches_any
+from ..common.path_patterns import matches_any
 from .._version import __version__
 from ..graph import compose_graph
 from ..scip import ingest_scip
 from ..indexers import INDEXERS, LANGUAGE_SUFFIXES, validate_receipt
 from ..scip_indexing import validate_index
-from .base import AnalysisTool, ToolCapability, ToolMetadata
-from .contracts import (
+from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from ..core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from .evidence import EvidenceRule, register_rule
-from .registry import register_tool
+from ..core.tools.evidence import EvidenceRule, register_rule
+from ..core.tools.registry import register_tool
 
 CONTAINS_RULE = register_rule(
     EvidenceRule(

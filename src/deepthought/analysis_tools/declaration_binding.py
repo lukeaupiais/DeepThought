@@ -7,8 +7,8 @@ same file bytes. Ranges are compared in the indexer's own column encoding, and
 files by their sha256, so different bytes never bind.
 """
 
-from .contracts import RelationshipData
-from .evidence import EvidenceRule, register_rule
+from ..core.tools.contracts import RelationshipData
+from ..core.tools.evidence import EvidenceRule, register_rule
 
 BINDING_RULE = register_rule(
     EvidenceRule(

@@ -346,7 +346,7 @@ def code_addresses(root, components):
     build context: a Compose service's, a workload's Skaffold artifact's),
     each file read for the units of the nearest context above it; test
     files (``source_roles``) are left out."""
-    from .source_roles import source_roles
+    from .core.source_roles import source_roles
 
     root = Path(root)
     contexts = {}

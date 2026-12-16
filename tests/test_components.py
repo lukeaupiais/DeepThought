@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from deepthought import deploy_facts
 from deepthought.analysis_tools import ComponentsTool, TreeSitterTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.core.tools.evidence import get_rule
 from deepthought.components import (
     Component,
     enclosing_components,
@@ -678,7 +678,7 @@ class SharedClientTests(unittest.TestCase):
 class MessagingContractTests(unittest.TestCase):
     def test_consumers_use_the_publishers_package(self):
         from deepthought.analysis_tools.components import bind_contract_users
-        from deepthought.analysis_tools.contracts import NodeData, RelationshipData
+        from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def package(root):
             manifest = root + "/go.mod"
@@ -749,7 +749,7 @@ class MessagingContractTests(unittest.TestCase):
 
     def test_code_in_no_package_counts_in_its_build_context_units(self):
         from deepthought.analysis_tools.components import bind_contract_users
-        from deepthought.analysis_tools.contracts import NodeData, RelationshipData
+        from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def component(kind, manifest, name, root=None):
             properties = {
@@ -1642,7 +1642,7 @@ class WorkloadPackageTests(unittest.TestCase):
 class TableOwnerTests(unittest.TestCase):
     def test_the_declaring_code_owns_the_table(self):
         from deepthought.analysis_tools.components import bind_table_owners
-        from deepthought.analysis_tools.contracts import NodeData, RelationshipData
+        from deepthought.core.tools.contracts import NodeData, RelationshipData
 
         def component(kind, manifest, name, root=None):
             properties = {
