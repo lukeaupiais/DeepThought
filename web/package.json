@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build --mode embedded",
     "check": "tsc --noEmit && tsc -p vscode --noEmit",
     "test": "vitest run",
     "build:vscode": "tsc --noEmit && vite build -c vite.vscode.config.ts && tsc -p vscode",
