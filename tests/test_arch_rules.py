@@ -183,6 +183,7 @@ class RuleGraphTests(unittest.IsolatedAsyncioTestCase):
             steps=[
                 {
                     "op": "add",
+                    "uses": [],
                     "name": "export_tasks",
                     "target": "web/views.py",
                     "links": ["READS task"],
