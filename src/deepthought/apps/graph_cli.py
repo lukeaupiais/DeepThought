@@ -451,6 +451,13 @@ def parser():
         "contains this text",
     )
     flows.add_argument("--format", choices=("text", "json"), default="text")
+    flow_changes = commands.add_parser(
+        "flow-changes",
+        help="What a plan layer does to the flows: each flow it reaches, "
+        "marked proven, blind, look here, added or removed",
+    )
+    flow_changes.add_argument("--layer", required=True)
+    flow_changes.add_argument("--format", choices=("text", "json"), default="text")
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -1169,6 +1176,15 @@ async def _execute(args, scip_report, scip_indexes):
             from ..query.shape.cards import cards_text
 
             return {"flows": cards_text(found)}
+        if args.command == "flow-changes":
+            from ..planning.layer_checks import flow_changes
+
+            found = await flow_changes(service, args.layer)
+            if args.format == "json":
+                return found
+            from ..query.shape.cards import changes_text
+
+            return {"flow_changes": changes_text(found)}
         if args.command == "blast-radius":
             return await service.get_blast_radius(
                 args.subject,

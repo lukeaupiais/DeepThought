@@ -208,3 +208,32 @@ async def rule_breaks(service, layer_id, diff=None, *, rules=None):
         service, info["repo_url"], info["base"], proposed_links(diff), rules
     )
     return found
+
+
+async def flow_changes(service, layer_id, **options):
+    """What the layer does to the system's flows: each flow it reaches,
+    marked proven, blind, look here, added or removed
+    (``query.shape.compare``), read from the layer's checkout and the
+    snapshot it sits on."""
+    from ..query.shape.compare import flow_changes as compare_flows
+    from ..query.shape.walk import Reader, snapshot_reader
+
+    info = await layers.layer(service, layer_id)
+    params = await layers.visibility(service, layer_id)
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction()
+        try:
+            found = await compare_flows(
+                snapshot_reader(tx, info["repo_url"], info["base"]),
+                Reader(tx, params),
+                params["__dt_touched"],
+                params["__dt_visible"],
+                **options,
+            )
+        finally:
+            await tx.rollback()
+    return {"layer": layer_id, "snapshot": info["base"], **found}
