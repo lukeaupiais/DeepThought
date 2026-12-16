@@ -649,8 +649,12 @@ async def _blind_spots(plan):
         ]
     out["meaning"] = (
         "The graph proves who uses what the plan changes; it cannot prove "
-        "that code which still fits does what you mean. That is the reason "
-        "each kept place is decided by you."
+        "that code which still fits does what you mean. That is why the "
+        "places using a changed result are listed to check."
+        if _exact()
+        else "The graph proves who uses what the plan changes; it cannot "
+        "prove that code which still fits does what you mean. That is the "
+        "reason each kept place is decided by you."
     )
     return out
 
@@ -1315,8 +1319,13 @@ def _not_green(reached, decided):
     """What keeps a plan from green: places a statement reaches and
     must-change places with no decision or step."""
     open_ = _open(reached, decided)
+    # Places that use a changed result are listed to check, whatever is
+    # decided: no decision is owed on them (the graph cannot tell whether
+    # the new meaning still fits, and no agent's word takes them out).
     stated = [
-        r for r in open_.values() if r["kind"] == "stated" and not r["place"].test
+        r
+        for r in open_.values()
+        if r["kind"] == "stated" and not r["place"].test and not _exact()
     ]
     must = [r for r in open_.values() if r["kind"] in _MUST and not r["place"].test]
     out = []
@@ -2867,7 +2876,20 @@ async def _shape_step(plan, c, edit, added, earlier):
                 choice = shape.choice_for(c, d)
                 if choice not in shape.CHOICES:
                     asks.append(shape.break_ask(d, "the step says so"))
-                elif choice == "change" and d["user_files"] > 1 and not c.get("reason"):
+                elif choice in ("optional", "default") and _exact():
+                    # Whether callers may leave the new parameters out is
+                    # read from the header, never taken on the step's word.
+                    asks.append(
+                        f"{d['name']}: callers {choice} is read from the new "
+                        "header: give it (signature), with the new parameters' "
+                        "default, optional or variadic marks"
+                    )
+                elif (
+                    choice == "change"
+                    and d["user_files"] > 1
+                    and not c.get("reason")
+                    and not _exact()
+                ):
                     asks.append(
                         f"{d['name']}: changing all {d['users']} user(s) in "
                         f"{d['user_files']} files needs reason: why optional, "
@@ -2960,7 +2982,7 @@ async def _shape_step(plan, c, edit, added, earlier):
         if choice not in shape.CHOICES:
             asks.append(shape.break_ask(d, why))
         elif choice == "change":
-            if d["user_files"] > 1 and not c.get("reason"):
+            if d["user_files"] > 1 and not c.get("reason") and not _exact():
                 asks.append(
                     f"{d['name']}: changing all {d['users']} user(s) in "
                     f"{d['user_files']} files needs reason: why optional, default "
@@ -3591,10 +3613,8 @@ async def _edit_plan(
                 record, {"kind": "add_step", "steps": added}, says, author
             )
         # A step given with replaces=[ids] rewords those steps: they go in
-        # the same change, unless the new wording drops places they broke.
-        kept_steps = await _replace_steps(
-            record, given, refused, bool(added), reason, author
-        )
+        # the same change, and the graph re-derives what the plan reaches.
+        kept_steps = await _replace_steps(record, given, refused, bool(added), author)
         if kept_steps:
             lines.append(kept_steps)
             says = "; ".join(lines)
@@ -3654,37 +3674,13 @@ async def _edit_plan(
                 "the plan has no step " + ", ".join(repr(r) for r in unknown)
             )
         removed = list(dict.fromkeys(removed))
-        lost = _forced_lost(record, removed) if _exact() else []
-        if lost and not (reason or "").strip():
-            # The places a step provably breaks are the graph's to decide,
-            # not the agent's: dropping the step that brought them is a
-            # design choice, so it is made with a reason, never silently.
-            shown = lost[:_WIDE_SHOWN]
-            return {
-                "plan": plan,
-                "not_removed": removed,
-                "says": (
-                    f"Removing {', '.join(removed)} drops {len(lost)} place(s) "
-                    "the graph found must change with "
-                    + ("them" if len(removed) > 1 else "it")
-                    + ": "
-                    + "; ".join(shown)
-                    + (
-                        f"; and {len(lost) - len(shown)} more"
-                        if len(lost) > len(shown)
-                        else ""
-                    )
-                    + ". If the design no longer needs them, remove again with a "
-                    "reason saying what replaces the change; to reword a step, "
-                    "add it again with replaces=[its id] instead."
-                ),
-            }
+        # Removing a step is a design choice: the graph re-derives what the
+        # plan reaches without it.
         for step_id in removed:
             await ps.drop_edit(service, session_id, step_id)
             commit = await _commit(
                 record,
-                {"kind": "remove_step", "step": step_id}
-                | ({"reason": reason.strip()} if lost and reason else {}),
+                {"kind": "remove_step", "step": step_id},
                 f"remove {step_id}",
                 author,
             )
@@ -3715,6 +3711,22 @@ async def _edit_plan(
             }
         if verdict not in VERDICTS:
             raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
+        if verdict == "not_affected" and _exact():
+            # What the change does not affect is the graph's to say: a place
+            # leaves the plan only when the plan's design no longer reaches
+            # it, never on the agent's word.
+            return {
+                "plan": plan,
+                "not_decided": (
+                    "not_affected is not a verdict: the graph decides what a "
+                    "change reaches. To take places out, change the design "
+                    "(name only the parts that change, give new parameters a "
+                    "default, add new code beside the old instead of changing "
+                    "it, or remove the step) and the graph re-derives what it "
+                    "reaches. Places that use a changed result stay listed to "
+                    "check."
+                ),
+            }
         if verdict == "not_affected" and not (reason or "").strip():
             raise ValueError(
                 "not_affected needs a reason: why this place does not change"
@@ -4298,7 +4310,9 @@ async def _check_plan(
         if report and not _engine_answer():
             out["final_answer"] = final_answer(await export_plan(service, plan, branch))
     if report and _engine_answer():
-        questions = _questions(reached, decided)
+        # Places in the files the plan changes count as changing; with the
+        # exact rules nothing can take them out, so nothing is asked.
+        questions = [] if _exact() else _questions(reached, decided)
         if questions:
             out["questions"] = questions
         group_questions = _group_questions(reached, decided)
@@ -4597,8 +4611,8 @@ def _noted(reached, decided):
     ]
 
 
-async def _replace_steps(plan, given, refused, any_added, reason, author):
-    """Drop the steps the given steps replace; answer with what was kept."""
+async def _replace_steps(plan, given, refused, any_added, author):
+    """Drop the steps the given steps replace, in the same change."""
     current = _steps(plan)
     replaced = []
     for edit in given:
@@ -4611,44 +4625,15 @@ async def _replace_steps(plan, given, refused, any_added, reason, author):
         replaced += [i for i in ids if i in current and i not in replaced]
     if not replaced:
         return ""
-    lost = _forced_lost(plan, replaced) if _exact() else []
-    if lost and not (reason or "").strip():
-        return (
-            f"kept {', '.join(replaced)}: the new wording drops {len(lost)} "
-            f"place(s) it must change ({'; '.join(lost[:_WIDE_SHOWN])}); "
-            "replace again with a reason if the design no longer needs them"
-        )
     for step_id in replaced:
         await ps.drop_edit(plan["service"], plan["session_id"], step_id)
         await _commit(
             plan,
-            {"kind": "remove_step", "step": step_id}
-            | ({"reason": reason.strip()} if lost and reason else {}),
+            {"kind": "remove_step", "step": step_id},
             f"remove {step_id} (replaced)",
             author,
         )
     return f"replaced {', '.join(replaced)}"
-
-
-def _forced_lost(plan, removed):
-    """The places the removed steps provably break (their forced sites)
-    that no remaining step forces or changes, as ``file:line name``."""
-    if "session_id" not in plan:
-        return []
-    edits = ps._session(plan["service"], plan["session_id"])["edits"]
-    kept = set()
-    for edit_id, state in edits.items():
-        if edit_id in removed:
-            continue
-        kept.update(state.get("forced") or ())
-        kept.update(state.get("seeds") or ())
-    lost = {}
-    for edit_id in removed:
-        for node, site in ((edits.get(edit_id) or {}).get("forced") or {}).items():
-            if node not in kept:
-                line = min(site.get("lines") or [0])
-                lost[node] = f"{site.get('file')}:{line} {site.get('name')}"
-    return sorted(lost.values())
 
 
 def _dropped(before, after, decided, what):
@@ -5052,7 +5037,11 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
     left = block(open_)
     if left:
         parts.append(
-            "## Reached by the change, no decision yet (counted as changing)\n"
+            (
+                "## Uses what the change changes (check each at the line shown)\n"
+                if _exact()
+                else "## Reached by the change, no decision yet (counted as changing)\n"
+            )
             + "\n".join(left)
         )
     return "\n\n".join(parts) + "\n"
