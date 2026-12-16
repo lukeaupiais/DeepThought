@@ -15,3 +15,7 @@ npm run dev       # http://localhost:4321, reloads on save
 npm run build     # static site in dist/
 npm run preview   # serve the built site
 ```
+
+Where pages go, which format to use and how to add a custom HTML page are
+described in `src/content/docs/contributing/writing-docs.mdx` (the
+"Writing documentation" page on the site).
