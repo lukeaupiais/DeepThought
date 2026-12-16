@@ -41,7 +41,16 @@ const KIND_WORDS: Record<string, string> = {
 export function contractLineWords(line: Pick<Line, 'contracts'>): string {
   const kinds = [...new Set(line.contracts.map((c) => c.kind))];
   const kind = kinds.length === 1 ? contractKindWords(kinds[0]).replace(/ method$/, '') : '';
-  if (line.contracts.length > 2) return `${line.contracts.length} ${kinds.length === 1 ? `${contractKindWords(kinds[0])}s` : 'contracts'}`;
+  if (line.contracts.length > 2) {
+    // Two kinds are counted each (a table and its columns); more are only counted.
+    if (kinds.length === 2) {
+      return kinds
+        .map((k) => [k, line.contracts.filter((c) => c.kind === k).length] as const)
+        .map(([k, n]) => `${n} ${contractKindWords(k)}${n === 1 ? '' : 's'}`)
+        .join(', ');
+    }
+    return `${line.contracts.length} ${kinds.length === 1 ? `${contractKindWords(kinds[0])}s` : 'contracts'}`;
+  }
   const names = line.contracts.map((c) => (/^(Grpc|JsonRpc)Method$/.test(c.kind) && c.name.includes('/') ? c.name.slice(c.name.lastIndexOf('/') + 1) : c.name));
   return kind && !/^HTTP route$/.test(kind) ? `${names.join(', ')} · ${kind}` : names.join(', ');
 }
@@ -182,7 +191,9 @@ export function centreDetails(b: Box, boxes: (Box & { layer?: string })[], lines
       (other.layer === 'data' ? out.data : out.serves).push({ words, other: other.name });
     } else if (l.from === b.id && byId.has(l.to)) {
       const other = byId.get(l.to)!;
-      (other.layer === 'data' || other.group === 'contract' ? out.data : out.calls).push({ words, other: other.name });
+      // A box standing for every contract of one kind is named by what it holds.
+      const name = other.group === 'contract' && other.contracts !== undefined ? `${other.contracts} ${contractKindWords(other.kind)}${other.contracts === 1 ? '' : 's'}` : other.name;
+      (other.layer === 'data' || other.group === 'contract' ? out.data : out.calls).push({ words, other: name });
     }
   }
   return out;
@@ -892,7 +903,7 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
   // What it serves or calls through contracts sits outside it: dashed, named by what it is.
   const shown = view.boxes.map((b) =>
     b.group === 'contract' && b.contracts !== undefined
-      ? { ...b, name: `${b.contracts} ${contractKindWords(b.kind)}${b.contracts === 1 ? '' : 's'}`, outside: true, role: `nothing else uses ${b.contracts === 1 ? 'it' : 'them'}` }
+      ? { ...b, name: `${b.contracts} ${contractKindWords(b.kind)}${b.contracts === 1 ? '' : 's'}`, outside: true, role: b.also_used_by?.length ? `also used by ${b.also_used_by.map(shortName).join(', ')}` : `nothing else uses ${b.contracts === 1 ? 'it' : 'them'}` }
       : b.group === 'outside' && b.open?.component && !b.open.path
         ? { ...b, name: shortName(b.name), outside: true, role: KIND_WORDS[b.kind] ?? kindWords(b.kind) }
         : b,
@@ -911,7 +922,9 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
       <p className="dt-muted dt-small">
         {whole ? KIND_WORDS[view.scope.component_kind] ?? view.scope.component_kind.replace(/_/g, ' ') : `${view.scope.kind === 'file' ? 'file' : 'folder'} in ${shortName(view.scope.component_name)}`}
         {' · '}
-        {folders} folder{folders === 1 ? '' : 's'} · {files} file{files === 1 ? '' : 's'}
+        {view.scope.kind === 'file'
+          ? `${inside.length} declaration${inside.length === 1 ? '' : 's'}`
+          : `${folders} folder${folders === 1 ? '' : 's'} · ${files} file${files === 1 ? '' : 's'}`}
       </p>
       <Focused
         boxes={drawnBoxes}

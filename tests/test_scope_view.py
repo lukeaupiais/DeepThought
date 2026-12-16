@@ -198,6 +198,44 @@ class FolderTests(unittest.TestCase):
             {b["id"]: b["group"] for b in view["boxes"]}["repo::web"], "outside"
         )
 
+    def test_a_contract_box_names_the_other_parts_that_use_it(self):
+        def table(source, relation):
+            return {
+                "type": relation,
+                "source": source,
+                "properties": {
+                    "evidence_type": "resolved",
+                    "rule_id": "r.sql",
+                    "line": 4,
+                },
+                "contract": {"id": "table-1", "name": "items", "kind": "DbTable"},
+            }
+
+        worker = {
+            "relation": "WRITES",
+            "id": "repo::worker",
+            "name": "worker",
+            "kind": "python_package",
+        }
+        view = assemble_inside(
+            "repo",
+            "rev",
+            SERVICE,
+            FILES,
+            contract_links=[
+                table(code("x", "svc/a/x.py"), "READS"),
+                dict(
+                    table(code("y", "svc/a/y.py"), "READS"),
+                    contract={"id": "table-2", "name": "logs", "kind": "DbTable"},
+                ),
+            ],
+            ends={"table-1": [worker]},
+        )
+        # A table has no request/handler pair, so it keeps its contract box;
+        # the box still says who else uses what is behind it.
+        box = next(b for b in view["boxes"] if b["group"] == "contract")
+        self.assertEqual((box["contracts"], box["also_used_by"]), (2, ["worker"]))
+
     def test_a_folder_draws_outside_code_as_its_nearest_sibling(self):
         view = assemble_inside(
             "repo",
