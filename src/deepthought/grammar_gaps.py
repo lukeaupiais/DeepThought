@@ -28,7 +28,10 @@ from .common.repo_files import LINK_OUTSIDE
 
 SYNTAX_ERROR = "syntax_error"
 GRAMMAR_GAP = "grammar_gap"
-_HELPER = Path(__file__).with_name("tsmodules") / "parse.js"
+_HELPER = (
+    Path(__file__).parent
+    / "analysis/adapters/languages/typescript/native/tsmodules/parse.js"
+)
 _SCRIPT_LANGUAGES = {"javascript", "typescript"}
 
 
@@ -66,7 +69,10 @@ def _go_rejected(root, files, environ, timeout):
 def _script_rejected(root, files, environ, timeout):
     """The files of ``files`` the TypeScript compiler's parser finds a
     syntax error in, or None when it cannot be run."""
-    from .ts_modules import TypeScriptUnavailable, locate_typescript
+    from .analysis.adapters.languages.typescript.modules import (
+        TypeScriptUnavailable,
+        locate_typescript,
+    )
 
     try:
         node, typescript = locate_typescript(environ)

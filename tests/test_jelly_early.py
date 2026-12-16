@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from deepthought import js_callgraph
+from deepthought.analysis.adapters.languages.typescript import callgraph as js_callgraph
 from deepthought.analysis_tools import tree_sitter
 
 

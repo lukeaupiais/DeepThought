@@ -32,7 +32,11 @@ from ..engine import (
     map_in_workers,
 )
 from ..generated_files import generated_files
-from .. import js_callgraph, scip_calls, ts_modules
+from ..analysis.adapters.languages.typescript import (
+    callgraph as js_callgraph,
+    modules as ts_modules,
+)
+from .. import scip_calls
 from ..analysis.adapters.languages.python import value_calls as python_value_calls
 from ..analysis.adapters.languages.python.pyright_calls import PyrightDefinitions
 from ..signature_types import signature_types
@@ -290,7 +294,8 @@ FIXTURE_PARAMETER_RULE = register_rule(
         "pattern_matched",
         "A test or fixture parameter names a pytest fixture, found as pytest "
         "looks it up: the class, the module, then conftest.py in each "
-        "directory up to the root (deepthought.analysis.adapters.frameworks.pytest.fixtures).",
+        "directory up to the root "
+        "(deepthought.analysis.adapters.frameworks.pytest.fixtures).",
     )
 )
 FIXTURE_MARK_RULE = register_rule(
@@ -324,7 +329,8 @@ DEPENDENCY_RULE = register_rule(
         "resolved",
         "The SCIP index resolves a call to FastAPI's own Depends or Security, "
         "and the dependency written in it to one parsed declaration "
-        "(deepthought.analysis.adapters.frameworks.fastapi.dependencies); FastAPI calls it for the "
+        "(deepthought.analysis.adapters.frameworks.fastapi.dependencies); "
+        "FastAPI calls it for the "
         "endpoint, router or dependency the call belongs to.",
     )
 )
@@ -1079,7 +1085,7 @@ def _checker_members(root, result):
     """``ts_implements.implemented_members`` for the JavaScript and
     TypeScript files whose classes have implements clauses, and the class
     values any analyzed file converts to an interface."""
-    from .. import ts_implements
+    from ..analysis.adapters.languages.typescript import implements as ts_implements
 
     typescript = (".ts", ".tsx", ".mts", ".cts")
     files = sorted(

@@ -296,7 +296,7 @@ a package that is not installed, is external.
 | preact | 516 | 499 | 0 | 1.0 | 0.9671 |
 
 The engine's JavaScript and TypeScript imports are scored as it resolves them:
-through the TypeScript compiler (`deepthought.ts_modules`). The compiler
+through the TypeScript compiler (`deepthought.analysis.adapters.languages.typescript.modules`). The compiler
 resolves a package with a `types` field to its declaration file, so preact's
 imports are scored over an analysis that also takes its TypeScript files
 (`import_languages` in the manifest), while its calls are still scored over

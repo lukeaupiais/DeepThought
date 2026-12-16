@@ -32,14 +32,18 @@ from ..data_contracts import (
     SCRIPT_SQL_MODULES,
     resolve_script_module,
 )
-from .. import ts_modules
+from ..analysis.adapters.languages.typescript import modules as ts_modules
 from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
 from ..analysis.adapters.languages.go import (
     callgraph as go_callgraph,
     facts as go_facts,
 )
-from .. import js_callgraph, js_dependencies, ts_facts
+from ..analysis.adapters.languages.typescript import (
+    callgraph as js_callgraph,
+    dependencies as js_dependencies,
+    facts as ts_facts,
+)
 from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import openapi_specs

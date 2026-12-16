@@ -1,5 +1,6 @@
 // Where each TypeScript project emits its output, as the compiler reads its
-// config (deepthought.js_dependencies.link_unbuilt_outputs). Nothing is
+// config (link_unbuilt_outputs of
+// deepthought.analysis.adapters.languages.typescript.dependencies). Nothing is
 // type-checked or emitted.
 //
 // argv: path of the pinned typescript package's lib/typescript.js.

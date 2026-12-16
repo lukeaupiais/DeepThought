@@ -18,7 +18,10 @@ from deepthought.imports import (
     TypeScriptModulesRequired,
     resolve_imports,
 )
-from deepthought.ts_modules import TYPESCRIPT_COMPILER_MODULE, with_compiler_modules
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    TYPESCRIPT_COMPILER_MODULE,
+    with_compiler_modules,
+)
 from deepthought.core.models import AnalysisResult, Import
 
 FIXTURES = Path(__file__).parent / "fixtures"

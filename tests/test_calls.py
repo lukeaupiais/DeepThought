@@ -31,7 +31,9 @@ from deepthought.calls import (
     resolve_calls,
 )
 from deepthought.core.models import AnalysisResult, CallSite, FileCoverage
-from deepthought.ts_modules import with_compiler_modules
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    with_compiler_modules,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PYTHON_READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import ts_modules
+from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
 from deepthought.analysis_tools import TreeSitterTool
 
 API = """export interface Server {

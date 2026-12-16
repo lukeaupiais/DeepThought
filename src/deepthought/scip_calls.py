@@ -80,8 +80,9 @@ PYRIGHT_NO_DEFINITION = "pyright_no_definition"
 PYRIGHT_EXTERNAL = "pyright_external"
 PYRIGHT_NOT_DECLARATION = "pyright_target_not_declaration"
 
-# Calls bound through an import as the TypeScript compiler resolves it and
-# says what the module exports (``deepthought.ts_modules``).
+# Calls bound through an import as the TypeScript compiler resolves it and says
+# what the module exports
+# (``deepthought.analysis.adapters.languages.typescript.modules``).
 _COMPILER_IMPORT_RULES = frozenset(
     {
         CALL_IMPORTED_NAME,

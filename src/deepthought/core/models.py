@@ -910,9 +910,10 @@ class AnalysisResult:
     packages: tuple[PackageClause, ...] = ()
     impls: tuple[ImplBlock, ...] = ()
     # What the TypeScript compiler says about the JavaScript and TypeScript
-    # modules (``deepthought.ts_modules.CompilerModules``). Derived from the
-    # whole workspace rather than parsed from one file, so it is not part of
-    # the artifact.
+    # modules
+    # (``deepthought.analysis.adapters.languages.typescript.modules.CompilerModules``).
+    # Derived from the whole workspace rather than parsed from one file, so it
+    # is not part of the artifact.
     compiler_modules: object = field(default=None, compare=False, repr=False)
     # The environment variables the symbols of installed packages the index
     # names reach in their own package, from the index's receipt

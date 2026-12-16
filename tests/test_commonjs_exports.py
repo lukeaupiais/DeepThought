@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import ts_facts
+from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
 from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

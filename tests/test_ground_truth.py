@@ -614,7 +614,10 @@ class ImportTruthTests(unittest.TestCase):
 
 class ScriptImportScoreTests(unittest.TestCase):
     def test_script_imports_are_scored_as_the_compiler_resolves_them(self):
-        from deepthought.ts_modules import TypeScriptUnavailable, locate_typescript
+        from deepthought.analysis.adapters.languages.typescript.modules import (
+            TypeScriptUnavailable,
+            locate_typescript,
+        )
 
         try:
             locate_typescript()

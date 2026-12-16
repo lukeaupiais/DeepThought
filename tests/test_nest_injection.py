@@ -1,5 +1,6 @@
 """Calls through NestJS-injected constructor properties, bound to the class a
-class provider supplies (deepthought.ts_modules.injected_calls)."""
+class provider supplies
+(deepthought.analysis.adapters.languages.typescript.modules.injected_calls)."""
 
 import asyncio
 import json
@@ -9,7 +10,7 @@ import shutil
 import tempfile
 import unittest
 
-from deepthought import ts_modules
+from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.engine import analyze_repository
 

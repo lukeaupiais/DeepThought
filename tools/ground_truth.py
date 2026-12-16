@@ -742,7 +742,9 @@ def score(result, truth, examples=10, resolutions=None):
 
 def analyze(workspace, languages, exclude=()):
     import deepthought
-    from deepthought.ts_modules import with_compiler_modules
+    from deepthought.analysis.adapters.languages.typescript.modules import (
+        with_compiler_modules,
+    )
 
     result = deepthought.analyze_repository(
         Path(workspace).resolve(),
@@ -1986,7 +1988,7 @@ def score_imports(result, truth, workspace, directory=False, examples=10):
 
     expected, indexed = truth
     # JavaScript and TypeScript imports as the engine resolves them: by the
-    # TypeScript compiler (deepthought.ts_modules).
+    # TypeScript compiler (deepthought.analysis.adapters.languages.typescript.modules).
     resolutions = resolve_imports(result)
     imports = {i.id: i for i in result.imports}
     counts = Counter()

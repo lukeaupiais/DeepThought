@@ -14,8 +14,12 @@ from unittest import mock
 from pathlib import Path
 
 from deepthought import indexers
-from deepthought import js_dependencies
-from deepthought.js_dependencies import install_directories
+from deepthought.analysis.adapters.languages.typescript import (
+    dependencies as js_dependencies,
+)
+from deepthought.analysis.adapters.languages.typescript.dependencies import (
+    install_directories,
+)
 
 
 def write(root, files):

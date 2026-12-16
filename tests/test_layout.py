@@ -21,14 +21,13 @@ LEGACY_ROOT = frozenset(
     document_stores edge_coverage edit_check engine environment
     field_store_facts field_view generated_files grammar_gaps graph graph_cli
     graph_map graph_mcp graph_queries impact_groups imports indexers
-    inheritance js_callgraph js_dependencies layer_checks layers lens_view
-    library_env name_texts navigation plan_apply plan_check plan_docs
-    plan_gate plan_layer plan_loop plan_overlay plan_review plan_session
-    plan_shape plan_statements plan_verify plan_view query query_guide
-    result_text result_use scip scip_bases scip_calls scip_implements
-    scip_imports scip_indexing scip_uses scope_view signature_types syntax
-    system_view text_check ts_facts ts_implements ts_modules ts_receivers
-    view_server wire_values
+    inheritance layer_checks layers lens_view library_env name_texts
+    navigation plan_apply plan_check plan_docs plan_gate plan_layer plan_loop
+    plan_overlay plan_review plan_session plan_shape plan_statements
+    plan_verify plan_view query query_guide result_text result_use scip
+    scip_bases scip_calls scip_implements scip_imports scip_indexing scip_uses
+    scope_view signature_types syntax system_view text_check view_server
+    wire_values
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
@@ -38,7 +37,7 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 LEGACY_ROOT_FOLDERS = frozenset(
     """
     _scip analysis_tools bufcheck deployfacts genfiles gocheck oasdiffcheck
-    scipgo service_contracts tsfacts tsmodules
+    scipgo service_contracts
     """.split()
 )
 LAYERS = frozenset(

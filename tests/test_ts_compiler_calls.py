@@ -1,5 +1,6 @@
 """JavaScript and TypeScript calls bound through the TypeScript compiler's
-modules and exports (deepthought.ts_modules.with_compiler_modules)."""
+modules and exports (``with_compiler_modules`` of
+deepthought.analysis.adapters.languages.typescript.modules)."""
 
 import asyncio
 import json
@@ -9,7 +10,7 @@ import shutil
 import tempfile
 import unittest
 
-from deepthought import ts_modules
+from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.calls import (
     CALL_IMPORTED_NAME,

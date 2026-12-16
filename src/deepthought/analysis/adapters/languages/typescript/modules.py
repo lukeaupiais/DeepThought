@@ -1,7 +1,7 @@
 """Bind JavaScript and TypeScript imports to the files the TypeScript
 compiler resolves them to.
 
-``tsmodules/resolve.js`` builds a TypeScript program for each project
+``native/tsmodules/resolve.js`` builds a TypeScript program for each project
 (the nearest ``tsconfig.json`` or ``jsconfig.json`` that includes a file,
 references followed) and asks the compiler where each of its imports
 resolves: ``paths``, ``baseUrl``, extensions, index files, ``package.json``
@@ -26,8 +26,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from .analysis.tools.tree_sitter import embedded_scripts
-from .imports import _SCRIPT_KINDS, ImportLink, ImportResolution
+from deepthought.analysis.tools.tree_sitter import embedded_scripts
+from deepthought.imports import _SCRIPT_KINDS, ImportLink, ImportResolution
 
 TYPESCRIPT_VERSION = "6.0.3"
 TYPESCRIPT_TOOL = f"typescript@{TYPESCRIPT_VERSION}"
@@ -40,7 +40,7 @@ NOT_ANALYZED = "compiler_target_not_analyzed"
 # Every reason the compiler gives an import it leaves unlinked.
 COMPILER_REASONS = frozenset({NO_IMPORT, NOT_FOUND, EXTERNAL, NOT_ANALYZED})
 _LANGUAGES = {"javascript", "typescript"}
-_HELPER = Path(__file__).with_name("tsmodules") / "resolve.js"
+_HELPER = Path(__file__).with_name("native") / "tsmodules" / "resolve.js"
 
 
 class TypeScriptUnavailable(RuntimeError):
@@ -138,7 +138,7 @@ class CompilerModules:
 def locate_typescript(environ=None):
     """(node, lib/typescript.js) of the TypeScript the pinned scip-typescript
     installs, checked to be ``TYPESCRIPT_VERSION``."""
-    from .indexers import INDEXERS, locate
+    from deepthought.indexers import INDEXERS, locate
 
     environ = os.environ if environ is None else environ
     node = shutil.which("node", path=environ.get("PATH"))
@@ -294,7 +294,7 @@ def _compiler_modules(root, files, environ, timeout):
 def _components(root, files, environ):
     """{Vue or Svelte component of ``files``: its script, as the compiler
     reads it}."""
-    from .syntax import component_reader
+    from deepthought.syntax import component_reader
 
     found = {}
     for reader in {component_reader(f) for f in files} - {None}:
@@ -322,7 +322,7 @@ def bind_imports(result, root, found):
 def _bind(result, root, found):
     """(``bind_imports``, {import id: workspace-relative file the compiler
     resolves it to, or None})."""
-    from .scip_calls import _Lines, _to_utf8
+    from deepthought.scip_calls import _Lines, _to_utf8
 
     root = Path(root).resolve()
     languages = {c.file: c.language for c in result.coverage}
@@ -375,7 +375,7 @@ def with_compiler_modules(result, root, environ=None):
     """``result`` carrying the compiler's view of its JavaScript and
     TypeScript modules (``CompilerModules``), which import resolution and
     call binding then use for those languages."""
-    from .scip_calls import _Lines, _to_utf8
+    from deepthought.scip_calls import _Lines, _to_utf8
 
     languages = {c.file: c.language for c in result.coverage}
     scripts = sorted(f for f, language in languages.items() if language in _LANGUAGES)
@@ -473,7 +473,7 @@ def injected_calls(result):
     compiled = result.compiler_modules
     if compiled is None or not compiled.injections:
         return {}
-    from .inheritance import resolve_supertypes
+    from deepthought.inheritance import resolve_supertypes
 
     by_id = {d.id: d for d in result.definitions}
     by_symbol = defaultdict(list)

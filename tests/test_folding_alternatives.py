@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import ts_facts
+from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
 from deepthought.service_contracts.folding import (
     ALTERNATIVES,
     PLACEHOLDER,

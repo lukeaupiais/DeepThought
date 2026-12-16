@@ -1290,7 +1290,9 @@ def script_resolver(root, files):
         # was never built (a bundle under dist/): the entry's one source
         # module (``js_dependencies.unbuilt_entries``).
         if not unbuilt:
-            from ..js_dependencies import unbuilt_entries
+            from ..analysis.adapters.languages.typescript.dependencies import (
+                unbuilt_entries,
+            )
 
             found = {}
             for name, source in unbuilt_entries(root).items():

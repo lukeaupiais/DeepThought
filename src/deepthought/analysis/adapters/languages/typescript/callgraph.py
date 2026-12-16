@@ -139,7 +139,7 @@ def locate_jelly(environ=None):
     at the pinned version (as ``jelly --version`` reports), else the pinned
     version that the engine installs into its cache. Raises
     ``JellyUnavailable`` when none can be had."""
-    from .common.tool_provisioning import ToolInstallFailed, npm_package
+    from deepthought.common.tool_provisioning import ToolInstallFailed, npm_package
 
     environ = os.environ if environ is None else environ
     configured = environ.get(JELLY_ENVIRONMENT_VARIABLE)
@@ -255,7 +255,7 @@ def bind_points_to_calls(result, calls, root, linked=frozenset()):
     function written as a variable's value, ``const f = () => {}``,
     included). A function Jelly finds that no declaration spans (an
     anonymous callback, a module's top level) adds nothing."""
-    from .scip_calls import _Lines, _to_utf8
+    from deepthought.scip_calls import _Lines, _to_utf8
 
     lines = _Lines(Path(root).resolve())
 
@@ -365,7 +365,7 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
         raise RuntimeError(_failure(completed, log))
     if "Time limit reached" in log:
         raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
-    from .scip_calls import _Lines, _to_utf8
+    from deepthought.scip_calls import _Lines, _to_utf8
 
     lines = _Lines(root)
     found = set()

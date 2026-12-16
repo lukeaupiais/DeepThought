@@ -23,7 +23,7 @@ from .imports import (
     resolve_imports,
 )
 from .core.models import AnalysisResult, Definition
-from .ts_modules import is_declaration_file
+from .analysis.adapters.languages.typescript.modules import is_declaration_file
 
 CALL_LEXICAL_NAME = "tree-sitter.call-lexical-name"
 CALL_IMPORTED_NAME = "tree-sitter.call-imported-name"
@@ -175,7 +175,7 @@ def name_bindings(result: AnalysisResult) -> NameBindings:
     module_files, submodules = {}, {}
     # JavaScript and TypeScript imports name the module the TypeScript
     # compiler resolves them to; a call runs the implementation beside a
-    # declaration file (deepthought.ts_modules).
+    # declaration file (deepthought.analysis.adapters.languages.typescript.modules).
     compiled = result.compiler_modules
     script_files = {
         c.file for c in result.coverage if c.language in {"javascript", "typescript"}

@@ -22,7 +22,10 @@ from deepthought.imports import (
     resolve_imports,
 )
 from deepthought.syntax import identifier
-from deepthought.ts_modules import TYPESCRIPT_COMPILER_MODULE, with_compiler_modules
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    TYPESCRIPT_COMPILER_MODULE,
+    with_compiler_modules,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_javascript"
