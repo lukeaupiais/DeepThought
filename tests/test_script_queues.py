@@ -309,3 +309,143 @@ class AlternativeNameTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+HELD_HANDLER = b"""module.exports.handler = (socket) => {
+  socket.on('thing.add', () => {});
+  notify(socket);
+};
+function notify(s) {
+  s.emit('thing.added', {});
+}
+"""
+HELD_SERVER = b"""const { Server } = require('socket.io');
+const { handler } = require('./handler');
+const io = new Server();
+io.on('connection', (socket) => {
+  handler(socket);
+});
+"""
+HELD_CLIENT = b"""const { io } = require('socket.io-client');
+let socket = null;
+function connect() {
+  socket = io('http://localhost');
+}
+function getSocket() {
+  return socket;
+}
+getSocket().emit('thing.add', {});
+other.emit('not.socket', {});
+"""
+
+
+class _Sites(_Index):
+    """``_Index`` that also gives definition sites, by token."""
+
+    def __init__(self, sources, references, definitions, sites):
+        super().__init__(sources, references, definitions)
+        self.sites = {}
+        for (file, token, nth, offset), (to, target, tnth, toff) in sites.items():
+            line, column = self._position(sources[file], token, nth)
+            defined, at = self._position(sources[to], target, tnth)
+            self.sites[(file, line, column + offset)] = ((to, defined, at + toff),)
+
+    def definition_sites(self, file, line, column):
+        return self.sites.get((file, line, column), ())
+
+    def references_to(self, sites):
+        return []
+
+
+class HeldReceiverTests(unittest.TestCase):
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_untyped_receivers_take_the_library_of_what_they_hold(self):
+        # The socket a connection callback is given reaches the handler of
+        # another module only through a CommonJS export (a call edge of the
+        # points-to call graph), and from there a helper the index resolves;
+        # the client's socket comes back from a getter.
+        from deepthought.analysis.adapters.languages.typescript.callgraph import (
+            PointsToCall,
+        )
+        from deepthought.analysis.tools.service_contracts.value_origins import (
+            ValueOrigins,
+        )
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
+
+        sources = {
+            "handler.js": HELD_HANDLER,
+            "server.js": HELD_SERVER,
+            "client.js": HELD_CLIENT,
+        }
+        trees = {
+            f: (make_parser("javascript", ".js").parse(c), c)
+            for f, c in sources.items()
+        }
+        references = {
+            ("server.js", "on('connection'", 0, 0): SIO_SERVER
+            + "`typed-events.d.ts`/StrictEventEmitter#on().",
+            ("server.js", "Server()", 0, 0): SIO_SERVER + "`index.d.ts`/Server#",
+            ("client.js", "io('http", 0, 0): SIO_CLIENT + "`index.d.ts`/lookup().",
+        }
+        sites = {
+            ("handler.js", "socket.on", 0, 0): ("handler.js", "socket", 0, 0),
+            ("handler.js", "notify(socket", 0, 7): ("handler.js", "socket", 0, 0),
+            ("handler.js", "notify(socket", 0, 0): ("handler.js", "notify(s)", 0, 0),
+            ("handler.js", "s.emit", 0, 0): ("handler.js", "s)", 0, 0),
+            ("server.js", "handler(socket", 0, 8): ("server.js", "socket", 1, 0),
+            ("client.js", "getSocket().emit", 0, 0): ("client.js", "getSocket()", 0, 0),
+            ("client.js", "return socket", 0, 7): ("client.js", "let socket", 0, 4),
+            ("client.js", "socket = io", 0, 0): ("client.js", "let socket", 0, 4),
+        }
+        index = _Sites(sources, references, {}, sites)
+        # notify(socket) is a call the index resolves by name.
+        notify = HELD_HANDLER.index(b"notify(s)")
+        index.references_to = lambda wanted: (
+            [("handler.js", 3, 2, wanted[0])]
+            if wanted == [("handler.js", 5, notify - HELD_HANDLER.index(b"function"))]
+            else []
+        )
+        origins = ValueOrigins(trees, index)
+        call = HELD_SERVER.index(b"handler(socket)")
+        line = HELD_SERVER.count(b"\n", 0, call) + 1
+        column = call - (HELD_SERVER.rfind(b"\n", 0, call) + 1)
+        origins.add_calls(
+            [
+                PointsToCall(
+                    "server.js",
+                    line,
+                    column,
+                    line,
+                    column + len("handler(socket)"),
+                    "handler.js",
+                    1,
+                    25,
+                    4,
+                    1,
+                )
+            ]
+        )
+        found = []
+        for file in sources:
+            found += [
+                (file, e.role, e.destination)
+                for e in script_queues.endpoints(
+                    file,
+                    trees[file][0],
+                    sources[file],
+                    index,
+                    "r",
+                    (),
+                    "javascript",
+                    None,
+                    origins=origins,
+                )[0]
+            ]
+        self.assertEqual(
+            sorted(found),
+            [
+                ("client.js", "publish", "thing.add"),
+                ("handler.js", "consume", "thing.add"),
+                ("handler.js", "publish", "thing.added"),
+            ],
+        )

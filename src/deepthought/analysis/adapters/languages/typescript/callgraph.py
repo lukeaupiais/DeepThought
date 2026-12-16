@@ -202,13 +202,7 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
                 "--callgraph-json",
                 str(output),
                 "--ignore-dependencies",
-                # Only calls whose callee value the analysis finds: no edges
-                # for callbacks assumed of unanalyzed or native code, for
-                # getters and setters, or for module loading.
-                "--no-callgraph-external",
-                "--no-callgraph-native",
-                "--no-callgraph-implicit",
-                "--no-callgraph-require",
+                *_CALLGRAPH_OPTIONS,
                 "--no-tty",
                 "--no-print-progress",
                 "--timeout",
@@ -235,6 +229,22 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
         if "Time limit reached" in log:
             raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
         graph = json.loads(output.read_text("utf-8"))
+    return _edges(graph)
+
+
+# The call graph options both runs use: only calls whose callee value the
+# analysis finds, no edges for callbacks assumed of unanalyzed or native
+# code, for getters and setters, or for module loading.
+_CALLGRAPH_OPTIONS = (
+    "--no-callgraph-external",
+    "--no-callgraph-native",
+    "--no-callgraph-implicit",
+    "--no-callgraph-require",
+)
+
+
+def _edges(graph):
+    """The sorted ``PointsToCall`` edges of a ``--callgraph-json`` graph."""
     names = graph["files"]
     calls, functions = graph["calls"], graph["functions"]
     edges = []
@@ -316,7 +326,9 @@ _MATCH = re.compile(
 )
 
 
-def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_TIMEOUT):
+def pattern_matches(
+    root, files, binary, patterns, environ=None, timeout=JELLY_TIMEOUT, calls=None
+):
     """The calls among ``files`` (workspace-relative) that Jelly's API usage
     patterns ``patterns`` ({id: access-path pattern}, Jelly's pattern
     language: ``call <kafkajs>.Kafka().producer().send``) match. A pattern
@@ -324,11 +336,19 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
     call matches wherever the value it is made on flows from: a client made
     in one module and used in another, returned by a helper or awaited.
     Installed packages are not analyzed (as for ``points_to_calls``): the
-    package's own code is not needed to follow values out of it."""
+    package's own code is not needed to follow values out of it. Given a
+    list as ``calls``, the same run also adds to it the call edges
+    ``points_to_calls`` gives."""
     if not files or not patterns:
         return []
     root = Path(root).resolve()
     with tempfile.TemporaryDirectory() as scratch:
+        output = Path(scratch) / "callgraph.json"
+        graph = (
+            ("--callgraph-json", str(output), *_CALLGRAPH_OPTIONS)
+            if calls is not None
+            else ()
+        )
         given = Path(scratch) / "patterns.json"
         given.write_text(
             json.dumps([{"id": i, "pattern": p} for i, p in sorted(patterns.items())]),
@@ -339,6 +359,7 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
                 str(binary),
                 "--patterns",
                 str(given),
+                *graph,
                 "--ignore-dependencies",
                 "--no-tty",
                 "--no-print-progress",
@@ -361,6 +382,8 @@ def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_T
             if (Path(scratch) / "jelly.log").is_file()
             else ""
         )
+        if calls is not None and not completed.returncode and output.is_file():
+            calls.extend(_edges(json.loads(output.read_text("utf-8"))))
     if completed.returncode:
         raise RuntimeError(_failure(completed, log))
     if "Time limit reached" in log:

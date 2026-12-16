@@ -5869,38 +5869,41 @@ def _go_packages(definitions):
 
 def _library_calls(root, result, sources):
     """({file: {call span: (client, kind)}} of the JavaScript and TypeScript
-    calls messaging.JS_CLIENT_PATTERNS match, an error text or None). Jelly
-    runs over the analyzed scripts only when one names a library the
-    patterns start from; a failed run leaves the clients to the per-file
+    calls messaging.JS_CLIENT_PATTERNS match, an error text or None, and the
+    call edges the same run finds). Jelly runs over the analyzed scripts
+    only when one names a library the patterns start from or whose objects
+    script_queues reads; a failed run leaves the clients to the per-file
     readers and is reported."""
     libraries = {
         pattern.split("<", 1)[1].split(">", 1)[0].encode()
         for pattern, _ in JS_CLIENT_PATTERNS.values()
-    }
+    } | script_queues.PACKAGES
     if not any(
         coverage.language in ("javascript", "typescript")
         and any(name in content for name in libraries)
         for coverage, content, _ in sources
     ):
-        return {}, None
+        return {}, None, []
     files = js_callgraph.analyzed_scripts(result)
+    edges = []
     try:
         matches = js_callgraph.pattern_matches(
             root,
             files,
             js_callgraph.locate_jelly(),
             {i: pattern for i, (pattern, _) in JS_CLIENT_PATTERNS.items()},
+            calls=edges,
         )
     except (js_callgraph.JellyUnavailable, RuntimeError, OSError) as error:
-        return {}, str(error).splitlines()[0][:300] if str(error) else "failed"
+        return {}, str(error).splitlines()[0][:300] if str(error) else "failed", []
     except subprocess.TimeoutExpired:
-        return {}, "timed out"
+        return {}, "timed out", []
     found = defaultdict(dict)
     for m in matches:
         found[m.file][(m.line - 1, m.column, m.end_line - 1, m.end_column)] = (
             JS_CLIENT_PATTERNS[m.pattern][1]
         )
-    return dict(found), None
+    return dict(found), None, edges
 
 
 def _evidence(rule):
@@ -6945,7 +6948,7 @@ class ServiceContractTool(AnalysisTool):
             return compiled or resolve_script_module(file, specifier, script_files)
 
         ts_rest = TsRest(script_files, indexed, resolve_script)
-        library_calls, library_failure = library_calls_early.result()
+        library_calls, library_failure, script_edges = library_calls_early.result()
         if scripts is not None:
             self._compiler_stack.enter_context(
                 compiler_values(
@@ -7117,6 +7120,9 @@ class ServiceContractTool(AnalysisTool):
             if indexed is not None
             else None
         )
+
+        if indexed_queues is not None:
+            indexed_queues.origins.add_calls(script_edges)
 
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
@@ -7399,6 +7405,7 @@ class ServiceContractTool(AnalysisTool):
                     if scripts is not None and coverage.file in scripts.sources
                     else None,
                     calls_of=script_calls_of(coverage.file),
+                    origins=indexed_queues.origins,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
