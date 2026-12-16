@@ -23,6 +23,7 @@ export default defineConfig({
 			sidebar: [
 				{ label: 'Vision', items: [{ autogenerate: { directory: 'vision' } }] },
 				{ label: 'Getting started', items: [{ autogenerate: { directory: 'getting-started' } }] },
+				{ label: 'Viewer', items: [{ autogenerate: { directory: 'viewer' } }] },
 				{ label: 'Architecture', items: [{ autogenerate: { directory: 'architecture' } }] },
 				{ label: 'Design', items: [{ autogenerate: { directory: 'design' } }] },
 				{ label: 'Guides', items: [{ autogenerate: { directory: 'guides' } }] },

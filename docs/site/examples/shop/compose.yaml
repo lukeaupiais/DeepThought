@@ -1,0 +1,21 @@
+services:
+  catalog:
+    build: ./catalog
+    environment:
+      DATABASE_URL: postgres://db:5432/app
+    depends_on: [db]
+  web:
+    build: ./web
+    depends_on: [catalog]
+  worker:
+    build: ./worker
+    environment:
+      DATABASE_URL: postgres://db:5432/app
+      KAFKA_ADDR: kafka:9092
+    depends_on: [db, kafka]
+  db:
+    image: postgres:17
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+  kafka:
+    image: apache/kafka:4.1.0

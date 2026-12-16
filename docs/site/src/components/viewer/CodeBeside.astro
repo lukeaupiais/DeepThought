@@ -1,0 +1,76 @@
+---
+/**
+ * Code beside what the viewer draws for it: the code in the default slot (a
+ * fenced code block, or several), a real viewer screenshot on the other side.
+ * The two stack on narrow screens, code first.
+ *
+ * ```mdx
+ * <CodeBeside image={systemMap} alt="The system map: web calls catalog …">
+ * ```go title="catalog/main.go"
+ * mux.HandleFunc("GET /items/{id}", srv.getItem)
+ * ```
+ * <Fragment slot="caption">What the picture shows.</Fragment>
+ * </CodeBeside>
+ * ```
+ *
+ * `narrow` is for the side panel (a tall, narrow screenshot): the picture
+ * takes less of the row.
+ */
+import type { ImageMetadata } from 'astro';
+import { Image } from 'astro:assets';
+
+interface Props {
+	image: ImageMetadata;
+	alt: string;
+	narrow?: boolean;
+}
+const { image, alt, narrow = false } = Astro.props;
+---
+
+<figure class:list={['code-beside', { narrow }]}>
+	<div class="code"><slot /></div>
+	<a class="shot" href={image.src} title="Open the full-size screenshot">
+		<Image src={image} alt={alt} widths={[image.width / 2, image.width]} sizes="(min-width: 72rem) 44rem, 100vw" />
+	</a>
+	{Astro.slots.has('caption') && <figcaption><slot name="caption" /></figcaption>}
+</figure>
+
+<style>
+	.code-beside {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: 1.25rem;
+		align-items: start;
+		margin-block: 1.5rem;
+	}
+	.code-beside.narrow {
+		grid-template-columns: minmax(0, 7fr) minmax(0, 4fr);
+	}
+	.code > :global(*:first-child) {
+		margin-top: 0 !important;
+	}
+	.shot {
+		display: block;
+		margin: 0 !important;
+	}
+	.shot :global(img) {
+		display: block;
+		width: 100%;
+		height: auto;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.5rem;
+	}
+	figcaption {
+		grid-column: 1 / -1;
+		margin: 0 !important;
+		max-width: 84ch;
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-sm);
+	}
+	@media (max-width: 50rem) {
+		.code-beside,
+		.code-beside.narrow {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+</style>
