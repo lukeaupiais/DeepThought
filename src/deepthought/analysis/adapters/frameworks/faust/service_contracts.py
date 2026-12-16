@@ -29,6 +29,7 @@ names the same topic.
 """
 
 import re
+from pathlib import Path
 
 from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
 from deepthought.analysis.tools.service_contracts.python_jobs import (
@@ -356,3 +357,33 @@ def endpoints(file, tree, content, indexed, declared, repository_id, definitions
                 add(node, "publish", declared.agent_topics(symbol, indexed))
                 break
     return sites.endpoints, sites.unread
+
+
+def prepare(root, sources, indexed, scope):
+    """The Faust endpoint reader for a project, or None when no source
+    declares a Faust app, topic or agent: every file's declarations are
+    read first, as the declaring file runs them, then each file's agents
+    and sends."""
+    from deepthought.analysis.tools.scip.indexers import python_source_roots
+
+    declaring = [
+        (coverage, content, tree)
+        for coverage, content, tree in sources
+        if b"faust" in content
+    ]
+    if not declaring:
+        return None
+    declared = Declarations()
+    roots = python_source_roots(Path(root))
+    for coverage, content, tree in declaring:
+        with scope(coverage.file, coverage.language, tree, content):
+            declared.read(coverage.file, tree, content, indexed, roots)
+    if not (declared.apps or declared.topics or declared.agents):
+        return None
+
+    def read(file, tree, content, indexed, repository_id, definitions):
+        return endpoints(
+            file, tree, content, indexed, declared, repository_id, definitions
+        )
+
+    return read

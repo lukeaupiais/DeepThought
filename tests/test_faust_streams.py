@@ -5,7 +5,9 @@ the sends that publish to them, as the scip-python index names Faust's API
 import importlib.util
 import unittest
 
-from deepthought.analysis.adapters.frameworks.faust import streams as faust_streams
+from deepthought.analysis.adapters.frameworks.faust import (
+    service_contracts as faust_streams,
+)
 from test_python_jobs import _Index
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

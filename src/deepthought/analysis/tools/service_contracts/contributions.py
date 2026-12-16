@@ -20,6 +20,17 @@ returns ``None`` when the project does not use the framework, else a
 function ``read(tree, content, repository_id, file, definitions)`` called
 for each non-test file in those languages, returning ``(routes,
 unread)``.
+
+``MESSAGE_READERS``: for the message endpoints a framework declares
+(topics and queues it publishes to or consumes from), a function
+``prepare(root, sources, indexed, scope)`` given the repository root, the
+non-test sources in the plugin's languages, the SCIP index and
+``scope(file, language, tree, content)``, the context in which a file's
+values fold (enter it while reading a file). It returns None when the
+project does not use the framework, else ``read(file, tree, content,
+indexed, repository_id, definitions)``, called for each of those sources
+inside its scope, returning ``(endpoints, unread)``: the
+``MessageEndpoint`` facts and an ``Unread`` for each site not read.
 """
 
 from deepthought.core.plugins import plugin_registry
@@ -27,6 +38,7 @@ from deepthought.core.plugins import plugin_registry
 INDEXED_ROUTE_READERS = "service_contracts.indexed_route_readers"
 FILE_ROUTE_READERS = "service_contracts.file_route_readers"
 PROJECT_ROUTE_READERS = "service_contracts.project_route_readers"
+MESSAGE_READERS = "service_contracts.message_readers"
 
 
 def _readers(point):
@@ -48,3 +60,7 @@ def file_route_readers():
 
 def project_route_readers():
     return _readers(PROJECT_ROUTE_READERS)
+
+
+def message_readers():
+    return _readers(MESSAGE_READERS)
