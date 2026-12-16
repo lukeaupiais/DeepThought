@@ -383,5 +383,144 @@ class ThisFieldTests(unittest.TestCase):
         )
 
 
+INHERITED_SERVER = """
+const express = require('express');
+const app = express();
+app.get('/api/tags/', listTags);
+app.get('/api/tags/:id/', getTag);
+app.post('/api/tags/', createTag);
+app.delete('/api/tags/:id/', deleteTag);
+app.post('/api/tags/:id/pin/', pinTag);
+app.get('/api/notes/', listNotes);
+app.get('/api/notes/:id/', getNote);
+app.post('/api/notes/', createNote);
+app.delete('/api/notes/:id/', deleteNote);
+app.get('/api/search/', search);
+app.post('/api/bulk_edit/', bulkEdit);
+"""
+
+INHERITED_FILES = {
+    "server/app.js": INHERITED_SERVER,
+    "web/src/app/rest/abstract-rest.service.ts": """
+import { HttpClient } from '@angular/common/http';
+import { inject } from '@angular/core';
+
+export abstract class AbstractRestService<T> {
+  protected baseUrl: string = '/api/';
+  protected http: HttpClient;
+  protected resourceName: string;
+
+  constructor() {
+    this.http = inject(HttpClient);
+  }
+
+  protected getResourceUrl(id: number = null, action: string = null): string {
+    let url = `${this.baseUrl}${this.resourceName}/`;
+    if (id !== null) {
+      url += `${id}/`;
+    }
+    if (action) {
+      url += `${action}/`;
+    }
+    return url;
+  }
+
+  list() {
+    return this.http.get<T[]>(this.getResourceUrl());
+  }
+
+  get(id: number) {
+    return this.http.get<T>(this.getResourceUrl(id));
+  }
+
+  create(o: T) {
+    return this.http.post<T>(this.getResourceUrl(), o);
+  }
+}
+""",
+    "web/src/app/rest/named.service.ts": """
+import { AbstractRestService } from './abstract-rest.service';
+
+export abstract class NamedService<T> extends AbstractRestService<T> {
+  bulkEdit(ids: number[]) {
+    return this.http.post(`${this.baseUrl}bulk_edit/`, { ids });
+  }
+}
+""",
+    "web/src/app/rest/tag.service.ts": """
+import { NamedService } from './named.service';
+
+export class TagService extends NamedService<{ id: number }> {
+  constructor() {
+    super();
+    this.resourceName = 'tags';
+  }
+
+  pin(id: number) {
+    return this.http.post(this.getResourceUrl(id, 'pin'), {});
+  }
+}
+""",
+    "web/src/app/rest/note.service.ts": """
+import { AbstractRestService } from './abstract-rest.service';
+
+export class NoteService extends AbstractRestService<{ id: number }> {
+  constructor() {
+    super();
+    this.resourceName = 'notes';
+  }
+
+  search(text: string) {
+    return this.http.get(`${this.baseUrl}search/`, { params: { text } });
+  }
+}
+""",
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class InheritedClientTests(unittest.TestCase):
+    """Data services that share a base class declared in another file: the
+    client field the base's constructor fills, the base's URL helper, and
+    the members each concrete service gives."""
+
+    def test_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in INHERITED_FILES.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            {
+                (
+                    r.source_match["qualified_name"].split("::")[2],
+                    r.properties["request"],
+                )
+                for r in output.relationships
+                if r.type == "REQUESTS"
+            }
+        )
+        # Each concrete service makes the requests of the methods it
+        # inherits, with its own resource in the URL; the helper's optional
+        # parts are left out where the call leaves them out.
+        self.assertEqual(
+            edges,
+            [
+                ("NoteService", "GET /api/notes/"),
+                ("NoteService", "GET /api/notes/{?}/"),
+                ("NoteService", "GET /api/search/"),
+                ("NoteService", "POST /api/notes/"),
+                ("TagService", "GET /api/tags/"),
+                ("TagService", "GET /api/tags/{?}/"),
+                ("TagService", "POST /api/bulk_edit/"),
+                ("TagService", "POST /api/tags/"),
+                ("TagService", "POST /api/tags/{?}/pin/"),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

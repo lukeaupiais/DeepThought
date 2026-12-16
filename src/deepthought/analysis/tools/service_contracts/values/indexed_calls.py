@@ -280,6 +280,10 @@ class IndexedCalls:
         # file than the call folding through them (a constructor whose
         # field the call's argument reads; config_documents.GoValueReads).
         self.function_files = function_files if function_files is not None else {}
+        # Scripts: ``bases(file, class node)`` the [(file, class node)] a
+        # class extends, nearest first (``ScriptCalls.bases``), whose
+        # members a subclass that gives none holds.
+        self.bases = None
         self._dynamic = None
         self._by_paren = None
         self._by_name = None
@@ -474,7 +478,13 @@ class IndexedCalls:
                 continue
             else:
                 given = _SubclassFields(
-                    self._folder, node, each, above, files, top=(file, cls)
+                    self._folder,
+                    node,
+                    each,
+                    above,
+                    files,
+                    top=(file, cls),
+                    beyond=self.bases(file, cls) if self.bases else (),
                 )
             values.append((given, f"{each}:{node.start_point.row + 1}"))
         return values

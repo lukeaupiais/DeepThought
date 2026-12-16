@@ -188,6 +188,7 @@ class _Context:
         # server's router(contract, implementation) call implements.
         self.ts_rest_routes = None
         self.client_of = None
+        self.script_base_of = None
         # Python and Express: {router name: full prefixes} of the file's
         # mounted routers.
         self.mounts = {}
@@ -1905,14 +1906,21 @@ _ANGULAR_VERBS = ("get", "post", "put", "delete", "patch", "head", "options")
 _ANGULAR_RESOURCES = ("", "text", "blob", "arrayBuffer")
 
 
+def _client_types(modules):
+    """Local names a file's imports give Angular's ``HttpClient``."""
+    return {n for n, m in modules.items() if m == _ANGULAR_HTTP + ".HttpClient"}
+
+
 def _angular_client(context, receiver, modules):
     """``receiver`` is an Angular ``HttpClient``: ``this.NAME`` for a field
-    set to ``inject(HttpClient)`` or typed ``HttpClient``, or a constructor
-    parameter property typed ``HttpClient``; or a name bound once to
+    set to ``inject(HttpClient)`` or typed ``HttpClient`` (declared in the
+    class or a base class, in this file or another: ``_injected_member``),
+    or a constructor parameter property typed ``HttpClient``; or a name
+    bound once to
     ``inject(HttpClient)``. ``HttpClient`` and ``inject`` are imported from
     their Angular modules."""
     content, folder = context.content, context.folder
-    types = {n for n, m in modules.items() if m == _ANGULAR_HTTP + ".HttpClient"}
+    types = _client_types(modules)
     injects = {n for n, m in modules.items() if m == "@angular/core.inject"}
 
     def injected(value):
@@ -1929,20 +1937,19 @@ def _angular_client(context, receiver, modules):
             and text(found[0], content) in types
         )
 
-    def typed(node):
+    def typed(node, imported=None, written=content):
+        names = types if imported is None else _client_types(imported)
         annotation = next(
             (c for c in node.named_children if c.type == "type_annotation"), None
         )
         return annotation is not None and any(
-            c.type == "type_identifier" and text(c, content) in types
+            c.type == "type_identifier" and text(c, written) in names
             for c in annotation.named_children
         )
 
-    if not types:
-        return False
     if receiver.type == "identifier":
         found = folder.binding(receiver)
-        return found is not None and injected(found[1])
+        return bool(types) and found is not None and injected(found[1])
     if (
         receiver.type != "member_expression"
         or receiver.child_by_field_name("object").type != "this"
@@ -1950,9 +1957,41 @@ def _angular_client(context, receiver, modules):
         return False
     member = folder.instance_member(receiver)
     if member is None:
+        return _injected_member(context, receiver, typed)
+    if not types:
         return False
     value = member.child_by_field_name("value")
     return injected(value) or (value is None and typed(member))
+
+
+def _injected_member(context, receiver, typed):
+    """``this.NAME`` declared once, typed ``HttpClient`` and without an
+    initializer, in the enclosing class or a base class above it, in this
+    file or another module (a field the base class's constructor fills).
+    ``typed(node, modules, content)`` checks the declaration against the
+    imports of the file declaring it."""
+    content, folder = context.content, context.folder
+    name = text(receiver.child_by_field_name("property"), content)
+    cls, seen, file = folder.enclosing_class(receiver), set(), context.file
+    modules = None
+    while cls is not None and cls.id not in seen:
+        seen.add(cls.id)
+        fields, parameter = folder._fields(cls, name)
+        if fields or parameter is not None:
+            declared = fields if parameter is None else [*fields, parameter]
+            return (
+                len(declared) == 1
+                and typed(declared[0], modules, folder.content)
+                and declared[0].child_by_field_name("value") is None
+            )
+        base = folder._base_class(cls)
+        if base is None and context.script_base_of is not None:
+            found = context.script_base_of(file, cls)
+            if found is not None:
+                file, base, folder = found
+                modules = _js_modules(folder.root, folder.content)
+        cls = base
+    return False
 
 
 def _returned(function):
@@ -3287,7 +3326,10 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 return axios_base(values[0], modules, context.folder, content)
         return None
 
-    if any(m.startswith(_ANGULAR_HTTP + ".") for m in modules.values()):
+    if any(m.startswith(_ANGULAR_HTTP + ".") for m in modules.values()) or (
+        # A class whose base, in another module, holds the client.
+        context.script_base_of is not None and b"extends" in content
+    ):
         extract_angular(context, modules)
     if context.language == "typescript" and any(
         m.startswith(_NEST + ".") for m in modules.values()
@@ -4597,6 +4639,7 @@ def extract_web(
     script_mount=None,
     fastify_route_of=None,
     client_of=None,
+    script_base_of=None,
     spec_operations=None,
     typed_routers=None,
     ts_rest_routes=None,
@@ -4631,6 +4674,9 @@ def extract_web(
     ``client_of(file, name node)`` the HTTP client library (``requests``,
     ``httpx``, ``aiohttp``, ``axios``) whose request method the index
     resolves a called name to (``_client_resolver``), or None;
+    ``script_base_of(file, class node)`` the (file, class node, folder) of
+    the class another module declares that a script class of ``file``
+    extends (``ScriptCalls.base_of``), or None;
     ``spec_operations`` the operations of the repository's OpenAPI
     documents (``openapi_specs.operations``), for clients generated from
     them (``spec_requests``); ``typed_routers`` the Python routers the
@@ -4649,6 +4695,7 @@ def extract_web(
     context.fastify_route_of = fastify_route_of
     context.ts_rest_routes = ts_rest_routes
     context.client_of = client_of
+    context.script_base_of = script_base_of
     if language == "python":
         extract_python(context)
     elif language in ("javascript", "typescript"):
