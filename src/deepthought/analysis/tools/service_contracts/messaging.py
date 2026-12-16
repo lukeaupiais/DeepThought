@@ -42,7 +42,12 @@ from .folding import ALTERNATIVES, ITEMS, Folder, config_reader, lists_fold, tex
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 from .stomp_clients import bound_kinds, value_kind
-from .spring import _Imports, _annotations, _arguments, _Values
+from deepthought.analysis.adapters.frameworks.spring.web import (
+    _Imports,
+    _annotations,
+    _arguments,
+    _Values,
+)
 from .web import _js_modules, _js_object, _python_imports, _type_span
 
 

@@ -183,7 +183,7 @@ from deepthought.analysis.adapters.frameworks.litestar import routes as litestar
 from . import starlette as starlette_routes
 from deepthought.analysis.adapters.frameworks.hapi import routes as hapi
 from .php import extract_php, php_wrapper_facts, symfony_argument_name
-from .spring import (
+from deepthought.analysis.adapters.frameworks.spring.web import (
     SpringConfig,
     _module_root,
     extract_spring,

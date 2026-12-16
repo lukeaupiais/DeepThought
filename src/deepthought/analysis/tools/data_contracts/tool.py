@@ -188,7 +188,7 @@ from deepthought.analysis.adapters.frameworks.prisma.schema import (
 from ..scip.calls import ScipReferences
 from ..components import deploy_facts
 from ..components.deployments import compose_databases, compose_init_scripts
-from deepthought.analysis.tools.service_contracts.spring import (
+from deepthought.analysis.adapters.frameworks.spring.web import (
     SpringConfig,
     _module_root,
     java_constants,

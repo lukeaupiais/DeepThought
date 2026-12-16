@@ -42,7 +42,7 @@ from deepthought.analysis.tools.service_contracts.messaging import (
     _typed_names,
     _walk,
 )
-from deepthought.analysis.tools.service_contracts.spring import (
+from deepthought.analysis.adapters.frameworks.spring.web import (
     _Imports,
     _annotations,
     _arguments,
