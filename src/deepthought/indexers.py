@@ -1217,6 +1217,11 @@ def run_indexer(
         rerun_after_call_graph = True
         alone = False
         crashed = []
+        # Where cwd and base lie in the workspace, for runs on a copy of it
+        # without the files scip-python crashed on.
+        indexed_in = root
+        within_cwd = _within(cwd, (indexed_root, root))
+        within_base = _within(base, (indexed_root, root))
         while True:
             try:
                 with _running_alone() if alone else _running_beside_others():
@@ -1273,7 +1278,7 @@ def run_indexer(
                 )
                 break
             crash = (
-                _crashed_file(result.stdout + result.stderr, cwd, root, before)
+                _crashed_file(result.stdout + result.stderr, cwd, indexed_in, before)
                 if spec.name == "scip-python" and result.returncode
                 else None
             )
@@ -1287,18 +1292,19 @@ def run_indexer(
                 # that file, which is left to the parser.
                 crashed.append(crash)
                 copy = _copy_without(root, before, crashed, Path(scratch) / "crashed")
-                relative = Path(cwd).relative_to(root)
-                argv[argv.index("--cwd") + 1] = str(copy / relative)
-                cwd = copy / relative
+                # cwd and base lie in the last copy after an earlier crash.
+                argv[argv.index("--cwd") + 1] = str(copy / within_cwd)
+                cwd = copy / within_cwd
                 env = _environment(
                     spec,
                     copy,
                     environ,
                     platform,
                     dependencies,
-                    copy / base.relative_to(root),
+                    copy / within_base,
                     tags,
                 )
+                indexed_in = copy
                 continue
             if spec.name != "scip-typescript" or indexed_root == root:
                 break
@@ -1528,6 +1534,17 @@ def _crashed_file(log, cwd, root, inputs):
         if relative in inputs:
             return relative
     return None
+
+
+def _within(path, roots):
+    """``path`` relative to the first of ``roots`` holding it."""
+    *first, last = roots
+    for directory in first:
+        try:
+            return Path(path).relative_to(directory)
+        except ValueError:
+            continue
+    return Path(path).relative_to(last)
 
 
 def _copy_without(root, inputs, emptied, copy):

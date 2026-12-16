@@ -1159,6 +1159,34 @@ class DefaultIndexTest(unittest.TestCase):
         )
         self.assertEqual(indexers.failed_files(report), {})
 
+    def test_every_file_scip_python_crashes_on_is_left_out_in_turn(self):
+        # After the first crash the run is on a copy of the workspace: the
+        # second crash is found, and its copy made, from there.
+        crash = (
+            "from urllib.parse import urlencode\n\n\n"
+            "class T:\n"
+            '    url = f"https://x/?{urlencode({\n'
+            '        "a": ",".join(["b", "c"])\n'
+            '    })}"\n'
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            (root / "pkg").mkdir(parents=True)
+            (root / "pkg" / "__init__.py").write_text("")
+            (root / "pkg" / "a.py").write_text("def helper():\n    return 1\n")
+            (root / "pkg" / "crash.py").write_text(crash)
+            (root / "pkg" / "crash_too.py").write_text(crash)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+        self.assertEqual(report["runs"][0]["status"], "indexed")
+        self.assertEqual(
+            sorted(report["runs"][0]["crashed"]),
+            ["pkg/crash.py", "pkg/crash_too.py"],
+        )
+        self.assertEqual(report["coverage"]["pkg/a.py"].get("reason"), None)
+        self.assertEqual(indexers.failed_files(report), {})
+
 
 if __name__ == "__main__":
     unittest.main()
