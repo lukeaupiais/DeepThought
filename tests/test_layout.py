@@ -18,7 +18,7 @@ LEGACY_ROOT = frozenset(
     channel_sends checkout_cypher cli code_trace codeowners
     component_dependencies components consistency contract_checks
     data_contracts data_view declared_areas deploy_facts deployments
-    django_naming document_stores edge_coverage edit_check engine environment
+    document_stores edge_coverage edit_check engine environment
     fastapi_dependencies field_store_facts field_view fixture_probes
     generated_files go_callgraph go_dependencies go_facts go_generated
     go_interfaces go_types_implements gorm_naming grammar_gaps graph graph_cli
@@ -42,9 +42,9 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 # helper programs of root modules.
 LEGACY_ROOT_FOLDERS = frozenset(
     """
-    _scip analysis_tools bufcheck deployfacts djangonames genfiles gocallgraph
-    gocheck gofacts gormnames oasdiffcheck scipgo service_contracts sveltesfc
-    tsfacts tsmodules typeormnames vuesfc
+    _scip analysis_tools bufcheck deployfacts genfiles gocallgraph gocheck
+    gofacts gormnames oasdiffcheck scipgo service_contracts sveltesfc tsfacts
+    tsmodules typeormnames vuesfc
     """.split()
 )
 LAYERS = frozenset(

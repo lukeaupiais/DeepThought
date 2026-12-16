@@ -32,7 +32,9 @@ from ..sqlc_models import match_models as match_sqlc_models
 from ..sqlc_models import model_structs as sqlc_model_structs
 from ..sqlc_models import read_config as read_sqlc_config
 from ..gorm_naming import table_names as gorm_table_names
-from ..django_naming import column_names as django_column_names
+from ..analysis.adapters.frameworks.django.naming import (
+    column_names as django_column_names,
+)
 from ..typeorm_naming import column_names as typeorm_column_names
 from ..typeorm_naming import project_strategy as typeorm_project_strategy
 from ..name_texts import Family as name_texts_family
