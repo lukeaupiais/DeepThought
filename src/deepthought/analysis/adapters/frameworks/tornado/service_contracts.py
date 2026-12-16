@@ -94,6 +94,7 @@ class _Classes:
         for d in definitions:
             self.by_line.setdefault((d.file, d.line), []).append(d)
         self._nodes = {}
+        self._classes = {}
         self._handlers = {}
 
     def at(self, file, node):
@@ -115,28 +116,33 @@ class _Classes:
         if key in self._nodes:
             return self._nodes[key]
         found = None
-        if file in self.sources:
-            content, tree = self.sources[file]
-            for node in _walk(tree.root_node):
-                if node.type != "class_definition":
-                    continue
-                name = node.child_by_field_name("name")
-                if (
-                    name is not None
-                    and name.start_point.row + 1 == line
-                    and name.start_point.column == column
-                ):
-                    written = text(name, content)
-                    declared = [
-                        d
-                        for d in self.by_line.get((file, line), ())
-                        if d.kind == "Class" and d.symbol.rpartition(".")[2] == written
-                    ]
-                    if len(declared) == 1:
-                        found = (file, node, declared[0])
-                    break
+        node = self._classes_of(file).get((line, column))
+        if node is not None:
+            content = self.sources[file][0]
+            written = text(node.child_by_field_name("name"), content)
+            declared = [
+                d
+                for d in self.by_line.get((file, line), ())
+                if d.kind == "Class" and d.symbol.rpartition(".")[2] == written
+            ]
+            if len(declared) == 1:
+                found = (file, node, declared[0])
         self._nodes[key] = found
         return found
+
+    def _classes_of(self, file):
+        """{(line, column) of its name: class node} of one file, read once."""
+        if file not in self._classes:
+            classes = self._classes[file] = {}
+            if file in self.sources:
+                for node in _walk(self.sources[file][1].root_node):
+                    if node.type != "class_definition":
+                        continue
+                    name = node.child_by_field_name("name")
+                    if name is not None:
+                        at = (name.start_point.row + 1, name.start_point.column)
+                        classes.setdefault(at, node)
+        return self._classes[file]
 
     def handlers(self, cls, depth=0):
         """{HTTP method: declaration, or None for the class} of a request
