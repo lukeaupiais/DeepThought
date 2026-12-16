@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import checkout_cypher
 from .components import PACKAGE_KINDS
-from .source_roles import GENERATED_ROLE, ROLE_PATTERNS, exclusion_pattern
+from .core.source_roles import GENERATED_ROLE, ROLE_PATTERNS, exclusion_pattern
 from .text_check import CODE, COMMENT, declaration_lines, mentions
 
 # A query that is one identifier also finds members named by it.
@@ -497,7 +497,7 @@ def _declaration(variable):
 
 def _evidence_filter(evidence_types):
     """None keeps every edge; otherwise a nonempty subset of the evidence types."""
-    from .analysis_tools.evidence import EVIDENCE_TYPES
+    from .core.tools.evidence import EVIDENCE_TYPES
 
     if evidence_types is None:
         return None
@@ -1002,7 +1002,7 @@ class GraphQueryService:
         A snapshot lists every commit it was linked to; the same content analyzed
         at several commits is one snapshot. Newest publication first.
         """
-        from .revisions import is_commit
+        from .core.revisions import is_commit
 
         if commit is not None and not is_commit(commit):
             raise ValueError("commit must be a full lowercase hex Git object name")
@@ -2887,7 +2887,7 @@ class GraphQueryService:
             raise ValueError("edge_id must be a 64-character lowercase hex identity")
         # Importing the tools registers their rules in this process.
         from . import analysis_tools  # noqa: F401
-        from .analysis_tools.evidence import EVIDENCE_MEANINGS, registered_rules
+        from .core.tools.evidence import EVIDENCE_MEANINGS, registered_rules
 
         summary = (
             "{.qualified_name,.name,.kind,.path,.file_path,.start_line,.end_line,"

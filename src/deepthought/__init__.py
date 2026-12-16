@@ -16,7 +16,7 @@ elif _os.environ.get("DEEPTHOUGHT_REUSE_TOOL_OUTPUTS", "1") != "0":
 
 from .consistency import SourceConsistency, check_source_consistency
 from .engine import analyze_repository
-from .models import AnalysisResult
+from .core.models import AnalysisResult
 from .graph import GraphSnapshot, compose_graph
 from ._version import __version__ as __version__
 from .scip import ingest_scip

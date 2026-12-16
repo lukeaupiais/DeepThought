@@ -22,7 +22,7 @@ from .imports import (
     c_include_target,
     resolve_imports,
 )
-from .models import AnalysisResult, Definition
+from .core.models import AnalysisResult, Definition
 from .ts_modules import is_declaration_file
 
 CALL_LEXICAL_NAME = "tree-sitter.call-lexical-name"

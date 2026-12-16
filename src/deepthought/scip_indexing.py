@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from .common import scratch as scratch_directories
-from .models import is_relative_file
+from .core.models import is_relative_file
 
 
 def _digest(value):

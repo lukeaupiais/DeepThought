@@ -23,7 +23,7 @@ import json
 import re
 
 from .indexers import LANGUAGE_SUFFIXES
-from .source_roles import source_roles
+from .core.source_roles import source_roles
 from .storage.graph.schema import RELATIONSHIP_SENTENCES
 
 

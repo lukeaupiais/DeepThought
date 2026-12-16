@@ -197,15 +197,15 @@ from ..service_contracts.web import (
     python_router_parameters,
 )
 from ..syntax import identifier, make_parser, script_source
-from .base import AnalysisTool, ToolCapability, ToolMetadata
-from .contracts import (
+from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from ..core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from .evidence import EvidenceRule, register_rule
-from .registry import register_tool
+from ..core.tools.evidence import EvidenceRule, register_rule
+from ..core.tools.registry import register_tool
 
 SUPPORTED_LANGUAGES = (
     "csharp",

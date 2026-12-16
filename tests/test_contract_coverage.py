@@ -122,7 +122,7 @@ class ContractCoverageTests(unittest.TestCase):
         # edges that are not sites (NON_SITE_RULES: what a site carries) are
         # not coverage's.
         import deepthought.analysis_tools.service_contracts as contracts
-        from deepthought.analysis_tools.evidence import _RULES
+        from deepthought.core.tools.evidence import _RULES
 
         self.assertTrue(contracts.CONTRACT_READERS)
         resolved = sorted(

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.core.tools.evidence import get_rule
 from deepthought.data_contracts import satisfies, workspace_links
 from deepthought.service_contracts.connect_clients import (
     CONNECT_CALL,

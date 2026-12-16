@@ -1,7 +1,7 @@
 """Trusted reference-location grader for the public SCIP tool pilot."""
 
 from deepthought.evaluation import Grader, register_grader
-from deepthought.models import validate_location
+from deepthought.core.models import validate_location
 
 KEYS = ("target", "file", "line", "column", "end_line", "end_column")
 

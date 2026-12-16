@@ -12,7 +12,14 @@ from pathlib import PurePosixPath
 import re
 import threading
 
-from .models import CallSite, Definition, ImplBlock, Import, PackageClause, Supertype
+from .core.models import (
+    CallSite,
+    Definition,
+    ImplBlock,
+    Import,
+    PackageClause,
+    Supertype,
+)
 
 LANGUAGES = {
     "python": ((".py",), "tree_sitter_python", "language"),

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from deepthought.edge_coverage import edge_coverage
-from deepthought.models import FileCoverage
+from deepthought.core.models import FileCoverage
 
 PARSER = "tree-sitter@1"
 

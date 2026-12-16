@@ -8,7 +8,7 @@ import re
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools.contracts import (
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,

@@ -1780,7 +1780,7 @@ class SystemViews:
 def _mark_tests(view, files):
     """Mark the boxes inside a component that hold only test files, so a
     picture of how the code runs can leave them out (``test``)."""
-    from .source_roles import source_roles
+    from .core.source_roles import source_roles
 
     for box in view.get("boxes", ()):
         target = (box.get("open") or {}).get("path")

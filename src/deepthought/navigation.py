@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 
-from .source_roles import source_roles
+from .core.source_roles import source_roles
 
 # From a user to what it uses: the links ``getBlastRadius`` follows, minus
 # links to packages (they have no line in this code base to show).

@@ -11,7 +11,7 @@ import stat
 from threading import Event
 
 from .engine import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES
-from .models import AnalysisResult
+from .core.models import AnalysisResult
 from .common.repo_files import link_target, open_without_links
 
 

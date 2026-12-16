@@ -4,7 +4,7 @@ import asyncio
 import unittest
 from copy import deepcopy
 
-from deepthought.analysis_tools.contracts import (
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
