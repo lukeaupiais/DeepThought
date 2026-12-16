@@ -1,0 +1,53 @@
+---
+/** Figure: The graph extracted from the example: the TypeScript showItem calls fetchItem, which requests the route GET /items/{id}; the Go method server.getItem handles it, calls Store.Load which dispatches to sqlStore.Load, which reads the items table; the route carries the Go Item struct. The Compose catalog service deploys the Go module, sets DATABASE_URL, which main reads and which names the db service. The Python announce publishes to kafka price-changed and listen consumes it. The web package uses the contract of the catalog module. */
+import Figure from '../Figure.astro';
+---
+
+<Figure>
+<svg viewBox="0 0 1200 640" role="img" aria-label="The graph extracted from the example: the TypeScript showItem calls fetchItem, which requests the route GET /items/&#123;id&#125;; the Go method server.getItem handles it, calls Store.Load which dispatches to sqlStore.Load, which reads the items table; the route carries the Go Item struct. The Compose catalog service deploys the Go module, sets DATABASE_URL, which main reads and which names the db service. The Python announce publishes to kafka price-changed and listen consumes it. The web package uses the contract of the catalog module.">
+<defs><marker id="xa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+<g font-family="'Archivo Variable',Archivo,sans-serif" fill="currentColor" font-size="12.5">
+<text x="20" y="24" font-weight="800" font-size="14">TypeScript (web)</text>
+<text x="430" y="24" font-weight="800" font-size="14">Contracts</text>
+<text x="760" y="24" font-weight="800" font-size="14">Go (catalog)</text>
+<rect x="20" y="40" width="200" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="32" y="60" font-weight="800">Function showItem</text><text x="32" y="76" font-size="11" opacity=".7">page.ts:3</text>
+<line x1="120" y1="86" x2="120" y2="128" stroke="#2e7d32" stroke-width="2" marker-end="url(#xa)"/><text x="128" y="104" font-size="11">CALLS · scip.call-occurrence</text><text x="128" y="118" font-size="11" opacity=".75">forwards 0:id · result assigned</text>
+<rect x="20" y="130" width="200" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="32" y="150" font-weight="800">Function fetchItem</text><text x="32" y="166" font-size="11" opacity=".7">api.ts:7</text>
+<line x1="222" y1="152" x2="428" y2="152" stroke="#3949ab" stroke-width="2" marker-end="url(#xa)"/><text x="232" y="144" font-size="11">REQUESTS · http-path</text><text x="232" y="168" font-size="11" opacity=".75">GET /items/&#123;?&#125; (fetch)</text>
+<rect x="20" y="220" width="200" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="32" y="240" font-weight="800">Interface Item (TS)</text><text x="32" y="256" font-size="11" opacity=".7">USES_TYPE, SIGNATURE_USES</text>
+<line x1="120" y1="176" x2="120" y2="218" stroke="#2e7d32" stroke-dasharray="4 3" marker-end="url(#xa)"/>
+<rect x="430" y="126" width="220" height="56" fill="none" stroke="#3949ab" stroke-width="3"/><text x="442" y="148" font-weight="800" fill="#3949ab">HttpRoute</text><text x="442" y="166">GET /items/&#123;id&#125;</text>
+<line x1="758" y1="152" x2="652" y2="152" stroke="#3949ab" stroke-width="2" marker-end="url(#xa)"/><text x="664" y="144" font-size="11">HANDLES</text><text x="664" y="168" font-size="11" opacity=".75">go-handle-func</text>
+<rect x="760" y="126" width="210" height="52" fill="none" stroke="currentColor" stroke-width="2"/><text x="772" y="146" font-weight="800">Method server.getItem</text><text x="772" y="164" font-size="11" opacity=".7">main.go:31</text>
+<line x1="540" y1="184" x2="540" y2="226" stroke="#2e7d32" stroke-width="2" marker-end="url(#xa)"/><text x="548" y="210" font-size="11">CARRIES response · go-response-body-type</text>
+<rect x="430" y="228" width="220" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="442" y="248" font-weight="800">Struct Item (Go)</text><text x="442" y="264" font-size="11" opacity=".7">fields ID, Name, Price</text>
+<line x1="865" y1="180" x2="865" y2="226" stroke="#2e7d32" stroke-width="2" marker-end="url(#xa)"/><text x="873" y="200" font-size="11">CALLS · scip.call-occurrence</text><text x="873" y="214" font-size="11" opacity=".75">decides failure:stops</text>
+<rect x="760" y="228" width="210" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="772" y="248" font-weight="800">Method Store.Load</text><text x="772" y="264" font-size="11" opacity=".7">interface method</text>
+<line x1="865" y1="274" x2="865" y2="318" stroke="#2e7d32" stroke-width="2" marker-end="url(#xa)"/><text x="873" y="294" font-size="11">DISPATCHES_TO · scip.go-implementation</text>
+<path d="M972 152 H1010 V342 H972" fill="none" stroke="#2e7d32" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#xa)"/><text x="1016" y="250" font-size="11">CALLS · go.call-vta</text><text x="1016" y="264" font-size="11" opacity=".75">(dispatch: vta)</text>
+<rect x="760" y="320" width="210" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="772" y="340" font-weight="800">Method sqlStore.Load</text><text x="772" y="356" font-size="11" opacity=".7">main.go:23</text>
+<line x1="758" y1="342" x2="652" y2="342" stroke="#3949ab" stroke-width="2" marker-end="url(#xa)"/><text x="664" y="334" font-size="11">READS · go-sql-types</text>
+<rect x="430" y="320" width="220" height="44" fill="none" stroke="#c62828" stroke-width="2"/><text x="442" y="340" font-weight="800">DbTable items</text><text x="442" y="356" font-size="11">scope compose:.#db/app</text>
+<rect x="430" y="390" width="220" height="56" fill="none" stroke="currentColor" stroke-width="2"/><text x="442" y="410" font-weight="800">DbTable items</text><text x="442" y="426" font-size="11">scope "" · HAS_COLUMN ×3</text><text x="442" y="440" font-size="11" opacity=".7">DECLARES ← db/schema.sql</text>
+<text x="230" y="350" font-size="11" fill="#c62828">two table nodes, not joined:</text><text x="230" y="364" font-size="11" fill="#c62828">see "What it shows"</text>
+<line x1="1120" y1="478" x2="1120" y2="290" stroke="currentColor" stroke-dasharray="4 3" marker-end="url(#xa)"/>
+<text x="20" y="490" font-weight="800" font-size="14">Components and settings</text>
+<rect x="20" y="504" width="190" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="32" y="524" font-weight="800">compose web</text><text x="32" y="540" font-size="11" opacity=".7">DEPLOYS node_package web</text>
+<line x1="212" y1="526" x2="380" y2="526" stroke="#3949ab" stroke-width="2" marker-end="url(#xa)"/><text x="218" y="518" font-size="11">web USES_CONTRACT_OF</text>
+<rect x="382" y="504" width="220" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="394" y="524" font-weight="800">go_module example.com/catalog</text><text x="394" y="540" font-size="11" opacity=".7">← DEPLOYS compose catalog</text>
+<rect x="660" y="504" width="190" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="672" y="524" font-weight="800">compose catalog</text><text x="672" y="540" font-size="11" opacity=".7">REQUIRES db (depends_on)</text>
+<line x1="852" y1="526" x2="968" y2="526" stroke="#2e7d32" stroke-width="2" marker-end="url(#xa)"/><text x="858" y="518" font-size="11">SETS_ENV</text>
+<rect x="970" y="480" width="210" height="64" fill="none" stroke="currentColor" stroke-width="2"/><text x="982" y="500" font-weight="800">EnvironmentVariable</text><text x="982" y="516">DATABASE_URL</text><text x="982" y="534" font-size="11" opacity=".7">← READS_ENV main (os.Getenv)</text>
+<line x1="1075" y1="546" x2="1075" y2="586" stroke="#2e7d32" stroke-width="2" marker-end="url(#xa)"/><text x="1083" y="570" font-size="11">NAMES_SERVICE host db</text>
+<rect x="970" y="588" width="210" height="40" fill="none" stroke="currentColor" stroke-width="2"/><text x="982" y="613" font-weight="800">compose db</text>
+<path d="M755 550 V608 H968" fill="none" stroke="#2e7d32" stroke-dasharray="4 3" marker-end="url(#xa)"/><text x="770" y="600" font-size="11">CONNECTS_TO (DATABASE_URL)</text>
+<rect x="20" y="580" width="180" height="44" fill="none" stroke="currentColor" stroke-width="2"/><text x="32" y="600" font-weight="800">Python announce</text><text x="32" y="616" font-size="11" opacity=".7">reprice.py:8</text>
+<line x1="202" y1="602" x2="318" y2="602" stroke="#3949ab" stroke-width="2" marker-end="url(#xa)"/><text x="208" y="594" font-size="11">PUBLISHES</text>
+<rect x="320" y="580" width="230" height="44" fill="none" stroke="#3949ab" stroke-width="3"/><text x="332" y="600" font-weight="800" fill="#3949ab">MessageDestination</text><text x="332" y="616">kafka price-changed</text>
+<line x1="668" y1="602" x2="552" y2="602" stroke="#3949ab" stroke-width="2" marker-end="url(#xa)"/><text x="564" y="594" font-size="11">CONSUMES</text>
+<rect x="560" y="610" width="0" height="0"/>
+<text x="560" y="634" font-size="11" opacity=".75">from Python listen (kafka-python-consumer)</text>
+</g>
+</svg>
+<slot slot="caption" />
+</Figure>

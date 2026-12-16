@@ -1,0 +1,50 @@
+---
+/** Figure: Pipeline: the checkout feeds pinned indexers and compilers, whose results feed four analysis tools in parallel; their outputs are combined (declarations bound, files placed in components, packages joined by contracts) and written as one immutable snapshot. */
+import Figure from '../Figure.astro';
+---
+
+<Figure>
+<svg viewBox="0 0 1200 520" role="img" aria-label="Pipeline: the checkout feeds pinned indexers and compilers, whose results feed four analysis tools in parallel; their outputs are combined (declarations bound, files placed in components, packages joined by contracts) and written as one immutable snapshot.">
+<defs><marker id="pa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+<g font-family="'Archivo Variable',Archivo,sans-serif" fill="currentColor" font-size="13">
+<rect x="20" y="40" width="200" height="300" fill="none" stroke="currentColor" stroke-width="2.5"/>
+<text x="34" y="66" font-weight="800" font-size="15">Checkout at a commit</text>
+<text x="34" y="94">source files</text><text x="34" y="116">build manifests</text><text x="34" y="138">compose, Kubernetes,</text><text x="34" y="156">Helm, kustomize, Skaffold</text><text x="34" y="180">.proto, .sql, OpenAPI,</text><text x="34" y="198">GraphQL documents</text><text x="34" y="222">config files, .env</text><text x="34" y="246">CODEOWNERS</text><text x="34" y="270">.gitattributes</text>
+<text x="34" y="320" font-size="12" opacity=".7">HEAD read before and after</text>
+<line x1="222" y1="110" x2="268" y2="110" stroke="currentColor" marker-end="url(#pa)"/>
+<rect x="270" y="40" width="270" height="150" fill="none" stroke="#3949ab" stroke-width="2.5"/>
+<text x="284" y="66" font-weight="800" font-size="15" fill="#3949ab">Pinned indexers, run once</text>
+<text x="284" y="92">scip-python 0.6.8 + pyright 1.1.409</text>
+<text x="284" y="114">scip-typescript 0.6.2 + TypeScript</text>
+<text x="284" y="136">scip-go 0.2.7 (x/tools v0.53.0)</text>
+<text x="284" y="158">go/types (gofacts) · VTA call graph</text>
+<text x="284" y="180">jelly 0.13.0 (JS/TS points-to)</text>
+<line x1="222" y1="260" x2="580" y2="260" stroke="currentColor" marker-end="url(#pa)"/>
+<line x1="540" y1="115" x2="580" y2="115" stroke="currentColor" marker-end="url(#pa)"/>
+<g>
+<rect x="582" y="40" width="250" height="66" fill="none" stroke="currentColor" stroke-width="2"/><text x="596" y="64" font-weight="800">tree-sitter</text><text x="596" y="84" font-size="12">files · declarations · imports · calls</text><text x="596" y="99" font-size="12">uses · fields · values · call facts</text>
+<rect x="582" y="118" width="250" height="66" fill="none" stroke="currentColor" stroke-width="2"/><text x="596" y="142" font-weight="800">components</text><text x="596" y="162" font-size="12">packages · deploy units · areas</text><text x="596" y="177" font-size="12">env and config settings · service names</text>
+<rect x="582" y="196" width="250" height="66" fill="none" stroke="currentColor" stroke-width="2"/><text x="596" y="220" font-weight="800">service-contracts</text><text x="596" y="240" font-size="12">routes · RPC · GraphQL · messages · jobs</text><text x="596" y="255" font-size="12">env reads · datastores · payloads · errors</text>
+<rect x="582" y="274" width="250" height="66" fill="none" stroke="currentColor" stroke-width="2"/><text x="596" y="298" font-weight="800">data-contracts</text><text x="596" y="318" font-size="12">tables · columns · ORM mappings</text><text x="596" y="333" font-size="12">SQL reads and writes · foreign keys</text>
+</g>
+<text x="582" y="362" font-size="12" opacity=".7">four processes, side by side; each emits nodes + links (StandardizedOutput)</text>
+<path d="M834 73 H870 V190 M834 151 H870 M834 229 H870 M834 307 H870 V190 H896" fill="none" stroke="currentColor" marker-end="url(#pa)"/>
+<rect x="898" y="40" width="282" height="200" fill="none" stroke="currentColor" stroke-width="2.5"/>
+<text x="912" y="66" font-weight="800" font-size="15">Combine (one revision)</text>
+<text x="912" y="92">merge nodes by qualified name</text>
+<text x="912" y="114">bind SCIP symbols to parsed</text><text x="912" y="132">declarations (HAS_AST_DECLARATION)</text>
+<text x="912" y="156">place every File in components</text><text x="912" y="174">(PART_OF, nearest root)</text>
+<text x="912" y="198">join packages by contracts</text><text x="912" y="216">(USES_CONTRACT_OF)</text>
+<line x1="1039" y1="242" x2="1039" y2="278" stroke="currentColor" marker-end="url(#pa)"/>
+<rect x="898" y="280" width="282" height="110" fill="none" stroke="currentColor" stroke-width="2.5"/>
+<text x="912" y="306" font-weight="800" font-size="15">Writer</text>
+<text x="912" y="330">checks evidence on every link</text>
+<text x="912" y="352">publishes atomically: AnalysisSnapshot</text><text x="912" y="370">status complete, content fingerprint</text>
+<rect x="20" y="420" width="1160" height="80" fill="none" stroke="currentColor" stroke-dasharray="6 4"/>
+<text x="36" y="446" font-weight="800">Supplements on a stored snapshot (no re-index):</text>
+<text x="36" y="468">add-call-facts (value facts on CALLS) · add-field-stores (whose object a store goes into) · add-channel-sends (Go channel sends as field writes)</text>
+<text x="36" y="488">add-wire-values (a named value one language writes into a message field and another branches on: MessageDestination protocol "wire-value")</text>
+</g>
+</svg>
+<slot slot="caption" />
+</Figure>
