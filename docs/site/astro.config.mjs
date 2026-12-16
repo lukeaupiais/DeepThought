@@ -16,6 +16,23 @@ export default defineConfig({
 				baseUrl: 'https://github.com/lukeaupiais/DeepThought/edit/main/docs/site/',
 			},
 			lastUpdated: true,
+			// Pages in src/content/docs are listed by directory and ordered by
+			// their `sidebar.order`. Custom pages in src/pages need a `link`.
+			sidebar: [
+				{ label: 'Getting started', items: [{ autogenerate: { directory: 'getting-started' } }] },
+				{ label: 'Architecture', items: [{ autogenerate: { directory: 'architecture' } }] },
+				{
+					label: 'Design',
+					items: [
+						{ label: 'Graph design', link: '/design/graph/' },
+						{ label: 'Planning engine', link: '/design/planning/' },
+					],
+				},
+				{ label: 'Guides', items: [{ autogenerate: { directory: 'guides' } }] },
+				{ label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },
+				{ label: 'Research', items: [{ autogenerate: { directory: 'research' } }] },
+				{ label: 'Contributing', items: [{ autogenerate: { directory: 'contributing' } }] },
+			],
 		}),
 	],
 });
