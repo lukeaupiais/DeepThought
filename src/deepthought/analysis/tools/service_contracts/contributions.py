@@ -82,8 +82,17 @@ TypeScript HTTP client whose request method is called with fetch's shape
 (``send(url, {method, ...})``, GET without a method): ``symbol``, a
 pattern of the SCIP symbol the index resolves the called name to, and
 the ``client`` name the requests are recorded under.
+
+``NAME_CONVERTERS``: a ``NameConverters`` for a library of functions that
+convert a name from one spelling to another (snake case to camel case and
+the like), which a serializer may be told to call on every field name:
+the top-level ``package`` and the dotted paths of its ``functions``. A
+reference to one of them, under whatever module of the package re-exports
+it, is resolved by importing it from the installed library and run on the
+field names.
 """
 
+import importlib
 import re
 
 from dataclasses import dataclass
@@ -100,6 +109,7 @@ WIRE_NAMES = "service_contracts.wire_names"
 GO_ROUTERS = "service_contracts.go_routers"
 GO_HANDLER_BODIES = "service_contracts.go_handler_bodies"
 SCRIPT_CLIENT_METHODS = "service_contracts.script_client_methods"
+NAME_CONVERTERS = "service_contracts.name_converters"
 
 
 @dataclass(frozen=True)
@@ -135,6 +145,12 @@ class ScriptClientMethod:
     client: str
 
 
+@dataclass(frozen=True)
+class NameConverters:
+    package: str
+    functions: tuple[str, ...]
+
+
 def _values(point):
     return tuple(c.value for c in plugin_registry.contributions(point))
 
@@ -149,6 +165,28 @@ def go_handler_bodies():
 
 def script_client_methods():
     return _values(SCRIPT_CLIENT_METHODS)
+
+
+def _attribute(path):
+    module, _, name = path.rpartition(".")
+    return getattr(importlib.import_module(module), name)
+
+
+def name_converter(module, name):
+    """The installed function ``name`` of ``module`` stands for when it is
+    one of the name converters a plugin contributed, else None."""
+    for converters in _values(NAME_CONVERTERS):
+        if module != converters.package and not module.startswith(
+            converters.package + "."
+        ):
+            continue
+        try:
+            found = _attribute(f"{module}.{name}")
+        except (ImportError, AttributeError):
+            continue
+        if any(found is _attribute(path) for path in converters.functions):
+            return found
+    return None
 
 
 def _readers(point):

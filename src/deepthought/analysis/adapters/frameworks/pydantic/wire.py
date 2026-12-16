@@ -1,13 +1,25 @@
 """The names pydantic writes and reads model fields under: a literal
 alias given by ``Field(...)``, else the name the model's alias generator
-gives (pydantic's own ``pydantic.alias_generators`` functions, run from
-the installed library), else the attribute name."""
+gives (a name converter some plugin contributes, pydantic's own
+``pydantic.alias_generators`` among them, run from the installed
+library), else the attribute name."""
 
-from deepthought.analysis.tools.service_contracts.contributions import WireNames
+from deepthought.analysis.tools.service_contracts.contributions import (
+    NameConverters,
+    WireNames,
+    name_converter,
+)
 
 # Modules whose ``Field`` takes pydantic's alias arguments.
 _FIELD_MODULES = ("pydantic", "pydantic.fields", "sqlmodel")
-_GENERATOR_MODULES = ("pydantic.alias_generators", "pydantic")
+# pydantic's own alias generators, contributed as name converters.
+CONVERTERS = NameConverters(
+    "pydantic",
+    tuple(
+        f"pydantic.alias_generators.{name}"
+        for name in ("to_camel", "to_pascal", "to_snake")
+    ),
+)
 _ALIASES = {
     True: ("serialization_alias", "alias"),
     False: ("validation_alias", "alias"),
@@ -66,6 +78,19 @@ def _refers(node, content, imports, modules, name):
     return False
 
 
+def _reference(node, content, imports):
+    """(module, name) an imported name or a module attribute stands for."""
+    names, imported = imports
+    if node.type == "identifier":
+        return names.get(_text(node, content))
+    if node.type == "attribute":
+        owner = node.child_by_field_name("object")
+        module = None if owner is None else imported.get(_text(owner, content))
+        if module is not None:
+            return module, _text(node.child_by_field_name("attribute"), content)
+    return None
+
+
 def _keywords(call, content):
     arguments = call.child_by_field_name("arguments")
     found = {}
@@ -93,10 +118,7 @@ _UNKNOWN = object()
 
 def _generator(node, content, imports, sending):
     """The function a generator expression stands for when writing
-    (``sending``) or reading: one of pydantic's ``alias_generators``, or
-    _UNKNOWN."""
-    import pydantic.alias_generators as generators
-
+    (``sending``) or reading: a contributed name converter, or _UNKNOWN."""
     if node is None:
         return None
     if node.type == "call" and _refers(
@@ -117,10 +139,9 @@ def _generator(node, content, imports, sending):
             or (positional[0] if positional else None)
         )
         return None if chosen is None else _generator(chosen, content, imports, sending)
-    for name in ("to_camel", "to_pascal", "to_snake"):
-        if _refers(node, content, imports, _GENERATOR_MODULES, name):
-            return getattr(generators, name)
-    return _UNKNOWN
+    reference = _reference(node, content, imports)
+    found = None if reference is None else name_converter(*reference)
+    return _UNKNOWN if found is None else found
 
 
 def _config_generator(node, content):
