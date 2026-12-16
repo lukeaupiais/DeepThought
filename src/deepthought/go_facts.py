@@ -831,13 +831,15 @@ def download(go, directory, modfile, timeout=900):
     return "downloaded"
 
 
-def build(go, timeout=300, program="gofacts", package=None):
-    """(path of the ``program`` binary (a directory of this package holding
-    main.go) for this source and toolchain, built into the cache directory
-    when missing; the toolchain's GOROOT). With ``package``, the directory
+def build(go, timeout=300, program="gofacts", package=None, directory=None):
+    """(path of the ``program`` binary for this source and toolchain, built
+    into the cache directory when missing; the toolchain's GOROOT).
+    ``directory`` (a package resource directory, by default this package's
+    ``program`` folder) holds its main.go. With ``package``, the directory
     holds only a go.mod (and go.sum) pinning another module's command, and
     that package is built with the go.mod's versions."""
-    directory = resources.files(__package__).joinpath(program)
+    if directory is None:
+        directory = resources.files(__package__).joinpath(program)
     source = b"" if package else directory.joinpath("main.go").read_bytes()
     # A program with its own go.mod pins its dependencies there (go.sum
     # holds their checksums); building it downloads them once into the

@@ -18,6 +18,7 @@ attributes to read.
 decided: ``"linguist"`` or ``"gitattributes"``.
 """
 
+from importlib import resources
 import json
 import os
 import shutil
@@ -57,7 +58,12 @@ def _binary(timeout):
     )
     if installed:
         return Path(installed)
-    return build(_go(), timeout=timeout, program="genfiles")[0]
+    return build(
+        _go(),
+        timeout=timeout,
+        program="genfiles",
+        directory=resources.files(__package__).joinpath("genfiles"),
+    )[0]
 
 
 def _linguist(root, paths, timeout):

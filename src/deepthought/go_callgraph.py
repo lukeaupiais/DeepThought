@@ -24,6 +24,7 @@ import atexit
 from collections import defaultdict
 from dataclasses import dataclass
 import hashlib
+from importlib import resources
 import json
 import os
 import posixpath
@@ -157,7 +158,11 @@ def locate_go_callgraph(environ=None, go="go"):
                 "building it needs go, which is not on PATH"
             )
         try:
-            found = build(toolchain, program="gocallgraph")[0]
+            found = build(
+                toolchain,
+                program="gocallgraph",
+                directory=resources.files(__package__).joinpath("gocallgraph"),
+            )[0]
         except (OSError, subprocess.SubprocessError) as error:
             detail = getattr(error, "stderr", None) or error
             raise GoCallgraphUnavailable(
