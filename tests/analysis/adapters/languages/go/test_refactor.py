@@ -212,5 +212,29 @@ class GoEngineTest(unittest.TestCase):
         )
 
 
+class ModuleFilesTest(unittest.TestCase):
+    def test_an_edit_leaves_module_files_as_they_were(self):
+        from unittest import mock
+
+        from deepthought.analysis.adapters.languages.go import refactor
+        from deepthought.analysis.tools.refactor.model import Outcome
+
+        root = Path(tempfile.mkdtemp())
+        (root / "go.mod").write_text("module example.com/shop\n")
+        (root / "shop.go").write_text("package shop\n")
+
+        def tidy(root, request):
+            (root / "go.mod").write_text("module example.com/shop\n\ngo 1.27\n")
+            (root / "go.sum").write_text("example.com/x v1 h1:x=\n")
+            (root / "shop.go").write_text("package shop\n\nvar X = 1\n")
+            return Outcome(True)
+
+        with mock.patch.object(refactor, "_edit", tidy):
+            refactor.edit(root, EditRequest("rename", "shop.go", 1, "X", "Y"))
+        self.assertEqual((root / "go.mod").read_text(), "module example.com/shop\n")
+        self.assertFalse((root / "go.sum").exists())
+        self.assertIn("var X", (root / "shop.go").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
