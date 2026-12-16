@@ -49,6 +49,22 @@ def start(settings: Settings):
     required("API_KEY")
     renamed("NOT_PASSED_ON")
     env(*["NOT_KNOWN"])
+from config.ports import port
+PORT = port("APP_PORT")
+""",
+    # Overloads: the index defines the name at the first stub and records
+    # the implementation's name as a mention of it.
+    "config/ports.py": """import os
+from typing import overload
+
+@overload
+def port(name: str) -> int: ...
+
+@overload
+def port(name: str, default: int) -> int: ...
+
+def port(name, default=0):
+    return int(os.environ[name])
 """,
 }
 
@@ -56,6 +72,7 @@ ENV = "scip-python python app 0 `config.env`/env()."
 REQUIRED = "scip-python python app 0 `config.env`/required()."
 VALUE = "scip-python python app 0 `config.env`/Settings#value()."
 RENAMED = "scip-python python app 0 `config.env`/renamed()."
+PORT = "scip-python python app 0 `config.ports`/port()."
 
 # (0-based line, name, nth occurrence on the line, symbol, is definition)
 OCCURRENCES = {
@@ -75,6 +92,13 @@ OCCURRENCES = {
         (6, "required", 0, REQUIRED, False),
         (7, "renamed", 0, RENAMED, False),
         (8, "env", 0, ENV, False),
+        (9, "port", 0, PORT, False),
+        (10, "port", 0, PORT, False),
+    ],
+    "config/ports.py": [
+        (4, "port", 0, PORT, True),
+        (7, "port", 0, PORT, False),
+        (9, "port", 0, PORT, False),
     ],
 }
 
@@ -149,6 +173,8 @@ class PythonHelperTests(unittest.TestCase):
             [
                 # A helper of a helper; a keyword argument to a method.
                 ("API_KEY", "app/main.py", 7, "os.environ.get", "required"),
+                # Through the implementation of an overloaded helper.
+                ("APP_PORT", "app/main.py", 11, "os.environ", "port"),
                 ("DATABASE_URL", "app/main.py", 3, "os.environ.get", "env"),
                 ("REDIS_URL", "app/main.py", 6, "os.getenv", "value"),
             ],
