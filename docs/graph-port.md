@@ -6679,7 +6679,11 @@ which only client requests are read:
   `baseURL` is joined to the request URL with one slash, unless the URL is
   absolute or protocol-relative, and a protocol-relative URL is read as
   http; a config that is not an object literal, or spreads one, gives an
-  unknown base. Angular `HttpClient` and `httpResource` (below); Go `http.Get`,
+  unknown base. PocketBase's JavaScript SDK: `send(path, options)` where the
+  SCIP index resolves the called name to the SDK's `Client#send()`, with
+  `options.method` (GET without one), as fetch's options are read; on an
+  untuned PocketBase application (beszel) 23 such calls reach their routes
+  (none before). Angular `HttpClient` and `httpResource` (below); Go `http.Get`,
   `http.Head`, `http.Post`, `http.PostForm` and `http.NewRequest[WithContext]`.
 - **Computed methods.** A method chosen by a value
   (`axios[method](url)`, `api[verb.toLowerCase()](url)`,

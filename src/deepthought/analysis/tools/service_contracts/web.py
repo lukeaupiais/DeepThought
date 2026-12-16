@@ -3476,6 +3476,30 @@ def extract_javascript(context, nest=None, axios_imports=None):
                     module,
                 )
                 continue
+            if (
+                verb == "send"
+                and positional
+                and context.client_of is not None
+                and context.client_of(
+                    context.file, function.child_by_field_name("property")
+                )
+                == "pocketbase"
+            ):
+                # PocketBase's JavaScript SDK: send(path, options) requests
+                # a path of the client's server, with the options' method
+                # (GET without one), as fetch's options give it.
+                init = positional[1] if len(positional) > 1 else None
+                options = _js_object(init, content)
+                default = "GET" if init is None or init.type == "object" else None
+                context.request_folded(
+                    node,
+                    lambda f, m=options.get("method"), u=positional[0], d=default, i=init: (
+                        _fetch_method(f, m, d, i),
+                        f.evaluate(u),
+                    ),
+                    "pocketbase",
+                )
+                continue
             if verb in _OPENAPI_FETCH_VERBS and positional:
                 base = instance_base(function.child_by_field_name("object"))
                 if base is None and (
