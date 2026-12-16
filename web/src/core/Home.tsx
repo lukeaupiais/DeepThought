@@ -14,6 +14,8 @@ export interface HomeProps {
   elk: ELK;
   /** Where the host's cursor is, if it follows one: the picture follows it. */
   cursor?: { path: string; line: number } | null;
+  /** The system to show, when the host knows it (its open workspace). */
+  repo?: string;
 }
 
 /**
@@ -28,10 +30,10 @@ export interface HomeProps {
  * pane, and picking a line there moves the picture to it, as an editor's
  * cursor would.
  */
-export function Home({ client, bridge, elk, cursor }: HomeProps) {
+export function Home({ client, bridge, elk, cursor, repo: given }: HomeProps) {
   const [repos, setRepos] = useState<Repository[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<string | null>(() => new URLSearchParams(window.location.search).get('repo'));
+  const [chosen, setChosen] = useState<string | null>(() => given ?? new URLSearchParams(window.location.search).get('repo'));
   const [wide, setWide] = useState(() => window.innerWidth >= 1000);
   // The code pane (hosts with no editor): what it shows, and the line picked
   // in it that the picture follows, as it would an editor's cursor.
