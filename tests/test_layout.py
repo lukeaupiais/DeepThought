@@ -35,6 +35,70 @@ ALLOWED = {
     "apps": {"planning", "query", "analysis", "storage", "core", "common"},
 }
 
+# A folder holds at most this many loose modules (``__init__``, ``__main__``,
+# ``plugin`` and ``tool`` not counted); past it, files are grouped into named
+# sub-packages (docs/architecture.md). Folders still over the limit, with
+# their current count: a count may only fall, and a folder leaves the list
+# once it is within the limit.
+LOOSE_MODULE_LIMIT = 10
+CROWDED_FOLDERS = {
+    "analysis/tools/service_contracts": 47,
+    "common": 12,
+    "planning": 17,
+    "tests": 374,
+}
+UNCOUNTED = frozenset({"__init__", "__main__", "plugin", "tool"})
+
+# Plugins (``analysis/adapters/<kind>/<name>``) not yet in the plugin template:
+# a plugin.py that registers its contributions, and a README.md. Each leaves
+# this list when it is brought into the template.
+PLUGINS_BEFORE_TEMPLATE = frozenset(
+    """
+    frameworks/aspnet
+    frameworks/aws_cdk
+    frameworks/aws_sdk
+    frameworks/connect
+    frameworks/django
+    frameworks/django_rest_framework
+    frameworks/falcon
+    frameworks/fastapi
+    frameworks/fastify
+    frameworks/faststream
+    frameworks/faust
+    frameworks/flask
+    frameworks/flask_appbuilder
+    frameworks/gorm
+    frameworks/hapi
+    frameworks/laravel
+    frameworks/litestar
+    frameworks/nextjs
+    frameworks/nitro
+    frameworks/oapi_codegen
+    frameworks/observability
+    frameworks/openapi_generator
+    frameworks/prisma
+    frameworks/pytest
+    frameworks/redux
+    frameworks/spring
+    frameworks/spring_cloud_stream
+    frameworks/sqlalchemy
+    frameworks/sqlc
+    frameworks/starlette
+    frameworks/svelte
+    frameworks/sveltekit
+    frameworks/temporal
+    frameworks/tornado
+    frameworks/trpc
+    frameworks/ts_rest
+    frameworks/typeorm
+    frameworks/vue
+    languages/go
+    languages/java
+    languages/python
+    languages/typescript
+    """.split()
+)
+
 # Imports that break a rule today, each with the reason it is allowed for
 # now: (importing module, imported module) -> reason. Remove an entry when
 # the import goes.
@@ -630,6 +694,54 @@ class LayoutTest(unittest.TestCase):
             [],
             "an exception that no longer happens must leave KNOWN_EXCEPTIONS",
         )
+
+    def test_folders_hold_few_loose_modules(self):
+        counts = {}
+        for folder in [PACKAGE, *PACKAGE.rglob("*")]:
+            relative = folder.relative_to(PACKAGE)
+            if not folder.is_dir() or {"__pycache__", "native"} & set(relative.parts):
+                continue
+            loose = [p for p in folder.glob("*.py") if p.stem not in UNCOUNTED]
+            counts[relative.as_posix()] = len(loose)
+        counts["tests"] = len(list(Path(__file__).parent.glob("test_*.py")))
+        too_many = {
+            name: count
+            for name, count in counts.items()
+            if count > CROWDED_FOLDERS.get(name, LOOSE_MODULE_LIMIT)
+        }
+        self.assertEqual(too_many, {}, "group loose modules into sub-packages")
+        within = sorted(
+            name
+            for name in CROWDED_FOLDERS
+            if counts.get(name, 0) <= LOOSE_MODULE_LIMIT
+        )
+        self.assertEqual(
+            within, [], "a folder within the limit must leave CROWDED_FOLDERS"
+        )
+
+    def test_plugins_follow_the_template(self):
+        adapters = PACKAGE / "analysis" / "adapters"
+        plugins = {
+            f"{kind}/{folder.name}": folder
+            for kind in ("languages", "frameworks")
+            for folder in sorted((adapters / kind).iterdir())
+            if folder.is_dir() and folder.name != "__pycache__"
+        }
+        missing = sorted(
+            name
+            for name, folder in plugins.items()
+            if name not in PLUGINS_BEFORE_TEMPLATE
+            and not all((folder / f).is_file() for f in ("plugin.py", "README.md"))
+        )
+        self.assertEqual(missing, [], "a plugin needs plugin.py and README.md")
+        done = sorted(
+            name
+            for name in PLUGINS_BEFORE_TEMPLATE
+            if name in plugins
+            and all((plugins[name] / f).is_file() for f in ("plugin.py", "README.md"))
+        )
+        self.assertEqual(done, [], "a plugin in the template must leave the list")
+        self.assertEqual(sorted(PLUGINS_BEFORE_TEMPLATE - set(plugins)), [])
 
 
 if __name__ == "__main__":

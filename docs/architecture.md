@@ -104,6 +104,41 @@ codebase's names (see the first rule in `AGENTS.md`).
 - No modules at the root of `deepthought` besides `__init__.py`,
   `__main__.py` and `_version.py`, and no folders besides the layers.
 
+## Plugin and tool template
+
+Every plugin and every tool has the same fixed layout, so the same thing is
+always in the same place.
+
+```
+analysis/adapters/frameworks/<framework>/
+  plugin.py        manifest (name, language, documented source) and register()
+  <tool>.py        one module per tool it feeds, named after that tool:
+                   service_contracts.py, data_contracts.py, calls.py, ...
+  native/          helper programs, if any
+  README.md        what it reads, from which documentation, known limits
+
+analysis/adapters/languages/<language>/
+  plugin.py        manifest and register()
+  toolchain/       bridges to the language's own compiler or runtime
+  dependencies/    how its packages install for indexing
+  <tool>.py        contributions named after the tool they feed:
+                   tree_sitter.py (grammar, rules), scip.py (indexer), ...
+  native/   README.md
+
+analysis/tools/<tool>/
+  tool.py          the AnalysisTool: runs the stages in order
+  contributions.py the interface plugins implement, and its registry
+  model.py         the facts and graph elements the tool emits
+  extract/  resolve/  emit/    the stages, language-free
+  native/   README.md
+```
+
+A folder holds at most ten loose modules (`__init__`, `__main__`, `plugin`
+and `tool` not counted). Past that, the files are grouped into named
+sub-packages. Tests mirror the source tree. `tests/test_layout.py` checks
+both rules; `CROWDED_FOLDERS` and `PLUGINS_BEFORE_TEMPLATE` list what has not
+been brought into shape yet, and both lists only shrink.
+
 ## Pull requests
 
 - Keep each pull request to one move or one change, so it can be reviewed on
