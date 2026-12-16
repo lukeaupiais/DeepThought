@@ -1,0 +1,97 @@
+"""A URL builder of the repository, called from another module, folds to
+the path it builds: ``new URL(prefix + path, host)`` with query parameters
+appended in a loop, the host then stripped. Statements before the
+``return`` that only run calls, also inside a condition or a ``for ... of``
+loop of its own names, change nothing the returned expression reads; one
+that assigns a name keeps the call unknown."""
+
+import importlib.util
+import unittest
+
+from deepthought.analysis.tools.service_contracts.values.folding import (
+    PLACEHOLDER,
+    Folder,
+    module_constants,
+)
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_typescript"
+)
+
+HELPER = """const parts = { host: "http://localhost.com", prefix: "" };
+export function setPrefix(prefix: string) { parts.prefix = prefix; }
+export function route(rest: string, params: Record<string, string> | null = null): string {
+  const url = new URL(parts.prefix + rest, parts.host);
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      url.searchParams.append(key, value);
+    }
+  }
+  return url.toString().replace("http://localhost.com", "");
+}
+export function assigning(rest: string, params: string[]) {
+  let path = rest;
+  for (path of params) {
+    log(path);
+  }
+  return rest;
+}
+"""
+CALLER = """import { route, assigning } from "./helper";
+const a = route("/api/items", { page: "1" });
+const b = assigning("/api/items", []);
+"""
+
+
+class _Index:
+    """``definition_sites``: a name written in the caller resolves to its
+    declaration in the helper."""
+
+    def __init__(self, sources):
+        self.sources = sources
+
+    def definition_sites(self, file, line, column):
+        _, _, content = self.sources[file]
+        row = content.decode().split("\n")[line - 1]
+        name = row[column:].split("(")[0]
+        helper = self.sources["helper.ts"][2].decode().split("\n")
+        for number, written in enumerate(helper, 1):
+            if written.startswith("export function " + name):
+                return (("helper.ts", number, len("export function ")),)
+        return ()
+
+
+@unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
+class UrlBuilderTests(unittest.TestCase):
+    def test_the_builder_folds_to_the_path_under_an_unknown_prefix(self):
+        from deepthought.analysis.tools.service_contracts.values.script_returns import (
+            ScriptReturns,
+        )
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
+
+        sources = {}
+        for file, written in (("helper.ts", HELPER), ("caller.ts", CALLER)):
+            content = written.encode()
+            sources[file] = (
+                "typescript",
+                make_parser("typescript", ".ts").parse(content),
+                content,
+            )
+        returns = ScriptReturns(_Index(sources), sources)
+        _, tree, content = sources["caller.ts"]
+        found = {}
+        with module_constants(dict.fromkeys(returns.file_of_contents(), returns)):
+            folder = Folder("typescript", tree.root_node, content)
+            for statement in tree.root_node.named_children[1:]:
+                declarator = statement.named_children[0]
+                found[declarator.child_by_field_name("name").text.decode()] = (
+                    folder.evaluate(declarator.child_by_field_name("value"))
+                )
+        # The prefix is set elsewhere: unknown, before the known path.
+        self.assertEqual(found["a"], PLACEHOLDER + "/api/items")
+        # A loop assigning a name of the function: not followed.
+        self.assertEqual(found["b"], PLACEHOLDER)
+
+
+if __name__ == "__main__":
+    unittest.main()

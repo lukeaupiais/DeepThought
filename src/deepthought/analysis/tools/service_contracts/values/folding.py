@@ -2451,8 +2451,10 @@ class Folder:
         subject = self.evaluate(function.child_by_field_name("object"), depth)
         if not isinstance(subject, str) or not isinstance(new, str):
             return None
-        if any(m in subject for m in (PLACEHOLDER, ITEMS, ALTERNATIVES)):
+        if any(m in subject for m in (ITEMS, ALTERNATIVES)):
             return PLACEHOLDER
+        if PLACEHOLDER in subject:
+            return _replaced_around_unknown(subject, old)
         if isinstance(old, re.Pattern):
             return old.sub(lambda _: new, subject, count=count)
         return (
@@ -2984,6 +2986,11 @@ class Folder:
             and not value.startswith(PLACEHOLDER)
         ):
             return urllib.parse.urljoin(base, value)
+        if value.startswith(PLACEHOLDER) and value.lstrip(PLACEHOLDER).startswith("/"):
+            # An unknown start before a path: whether it is an address or a
+            # path under the base, the URL ends with that path, as the
+            # concatenation it is written as does.
+            return value
         return value if value.startswith("/") else PLACEHOLDER
 
     def _url_part(self, node, part, depth):
@@ -3855,6 +3862,27 @@ _REPLACEMENTS["typescript"] = _REPLACEMENTS["javascript"]
 # its \s takes Unicode spaces Python's sets differ on, so it is refused.
 _SCRIPT_REGEX_FLAGS = {"i": re.IGNORECASE, "m": re.MULTILINE, "s": re.DOTALL, "u": 0}
 _SCRIPT_ONLY_SYNTAX = re.compile(r"\(\?<|\\[ckuSs]|\$\{|\\0\d|\[\^?\]")
+
+
+def _replaced_around_unknown(subject, old):
+    """``subject`` (text with unknown parts) after replacing the fixed text
+    ``old``: unchanged when ``old`` cannot occur in its known parts or run
+    across where an unknown part meets one (the unknown parts stay
+    unknown, whatever is replaced inside them), else unknown."""
+    if not isinstance(old, str):
+        return PLACEHOLDER
+    parts = subject.split(PLACEHOLDER)
+    for index, known in enumerate(parts):
+        if old in known:
+            return PLACEHOLDER
+        for size in range(1, min(len(old), len(known) + 1)):
+            # The start of ``old`` ends this part before an unknown one, or
+            # its end starts this part after one.
+            if index < len(parts) - 1 and known.endswith(old[:size]):
+                return PLACEHOLDER
+            if index > 0 and known.startswith(old[-size:]):
+                return PLACEHOLDER
+    return subject
 
 
 def _script_regex(node, content):

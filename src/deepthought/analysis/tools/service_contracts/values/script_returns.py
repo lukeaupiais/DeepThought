@@ -119,10 +119,61 @@ def _declared_function(name):
     return function
 
 
+# Statements that only run calls when nothing inside them assigns: a
+# condition or a loop over calls (``for (const [k, v] of entries) {
+# url.searchParams.append(k, v) }``).
+_CALLS_ONLY = ("if_statement", "else_clause", "for_in_statement", "statement_block")
+# What assigns a name, or leaves the function early.
+_ASSIGNING = (
+    "assignment_expression",
+    "augmented_assignment_expression",
+    "update_expression",
+    "variable_declaration",
+    "return_statement",
+)
+
+
+def _runs_calls_only(statement):
+    """Whether a statement before the ``return`` only declares ``const``
+    names and runs calls, also inside conditions and ``for ... of/in``
+    loops: it changes no name the returned expression reads."""
+    if statement.type == "lexical_declaration":
+        return statement.children[0].type == "const"
+    if statement.type == "expression_statement":
+        return bool(statement.named_children) and statement.named_children[0].type in (
+            "call_expression",
+            "await_expression",
+        )
+    if statement.type not in _CALLS_ONLY:
+        return False
+    stack = [statement]
+    while stack:
+        node = stack.pop()
+        if node.type in _ASSIGNING or (
+            node.type == "lexical_declaration" and node.children[0].type != "const"
+        ):
+            return False
+        if node.type in _FUNCTIONS + ("arrow_function", "function_declaration"):
+            continue
+        if node.type == "for_in_statement":
+            # A loop of its own names; one without (``for (x of xs)``)
+            # assigns a name around it.
+            kind = node.child_by_field_name("kind")
+            if kind is None or kind.type not in ("const", "let"):
+                return False
+            stack.extend(
+                c for c in node.named_children if c != node.child_by_field_name("left")
+            )
+            continue
+        stack.extend(node.named_children)
+    return True
+
+
 def _returned(function):
     """The expression a function returns: its expression body, or the
     ``return`` ending a block in which only ``const`` declarations and
-    calls run before it; None otherwise."""
+    calls run before it, also inside conditions and ``for ... of/in``
+    loops (``_runs_calls_only``); None otherwise."""
     body = function.child_by_field_name("body")
     if body is None:
         return None
@@ -131,16 +182,7 @@ def _returned(function):
     statements = [c for c in body.named_children if c.type != "comment"]
     if not statements or statements[-1].type != "return_statement":
         return None
-    for statement in statements[:-1]:
-        if statement.type == "lexical_declaration":
-            if statement.children[0].type != "const":
-                return None
-        elif not (
-            statement.type == "expression_statement"
-            and statement.named_children
-            and statement.named_children[0].type
-            in ("call_expression", "await_expression")
-        ):
-            return None
+    if not all(_runs_calls_only(statement) for statement in statements[:-1]):
+        return None
     values = [c for c in statements[-1].named_children if c.type != "comment"]
     return values[0] if len(values) == 1 else None
