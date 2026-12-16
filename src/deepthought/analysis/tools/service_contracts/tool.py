@@ -92,8 +92,8 @@ from .dotenv_files import dotenv_units, with_dotenv
 from ..components.tool import config_key_name, environment_name
 from . import go_modules
 from . import go_routes as go_routes_module
+from deepthought.analysis.adapters.frameworks.aws_cdk import constructs as aws_cdk
 from . import (
-    aws_cdk,
     aws_messaging,
     datastores,
     error_codes,
