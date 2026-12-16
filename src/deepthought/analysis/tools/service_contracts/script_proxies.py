@@ -45,7 +45,7 @@ from .folding import PLACEHOLDER, Folder, text
 from .gateways import GatewayRoute, GatewayUnread, _segments
 from .http import request_target
 from .listeners import LOOPBACK
-from .ts_rest import _exported_value
+from deepthought.analysis.adapters.frameworks.ts_rest.contracts import _exported_value
 
 _LIBRARY = "scip-typescript npm http-proxy-middleware "
 _FACTORIES = ("createProxyMiddleware().", "legacyCreateProxyMiddleware().")

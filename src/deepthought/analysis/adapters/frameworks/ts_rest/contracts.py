@@ -19,7 +19,7 @@ built any other way (a spread, a computed key, a value from a call of
 another function) is not followed.
 """
 
-from .folding import text
+from deepthought.analysis.tools.service_contracts.folding import text
 
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 _DEPTH = 24
@@ -394,8 +394,8 @@ class TsRest:
         that declares it."""
         if self._mounted is not None:
             return self._mounted
-        from .folding import Folder
-        from .web import router_key
+        from deepthought.analysis.tools.service_contracts.folding import Folder
+        from deepthought.analysis.tools.service_contracts.web import router_key
 
         found = {}
         for file, (tree, content) in self.sources.items():
