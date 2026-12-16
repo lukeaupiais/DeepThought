@@ -162,10 +162,16 @@ def _write(target, field, line, stores, name="T.F"):
 
 
 class FieldWritesTests(unittest.TestCase):
-    def run_writes(self, writes, messages=(), called=("w",)):
+    def run_writes(self, writes, messages=(), called=("w",), builds=None):
         async def rows(tx, query, **params):
             if "pairs" in params:
                 return []
+            if "INHERITS_FROM" in query:
+                return [
+                    {"id": i, "files": builds[i]}
+                    for i in params["ids"]
+                    if builds and i in builds
+                ]
             if "DISPATCHES_TO" in query:
                 return [{"id": i} for i in params["ids"] if i in called]
             return [{"id": i} for i in params["ids"] if i in messages]
@@ -196,6 +202,27 @@ class FieldWritesTests(unittest.TestCase):
     def test_a_contract_messages_field_reaches_every_reader(self):
         found = self.run_writes([(_write("w", "m", 5, ["5:l"]), {5})], {"m"})
         self.assertEqual(found[("w", "m")], ("all", set()))
+
+    def test_a_field_of_a_class_built_once_reaches_every_reader(self):
+        writes = [
+            (_write("w", "single", 5, ["5:r"]), {5}),
+            (_write("w", "unbuilt", 6, ["6:r"]), {6}),
+            (_write("w", "many", 7, ["7:r"]), {7}),
+            (_write("w", "tested", 8, ["8:r"]), {8}),
+        ]
+        found = self.run_writes(
+            writes,
+            builds={
+                "single": ["app/main.ts"],
+                "unbuilt": [],
+                "many": ["app/a.ts", "app/b.ts"],
+                "tested": ["app/a.ts", "tests/test_a.py", "app/a.spec.ts"],
+            },
+        )
+        self.assertEqual(found[("w", "single")], ("all", set()))
+        self.assertEqual(found[("w", "unbuilt")], ("all", set()))
+        self.assertEqual(found[("w", "many")], ("own", set()))
+        self.assertEqual(found[("w", "tested")], ("all", set()))
 
     def test_store_kinds(self):
         self.assertEqual(_store_kinds(["3:l,p1", "9:g"], 3), {"l", "p1"})
