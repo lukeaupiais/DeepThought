@@ -310,6 +310,11 @@ def assemble_flows(repo_url, snapshot_id, component, rows, places=None):
     return view
 
 
+def line_of(place):
+    """A plan place's line; for new code, the line it goes at."""
+    return place.get("line") if place.get("line") is not None else place.get("at")
+
+
 def _mark(flows, places):
     """Give each step and flow the colour of the plan places in it, and
     draw code the plan adds as a planned step after the declaration it
@@ -322,10 +327,13 @@ def _mark(flows, places):
             if role not in TONE_OF:
                 continue
             file = place.get("file")
-            line = place.get("line")
+            # New code has no line of its own: ``at`` is where it goes.
+            line = line_of(place)
             place_id = (place.get("endpoint") or {}).get("id")
             hit = False
-            for step in flow["steps"]:
+            # New code is drawn as a step of its own; it does not change
+            # the step already on its line.
+            for step in flow["steps"] if role != "added" else ():
                 if (place_id and place_id in step.get("ids", ())) or (
                     file and file == step.get("file") and line == step.get("line")
                 ):
@@ -348,15 +356,21 @@ def _mark(flows, places):
             if role == "added" and inside is not None:
                 added.append((inside, place))
         for inside, place in added:
-            last = max(
-                (
-                    i
-                    for i, s in enumerate(flow["steps"])
-                    if s.get("within") == inside.get("name")
-                    and s["kind"] not in ("takes", "answers")
-                ),
-                default=len(flow["steps"]) - 1,
-            )
+            # After the declaration's own steps up to the line the new code
+            # goes at (all of them when it has none), before the answer.
+            at = line_of(place)
+            own = [
+                i
+                for i, s in enumerate(flow["steps"])
+                if s.get("within") == inside.get("name")
+                and s["kind"] not in ("takes", "answers")
+            ]
+            before = [
+                i for i in own if at is None or (flow["steps"][i]["line"] or 0) <= at
+            ]
+            last = max(before or own or [len(flow["steps"]) - 1])
+            if own and not before:
+                last = min(own) - 1
             flow["steps"].insert(
                 last + 1,
                 {
@@ -364,8 +378,9 @@ def _mark(flows, places):
                     "target": place.get("name"),
                     "ids": [],
                     "file": place.get("file"),
-                    "line": place.get("line"),
+                    "line": line_of(place),
                     "within": inside.get("name"),
+                    "reason": place.get("reason"),
                     "plan_roles": ["added"],
                 },
             )

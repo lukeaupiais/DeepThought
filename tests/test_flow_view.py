@@ -203,7 +203,8 @@ def test_a_plan_colours_steps_and_flows_and_draws_added_code():
             "role": "added",
             "name": "price is 0",
             "file": "catalog/main.go",
-            "line": 33,
+            "line": None,
+            "at": 33,
             "endpoint": {},
         },
         {
@@ -229,3 +230,24 @@ def test_a_plan_colours_steps_and_flows_and_draws_added_code():
     # Planned code is drawn but is not part of what the code does today.
     assert "planned price is 0" not in flow["signature"]
     assert view["plan"] == {"red": 1, "indigo": 0, "grey": 0}
+
+
+def test_new_code_from_a_plan_layer_goes_at_the_line_its_step_names():
+    from deepthought.apps.viewer.system_view import _place_new_code
+
+    planned = [
+        {"role": "added", "name": "price check", "file": "catalog/main.go"},
+        {"role": "added", "name": "elsewhere", "file": "other.go"},
+    ]
+    overlay = [
+        {
+            "op": "add",
+            "name": "price check",
+            "target": "catalog/main.go:32",
+            "node": {"file": "catalog/main.go", "line": 31},
+        },
+        {"op": "add", "name": "elsewhere", "target": "pkg/", "node": None},
+    ]
+    _place_new_code(planned, overlay)
+    assert planned[0]["at"] == 32
+    assert "at" not in planned[1]
