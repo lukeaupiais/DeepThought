@@ -13,8 +13,9 @@ its syntax tree alone. It is called for each file in the plugin's
 languages and returns ``(routes, unread)`` as above.
 
 ``PROJECT_ROUTE_READERS``: for routes whose path depends on other files
-(a router mounted elsewhere), a function ``prepare(sources)`` that scans
-the sources in the plugin's languages (``(coverage, content, tree)``) and
+(a router mounted elsewhere, a project's routes directory), a function
+``prepare(root, sources)`` that scans the repository at ``root`` and the
+sources in the plugin's languages (``(coverage, content, tree)``) and
 returns ``None`` when the project does not use the framework, else a
 function ``read(tree, content, repository_id, file, definitions)`` called
 for each non-test file in those languages, returning ``(routes,

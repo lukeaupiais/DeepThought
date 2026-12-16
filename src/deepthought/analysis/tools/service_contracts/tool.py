@@ -169,11 +169,6 @@ from deepthought.analysis.adapters.frameworks.laravel.routes import (
     extract_laravel,
     route_loaders,
 )
-from deepthought.analysis.adapters.frameworks.nextjs.routes import (
-    extract_nextjs,
-    next_projects,
-    route_of,
-)
 from deepthought.analysis.adapters.frameworks.nitro import routes as nitro
 from deepthought.analysis.adapters.frameworks.sveltekit.routes import (
     endpoint_paths,
@@ -6686,18 +6681,11 @@ class ServiceContractTool(AnalysisTool):
         project_readers = []
         for languages, prepare in project_route_readers():
             read = prepare(
-                [source for source in sources if source[0].language in languages]
+                root,
+                [source for source in sources if source[0].language in languages],
             )
             if read is not None:
                 project_readers.append((languages, read))
-        next_apps = next_projects(
-            root,
-            [
-                c.file
-                for c, _, _ in sources
-                if c.language in ("javascript", "typescript")
-            ],
-        )
         nitro_apps = nitro.nitro_projects(
             root,
             [
@@ -7352,19 +7340,6 @@ class ServiceContractTool(AnalysisTool):
                     )
                     found[0].extend(read)
                     found[2].extend(not_read)
-            if coverage.language in ("javascript", "typescript") and next_apps:
-                next_route = route_of(coverage.file, next_apps)
-                if next_route is not None:
-                    found[0].extend(
-                        extract_nextjs(
-                            tree,
-                            content,
-                            repo_url,
-                            coverage.file,
-                            result.definitions,
-                            next_route,
-                        )
-                    )
             if coverage.language in ("javascript", "typescript") and nitro_apps:
                 nitro_found = nitro.route_of(coverage.file, nitro_apps)
                 if nitro_found is not None:

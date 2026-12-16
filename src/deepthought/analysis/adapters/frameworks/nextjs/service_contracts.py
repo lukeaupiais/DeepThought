@@ -207,3 +207,21 @@ def extract_nextjs(tree, content, repository_id, file, definitions, route):
             )
         )
     return routes
+
+
+def prepare(root, sources):
+    """The Next.js route reader for a repository, or None when no source is
+    in a Next.js project."""
+    projects = next_projects(root, [coverage.file for coverage, _, _ in sources])
+    if not projects:
+        return None
+
+    def read(tree, content, repository_id, file, definitions):
+        route = route_of(file, projects)
+        if route is None:
+            return [], []
+        return extract_nextjs(
+            tree, content, repository_id, file, definitions, route
+        ), []
+
+    return read
