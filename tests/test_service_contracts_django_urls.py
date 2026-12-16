@@ -9,9 +9,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.adapters.frameworks.django.service_contracts import (
-    _regex_path,
-)
+from deepthought.analysis.tools.service_contracts.http import regex_path
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -332,11 +330,11 @@ class ClassBasedViewTest(unittest.TestCase):
 
 class RegexPathTest(unittest.TestCase):
     def test_regexes_read_as_django_reverses_them(self):
-        self.assertEqual(_regex_path(r"^api/"), "api/")
-        self.assertEqual(_regex_path(r"^users/(?P<pk>\d+)/?$"), "users/{var}")
-        self.assertEqual(_regex_path(r"^(?:v1/)?items/(\w+)$"), "items/{var}")
-        self.assertIsNone(_regex_path(r"^a|b$"))
-        self.assertIsNone(_regex_path(r"^[ab]$"))
+        self.assertEqual(regex_path(r"^api/"), "api/")
+        self.assertEqual(regex_path(r"^users/(?P<pk>\d+)/?$"), "users/{var}")
+        self.assertEqual(regex_path(r"^(?:v1/)?items/(\w+)$"), "items/{var}")
+        self.assertIsNone(regex_path(r"^a|b$"))
+        self.assertIsNone(regex_path(r"^[ab]$"))
 
 
 @unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")

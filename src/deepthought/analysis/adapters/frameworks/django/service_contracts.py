@@ -29,13 +29,6 @@ come from ViewSet actions and are read by ``drf_routers``.
 
 import re
 
-try:  # Python 3.11+
-    import re._parser as _sre_parse
-    import re._constants as _sre_constants
-except ImportError:  # pragma: no cover
-    import sre_constants as _sre_constants
-    import sre_parse as _sre_parse
-
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
 from deepthought.analysis.adapters.frameworks.django_rest_framework.routers import (
     DrfRouters,
@@ -45,6 +38,7 @@ from deepthought.analysis.tools.service_contracts.http import (
     ANY_METHOD,
     PLACEHOLDER,
     join_paths,
+    regex_path,
 )
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
@@ -55,52 +49,10 @@ _DJANGO = re.compile(
 _CONVERTER = re.compile(r"<(?:[^>:]+:)?[^>]+>")
 
 
-def _regex_path(pattern):
-    """The path a ``re_path``/``url`` regex matches, with ``{var}`` for
-    each group, or None for a construct that is not one fixed path."""
-    try:
-        parsed = _sre_parse.parse(pattern)
-    except Exception:
-        return None
-    return _walk_regex(parsed)
-
-
-def _walk_regex(parsed):
-    out = []
-    for op, value in parsed:
-        if op is _sre_constants.LITERAL:
-            out.append(chr(value))
-        elif op is _sre_constants.AT:
-            continue
-        elif op is _sre_constants.SUBPATTERN:
-            group = value[0]
-            if group is None:
-                inner = _walk_regex(value[-1])
-                if inner is None:
-                    return None
-                out.append(inner)
-            else:
-                out.append("{var}")
-        elif op in (_sre_constants.MAX_REPEAT, _sre_constants.MIN_REPEAT):
-            low, _high, inner = value
-            if low == 0:
-                continue  # optional: the shortest form leaves it out
-            if low == 1 and _high == 1:
-                walked = _walk_regex(inner)
-                if walked is None:
-                    return None
-                out.append(walked)
-            else:
-                return None
-        else:
-            return None
-    return "".join(out)
-
-
 def _route_path(kind, pattern):
     if kind == "path":
         return _CONVERTER.sub("{var}", pattern)
-    return _regex_path(pattern)
+    return regex_path(pattern)
 
 
 def _module_file(module, files):
@@ -136,7 +88,7 @@ def django_routes(python_sources, references, definitions, repository_id):
     files = {coverage.file for coverage, _, _ in python_sources}
     source_of = {coverage.file: content for coverage, content, _ in python_sources}
     entries, unread = {}, []
-    drf = DrfRouters(python_sources, references, by_site, _regex_path)
+    drf = DrfRouters(python_sources, references, by_site, regex_path)
 
     def django_kind(file, call, content):
         name = _call_name(call, content)

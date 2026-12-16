@@ -371,10 +371,6 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.adapters.frameworks.tornado.routes",
-        "deepthought.analysis.adapters.frameworks.django.service_contracts",
-    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
-    (
         "deepthought.analysis.adapters.frameworks.django.service_contracts",
         "deepthought.analysis.adapters.frameworks.django_rest_framework.routers",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",

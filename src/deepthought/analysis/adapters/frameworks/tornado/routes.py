@@ -10,22 +10,25 @@ index resolves, and whose class reaches Tornado's ``RequestHandler`` (or
 tuple whose second element is not such a class is no rule.
 
 The pattern is a regular expression Tornado anchors at both ends; it is
-read as Django's ``re_path`` patterns are (``django_urls._regex_path``):
-each group is a parameter, an optional part is left out. Each HTTP method
-goes to the handler's method of that name (``get``, ``post``, ...), its
-own or a repository base's, nearer classes first; a class extending
-Tornado's ``StaticFileHandler``, ``RedirectHandler`` or ``WebSocketHandler``
-also answers the methods those answer (GET, and HEAD for static files). Tornado has no mounting, so the pattern is the path.
+read as Django's ``re_path`` patterns are
+(``service_contracts.http.regex_path``): each group is a parameter, an
+optional part is left out. Each HTTP method goes to the handler's method
+of that name (``get``, ``post``, ...), its own or a repository base's,
+nearer classes first; a class extending Tornado's ``StaticFileHandler``,
+``RedirectHandler`` or ``WebSocketHandler`` also answers the methods
+those answer (GET, and HEAD for static files). Tornado has no mounting,
+so the pattern is the path.
 """
 
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.adapters.frameworks.django.service_contracts import (
-    _regex_path,
-)
 from deepthought.analysis.tools.service_contracts.folding import Folder, text
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER, join_paths
+from deepthought.analysis.tools.service_contracts.http import (
+    PLACEHOLDER,
+    join_paths,
+    regex_path,
+)
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 # A class of Tornado's that handles requests: group 1 is the class.
@@ -245,7 +248,7 @@ def tornado_routes(python_sources, references, definitions, repository_id):
             pattern = folder.evaluate(elements[0])
             path = None
             if isinstance(pattern, str) and PLACEHOLDER not in pattern:
-                path = _regex_path(pattern)
+                path = regex_path(pattern)
             if path is None:
                 unread.append(Unread(file, line, "route", "path_not_literal"))
                 continue
