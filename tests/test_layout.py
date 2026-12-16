@@ -312,7 +312,7 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.django.urls",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.tornado_routes",
+        "deepthought.analysis.adapters.frameworks.tornado.routes",
         "deepthought.analysis.adapters.frameworks.django.urls",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
@@ -410,6 +410,14 @@ KNOWN_EXCEPTIONS = {
     (
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.sveltekit.routes",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.adapters.frameworks.falcon.routes",
+        "deepthought.analysis.adapters.frameworks.tornado.routes",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.tornado.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
 

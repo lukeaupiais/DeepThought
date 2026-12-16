@@ -19,7 +19,7 @@ from deepthought.analysis.tools.tree_sitter.syntax import identifier
 from deepthought.analysis.tools.service_contracts.folding import Folder, text
 from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER, join_paths
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
-from deepthought.analysis.tools.service_contracts.tornado_routes import (
+from deepthought.analysis.adapters.frameworks.tornado.routes import (
     _Classes,
     _name_node,
     _positional,

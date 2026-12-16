@@ -65,7 +65,7 @@ from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings impor
     extract_stream,
 )
 from deepthought.analysis.adapters.frameworks.django.urls import django_routes
-from .tornado_routes import tornado_routes
+from deepthought.analysis.adapters.frameworks.tornado.routes import tornado_routes
 from deepthought.analysis.adapters.frameworks.falcon.routes import falcon_routes
 from deepthought.analysis.adapters.frameworks.flask_appbuilder.routes import (
     appbuilder_routes,
