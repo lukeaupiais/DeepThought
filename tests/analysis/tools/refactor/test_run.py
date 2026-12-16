@@ -2,7 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.analysis.tools.refactor.contributions import ENGINES, RefactorEngine
+from deepthought.analysis.tools.refactor.contributions import (
+    ENGINES,
+    FORMATTERS,
+    Formatter,
+    RefactorEngine,
+)
 from deepthought.analysis.tools.refactor.model import EditRequest, Outcome, Parameter
 from deepthought.analysis.tools.refactor.run import run
 from deepthought.core.plugins import Plugin, plugin_registry
@@ -36,6 +41,25 @@ plugin_registry.load(
                 edit=lambda root, request: (
                     _rename if request.op == "rename" else _move
                 )(root, request),
+            ),
+        ),
+    )
+)
+
+
+plugin_registry.load(
+    Plugin(
+        name="refactor_test_formatter",
+        kind="language",
+        languages=("refactor-test",),
+        register=lambda registry: registry.contribute(
+            FORMATTERS,
+            Formatter(
+                tool="strip",
+                suffixes=(".fake",),
+                format=lambda root, path, text: "".join(
+                    line.rstrip() + "\n" for line in text.splitlines()
+                ),
             ),
         ),
     )
@@ -87,6 +111,18 @@ class RunTest(unittest.TestCase):
             EditRequest("rename", "a.fake", 1, "old")
         with self.assertRaises(ValueError):
             EditRequest("explode", "a.fake")
+
+    def test_files_kept_formatted_are_formatted_again(self):
+        (self.root / "b.fake").write_text("trailing  \nold\n")
+        run(
+            self.root,
+            [
+                EditRequest("rename", "a.fake", 1, "old", new_name="new  "),
+                EditRequest("rename", "b.fake", 2, "old", new_name="new  "),
+            ],
+        )
+        self.assertEqual((self.root / "a.fake").read_text(), "new\nkeep\n")
+        self.assertEqual((self.root / "b.fake").read_text(), "trailing  \nnew  \n")
 
 
 if __name__ == "__main__":

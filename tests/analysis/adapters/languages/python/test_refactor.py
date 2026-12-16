@@ -80,6 +80,44 @@ class RopeEngineTest(unittest.TestCase):
             'total(items, tax=1, currency="EUR")', self.read("shop/checkout.py")
         )
 
+    def test_a_file_kept_in_black_style_stays_in_it(self):
+        kept = (
+            "def describe(first_name: str, last_name: str, job_title_name: str) -> str:\n"
+            "    return first_name\n"
+        )
+        loose = "def other( a ):\n    return a\n"
+        (self.root / "shop/names.py").write_text(kept)
+        (self.root / "shop/loose.py").write_text(loose)
+        run(
+            self.root,
+            [
+                EditRequest(
+                    "add_parameter",
+                    "shop/names.py",
+                    1,
+                    "describe",
+                    parameter=Parameter("suffix", type="str", default="''"),
+                ),
+                EditRequest(
+                    "add_parameter",
+                    "shop/loose.py",
+                    1,
+                    "other",
+                    parameter=Parameter("b", default="''"),
+                ),
+            ],
+        )
+        self.assertEqual(
+            self.read("shop/names.py"),
+            "def describe(\n"
+            '    first_name: str, last_name: str, job_title_name: str, suffix: str = ""\n'
+            ") -> str:\n"
+            "    return first_name\n",
+        )
+        self.assertEqual(
+            self.read("shop/loose.py"), "def other( a, b='' ):\n    return a\n"
+        )
+
     def test_added_parameter_with_a_default_leaves_calls(self):
         run(
             self.root,
