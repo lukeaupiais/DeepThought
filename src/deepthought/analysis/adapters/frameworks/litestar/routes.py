@@ -18,11 +18,15 @@ puts it. ``{name:type}`` is a path variable.
 
 import re
 
-from ..tree_sitter.syntax import identifier
-from .folding import Folder, text
-from .http import HTTP_METHODS, PLACEHOLDER, join_paths
-from .model import HttpRoute, Unread
-from .web import (
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.http import (
+    HTTP_METHODS,
+    PLACEHOLDER,
+    join_paths,
+)
+from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
+from deepthought.analysis.tools.service_contracts.web import (
     _keyword_arguments,
     _python_imports,
     _python_module_file,
