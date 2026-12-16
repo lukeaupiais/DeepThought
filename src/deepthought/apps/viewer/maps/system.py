@@ -262,6 +262,9 @@ class SystemViews:
         self.live = None
         # A graph plan's proposed code, as places and lines, per plan.
         self._planned = {}
+        # What a graph plan's layer does to the flows
+        # (``query.shape.compare``), per plan head.
+        self._flow_marks = {}
         # Graph plans are replayed on one query service, which keeps their
         # sessions in memory between reads.
         self._plan_service = None
@@ -343,6 +346,7 @@ class SystemViews:
         """A graph plan's places with the decision in force for each. The
         plan's steps are replayed in memory once per head commit; nothing is
         written."""
+        from deepthought.planning import layer as pl
         from deepthought.planning import loop as plan_loop
         from ..changes.plan import (
             PLANNED_ROLES,
@@ -392,6 +396,11 @@ class SystemViews:
                 "steps": export.get("steps") or [],
                 "overlay": overlay,
                 "from_layer": not overlay and bool(planned),
+                "layer": (
+                    pl.layer_id(plan_id, entry["branch"])
+                    if layer.get("nodes")
+                    else None
+                ),
                 "summary": summary,
             }
             self._checked = {k: v for k, v in self._checked.items() if k[:3] != key[:3]}
@@ -1005,9 +1014,10 @@ class SystemViews:
         rows = await self._read(
             repo_url, snapshot_id, lambda read: component_rows(read, files)
         )
-        places = None
+        places = changes = None
         if plan is not None:
             _, places, _ = await self._plan_marks(repo_url, snapshot_id, plan)
+            changes = await self._flow_changes(repo_url, snapshot_id, plan)
         view = assemble_flows(
             repo_url,
             snapshot_id,
@@ -1017,6 +1027,7 @@ class SystemViews:
             },
             rows,
             places,
+            changes,
         )
         # Name the part that answers each request or message, so a flow
         # leads on into the flow on the other side.
@@ -1034,6 +1045,27 @@ class SystemViews:
         for answer in answers:
             answer["component"] = _component(homes, answer.get("file"))
         return view
+
+    async def _flow_changes(self, repo_url, snapshot_id, name):
+        """The flows a graph plan's layer changes, marked
+        (``planning.layer_checks.flow_changes``); None for a plan without
+        a layer. Read once per plan head."""
+        key = next(
+            (k for k in self._checked if k[:3] == (repo_url, snapshot_id, name)),
+            None,
+        )
+        layer = key and self._checked[key][0].get("layer")
+        if not layer:
+            return None
+        if key not in self._flow_marks:
+            from deepthought.planning.layer_checks import flow_changes
+
+            found = await flow_changes(self._plans_service(), layer)
+            self._flow_marks = {
+                k: v for k, v in self._flow_marks.items() if k[:3] != key[:3]
+            }
+            self._flow_marks[key] = found["flows"]
+        return self._flow_marks[key]
 
     async def changes(self, repo_url, snapshot_id, base_snapshot_id):
         """What changed from ``base_snapshot_id`` to ``snapshot_id``

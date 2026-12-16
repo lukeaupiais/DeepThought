@@ -61,6 +61,19 @@ how many are left (`12 to decide`). Covered places are not
 drawn either. These colours belong to pictures only; tool answers keep the
 words below.
 
+## What a plan does to a flow
+
+A flow is one entry and the steps it runs. When a plan has a layer, each flow
+it reaches gets one mark (`query/shape/compare.py`):
+
+| Word | Colour | Means |
+| --- | --- | --- |
+| proven | indigo | what it reads, checks, writes, sends or answers changes; the lines added and removed are listed |
+| added | indigo | the flow exists only with the plan |
+| removed | indigo | the flow exists only without the plan |
+| look here | red | same steps, but it runs changed code or reads data a changed flow writes |
+| blind | red | same steps, runs changed code, and holds calls the graph could not link |
+
 ## After the code exists
 
 | Word | Mark | Colour | Means |

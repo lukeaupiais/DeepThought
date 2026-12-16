@@ -300,3 +300,54 @@ def test_how_a_check_stops_is_part_of_the_signature():
         signature_of({**step, "stops_with": None})
         == "checks session.get (answer) stops"
     )
+
+
+def test_a_plan_layer_marks_the_flows_it_changes():
+    change = {
+        "flow": "GET /items/{id}",
+        "id": "GET /items/{id}",
+        "start": {"by": "getItem", "at": "catalog/main.go:44"},
+        "mark": "proven",
+        "removed": ["reads Table items"],
+        "added": [],
+        "changed_code": ["sqlStore.Load"],
+    }
+    elsewhere = dict(
+        change, start={"by": "reprice", "at": "worker/reprice.py:10"}, mark="blind"
+    )
+    view = assemble_flows(
+        "shop",
+        "s1",
+        {"id": "c", "name": "catalog"},
+        handler_rows(),
+        [],
+        [change, elsewhere],
+    )
+    (flow,) = view["flows"]
+    assert flow["change"] == {
+        "mark": "proven",
+        "removed": ["reads Table items"],
+        "changed_code": ["sqlStore.Load"],
+    }
+    assert flow["plan"] == "indigo"
+    assert view["plan"] == {"red": 0, "indigo": 1, "grey": 0}
+
+
+def test_a_flow_to_read_again_is_red_even_where_places_colour_it_grey():
+    view = assemble_flows(
+        "shop",
+        "s1",
+        {"id": "c", "name": "catalog"},
+        handler_rows(),
+        [{"role": "covered", "file": "catalog/main.go", "line": 24}],
+        [
+            {
+                "start": {"by": "server.getItem", "at": "catalog/main.go:31"},
+                "mark": "look here",
+                "reads_changed_data": ["items.price"],
+            }
+        ],
+    )
+    (flow,) = view["flows"]
+    assert flow["plan"] == "red"
+    assert flow["change"]["reads_changed_data"] == ["items.price"]

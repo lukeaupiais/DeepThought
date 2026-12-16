@@ -860,6 +860,23 @@ export interface Flow {
   code: number;
   plan?: PlanTone;
   plan_counts?: Record<PlanTone, number>;
+  /** What the plan's layer does to the flow's behaviour (docs/plan-vocabulary.md). */
+  change?: FlowChange;
+}
+
+export interface FlowChange {
+  mark: 'proven' | 'added' | 'removed' | 'blind' | 'look here';
+  /** Signature lines the plan adds and removes (proven). */
+  added?: string[];
+  removed?: string[];
+  /** The whole signature of a flow only one side has (added, removed). */
+  signature?: string[];
+  /** The changed declarations the flow runs. */
+  changed_code?: string[];
+  /** Data it reads that a changed flow writes (look here). */
+  reads_changed_data?: string[];
+  /** Calls nothing linked in the flow (blind). */
+  blind?: number;
 }
 
 export interface FlowsView {

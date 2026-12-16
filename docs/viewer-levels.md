@@ -89,7 +89,10 @@ leads on (`→ catalog`) to the code that answers it in the other part. The coun
 could not follow is said under the steps, so a blind spot is named, not
 hidden. With a plan drawn, a flow and its steps take the plan's colour:
 red needs you, indigo the plan changes it, grey settled; code the plan
-adds is a dashed indigo step where it goes.
+adds is a dashed indigo step where it goes. A plan with a layer also
+marks what it does to each flow's behaviour (proven, added, removed,
+look here, blind; see `docs/plan-vocabulary.md`) and lists the
+signature lines it removes (−) and adds (+) above the steps.
 
 **Follow this request** (`/api/lens/path`): from a declaration, the
 requests it sends, the messages it publishes and the stores it writes,
