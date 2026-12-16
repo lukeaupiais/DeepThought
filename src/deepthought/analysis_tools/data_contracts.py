@@ -6453,9 +6453,7 @@ class DataContractTool(AnalysisTool):
             if rel.type in ("DECLARES", "MAPS_TO")
         }
         for node in tables.values():
-            node.properties["declared"] = (
-                node.properties["qualified_name"] in declared
-            )
+            node.properties["declared"] = node.properties["qualified_name"] in declared
         nodes = (
             [
                 NodeData(
