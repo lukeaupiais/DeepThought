@@ -26,6 +26,7 @@ from .folding import (
     text,
 )
 from .http import PLACEHOLDER
+from .model import CallSite
 
 _CONFLICT = object()
 
@@ -1062,7 +1063,9 @@ class ScriptCalls:
                 folder.with_arguments(function, arguments), node, caller, chosen
             )
             if given is not None and given[0] != values:
-                passed.append((given[0], outer_site))
+                # The outer call reaches the site through this one.
+                through = (*getattr(outer_site, "through", ()), site)
+                passed.append((given[0], CallSite(outer_site, through)))
         return passed or [call]
 
     def _folder(self, file):
