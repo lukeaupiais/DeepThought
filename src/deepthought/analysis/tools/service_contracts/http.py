@@ -10,6 +10,13 @@ compatible match.
 from dataclasses import dataclass
 import re
 
+try:  # Python 3.11+
+    import re._parser as _sre_parse
+    import re._constants as _sre_constants
+except ImportError:  # pragma: no cover
+    import sre_constants as _sre_constants
+    import sre_parse as _sre_parse
+
 HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 ANY_METHOD = "*"
 # A value the source does not fix (a variable, a call, a URI template
@@ -258,3 +265,48 @@ def best_routes(request_method, request_segments, routes):
         return ()
     best = max(score for score, _ in scored)
     return tuple(sorted(key for score, key in scored if score == best))
+
+
+def regex_path(pattern):
+    """The path a Python regular expression for a URL matches, with
+    ``{var}`` for each group, or None for a construct that is not one fixed
+    path. Anchors are dropped and an optional part is left out, the
+    shortest form (as Django's ``regex_helper.normalize`` and Tornado read
+    their patterns)."""
+    try:
+        parsed = _sre_parse.parse(pattern)
+    except Exception:
+        return None
+    return _walk_regex(parsed)
+
+
+def _walk_regex(parsed):
+    out = []
+    for op, value in parsed:
+        if op is _sre_constants.LITERAL:
+            out.append(chr(value))
+        elif op is _sre_constants.AT:
+            continue
+        elif op is _sre_constants.SUBPATTERN:
+            group = value[0]
+            if group is None:
+                inner = _walk_regex(value[-1])
+                if inner is None:
+                    return None
+                out.append(inner)
+            else:
+                out.append("{var}")
+        elif op in (_sre_constants.MAX_REPEAT, _sre_constants.MIN_REPEAT):
+            low, _high, inner = value
+            if low == 0:
+                continue  # optional: the shortest form leaves it out
+            if low == 1 and _high == 1:
+                walked = _walk_regex(inner)
+                if walked is None:
+                    return None
+                out.append(walked)
+            else:
+                return None
+        else:
+            return None
+    return "".join(out)
