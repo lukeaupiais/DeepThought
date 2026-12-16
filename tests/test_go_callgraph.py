@@ -657,8 +657,11 @@ class LiteralTests(unittest.TestCase):
         sites = {s.id: s for s in result.call_sites}
         names = {d.id: d.symbol for d in result.definitions}
         self.assertEqual(
-            {sites[s].callee: [names[d] for d in held] for s, held in found.items()},
-            {"fn": ["handle"]},
+            {
+                sites[s].callee: [(names[d], first, last) for d, first, last in held]
+                for s, held in found.items()
+            },
+            {"fn": [("handle", 8, 0)]},
         )
 
 

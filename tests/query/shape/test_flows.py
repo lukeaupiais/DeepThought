@@ -422,3 +422,34 @@ class LinkedAfterAllTests(unittest.TestCase):
         }
         asyncio.run(_drop_linked(read, ["d"], facts))
         self.assertEqual([r["target"] for r in facts["d"]], ["callback", "items"])
+
+
+class SetupLiteralTests(unittest.TestCase):
+    def test_a_callback_set_up_elsewhere_shows_its_own_facts(self):
+        def card(literal_facts):
+            return build_cards(
+                [ENTRY],
+                {},
+                {"h": {"h": []}},
+                {
+                    "h": [
+                        _fact(
+                            "HAS_UNRESOLVED_CALL",
+                            "onError",
+                            ["UnresolvedCall"],
+                            reason="scip_target_not_declaration",
+                            literal_in=["setup"],
+                            literal_facts=literal_facts,
+                        )
+                    ]
+                },
+                {},
+                {},
+                set(),
+            )[0]
+
+        shown = card([_fact("WRITES", "audit_log", ["DbTable"], line=12)])
+        self.assertEqual(shown["blind"], [])
+        self.assertEqual([e["what"] for e in shown["writes"]], ["audit_log"])
+        # Lines unknown: still a blind spot.
+        self.assertEqual([e["what"] for e in card(None)["blind"]], ["onError"])

@@ -85,6 +85,10 @@ class DynamicCall:
     callee_name: str
     caller_args: str = ""
     callee_args: str = ""
+    # Where a function literal callee ends (its closing brace, 1-based line,
+    # 0-based column); 0 for a declared function.
+    callee_end_line: int = 0
+    callee_end_column: int = 0
 
 
 def _built_from_pin(binary, go, environ):
@@ -648,10 +652,13 @@ def _dynamic_calls(
         found = set()
         for line in lines:
             fields = line.rstrip("\n").split("\t")
-            # Seven fields: the line format from before instantiations were printed.
+            # Seven fields: the line format from before instantiations were
+            # printed; nine: from before literals' ends were.
             if len(fields) == 7:
                 fields += ["", ""]
-            if len(fields) != 9:
+            if len(fields) == 9:
+                fields += ["0", "1"]
+            if len(fields) != 11:
                 continue
             site = _relative(root, fields[0])
             callee = _relative(root, fields[3])
@@ -668,6 +675,8 @@ def _dynamic_calls(
                     fields[6],
                     fields[7],
                     fields[8],
+                    int(fields[9]),
+                    max(int(fields[10]) - 1, 0),
                 )
             )
         return found
@@ -1152,9 +1161,11 @@ def bind_dynamic_calls(result, calls):
 
 
 def literal_calls(result, calls):
-    """{call site id: sorted declaration ids} for the dynamic calls that run
-    a function literal: the declarations the literal is written in (the
-    innermost parsed function or method holding it). A literal has no
+    """{call site id: sorted (declaration id, first line, last line)} for
+    the dynamic calls that run a function literal: the declaration the
+    literal is written in (the innermost parsed function or method holding
+    it) and the lines the literal spans there (last line 0 where the call
+    graph did not say). A literal has no
     declaration of its own (the call graph names it ``Outer$1``); its code is
     part of the declaration that holds it, as the graph records it, so a call
     running it runs code of that declaration. Literals outside every
@@ -1185,8 +1196,8 @@ def literal_calls(result, calls):
         ]
         if holding:
             inner = max(holding, key=lambda d: (d.line, d.column))
-            found[site].add(inner.id)
-    return {site: tuple(sorted(ids)) for site, ids in sorted(found.items())}
+            found[site].add((inner.id, call.callee_line, call.callee_end_line))
+    return {site: tuple(sorted(held)) for site, held in sorted(found.items())}
 
 
 def dynamic_call_instances(result, calls):
