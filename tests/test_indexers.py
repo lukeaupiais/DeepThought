@@ -27,6 +27,8 @@ FAKE = textwrap.dedent(
     sys.path.insert(0, {src!r})
     from deepthought.analysis.tools.scip.proto import scip_pb2
     argv = sys.argv[1:]
+    with open(os.environ.get("FAKE_CALLS", os.devnull), "a") as calls:
+        calls.write(" ".join(argv) + "\\n")
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     if os.environ.get("FAKE_ADJUST"):
         with open("/proc/self/oom_score_adj") as adjust, open(os.environ["FAKE_ADJUST"], "a") as log:
@@ -369,6 +371,42 @@ class IndexersTest(unittest.TestCase):
         for path in ("src/pkg/a.py", "top.py"):
             self.assertEqual(report["coverage"][path]["status"], "covered", path)
         self.assertEqual(indexers.failed_files(report), {})
+
+    def test_a_workspace_that_ran_out_of_heap_goes_straight_to_parts(self):
+        self.fake("scip-python")
+        calls = self.out.parent / "calls.log"
+        environ = self.environ(
+            FAKE_HEAP_WHOLE="1",
+            FAKE_DOCUMENTS="src/pkg/a.py,src/pkg/b.py",
+            FAKE_CALLS=str(calls),
+        )
+
+        def index(heap_mb):
+            calls.write_text("")
+            with (
+                mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+                mock.patch.object(indexers, "_indexer_heap_mb", return_value=heap_mb),
+                mock.patch.object(indexers, "PART_FLOOR", 1),
+            ):
+                report = indexers.index_workspace(
+                    self.root, self.out, languages=("python",), environ=environ
+                )
+            whole = [
+                c for c in calls.read_text().splitlines() if "--target-only" not in c
+            ]
+            return report, len(whole)
+
+        report, whole = index(6000)
+        self.assertEqual(whole, 1)
+        # Remembered: the next index skips the workspace-wide run.
+        report, whole = index(6000)
+        self.assertEqual(whole, 0)
+        self.assertTrue(report["runs"][0]["heap_exhausted"])
+        for path in ("src/pkg/a.py", "src/pkg/b.py"):
+            self.assertEqual(report["coverage"][path]["status"], "covered", path)
+        # A machine with room for a larger heap tries it again.
+        report, whole = index(12000)
+        self.assertEqual(whole, 2)
 
     def test_heap_limit_set_replaces_one_already_given(self):
         env = indexers._with_heap({"NODE_OPTIONS": "--a --max-old-space-size=100"}, 7)
