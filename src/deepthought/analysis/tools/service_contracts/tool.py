@@ -49,6 +49,7 @@ from deepthought.analysis.adapters.languages.typescript import (
 )
 from .contributions import (
     file_route_readers,
+    message_readers,
     indexed_route_readers,
     project_route_readers,
 )
@@ -114,7 +115,6 @@ from . import (
 from deepthought.analysis.adapters.frameworks.redux import slices as store_slices
 from deepthought.analysis.adapters.frameworks.redux import actions as store_actions
 from deepthought.analysis.adapters.frameworks.temporal import queues as temporal_queues
-from deepthought.analysis.adapters.frameworks.faust import streams as faust_streams
 from deepthought.analysis.adapters.frameworks.faststream import (
     brokers as faststream_brokers,
 )
@@ -7944,6 +7944,25 @@ class ServiceContractTool(AnalysisTool):
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+        # Message endpoints that framework plugins read: each prepares over
+        # the project's non-test sources in its languages, then reads each
+        # of them in its scope.
+        for languages, prepare in message_readers():
+            chosen = [
+                (c, content, tree)
+                for c, content, tree in sources
+                if c.language in languages and c.file not in tests
+            ]
+            read = prepare(root, chosen, indexed, environment_scope)
+            if read is None:
+                continue
+            for c, content, tree in chosen:
+                with environment_scope(c.file, c.language, tree, content):
+                    found = read(
+                        c.file, tree, content, indexed, repo_url, result.definitions
+                    )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
         # Temporal task queues (scip-python names the task_queue keyword as
         # the parameter of the SDK callable it is given to).
         for c, content, tree in sources:
@@ -7985,43 +8004,6 @@ class ServiceContractTool(AnalysisTool):
                         content,
                         indexed,
                         faststream_declared,
-                        repo_url,
-                        result.definitions,
-                    )
-                endpoints.extend(found[0])
-                messaging_unread.extend(found[1])
-        # Faust stream processors (scip-python): every file's apps, topics
-        # and agents first, then each file's agents and sends.
-        faust_sources = [
-            (c, content, tree)
-            for c, content, tree in sources
-            if c.language == "python" and c.file not in tests and b"faust" in content
-        ]
-        if faust_sources:
-            from ..scip.indexers import python_source_roots
-
-            faust_declared = faust_streams.Declarations()
-            faust_roots = python_source_roots(Path(root))
-            for c, content, tree in faust_sources:
-                # Declared names fold as the declaring file runs them.
-                with environment_scope(c.file, c.language, tree, content):
-                    faust_declared.read(c.file, tree, content, indexed, faust_roots)
-            for c, content, tree in sources:
-                if c.language != "python" or c.file in tests:
-                    continue
-                if not (
-                    faust_declared.apps
-                    or faust_declared.topics
-                    or faust_declared.agents
-                ):
-                    continue
-                with environment_scope(c.file, c.language, tree, content):
-                    found = faust_streams.endpoints(
-                        c.file,
-                        tree,
-                        content,
-                        indexed,
-                        faust_declared,
                         repo_url,
                         result.definitions,
                     )
