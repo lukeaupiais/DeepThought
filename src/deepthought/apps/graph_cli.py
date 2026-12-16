@@ -387,6 +387,13 @@ def parser():
         help="Directory of plan files (*.json, as check-plan reads) to draw on the map",
     )
     view.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        metavar="[REPO=]DIR",
+        help="Where a repository's source is read for the code pane (repeatable; a bare DIR is every repository's)",
+    )
+    view.add_argument(
         "--allow-merge",
         action="store_true",
         help="Let the person at the viewer merge a graph plan's draft (writes plan nodes)",
@@ -1219,6 +1226,7 @@ async def _execute(args, scip_report, scip_indexes):
 async def _serve_view(args, driver, database):
     from .viewer.system_view import SystemViews
     from .viewer.server import APP_DIR, serve
+    from .viewer.source_view import source_roots
 
     def ready(url):
         print(f"DeepThought viewer at {url} (Ctrl+C stops it)", file=sys.stderr)
@@ -1234,6 +1242,7 @@ async def _serve_view(args, driver, database):
                 database=database,
                 plans=args.plans,
                 merging=args.allow_merge,
+                sources=source_roots(args.source),
             ),
             port=args.port,
             app_dir=args.app or APP_DIR,

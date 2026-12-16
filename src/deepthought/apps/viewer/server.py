@@ -26,6 +26,9 @@ endpoints over ``SystemViews``:
   field or column (where its value is copied and stored, and which
   components write and read each place), or with ``line`` the stored links
   behind one of its lines;
+- ``GET /api/source?repo=&snapshot=&path=[&from=&to=]``: the text of a
+  file of the snapshot, read from the ``--source`` directory (see
+  ``source_view``), and whether it still matches what was indexed;
 - ``GET /api/plans[?repo=]`` and ``GET /api/plan?repo=&snapshot=&plan=``:
   the plans in the directory given with ``--plans`` (with ``repo``, also the
   plans kept in the graph for it, named ``graph:PLAN_ID``), and one checked
@@ -207,6 +210,20 @@ class ViewServer:
                         _required(query, "snapshot"),
                         _required(query, "path"),
                         int(line),
+                    ),
+                )
+            if path == "/api/source":
+                bounds = [query.get("from"), query.get("to")]
+                for value in bounds:
+                    if value and (not value.isdigit() or int(value) < 1):
+                        raise ValueError("from and to must be positive numbers")
+                return _json(
+                    200,
+                    await self.views.source(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "path"),
+                        *(int(v) if v else None for v in bounds),
                     ),
                 )
             if path == "/api/locate":

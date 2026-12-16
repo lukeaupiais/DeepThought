@@ -742,3 +742,18 @@ export interface OpenAt {
   contract?: string;
   lens?: { path: string; line: number } | null;
 }
+
+/** A file's text for the code pane (`GET /api/source`). */
+export interface SourceText {
+  path: string;
+  /** The 1-based line of `lines[0]`. */
+  first: number;
+  lines: string[];
+  /** Lines in the whole file. */
+  total: number;
+  /** The file on disk is no longer the one indexed: the picture is older than the code. */
+  changed: boolean;
+  available: boolean;
+  /** Why the text is not available. */
+  reason?: string;
+}
