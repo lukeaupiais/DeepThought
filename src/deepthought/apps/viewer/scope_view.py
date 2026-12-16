@@ -500,6 +500,13 @@ def assemble_inside(
             )
             grouped.setdefault("members", set()).add(owner["id"])
             target_box = grouped["id"]
+        # Other running parts that use the same contract (a table another
+        # service also writes, say) are named on its box.
+        boxes[target_box].setdefault("users", set()).update(
+            end["name"]
+            for end in (ends or {}).get(owner["id"], ())
+            if end["id"] != component_id
+        )
         link_to(
             source_box,
             target_box,
@@ -589,6 +596,9 @@ def assemble_inside(
         members = box.pop("members", None)
         if members is not None:
             box["contracts"] = len(members)
+        users = box.pop("users", None)
+        if users is not None:
+            box["also_used_by"] = sorted(users)
     order = {"inside": 0, "outside": 1, "contract": 2}
     drawn = sorted(
         boxes.values(),

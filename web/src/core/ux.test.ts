@@ -5,7 +5,7 @@ import { plainName } from './names';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
-import { centreDetails, componentWords } from './Panel';
+import { centreDetails, componentWords, contractLineWords } from './Panel';
 import { plannedWords, withPlanned } from './Focused';
 import { overlayWords, overlayAt } from './Overlay';
 import { pathParts } from './RequestPath';
@@ -64,6 +64,21 @@ describe('details beside a wide picture', () => {
     expect(d.serves).toEqual([{ words: 'Order · gRPC', other: 'web' }]);
     expect(d.calls).toEqual([{ words: 'Charge · gRPC', other: 'pay' }]);
     expect(d.data).toEqual([{ words: 'HTTP :5432', other: 'db' }]);
+  });
+});
+
+describe('details of a contract box', () => {
+  it('names a box of contracts by what it holds, not by its kind', () => {
+    const boxes = [box('svc'), { ...box('DbTable'), group: 'contract' as const, kind: 'DbTable', contracts: 2 }];
+    const d = centreDetails(boxes[0], boxes, [line('svc', 'DbTable', 'items · table')]);
+    expect(d.data).toEqual([{ words: 'items · table', other: '2 database tables' }]);
+  });
+});
+
+describe('contract line words', () => {
+  it('counts each of two kinds instead of saying contracts', () => {
+    const c = (kind: string, name: string) => ({ id: name, name, kind });
+    expect(contractLineWords({ contracts: [c('DbTable', 'items'), c('DbColumn', 'id'), c('DbColumn', 'name'), c('DbColumn', 'price')] })).toBe('1 database table, 3 database columns');
   });
 });
 

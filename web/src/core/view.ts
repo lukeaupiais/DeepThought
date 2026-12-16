@@ -36,6 +36,8 @@ export interface Box {
   used_by?: number;
   /** Contracts behind a box that stands for every contract of one kind. */
   contracts?: number;
+  /** Other running parts that use the contracts behind this box. */
+  also_used_by?: string[];
   /** Data-flow view: how many components touch this contract, and whether more than one does. */
   components?: number;
   shared?: boolean;
