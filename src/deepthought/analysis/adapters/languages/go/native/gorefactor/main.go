@@ -1,0 +1,567 @@
+// Command gorefactor performs the Go refactorings gopls has no command
+// for, type-checked with go/packages and go/types: adding a parameter to
+// a function or method (with every method of its interface family and
+// every call, through interfaces too), and moving a declaration to
+// another file of its package. Imports of each changed file are fixed by
+// golang.org/x/tools/imports, as goimports does.
+//
+// It reads one JSON request on stdin and writes one JSON result on stdout:
+// {"files": {path: new content}, "notes": [...]} or {"error": "..."}.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/imports"
+)
+
+type parameter struct {
+	Name  string  `json:"name"`
+	Type  string  `json:"type"`
+	Value *string `json:"value"`
+	Index *int    `json:"index"`
+}
+
+type request struct {
+	Op          string    `json:"op"`
+	Root        string    `json:"root"`
+	File        string    `json:"file"`
+	Line        int       `json:"line"`
+	Name        string    `json:"name"`
+	Parameter   parameter `json:"parameter"`
+	Destination string    `json:"destination"`
+}
+
+type result struct {
+	Files map[string]string `json:"files,omitempty"`
+	Notes []string          `json:"notes,omitempty"`
+	Error string            `json:"error,omitempty"`
+}
+
+type edit struct {
+	start, end int
+	text       string
+}
+
+// edits by absolute file name, deduplicated: package variants (a package
+// and its test variant) hold the same files.
+type changes map[string]map[edit]bool
+
+func (c changes) add(file string, e edit) {
+	if c[file] == nil {
+		c[file] = map[edit]bool{}
+	}
+	c[file][e] = true
+}
+
+func main() {
+	var req request
+	out := result{}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		out.Error = err.Error()
+	} else if files, notes, err := run(req); err != nil {
+		out.Error = err.Error()
+	} else {
+		out.Files, out.Notes = files, notes
+	}
+	json.NewEncoder(os.Stdout).Encode(out)
+}
+
+func run(req request) (map[string]string, []string, error) {
+	root, err := filepath.Abs(req.Root)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg := &packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax |
+			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports |
+			packages.NeedDeps,
+		Dir:   filepath.Join(root, filepath.Dir(req.File)),
+		Tests: true,
+	}
+	pkgs, err := packages.Load(cfg, "all")
+	if err != nil {
+		return nil, nil, err
+	}
+	// Only the packages of the workspace are edited.
+	var local []*packages.Package
+	seen := map[*packages.Package]bool{}
+	packages.Visit(pkgs, nil, func(p *packages.Package) {
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		for _, f := range p.CompiledGoFiles {
+			if strings.HasPrefix(f, root+string(filepath.Separator)) {
+				local = append(local, p)
+				return
+			}
+		}
+	})
+	target := filepath.Join(root, req.File)
+	c := changes{}
+	var notes []string
+	switch req.Op {
+	case "add_parameter":
+		notes, err = addParameter(local, target, req, c)
+	case "move":
+		err = move(local, target, filepath.Join(root, req.Destination), req, c)
+	default:
+		err = fmt.Errorf("gorefactor does not perform %s", req.Op)
+	}
+	if err != nil {
+		return nil, notes, err
+	}
+	files := map[string]string{}
+	for file, set := range c {
+		src, err := os.ReadFile(file)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, notes, err
+		}
+		list := make([]edit, 0, len(set))
+		for e := range set {
+			list = append(list, e)
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].start != list[j].start {
+				return list[i].start > list[j].start
+			}
+			return list[i].text > list[j].text
+		})
+		text := src
+		for _, e := range list {
+			text = append(append(append([]byte{}, text[:e.start]...), e.text...), text[e.end:]...)
+		}
+		fixed, err := imports.Process(file, text, nil)
+		if err != nil {
+			return nil, notes, fmt.Errorf("%s does not parse after the edit: %v", file, err)
+		}
+		rel, _ := filepath.Rel(root, file)
+		files[filepath.ToSlash(rel)] = string(fixed)
+	}
+	return files, notes, nil
+}
+
+// key identifies a declared object across package variants.
+func key(fset *token.FileSet, obj types.Object) string {
+	if f, ok := obj.(*types.Func); ok {
+		obj = f.Origin()
+	}
+	p := fset.Position(obj.Pos())
+	return fmt.Sprintf("%s:%d", p.Filename, p.Offset)
+}
+
+func offset(fset *token.FileSet, pos token.Pos) int { return fset.Position(pos).Offset }
+
+// declared finds the declaration named name whose name is on line of file.
+func declared(pkgs []*packages.Package, file string, line int, name string) (*packages.Package, types.Object) {
+	short := name[strings.LastIndex(name, ".")+1:]
+	for _, p := range pkgs {
+		for ident, obj := range p.TypesInfo.Defs {
+			if obj == nil || ident.Name != short {
+				continue
+			}
+			pos := p.Fset.Position(ident.Pos())
+			if pos.Filename == file && (line == 0 || pos.Line == line) {
+				return p, obj
+			}
+		}
+	}
+	return nil, nil
+}
+
+// family is the method and every method it must keep the same signature
+// as: the methods of the interfaces it implements or declares, and the
+// other workspace types' methods implementing those interfaces.
+func family(pkgs []*packages.Package, obj *types.Func) map[string]bool {
+	out := map[string]bool{}
+	var fset *token.FileSet
+	for _, p := range pkgs {
+		fset = p.Fset
+		break
+	}
+	out[key(fset, obj)] = true
+	sig := obj.Type().(*types.Signature)
+	if sig.Recv() == nil {
+		return out
+	}
+	name := obj.Name()
+	var ifaces []*types.Interface
+	var concrete []types.Type
+	for _, p := range pkgs {
+		scope := p.Types.Scope()
+		for _, n := range scope.Names() {
+			tn, ok := scope.Lookup(n).(*types.TypeName)
+			if !ok {
+				continue
+			}
+			if it, ok := tn.Type().Underlying().(*types.Interface); ok {
+				ifaces = append(ifaces, it)
+			} else {
+				concrete = append(concrete, tn.Type())
+			}
+		}
+	}
+	recv := sig.Recv().Type()
+	var mine []*types.Interface
+	if it, ok := recv.Underlying().(*types.Interface); ok {
+		mine = append(mine, it)
+	}
+	for _, it := range ifaces {
+		if hasMethod(it, name) && (types.Implements(recv, it) || types.Implements(types.NewPointer(recv), it)) {
+			mine = append(mine, it)
+		}
+	}
+	for _, it := range mine {
+		for i := 0; i < it.NumMethods(); i++ {
+			if m := it.Method(i); m.Name() == name {
+				out[key(fset, m)] = true
+			}
+		}
+		for _, t := range concrete {
+			for _, tt := range []types.Type{t, types.NewPointer(t)} {
+				if types.Implements(tt, it) {
+					o, _, _ := types.LookupFieldOrMethod(tt, true, nil, name)
+					if f, ok := o.(*types.Func); ok {
+						out[key(fset, f)] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func hasMethod(it *types.Interface, name string) bool {
+	for i := 0; i < it.NumMethods(); i++ {
+		if it.Method(i).Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+func addParameter(pkgs []*packages.Package, file string, req request, c changes) ([]string, error) {
+	_, obj := declared(pkgs, file, req.Line, req.Name)
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return nil, fmt.Errorf("%s on line %d is not a function or method", req.Name, req.Line)
+	}
+	sig := fn.Type().(*types.Signature)
+	count := sig.Params().Len()
+	index := count
+	if req.Parameter.Index != nil {
+		index = *req.Parameter.Index
+	}
+	if index > count || (sig.Variadic() && index == count) {
+		return nil, fmt.Errorf("%s takes %d parameters; a new one cannot go at %d", req.Name, count, index)
+	}
+	if req.Parameter.Type == "" {
+		return nil, fmt.Errorf("a Go parameter needs a type")
+	}
+	if req.Parameter.Value == nil {
+		return nil, fmt.Errorf("Go has no default parameters: existing calls of %s need the value to pass", req.Name)
+	}
+	members := family(pkgs, fn)
+	var notes []string
+	noted := map[string]bool{}
+	for _, pkg := range pkgs {
+		fset := pkg.Fset
+		for _, f := range pkg.Syntax {
+			name := fset.Position(f.Pos()).Filename
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.FuncDecl:
+					if o := pkg.TypesInfo.Defs[n.Name]; o != nil && members[key(fset, o)] {
+						declare(fset, name, source(name), n.Type, index, req.Parameter, c)
+					}
+				case *ast.InterfaceType:
+					for _, m := range n.Methods.List {
+						for _, id := range m.Names {
+							if o := pkg.TypesInfo.Defs[id]; o != nil && members[key(fset, o)] {
+								declare(fset, name, source(name), m.Type.(*ast.FuncType), index, req.Parameter, c)
+							}
+						}
+					}
+				case *ast.CallExpr:
+					id := callee(n.Fun)
+					if id == nil {
+						return true
+					}
+					o := pkg.TypesInfo.Uses[id]
+					if o == nil || !members[key(fset, o)] {
+						return true
+					}
+					at := index
+					if sel, ok := pkg.TypesInfo.Selections[selector(n.Fun)]; ok && sel.Kind() == types.MethodExpr {
+						at++ // T.M(recv, ...)
+					}
+					if note := pass(fset, name, n, at, *req.Parameter.Value, c); note != "" && !noted[note] {
+						noted[note] = true
+						notes = append(notes, note)
+					}
+				}
+				return true
+			})
+			// Uses that are not calls (a method value, a function passed on)
+			// change type with the signature.
+			for id, o := range pkg.TypesInfo.Uses {
+				if o == nil || !members[key(fset, o)] || fset.Position(id.Pos()).Filename != name {
+					continue
+				}
+				if !called(f, id) {
+					pos := fset.Position(id.Pos())
+					note := fmt.Sprintf("%s:%d: %s is used as a value; its type gains the parameter", rel(req.Root, pos.Filename), pos.Line, id.Name)
+					if !noted[note] {
+						noted[note] = true
+						notes = append(notes, note)
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(notes)
+	return notes, nil
+}
+
+var sources = map[string][]byte{}
+
+func source(file string) []byte {
+	if s, ok := sources[file]; ok {
+		return s
+	}
+	s, _ := os.ReadFile(file)
+	sources[file] = s
+	return s
+}
+
+func rel(root, file string) string {
+	r, err := filepath.Rel(root, file)
+	if err != nil {
+		return file
+	}
+	return filepath.ToSlash(r)
+}
+
+func selector(e ast.Expr) *ast.SelectorExpr {
+	for {
+		switch x := e.(type) {
+		case *ast.SelectorExpr:
+			return x
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.ParenExpr:
+			e = x.X
+		default:
+			return nil
+		}
+	}
+}
+
+func callee(e ast.Expr) *ast.Ident {
+	for {
+		switch x := e.(type) {
+		case *ast.Ident:
+			return x
+		case *ast.SelectorExpr:
+			return x.Sel
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.ParenExpr:
+			e = x.X
+		default:
+			return nil
+		}
+	}
+}
+
+func called(f *ast.File, id *ast.Ident) bool {
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && callee(call.Fun) == id {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// declare inserts the parameter into a function type's parameter list.
+// Inside a group (a, b int) the names before it keep their type: the
+// group is split (a int, x T, b int).
+func declare(fset *token.FileSet, file string, src []byte, ft *ast.FuncType, index int, p parameter, c changes) {
+	list := ft.Params
+	type slot struct {
+		pos   token.Pos
+		field *ast.Field
+		first bool
+	}
+	var slots []slot
+	named := false
+	for _, field := range list.List {
+		if len(field.Names) == 0 {
+			slots = append(slots, slot{field.Pos(), field, true})
+			continue
+		}
+		named = true
+		for i, n := range field.Names {
+			slots = append(slots, slot{n.Pos(), field, i == 0})
+		}
+	}
+	written := p.Name + " " + p.Type
+	if len(slots) > 0 && !named {
+		written = p.Type
+	}
+	switch {
+	case index < len(slots):
+		s := slots[index]
+		at := offset(fset, s.pos)
+		if !s.first {
+			// "a, b int" -> "a int, x T, b int": the comma before b stays.
+			kind := string(src[offset(fset, s.field.Type.Pos()):offset(fset, s.field.Type.End())])
+			comma := bytes.LastIndexByte(src[:at], ',')
+			c.add(file, edit{comma, comma, " " + kind})
+		}
+		c.add(file, edit{at, at, written + ", "})
+	case len(slots) > 0:
+		last := list.List[len(list.List)-1]
+		at := offset(fset, last.End())
+		c.add(file, edit{at, at, ", " + written})
+	default:
+		at := offset(fset, list.Opening) + 1
+		c.add(file, edit{at, at, written})
+	}
+}
+
+// pass inserts value as argument index of call; it returns a note when it
+// cannot (a spread or multi-value argument).
+func pass(fset *token.FileSet, file string, call *ast.CallExpr, index int, value string, c changes) string {
+	pos := fset.Position(call.Pos())
+	if call.Ellipsis.IsValid() && index >= len(call.Args)-1 {
+		return fmt.Sprintf("%s:%d: the call spreads a slice into the parameters; pass %s by hand", filepath.Base(pos.Filename), pos.Line, value)
+	}
+	if index > len(call.Args) {
+		return fmt.Sprintf("%s:%d: the call passes a multi-value result; pass %s by hand", filepath.Base(pos.Filename), pos.Line, value)
+	}
+	if index < len(call.Args) {
+		at := offset(fset, call.Args[index].Pos())
+		c.add(file, edit{at, at, value + ", "})
+		return ""
+	}
+	if len(call.Args) == 0 {
+		at := offset(fset, call.Lparen) + 1
+		c.add(file, edit{at, at, value})
+		return ""
+	}
+	at := offset(fset, call.Args[len(call.Args)-1].End())
+	c.add(file, edit{at, at, ", " + value})
+	return ""
+}
+
+func move(pkgs []*packages.Package, file, destination string, req request, c changes) error {
+	if filepath.Dir(file) != filepath.Dir(destination) {
+		return fmt.Errorf("moving a declaration to another package changes its import path and every qualified use; only moves within the package are mechanical")
+	}
+	if !strings.HasSuffix(destination, ".go") {
+		return fmt.Errorf("a Go declaration moves into a .go file")
+	}
+	var pkg *packages.Package
+	var decl ast.Decl
+	var fileNode *ast.File
+	short := req.Name[strings.LastIndex(req.Name, ".")+1:]
+	for _, p := range pkgs {
+		for _, f := range p.Syntax {
+			if p.Fset.Position(f.Pos()).Filename != file {
+				continue
+			}
+			for _, d := range f.Decls {
+				if declares(p.Fset, d, short, req.Line) {
+					pkg, decl, fileNode = p, d, f
+				}
+			}
+		}
+	}
+	if decl == nil {
+		return fmt.Errorf("%s is not declared on line %d of %s", req.Name, req.Line, req.File)
+	}
+	if g, ok := decl.(*ast.GenDecl); ok && len(g.Specs) > 1 {
+		return fmt.Errorf("%s is one of several in a grouped declaration; move the group", req.Name)
+	}
+	fset := pkg.Fset
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	start := decl.Pos()
+	if doc := docOf(decl); doc != nil {
+		start = doc.Pos()
+	}
+	a, b := offset(fset, start), offset(fset, decl.End())
+	for b < len(src) && src[b] == '\n' {
+		b++
+	}
+	// Drop the blank line the declaration leaves behind.
+	for a > 0 && src[a-1] == '\n' && a > 1 && src[a-2] == '\n' {
+		a--
+	}
+	text := strings.TrimRight(string(src[offset(fset, start):offset(fset, decl.End())]), "\n")
+	c.add(file, edit{a, b, ""})
+	if existing, err := os.ReadFile(destination); err == nil {
+		end := len(bytes.TrimRight(existing, "\n"))
+		c.add(destination, edit{end, len(existing), "\n\n" + text + "\n"})
+	} else {
+		header := "package " + fileNode.Name.Name + "\n\n" + text + "\n"
+		c.add(destination, edit{0, 0, header})
+	}
+	return nil
+}
+
+func declares(fset *token.FileSet, d ast.Decl, name string, line int) bool {
+	at := func(id *ast.Ident) bool {
+		return id.Name == name && (line == 0 || fset.Position(id.Pos()).Line == line)
+	}
+	switch d := d.(type) {
+	case *ast.FuncDecl:
+		return at(d.Name)
+	case *ast.GenDecl:
+		for _, s := range d.Specs {
+			switch s := s.(type) {
+			case *ast.TypeSpec:
+				if at(s.Name) {
+					return true
+				}
+			case *ast.ValueSpec:
+				for _, n := range s.Names {
+					if at(n) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func docOf(d ast.Decl) *ast.CommentGroup {
+	switch d := d.(type) {
+	case *ast.FuncDecl:
+		return d.Doc
+	case *ast.GenDecl:
+		return d.Doc
+	}
+	return nil
+}
