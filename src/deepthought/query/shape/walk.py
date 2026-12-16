@@ -4,8 +4,9 @@ A start (a handler, a consumer, code nothing calls) runs what CALLS and
 DISPATCHES_TO reach from it, test code left out, within three bounds that
 come from compiler and build facts, never from names:
 
-- Its process. A file belongs to the innermost component a manifest
-  declares around it (a Go module, a Python project, a Node package). Code
+- Its process. A file belongs to the innermost package a build manifest
+  declares around it (a Go module, a Python project, a Node package;
+  never a deployment unit such as a Compose service). Code
   of the start's component, of a component it requires (transitively), or
   of one that requires it (a library the start's component is used by)
   runs in the start's process; a call or interface dispatch into any other
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from ...analysis.tools.components.manifests import PACKAGE_KINDS
 from ...core.source_roles import source_roles
 from .. import checkout_cypher
 
@@ -37,15 +39,22 @@ _HOPS = (
     "r.call_id AS call_id, r.dispatch AS dispatch, r.instances AS instances"
 )
 
+# A process is bounded by the packages build manifests declare (a Go
+# module, a Python project, a Node package), never by deployment units: a
+# Compose service's dependency on another service is a network hop, not
+# code linked into its process.
 _FILE_COMPONENTS = (
-    "MATCH (f:File)-[:PART_OF]->(c:Component) WHERE f.path IN $files "
-    "WITH f.path AS path, c ORDER BY size(coalesce(c.root, '')) DESC, c.name "
-    "RETURN path, collect(c.name)[0] AS component"
+    "MATCH (f:File)-[:PART_OF]->(c:Component) "
+    "WHERE f.path IN $files AND c.kind IN $kinds "
+    "WITH f.path AS path, c "
+    "ORDER BY size(coalesce(c.root, '')) DESC, c.qualified_name "
+    "RETURN path, collect(c.qualified_name)[0] AS component"
 )
 
 _REQUIRES = (
-    "MATCH (c:Component) OPTIONAL MATCH (c)-[:REQUIRES*1..12]->(d:Component) "
-    "RETURN c.name AS name, collect(DISTINCT d.name) AS required"
+    "MATCH (c:Component) WHERE c.kind IN $kinds "
+    "OPTIONAL MATCH (c)-[:REQUIRES*1..12]->(d:Component) WHERE d.kind IN $kinds "
+    "RETURN c.qualified_name AS name, collect(DISTINCT d.qualified_name) AS required"
 )
 
 
@@ -159,12 +168,16 @@ class Processes:
 async def processes(read, files):
     """``Processes`` for ``files``."""
     component_of = {}
+    kinds = sorted(PACKAGE_KINDS)
     files = sorted(f for f in files if f)
     for chunk in range(0, len(files), 500):
-        for row in await read(_FILE_COMPONENTS, files=files[chunk : chunk + 500]):
+        for row in await read(
+            _FILE_COMPONENTS, files=files[chunk : chunk + 500], kinds=kinds
+        ):
             component_of[row["path"]] = row["component"]
     allowed = {
-        row["name"]: {row["name"], *row["required"]} for row in await read(_REQUIRES)
+        row["name"]: {row["name"], *row["required"]}
+        for row in await read(_REQUIRES, kinds=kinds)
     }
     return Processes(component_of, allowed)
 

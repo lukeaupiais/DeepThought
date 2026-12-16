@@ -1,8 +1,8 @@
 """The code a component's flows run, one row per declaration reached.
 
 A component's flows start at its functions and methods that handle a
-contract (a route, an RPC, a message) or that nothing outside test code
-calls. Each is walked the way every flow is (``walk``): down calls and
+contract (a route, an RPC, a message) or that nothing calls, tests
+included. Each is walked the way every flow is (``walk``): down calls and
 dispatches, inside its process and its instantiation. A row holds one
 declaration a start reaches, the call lines that lead to it and its own
 effects, for a view to lay out as steps.
@@ -46,7 +46,7 @@ _DECLARATIONS = (
 _CALLED = (
     "MATCH (a)-[:CALLS|DISPATCHES_TO|REFERENCES_FUNCTION|USES_FIXTURE]->(e) "
     "WHERE elementId(e) IN $ids "
-    "RETURN elementId(e) AS node, coalesce(a.file_path, a.path) AS file"
+    "RETURN DISTINCT elementId(e) AS node"
 )
 
 _TRIGGERS = (
@@ -110,11 +110,9 @@ async def component_rows(read, files, *, max_depth=12, max_nodes=5000):
         for row in await read(_DECLARATIONS, files=sorted(files)[at : at + 500])
         if not is_test(row["entry_file"])
     }
-    called = {
-        row["node"]
-        for row in await _chunked(read, _CALLED, declarations)
-        if not is_test(row["file"])
-    }
+    # Called from tests only is still called: such code is a helper or a
+    # factory a test drives, not something started from outside.
+    called = {row["node"] for row in await _chunked(read, _CALLED, declarations)}
     triggers = defaultdict(list)
     for row in await _chunked(read, _TRIGGERS, declarations):
         triggers[row["node"]].append(row)

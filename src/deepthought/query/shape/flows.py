@@ -118,7 +118,8 @@ def _place(file, line):
 
 async def _roots(read, holders, max_depth):
     """The declarations and files nothing calls or names as a value that
-    reach ``holders`` through callers, test code left out: {root: info}."""
+    reach ``holders`` through callers, tests left out: code only tests
+    call is neither a root nor climbed from. ({root}, {node: info})."""
     seen = set(holders)
     callers = defaultdict(set)
     info = {}
@@ -129,9 +130,11 @@ async def _roots(read, holders, max_depth):
         found = set()
         for chunk in range(0, len(frontier), 500):
             for row in await read(_CALLERS, ids=frontier[chunk : chunk + 500]):
+                callers[row["id"]].add(row["src"])
+                # Called from a test is called, but the walk does not climb
+                # into the test: it starts nothing outside it.
                 if is_test(row["file"]):
                     continue
-                callers[row["id"]].add(row["src"])
                 info[row["src"]] = (row["name"], row["file"], row["line"])
                 if row["src"] not in seen:
                     seen.add(row["src"])
