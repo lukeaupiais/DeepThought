@@ -2076,7 +2076,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("check" in c for c in chains), chains)
 
     async def test_a_guarded_walk_says_where_the_data_goes_once_read(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
         repo = "impact-" + uuid4().hex
@@ -2166,7 +2166,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # the same client: the route is served through the web framework,
         # so that is no answer to the caller the check asked about.
         from deepthought.analysis.tools.components.tool import ComponentsTool
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
         repo = "impact-" + uuid4().hex
@@ -2341,7 +2341,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # something else: no reply with it, the post is listed. show returns
         # it: a counted reply. audit logs it through a logging library
         # without the check: listed as written to logging.
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
         repo = "impact-" + uuid4().hex
@@ -2471,7 +2471,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1 replies after the check", out["says"])
 
     async def test_blast_radius_follows_a_changed_value_downstream(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
         repo = "impact-" + uuid4().hex
@@ -2718,7 +2718,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Timeout", by_constant["subject"])
 
     async def test_a_field_written_into_a_stored_record_reaches_its_readers(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2878,7 +2878,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         from deepthought.analysis.tools.components.tool import ComponentsTool
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -2998,7 +2998,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_stopped_service_reaches_the_readers_of_what_it_writes(self):
         from deepthought.analysis.tools.components.tool import ComponentsTool
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -3053,7 +3053,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         from deepthought.analysis.tools.components.tool import ComponentsTool
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4507,7 +4507,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(reached, text)
 
     async def test_contract_impact_follows_foreign_keys(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4554,7 +4554,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_blast_radius_follows_data_written_through_a_helper(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -4632,7 +4632,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("audit_count" in chain for chain in chains), chains)
 
     async def test_column_impact_separates_readers_writers_and_unknown(self):
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)

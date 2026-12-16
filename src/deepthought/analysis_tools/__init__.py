@@ -11,7 +11,7 @@ from ..core.tools.registry import ToolRegistry, register_tool, tool_registry
 from ..analysis.tools.tree_sitter.tool import TreeSitterTool
 from ..analysis.tools.scip.tool import ScipAnalysisTool
 from ..analysis.tools.components.tool import ComponentsTool
-from .data_contracts import DataContractTool
+from ..analysis.tools.data_contracts.tool import DataContractTool
 from .service_contracts import ServiceContractTool
 
 __all__ = [

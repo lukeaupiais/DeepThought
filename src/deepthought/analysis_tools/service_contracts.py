@@ -26,7 +26,7 @@ import time
 
 from .._version import __version__
 from ..common.background import Background
-from ..data_contracts import (
+from ..analysis.tools.data_contracts.tables import (
     GO_SQL_PACKAGES,
     PYTHON_SQL_MODULES,
     SCRIPT_SQL_MODULES,
@@ -4493,7 +4493,7 @@ def _script_mount_method(references, file):
 def _trpc_reader(root, sources):
     """The tRPC routers and clients of the JavaScript and TypeScript
     sources, with relative and tsconfig ``paths`` imports resolved."""
-    from ..data_contracts import (
+    from ..analysis.tools.data_contracts.tables import (
         read_tsconfig_paths,
         resolve_script_alias,
         resolve_script_module,

@@ -59,7 +59,7 @@ class NameText:
 
 
 def _string(language, node, content):
-    from .data_contracts import _go_string, _script_string, _string as _python
+    from .tables import _go_string, _script_string, _string as _python
 
     if node is None:
         return None

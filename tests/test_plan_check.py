@@ -8,7 +8,7 @@ import unittest
 from uuid import uuid4
 
 from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
-from deepthought.analysis_tools.data_contracts import DataContractTool
+from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 from deepthought.graph_queries import GraphQueryService
 from deepthought.plan_check import parse_plan
 from deepthought.storage.graph import (

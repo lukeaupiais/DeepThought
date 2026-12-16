@@ -11,7 +11,7 @@ from test_plan_check import READY
 
 from deepthought import arch_rules, plan_loop
 from deepthought.analysis_tools import TreeSitterTool
-from deepthought.analysis_tools.data_contracts import DataContractTool
+from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 from deepthought.storage.graph import WriteCoordinator
 
 RULES = """

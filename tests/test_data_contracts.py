@@ -21,7 +21,7 @@ from deepthought.analysis_tools import (
 from deepthought.core.tools.evidence import get_rule
 from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.adapters.languages.go.facts import GoFacts, GoMissing
-from deepthought.data_contracts import (
+from deepthought.analysis.tools.data_contracts.tables import (
     extract_sql_queries,
     statement_columns,
     UNKNOWN,
@@ -2876,7 +2876,7 @@ class TypeormScipTests(unittest.TestCase):
         # nothing is linked through the index from the repositories, so the
         # name rule's links stay; the query builders still link.
         with mock.patch(
-            "deepthought.analysis_tools.data_contracts._receiver_facts",
+            "deepthought.analysis.tools.data_contracts.tool._receiver_facts",
             return_value=([], "failed"),
         ):
             edges, counts, orm = self.analyze(True)
@@ -5973,7 +5973,7 @@ class SourceLimitTests(unittest.TestCase):
 
 class RailsTests(unittest.TestCase):
     def test_inflector_matches_active_support(self):
-        from deepthought.data_contracts import (
+        from deepthought.analysis.tools.data_contracts.tables import (
             rails_pluralize,
             rails_singularize,
             rails_table_name,
@@ -6773,7 +6773,7 @@ class GormTests(unittest.TestCase):
         )
 
     def test_chains_through_table_and_variables(self):
-        from deepthought.data_contracts import extract_gorm
+        from deepthought.analysis.tools.data_contracts.tables import extract_gorm
         from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         source = b"""package db
@@ -6806,7 +6806,7 @@ func Summary(conn *gorm.DB, id string) {
         )
 
     def test_variadic_records_and_their_range_elements_name_the_model(self):
-        from deepthought.data_contracts import extract_gorm
+        from deepthought.analysis.tools.data_contracts.tables import extract_gorm
         from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         source = b"""package db
@@ -7396,7 +7396,7 @@ export const buildUser = () => User.create({});
 
 class SequelizeTests(unittest.TestCase):
     def test_default_names_match_sequelize(self):
-        from deepthought.data_contracts import (
+        from deepthought.analysis.tools.data_contracts.tables import (
             inflection_pluralize,
             inflection_underscore,
             sequelize_table_name,
@@ -7547,7 +7547,7 @@ class PhpSqlTests(unittest.TestCase):
 
 class LaravelTests(unittest.TestCase):
     def test_default_names_match_laravel(self):
-        from deepthought.data_contracts import laravel_table_name
+        from deepthought.analysis.tools.data_contracts.tables import laravel_table_name
 
         for name, table in (
             ("UserProfile", "user_profiles"),
@@ -8475,7 +8475,10 @@ $this->em->find(App\\Entity\\Invoice::class, 1);
 
 class DoctrineTests(unittest.TestCase):
     def test_default_names_follow_the_naming_strategy(self):
-        from deepthought.data_contracts import doctrine_strategies, doctrine_table_name
+        from deepthought.analysis.tools.data_contracts.tables import (
+            doctrine_strategies,
+            doctrine_table_name,
+        )
 
         self.assertEqual(
             doctrine_table_name("App\\Entity\\BlogPost", "default"), "BlogPost"

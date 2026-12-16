@@ -16,13 +16,13 @@ LEGACY_ROOT = frozenset(
     """
     answer_format arch_rules architecture_view blast_radius call_facts
     channel_sends checkout_cypher cli code_trace consistency contract_checks
-    data_contracts data_view document_stores edge_coverage edit_check engine
-    field_store_facts field_view generated_files grammar_gaps graph graph_cli
-    graph_map graph_mcp graph_queries impact_groups layer_checks layers
-    lens_view name_texts navigation plan_apply plan_check plan_docs plan_gate
-    plan_layer plan_loop plan_overlay plan_review plan_session plan_shape
-    plan_statements plan_verify plan_view query query_guide result_text
-    scope_view system_view view_server wire_values
+    data_view edge_coverage edit_check engine field_store_facts field_view
+    generated_files grammar_gaps graph graph_cli graph_map graph_mcp
+    graph_queries impact_groups layer_checks layers lens_view navigation
+    plan_apply plan_check plan_docs plan_gate plan_layer plan_loop
+    plan_overlay plan_review plan_session plan_shape plan_statements
+    plan_verify plan_view query query_guide result_text scope_view system_view
+    view_server wire_values
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
@@ -175,6 +175,46 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.tree_sitter.tool",
         "deepthought.analysis.adapters.languages.typescript.modules",
     ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.django.naming",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.gorm.naming",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.prisma.schema",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.sqlalchemy.generic_models",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.sqlc.models",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.typeorm.naming",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.languages.typescript.dependencies",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.languages.typescript.modules",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.data_contracts.tool",
+        "deepthought.analysis.adapters.languages.typescript.receivers",
+    ): "language and framework parts of the data-contracts tool; move into plugins with registration",
 }
 
 

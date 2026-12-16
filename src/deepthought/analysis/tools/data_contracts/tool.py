@@ -2,10 +2,10 @@
 
 Tables come from SQL ``CREATE TABLE`` statements and JPA entity mappings, and
 Spring Data repositories read and write their entities' tables (see
-``deepthought.data_contracts``). Each table is a DbTable node, a Contract
-like an HTTP route: writers affect readers the way publishers affect
-consumers. Entities and repositories are the tree-sitter declarations of the
-same files, with the same identities, so a revision that also contains
+``deepthought.analysis.tools.data_contracts.tables``). Each table is a DbTable
+node, a Contract like an HTTP route: writers affect readers the way publishers
+affect consumers. Entities and repositories are the tree-sitter declarations of
+the same files, with the same identities, so a revision that also contains
 tree-sitter output joins them.
 """
 
@@ -20,37 +20,47 @@ from pathlib import Path
 import re
 import time
 
-from .._version import __version__
-from ..analysis.adapters.languages.go import facts as gofacts
-from .. import document_stores
-from ..analysis.adapters.languages.typescript import modules as ts_modules
-from .. import grammar_gaps
-from ..analysis.adapters.frameworks.gorm.naming import NOT_SELECTED as GORM_NOT_SELECTED
-from ..analysis.adapters.frameworks.gorm.naming import lookup as gorm_lookup
-from ..analysis.adapters.frameworks.sqlc.models import find_configs as find_sqlc_configs
-from ..analysis.adapters.frameworks.sqlc.models import match_models as match_sqlc_models
-from ..analysis.adapters.frameworks.sqlc.models import (
+from deepthought._version import __version__
+from deepthought.analysis.adapters.languages.go import facts as gofacts
+from . import document_stores
+from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
+from deepthought import grammar_gaps
+from deepthought.analysis.adapters.frameworks.gorm.naming import (
+    NOT_SELECTED as GORM_NOT_SELECTED,
+)
+from deepthought.analysis.adapters.frameworks.gorm.naming import lookup as gorm_lookup
+from deepthought.analysis.adapters.frameworks.sqlc.models import (
+    find_configs as find_sqlc_configs,
+)
+from deepthought.analysis.adapters.frameworks.sqlc.models import (
+    match_models as match_sqlc_models,
+)
+from deepthought.analysis.adapters.frameworks.sqlc.models import (
     model_structs as sqlc_model_structs,
 )
-from ..analysis.adapters.frameworks.sqlc.models import read_config as read_sqlc_config
-from ..analysis.adapters.frameworks.gorm.naming import table_names as gorm_table_names
-from ..analysis.adapters.frameworks.django.naming import (
+from deepthought.analysis.adapters.frameworks.sqlc.models import (
+    read_config as read_sqlc_config,
+)
+from deepthought.analysis.adapters.frameworks.gorm.naming import (
+    table_names as gorm_table_names,
+)
+from deepthought.analysis.adapters.frameworks.django.naming import (
     column_names as django_column_names,
 )
-from ..analysis.adapters.frameworks.typeorm.naming import (
+from deepthought.analysis.adapters.frameworks.typeorm.naming import (
     column_names as typeorm_column_names,
 )
-from ..analysis.adapters.frameworks.typeorm.naming import (
+from deepthought.analysis.adapters.frameworks.typeorm.naming import (
     project_strategy as typeorm_project_strategy,
 )
-from ..name_texts import Family as name_texts_family
-from ..analysis.adapters.frameworks.typeorm.naming import (
+from .name_texts import Family as name_texts_family
+from deepthought.analysis.adapters.frameworks.typeorm.naming import (
     table_names as typeorm_table_names,
 )
-from ..analysis.tools.components.manifests import PACKAGE_KINDS, scan_components
-from ..common.walk import SKIPPED_DIRECTORIES, kept_directories
-from ..service_contracts.http import PLACEHOLDER
-from ..data_contracts import (
+from ..components.manifests import PACKAGE_KINDS, scan_components
+from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
+from deepthought.service_contracts.http import PLACEHOLDER
+from .tables import (
     GoType,
     _owner_at,
     _descendants,
@@ -166,27 +176,31 @@ from ..data_contracts import (
     resolve_ruby_constant,
     ruby_namespaces,
 )
-from ..analysis.tools.tree_sitter.calls import name_bindings
-from ..engine import DEFAULT_MAX_FILES, analyze_repository
-from ..analysis.adapters.frameworks.prisma.schema import SchemaRead, read_schemas
-from ..analysis.tools.scip.calls import ScipReferences
-from ..analysis.tools.components import deploy_facts
-from ..analysis.tools.components.deployments import (
-    compose_databases,
-    compose_init_scripts,
+from ..tree_sitter.calls import name_bindings
+from deepthought.engine import DEFAULT_MAX_FILES, analyze_repository
+from deepthought.analysis.adapters.frameworks.prisma.schema import (
+    SchemaRead,
+    read_schemas,
 )
-from ..service_contracts.spring import SpringConfig, _module_root, java_constants
-from ..analysis.tools.tree_sitter.syntax import make_parser, parse_source, script_source
-from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
-from ..analysis.tools.components.tool import _nearest_packages
-from ..core.tools.contracts import (
+from ..scip.calls import ScipReferences
+from ..components import deploy_facts
+from ..components.deployments import compose_databases, compose_init_scripts
+from deepthought.service_contracts.spring import (
+    SpringConfig,
+    _module_root,
+    java_constants,
+)
+from ..tree_sitter.syntax import make_parser, parse_source, script_source
+from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from ..components.tool import _nearest_packages
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from ..core.tools.evidence import EvidenceRule, register_rule
-from ..core.tools.registry import register_tool
+from deepthought.core.tools.evidence import EvidenceRule, register_rule
+from deepthought.core.tools.registry import register_tool
 
 CONTAINS_RULE = register_rule(
     EvidenceRule(
@@ -3337,7 +3351,7 @@ class DataContractTool(AnalysisTool):
             )
         # A generic class's lookups of the model it holds, through each
         # class or call binding it.
-        from ..analysis.adapters.frameworks.sqlalchemy.generic_models import (
+        from deepthought.analysis.adapters.frameworks.sqlalchemy.generic_models import (
             generic_uses,
         )
 
@@ -4823,7 +4837,7 @@ class DataContractTool(AnalysisTool):
             typeorm_children.extend(found[2])
         # Entities a call names as text (getRepository<E>(id, 'e')).
         # Names of stored data given as text, through the project's own
-        # helpers (deepthought.name_texts).
+        # helpers (deepthought.analysis.tools.data_contracts.name_texts).
         typeorm_named, typeorm_texts, table_texts, typeorm_named_counts = (
             _name_texts(result, references, script_trees, go_trees)
             if any(
@@ -6871,7 +6885,8 @@ def _script_module_constants(result, script_trees):
 
 def _name_texts(result, references, script_trees, go_trees):
     """(typeorm classes, typeorm texts, table texts, counts) of the names of
-    stored data the code gives as text (``deepthought.name_texts``):
+    stored data the code gives as text
+    (``deepthought.analysis.tools.data_contracts.name_texts``):
 
     - ``{entity class id: (entity name, file, line, column)}``: classes a
       call names both as its one type argument and, as text, as the entity
@@ -6879,8 +6894,8 @@ def _name_texts(result, references, script_trees, go_trees):
       named by two texts gets none;
     - TypeORM texts without a type argument, and xorm and GORM table names
       (``Table("t")``), as NameTexts."""
-    from ..data_contracts import typeorm_target_parameters, typeorm_type_argument
-    from ..name_texts import name_texts
+    from .tables import typeorm_target_parameters, typeorm_type_argument
+    from .name_texts import name_texts
 
     trees = {}
     for file, content, tree in script_trees:
@@ -6951,7 +6966,7 @@ def _typeorm_chain(language, content, call, file=None, resolve=None):
     the methods later called on the one variable it is assigned to
     (``const repo = await getRepository('e'); repo.find()``). Empty when
     the repository is used any other way (returned, passed on, stored)."""
-    from ..data_contracts import _chained_method
+    from .tables import _chained_method
 
     method = _chained_method(call, content)
     methods = [method] if method is not None else _script_held_methods(call)
@@ -7221,9 +7236,9 @@ def _symbol_positions(pattern, positions):
 
 
 # Library inputs that take the name of stored data as text
-# (deepthought.name_texts): TypeORM's getRepository (and tree and mongo
-# forms) first argument; xorm's and GORM's Table first argument, with
-# what the chain after each does to the named data.
+# (deepthought.analysis.tools.data_contracts.name_texts): TypeORM's
+# getRepository (and tree and mongo forms) first argument; xorm's and GORM's
+# Table first argument, with what the chain after each does to the named data.
 NAME_TEXT_FAMILIES = (
     name_texts_family(
         "typeorm", _symbol_positions(TYPEORM_TARGET_SYMBOL, {0}), _typeorm_chain
@@ -7260,9 +7275,11 @@ def _checked_receivers(root, result, references, calls):
     classes the TypeScript checker gives as the type arguments of the
     receiver of each call the index resolves to a TypeORM repository
     method (``Repository<E>``). The checker runs once, on those calls."""
-    from ..data_contracts import TYPEORM_METHOD_SYMBOL, _TYPEORM_BUILDER_START
-    from ..analysis.tools.scip.calls import _Lines, _to_index
-    from ..analysis.adapters.languages.typescript.receivers import checked_calls
+    from .tables import TYPEORM_METHOD_SYMBOL, _TYPEORM_BUILDER_START
+    from ..scip.calls import _Lines, _to_index
+    from deepthought.analysis.adapters.languages.typescript.receivers import (
+        checked_calls,
+    )
 
     lines = _Lines(Path(root))
     wanted, methods = {}, {}
@@ -7346,8 +7363,10 @@ def _generic_bindings(root, result, lookups):
     bases (``class Users extends Store<User>``), as the TypeScript checker
     resolves it. ``root`` is the workspace or its prepared copy, whose
     paths are the workspace's."""
-    from ..analysis.tools.scip.calls import _Lines, _to_index
-    from ..analysis.adapters.languages.typescript.receivers import class_bindings
+    from ..scip.calls import _Lines, _to_index
+    from deepthought.analysis.adapters.languages.typescript.receivers import (
+        class_bindings,
+    )
 
     if not lookups:
         return {}
@@ -7406,12 +7425,9 @@ def _receiver_facts(root, wanted, checked_calls, after=None):
     (``deepthought.analysis.adapters.languages.typescript.dependencies``), and
     the checker runs on the copy,
     whose paths are the workspace's."""
-    from ..analysis.tools.scip.indexers import (
-        INSTALL_TIMEOUT_FLOOR_SECONDS,
-        install_timeout,
-    )
-    from ..analysis.adapters.languages.typescript.dependencies import prepare
-    from ..common.scratch import temporary_directory
+    from ..scip.indexers import INSTALL_TIMEOUT_FLOOR_SECONDS, install_timeout
+    from deepthought.analysis.adapters.languages.typescript.dependencies import prepare
+    from deepthought.common.scratch import temporary_directory
 
     if not wanted:
         return [], "none"

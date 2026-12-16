@@ -156,9 +156,10 @@ def _point(node):
 
 
 def generic_uses(python_trees, result, references, accesses):
-    """The ``GenericUse`` of each binding of a generic class's model
-    parameter that one of its lookups (``accesses``: the SQLAlchemy
-    accesses of ``deepthought.data_contracts.extract_sqlalchemy``, those on
+    """The ``GenericUse`` of each binding of a generic class's model parameter
+    that one of its lookups (``accesses``: the SQLAlchemy accesses of
+    ``deepthought.analysis.tools.data_contracts.tables.extract_sqlalchemy``,
+    those on
     ``self.<attribute>``) reads or writes through; and counts."""
     counts = {
         "lookups": 0,
