@@ -236,3 +236,31 @@ def extract_hapi(tree, content, repository_id, file, definitions, prefixes):
                     )
                 )
     return routes, unread
+
+
+def prepare(root, sources):
+    """The hapi route reader for a repository, or None when no source is in
+    a hapi project: the route prefixes plugins are registered with are
+    read across files first, then each file's route configs."""
+    files = [coverage.file for coverage, _, _ in sources]
+    projects = hapi_projects(root, files)
+    if not projects:
+        return None
+    prefixes = plugin_prefixes(
+        [
+            (coverage.file, content, tree)
+            for coverage, content, tree in sources
+            if project_of(coverage.file, projects) is not None
+        ],
+        projects,
+        set(files),
+    )
+
+    def read(tree, content, repository_id, file, definitions):
+        if b".route(" not in content or project_of(file, projects) is None:
+            return [], []
+        return extract_hapi(
+            tree, content, repository_id, file, definitions, prefixes.get(file, [""])
+        )
+
+    return read

@@ -170,7 +170,6 @@ from deepthought.analysis.adapters.frameworks.laravel.routes import (
     route_loaders,
 )
 from deepthought.analysis.adapters.frameworks.trpc import procedures as trpc_contracts
-from deepthought.analysis.adapters.frameworks.hapi import routes as hapi
 from .php import extract_php, php_wrapper_facts, symfony_argument_name
 from deepthought.analysis.adapters.frameworks.spring.web import (
     SpringConfig,
@@ -6687,24 +6686,6 @@ class ServiceContractTool(AnalysisTool):
             if c.language in ("javascript", "typescript")
         ):
             trpc = _trpc_reader(root, sources)
-        script_files = [
-            c.file for c, _, _ in sources if c.language in ("javascript", "typescript")
-        ]
-        hapi_apps = hapi.hapi_projects(root, script_files)
-        hapi_prefixes = (
-            hapi.plugin_prefixes(
-                [
-                    (c.file, content, tree)
-                    for c, content, tree in sources
-                    if c.language in ("javascript", "typescript")
-                    and hapi.project_of(c.file, hapi_apps) is not None
-                ],
-                hapi_apps,
-                set(script_files),
-            )
-            if hapi_apps
-            else {}
-        )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         deployments = Deployments(deployed_units(root))
         # The dotenv files beside code no deployment runs (dotenv_files).
@@ -7323,22 +7304,6 @@ class ServiceContractTool(AnalysisTool):
                         trpc, repo_url, coverage.file, result.definitions
                     )
                 )
-            if (
-                coverage.language in ("javascript", "typescript")
-                and hapi_apps
-                and b".route(" in content
-                and hapi.project_of(coverage.file, hapi_apps) is not None
-            ):
-                read, not_read = hapi.extract_hapi(
-                    tree,
-                    content,
-                    repo_url,
-                    coverage.file,
-                    result.definitions,
-                    hapi_prefixes.get(coverage.file, [""]),
-                )
-                found[0].extend(read)
-                found[2].extend(not_read)
             routes.extend(found[0])
             requests.extend(found[1])
             unread.extend(found[2])

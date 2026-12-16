@@ -64,7 +64,6 @@ PLUGINS_BEFORE_TEMPLATE = frozenset(
     frameworks/faust
     frameworks/flask
     frameworks/gorm
-    frameworks/hapi
     frameworks/laravel
     frameworks/oapi_codegen
     frameworks/observability
@@ -380,10 +379,6 @@ KNOWN_EXCEPTIONS = {
     (
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.flask.views",
-    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
-    (
-        "deepthought.analysis.tools.service_contracts.tool",
-        "deepthought.analysis.adapters.frameworks.hapi.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
         "deepthought.analysis.tools.service_contracts.php",
