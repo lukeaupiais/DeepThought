@@ -140,6 +140,13 @@ def parser():
         help="Write this tree-sitter analysis here, for the next --previous-artifact",
     )
     index.add_argument(
+        "--changed-only",
+        action="store_true",
+        help="Where a kept SCIP index differs from the workspace in a few "
+        "source files, index just those again (a quick picture after a save; "
+        "the snapshot is linked to no commit)",
+    )
+    index.add_argument(
         "--record-keys",
         type=Path,
         help="Keep what identifies each record written here, so a later run "
@@ -619,6 +626,10 @@ def index_scip(args, directory):
         # Before the indexers: the Go call graph needs only the packages,
         # and runs best while this process is small.
         start_early(args.workspace, args.include or ("*",), args.exclude or ())
+    if getattr(args, "changed_only", False):
+        from ..analysis.tools.scip.indexers import CHANGED_ONLY_VARIABLE
+
+        os.environ[CHANGED_ONLY_VARIABLE] = "1"
     try:
         report, indexes = index_for_analysis(
             args.workspace,
@@ -953,8 +964,15 @@ async def _execute(args, scip_report, scip_indexes):
                 for node in output.nodes
                 if "File" in node.labels and "path" in node.properties
             }
+            partial = any(
+                run.get("changed_only") for run in (scip_report or {"runs": []})["runs"]
+            )
             link = (
-                commit_link(args.workspace, files, commit_before)
+                # Facts from an index made partly of an earlier one are not
+                # the commit's: such a snapshot stays unlinked.
+                CommitLink(commit_before, False, "changed_files_indexed_alone")
+                if partial
+                else commit_link(args.workspace, files, commit_before)
                 if files
                 else CommitLink(commit_before, False, "no_analyzed_files")
             )
