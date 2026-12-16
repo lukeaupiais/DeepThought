@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 from .contributions import engine_for
 from .generate import regenerate
@@ -57,6 +58,35 @@ def _git(store, root, *args, input=None):
 def _snapshot(store, root):
     _git(store, root, "add", "--all", "--", ".")
     return _git(store, root, "write-tree").strip()
+
+
+_NOT_COPIED = (".git", "node_modules")
+
+
+def run_on_copy(root, requests):
+    """``run`` on a copy of the workspace at ``root``, which stays as it
+    is. Installed packages (``node_modules``) are linked into the copy
+    rather than copied: the engines read them, they never edit them."""
+    root = Path(root)
+    with tempfile.TemporaryDirectory(prefix="deepthought-workspace-") as scratch:
+        copy = Path(scratch) / root.name
+        linked = []
+
+        def skip(directory, names):
+            out = []
+            for name in names:
+                if name in _NOT_COPIED:
+                    out.append(name)
+                    if name == "node_modules":
+                        linked.append(Path(directory) / name)
+            return out
+
+        shutil.copytree(root, copy, symlinks=True, ignore=skip)
+        for source in linked:
+            target = copy / source.relative_to(root)
+            if not target.exists():
+                target.symlink_to(source, target_is_directory=True)
+        return run(copy, requests)
 
 
 def run(root, requests):
