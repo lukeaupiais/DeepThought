@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.analysis.adapters.languages.python.parameter_calls import (
     parameter_facts,

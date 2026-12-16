@@ -53,7 +53,7 @@ OCCURRENCES = {
 
 def scip_index(directory, language):
     import deepthought
-    from deepthought._scip import scip_pb2 as wire
+    from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = (

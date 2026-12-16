@@ -551,7 +551,7 @@ def derive_inherits(workspace, index):
     direct ones, so the relation is reduced to its direct edges first: a
     supertype also reachable through another listed supertype is dropped.
     """
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
 
     index_data = scip_pb2.Index()
     index_data.ParseFromString(Path(index).read_bytes())
@@ -1215,7 +1215,7 @@ def engine_indexes(corpus, workspace, cache, languages, repository_id="ground-tr
     checked against their receipts when reused. A missing or failing indexer
     stops the check: scores would otherwise drop as if the engine had
     regressed."""
-    from deepthought.indexers import (
+    from deepthought.analysis.tools.scip.indexers import (
         LANGUAGE_INDEXERS,
         failed_files,
         index_workspace,
@@ -1254,7 +1254,7 @@ def engine_indexes(corpus, workspace, cache, languages, repository_id="ground-tr
 
 def scip_languages(corpus):
     """The languages of a calls corpus that the engine indexes with SCIP."""
-    from deepthought.indexers import LANGUAGE_INDEXERS
+    from deepthought.analysis.tools.scip.indexers import LANGUAGE_INDEXERS
 
     return tuple(lang for lang in corpus["languages"] if lang in LANGUAGE_INDEXERS)
 
@@ -1519,7 +1519,7 @@ def missing_requirements(manifest, names=(), scip=False):
                 else (language,)
             ):
                 modules.add(LANGUAGES[lang][1])
-    from deepthought.indexers import LANGUAGE_INDEXERS, locate
+    from deepthought.analysis.tools.scip.indexers import LANGUAGE_INDEXERS, locate
 
     indexers = {
         LANGUAGE_INDEXERS[lang]
@@ -1903,7 +1903,7 @@ def derive_imports(workspace, index, language, directory=False):
 
     Returns calls-format truth keyed by ``(file, line, "import")``.
     """
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
 
     workspace = Path(workspace)
     index_data = scip_pb2.Index()

@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.adapters.languages.go.dependencies import download
 
 
@@ -197,7 +197,7 @@ class IndexedModulesTest(_ProxyTest):
         (run,) = report["runs"]
         if run["index"] is None:
             return root, report, run, set()
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(run["index"]).read_bytes())
@@ -300,7 +300,7 @@ class IndexedModulesTest(_ProxyTest):
         self.assertTrue(runs["."]["dependencies"]["joined"])
         self.assertNotIn("joined", runs["lib"]["dependencies"])
         self.assertNotIn("warning", report["coverage"]["main.go"])
-        from deepthought._scip import scip_pb2
+        from deepthought.analysis.tools.scip.proto import scip_pb2
 
         index = scip_pb2.Index()
         index.ParseFromString(Path(runs["."]["index"]).read_bytes())

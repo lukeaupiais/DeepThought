@@ -13,8 +13,8 @@ import stat
 
 from dataclasses import fields as _dataclass_fields, replace
 
-from .common.canonical_json import Records, json_sha256
-from .core.models import (
+from deepthought.common.canonical_json import Records, json_sha256
+from deepthought.core.models import (
     AnalysisResult,
     Definition,
     Diagnostic,
@@ -22,8 +22,8 @@ from .core.models import (
     Reference,
     is_relative_file,
 )
-from .syntax import identifier
-from ._version import __version__
+from deepthought.syntax import identifier
+from deepthought._version import __version__
 
 
 def ingest_scip(
@@ -47,7 +47,7 @@ def ingest_scip(
     references = []
     try:
         from google.protobuf.message import DecodeError
-        from ._scip import scip_pb2 as wire
+        from .proto import scip_pb2 as wire
     except ImportError as exc:
         # An index that cannot be read is not an index without facts.
         raise RuntimeError(

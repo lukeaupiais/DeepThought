@@ -29,11 +29,11 @@ is retained in NOTICE and licenses/deepthought-original-MIT.txt.
 | libs/analysis/.../parsers/builders/import_processor.py import tracking | deepthought.syntax.extract_imports + deepthought.imports | Static import facts, then File -> IMPORTS -> File by declared rules (see below) |
 | libs/analysis/.../parsers/builders/relationship_builder.py CALLS | deepthought.syntax.extract_call_sites + deepthought.calls | Named call sites, then CALLS by name-binding rules, all `name_matched` (see below) |
 | libs/analysis/.../parsers/utils/base/core.py `create_containment_relationships` (parent `CONTAINS` child by `parent_qname`) | deepthought.analysis_tools.tree_sitter + GraphQueryService.get_members/get_owner | Declaration -> CONTAINS -> nested declaration from parse-tree spans under a registered `resolved` rule (see below) |
-| libs/analysis/.../parsers/utils/base/core.py `extract_inheritance_relationships` (INHERITS via `file_context.resolve_symbol`) | deepthought.syntax.extract_supertypes + deepthought.scip_bases + deepthought.inheritance + GraphQueryService.get_base_types/get_subtypes | Declared bases, then INHERITS_FROM from the SCIP reference at each base (`resolved`), else by the call name-binding rules (`name_matched`); `get_class_hierarchy` follows classes and interfaces (see below) |
+| libs/analysis/.../parsers/utils/base/core.py `extract_inheritance_relationships` (INHERITS via `file_context.resolve_symbol`) | deepthought.syntax.extract_supertypes + deepthought.analysis.tools.scip.bases + deepthought.inheritance + GraphQueryService.get_base_types/get_subtypes | Declared bases, then INHERITS_FROM from the SCIP reference at each base (`resolved`), else by the call name-binding rules (`name_matched`); `get_class_hierarchy` follows classes and interfaces (see below) |
 | libs/analysis/.../parsers/core/language_detector.py and import_processor.py JavaScript/JSX handling | deepthought.syntax `LANGUAGES["javascript"]` + deepthought.imports JavaScript rules | Opt-in JavaScript/JSX declarations, ES module imports and calls; relative specifiers resolve only to analyzed files (see below) |
 | libs/analysis/.../parsers/utils/base/config.py `LanguageConfig["go"]` | deepthought.syntax `LANGUAGES["go"]` | Opt-in Go functions, receiver-named methods, named types and import facts; imports are not resolved to files (see below) |
-| libs/analysis/.../tools/scip (indexing/indexer_runner.py, parsing/occurrence_processor.py) | deepthought.scip_indexing + deepthought.analysis_tools.scip + GraphQueryService.get_references/get_file_dependencies | Source-bound TypeScript index, Reference nodes, REFERENCES and file DEPENDS_ON edges with registered `resolved` rules instead of `confidence: 1.0` (see below) |
-| libs/analysis/.../tools/scip/transformation/enhanced_relationship_mapper.py `is_implementation` | deepthought.analysis_tools.scip + GraphQueryService.get_implementations/get_supertypes | Symbol -> IMPLEMENTS -> Symbol under a registered `resolved` rule; the original's doc-keyword EXTENDS guess and TYPE_OF mapping are not ported (see below) |
+| libs/analysis/.../tools/scip (indexing/indexer_runner.py, parsing/occurrence_processor.py) | deepthought.analysis.tools.scip.indexing + deepthought.analysis.tools.scip.tool + GraphQueryService.get_references/get_file_dependencies | Source-bound TypeScript index, Reference nodes, REFERENCES and file DEPENDS_ON edges with registered `resolved` rules instead of `confidence: 1.0` (see below) |
+| libs/analysis/.../tools/scip/transformation/enhanced_relationship_mapper.py `is_implementation` | deepthought.analysis.tools.scip.tool + GraphQueryService.get_implementations/get_supertypes | Symbol -> IMPLEMENTS -> Symbol under a registered `resolved` rule; the original's doc-keyword EXTENDS guess and TYPE_OF mapping are not ported (see below) |
 | libs/analysis/.../tools/api_contract (string-pattern endpoint detector with confidence tiers; client matching never implemented) | deepthought.service_contracts + deepthought.analysis_tools.service_contracts | HttpRoute nodes with HANDLES and REQUESTS edges from parsed Spring, Flask, FastAPI, Express and Go routes and client calls, linked by declared path-template rules instead of confidence scores (see below) |
 | libs/analysis/.../tools/service_detector (weighted Dockerfile/compose/k8s/serialization/modularity score and `confidence`) | deepthought.components + deepthought.analysis_tools.components + GraphQueryService.list_components/get_file_components/get_component_files | Components that build manifests declare and File -> PART_OF -> Component by nearest root, all `resolved`; no score, port guess or clustering (see below) |
 
@@ -404,9 +404,9 @@ decorators, so a decorator line names the enclosing declaration (or none at
 module level), as calls in decorators belong to the enclosing scope.
 
 Python, JavaScript, TypeScript and Go call sites in a file that a SCIP index
-covers are bound from the index (`deepthought.scip_calls.bind_calls`).
+covers are bound from the index (`deepthought.analysis.tools.scip.calls.bind_calls`).
 `TreeSitterTool.analyze` runs the pinned indexers itself
-(`deepthought.indexers.index_for_analysis`) into a scratch directory, so every
+(`deepthought.analysis.tools.scip.indexers.index_for_analysis`) into a scratch directory, so every
 caller (the graph import, evaluation, `tools/check_impact.py`,
 `tools/check_determinism.py`) binds through them, and a missing or failing
 indexer raises `IndexerFailure`; the report is kept on `last_scip_report`. A
@@ -531,7 +531,7 @@ import statement, not a base a class declaration names (its INHERITS_FROM
 edge; the type arguments it gives the base, `Store<User>` or `Store[User]`,
 are the class's uses) and not a declaration's own name (scip-python records a redefinition as
 a reference) becomes a use edge
-(`deepthought.scip_uses`), from the innermost parsed declaration around it
+(`deepthought.analysis.tools.scip.uses`), from the innermost parsed declaration around it
 (or its file), all `resolved`:
 
 | Rule | Edge |
@@ -2778,7 +2778,7 @@ set it to the code that reads it:
 | Python | `os.getenv(name)`, `os.environ[name]`, `os.environ.get`, `.setdefault`, `.pop` and `name in os.environ`, where the file's imports bind `os` (or `environ`, `getenv`); assignments to `os.environ[name]` are not reads | `service-contracts.env-python-*` | pattern_matched |
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
 | Python settings classes | each field of a class whose bases, as the scip-python index names them through the repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or pydantic-settings): the variable named by the class's `env_prefix` and the field name, or by its `Field` alias (`validation_alias`, `alias`, v1 `env`) as written, read at the field's name, so the field's readers read the variable as with Go struct tags. A class matching names without case (the default, unless it sets `case_sensitive`) reads the spelling the deployments running the file set, else the name in upper case | `service-contracts.env-python-pydantic-settings` | resolved |
-| Go struct tags | a Field (from the SCIP index, `deepthought.scip_uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
+| Go struct tags | a Field (from the SCIP index, `deepthought.analysis.tools.scip.uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
 | Go libraries | a call into a package outside the module and the standard library (resolved by go/types in the files gofacts checks; elsewhere `name.F(` where the file imports the package by that name or alias), a module the go command downloaded or vendored (not another module of the repository), whose own non-test files call `os.Getenv`/`os.LookupEnv` with a constant name (a literal or a constant the package declares) in code the called function reaches inside the package (`f()` to the package's function, `recv.M()` on a method's own receiver to the type's method; when go/types checks the package against its imports, any call it resolves to a function or method of the package, and a call through an interface to the method of every type of the package implementing it; calls into other packages and methods of unresolved values are not followed) or when the package loads (`init` functions, package-level variables); one edge per variable at the first such call in each function, `function` `library os.Getenv`, `via` the package and the line that reads it. Only variables a deployment of the repository sets (a Compose service's environment or env_file, a container's env) count: a library's own switches (logrus's `CLICOLOR`, protobuf's `GOPROTODEBUG`) are left out. On an untuned Go example, Firestore's client reads `FIRESTORE_EMULATOR_HOST` where its services call `NewClient`, so the services loading the shared `.env` keep their link to the emulator; an object store's services read `OTEL_SERVICE_NAME` through the OpenTelemetry SDK (its resource detectors are called through an interface) | `service-contracts.env-go-library` | pattern_matched |
 | Python and JavaScript libraries | a reference, outside an import line, to a function or class the scip-python or scip-typescript index resolves to an installed distribution or npm package, whose own non-test files read the variable (Python `os.environ[...]`, `os.environ.get`, `os.getenv`, or `environ`/`getenv` imported from `os`, with a literal or a string constant the distribution binds at module or class level; JavaScript `process.env.NAME` or `process.env['NAME']`) when the file that declares it loads, or in code the function reaches inside the package. Python follows a call to the name its module defines or imports, `self`/`cls`/`super()` methods of the class and its bases, functions of imported modules and functions a module-level name is bound to (`init = wrap(_init)`); calling a class runs its `__init__`, `__new__` and `__post_init__`; `if TYPE_CHECKING:` blocks are skipped. JavaScript follows functions the file defines or imports by name from another of its files (relative `require`/`import`), functions of a module so imported, and `this.method()`; a declaration file's symbol starts at the JavaScript file beside it. A symbol scip-python places in the workspace because it only sees a stub (a class declared under `if TYPE_CHECKING:`) is read in the installed distribution that owns its module, and a stub class bound at run time to a function or alias follows that binding. Calls on values of unknown type and code in other packages are not followed. The packages are read while the index's install is on disk and the reads of each symbol the index names are kept in its receipt (`library_env`). What the declaring file reads when it loads is read where the code imports the symbol (once per file); what the function reaches, at the first other reference in each function. One edge per variable, `function` `library os.environ` or `library process.env`, `via` the package and the line that reads it; as for Go, only variables a deployment sets count | `service-contracts.env-python-library`, `service-contracts.env-javascript-library` | pattern_matched |
 
@@ -3281,7 +3281,7 @@ and `Base`); keyword arguments such as `metaclass=`, splats and call
 expressions such as mixins are not.
 
 In files a SCIP index covers (Python through scip-python, TypeScript and
-JavaScript through scip-typescript), `deepthought.scip_bases` takes the base
+JavaScript through scip-typescript), `deepthought.analysis.tools.scip.bases` takes the base
 from the reference the indexer records at the base's last name, as the
 compiler or type checker binds it through imports, package re-exports and
 aliases:
@@ -3828,7 +3828,7 @@ uses are found with no warning.
 Nothing in Go declares that a type implements an interface. scip-go, which
 type-checks each package, records the answer as `is_implementation`
 relationships on the symbols of named types and methods (ingested as
-`Definition.implements`), and `deepthought.scip_implements` links them
+`Definition.implements`), and `deepthought.analysis.tools.scip.implements` links them
 (`scip.go-implementation`, `resolved`, with the indexer and receipt as
 `producer` and `receipt`): a struct or other named type IMPLEMENTS an
 interface, and an interface method DISPATCHES_TO the method, when both are
@@ -5196,8 +5196,8 @@ indexers are required dependencies, not optional tools:
 | Go | scip-go | 0.2.7 | `DEEPTHOUGHT_SCIP_GO` | UTF-8 |
 
 scip-go is run as `scip-go index`. It is installed from
-`src/deepthought/scipgo`, a go.mod that pins scip-go 0.2.7 with
-golang.org/x/tools v0.53.0 (`cd src/deepthought/scipgo && go install
+`src/deepthought/analysis/tools/scip/native/scipgo`, a go.mod that pins scip-go 0.2.7 with
+golang.org/x/tools v0.53.0 (`cd src/deepthought/analysis/tools/scip/native/scipgo && go install
 github.com/scip-code/scip-go/cmd/scip-go`). scip-go reads each imported
 package from the export data the go command writes, through x/tools'
 go/packages; the released 0.2.7 is built with x/tools 0.45, which cannot read
@@ -5225,7 +5225,7 @@ at the override path); it installs nothing. `deepthought index-scip WORKSPACE
 `DIR/<indexer>.scip` with a `.sources.json` receipt (profile `<indexer>-v2`):
 the index digest, the sha256 of every source and configuration input, the
 producer and version, the indexer executable's digest and the arguments
-without paths. `deepthought.indexers.validate_receipt` rejects an index whose
+without paths. `deepthought.analysis.tools.scip.indexers.validate_receipt` rejects an index whose
 bytes or inputs changed. scip-go and scip-typescript indexes are also kept in
 the cache directory (`scip-indexes/`), one slot per indexer, workspace,
 module and settings; a later run whose receipt inputs, indexer executable
@@ -5870,7 +5870,7 @@ version, costs more than that gap. The compiler stays an offline oracle
 
 ## Signature types
 
-`deepthought.signature_types` records which types each function's signature
+`deepthought.analysis.tools.scip.signature_types` records which types each function's signature
 names, for impact (see "Impact"). A signature is the declaration's span in
 the parse tree up to its `body` (all of it for a declaration without one, such
 as a `.d.ts` method or an interface method): receiver, type parameters,
@@ -10766,7 +10766,7 @@ file (`scip_indexes`, the same pairs of ingested index and receipt digest
 the tree-sitter tool takes), a model name written in `.query(...)`,
 `select`/`insert`/`update`/`delete`, `Model.query`, `.get(Model, key)` or
 `.select_from(Model)` links to the table of the class the index resolves
-it to (`deepthought.scip_calls.ScipReferences`), and to nothing when that
+it to (`deepthought.analysis.tools.scip.calls.ScipReferences`), and to nothing when that
 class is not mapped. Each access edge's `line` and `column` are where the
 model name is written, which in a statement spanning lines can be after
 the call's first line. A resolved declaration must carry the written name,

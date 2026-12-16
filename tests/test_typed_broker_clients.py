@@ -8,9 +8,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought._scip import scip_pb2
-from deepthought.scip import ingest_scip
-from deepthought.scip_calls import ScipReferences
+from deepthought.analysis.tools.scip.proto import scip_pb2
+from deepthought.analysis.tools.scip.ingest import ingest_scip
+from deepthought.analysis.tools.scip.calls import ScipReferences
 from deepthought.service_contracts.messaging import (
     _class_key,
     _routed,

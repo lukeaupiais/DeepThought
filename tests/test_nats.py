@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.service_contracts import nats
 from deepthought.service_contracts.messaging import MessageEndpoint

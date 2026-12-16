@@ -8,7 +8,7 @@ names no model of its own. The model is named where the parameter is bound:
 by a class extending the repository, directly or through generic bases
 (``class Users(Repo[UserOut, User])``), or by a call constructing it
 (``Repo(session, User)``). Every name is resolved through a SCIP index
-(``deepthought.scip_calls.ScipReferences``); nothing is matched by name.
+(``deepthought.analysis.tools.scip.calls.ScipReferences``); nothing is matched by name.
 
 A bound repository is often used far from where it is bound: a property
 returns it (``def users(self): return Repo(session, User)``), another

@@ -21,7 +21,7 @@ from uuid import uuid4
 
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.graph_queries import GraphQueryService
-from deepthought.indexers import required_indexes
+from deepthought.analysis.tools.scip.indexers import required_indexes
 from deepthought.storage.graph import (
     Neo4jConnectionManager,
     WriteCoordinator,

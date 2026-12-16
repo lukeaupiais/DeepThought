@@ -19,7 +19,7 @@ parser's resolution stands.
 from collections import defaultdict
 from dataclasses import dataclass
 
-from .calls import CallResolution
+from deepthought.calls import CallResolution
 
 SCIP_PYTHON_BASE = "scip.python-base"
 SCIP_TYPESCRIPT_BASE = "scip.typescript-base"
@@ -63,7 +63,7 @@ def _renamed(item, target, imports):
 def bind_supertypes(result, parsed, references) -> list[BaseBinding]:
     """One binding per resolution in ``parsed`` (``resolve_supertypes`` of
     ``result``), in the same order. ``references`` is a
-    ``deepthought.scip_calls.ScipReferences`` over the run's indexes."""
+    ``deepthought.analysis.tools.scip.calls.ScipReferences`` over the run's indexes."""
     bases = {item.id: item for item in result.supertypes}
     imports = defaultdict(set)
     for item in result.imports:

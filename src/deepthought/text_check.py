@@ -11,7 +11,7 @@ grammars the analysis parses with). It knows nothing about the graph;
 
 import re
 
-from .indexers import LANGUAGE_SUFFIXES
+from .analysis.tools.scip.indexers import LANGUAGE_SUFFIXES
 
 CODE = "code"
 COMMENT = "comment"

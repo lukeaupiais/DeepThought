@@ -42,7 +42,7 @@ CALLS = (
 
 
 def index_bytes():
-    from deepthought._scip import scip_pb2
+    from deepthought.analysis.tools.scip.proto import scip_pb2
 
     index = scip_pb2.Index()
     for path, definitions in DEFINITIONS.items():

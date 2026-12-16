@@ -1,4 +1,5 @@
-"""Uses other than calls, from SCIP references (deepthought.scip_uses)."""
+"""Uses other than calls, from SCIP references
+(deepthought.analysis.tools.scip.uses)."""
 
 import asyncio
 import importlib.util
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 
 PYTHON = """\
@@ -1167,7 +1168,7 @@ class GoChannelSendTest(unittest.TestCase):
     field, so the code taking from the channel (a read) gets the value."""
 
     def test_a_send_writes_the_channel_field_and_a_receive_reads_it(self):
-        from deepthought.scip_uses import _Writes
+        from deepthought.analysis.tools.scip.uses import _Writes
 
         source = (
             "package hub\n\n"
@@ -1207,7 +1208,7 @@ class ScriptKeyedWritesTest(unittest.TestCase):
     element does; a destructuring pattern reads it."""
 
     def test_object_keys_and_jsx_attributes_write_their_field(self):
-        from deepthought.scip_uses import _Writes
+        from deepthought.analysis.tools.scip.uses import _Writes
 
         source = (
             "type Props = {postId: string; list: string[]};\n"

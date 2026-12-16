@@ -11,7 +11,7 @@ from threading import Event
 from .consistency import check_source_consistency
 from .engine import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, analyze_repository
 from .syntax import DEFAULT_LANGUAGES
-from .scip import ingest_scip
+from .analysis.tools.scip.ingest import ingest_scip
 from .graph import GraphSnapshot, compose_graph
 from .query import QueryRequest, query_graph
 from .core.models import AnalysisResult
@@ -175,7 +175,7 @@ def main(argv=None) -> int:
             previous[sig] = signal.signal(sig, lambda _sig, _frame: cancel.set())
     try:
         if args.command == "indexers":
-            from .indexers import requirements
+            from .analysis.tools.scip.indexers import requirements
 
             listed = requirements()
             print(json.dumps(listed, sort_keys=True))
@@ -202,7 +202,7 @@ def main(argv=None) -> int:
                 return 3
             return 1 if report["breaks"] else 0
         if args.command == "index-scip":
-            from .indexers import index_workspace
+            from .analysis.tools.scip.indexers import index_workspace
 
             report = index_workspace(
                 args.workspace,
@@ -221,7 +221,7 @@ def main(argv=None) -> int:
                         + (f": {run['detail']}" if run["detail"] else ""),
                         file=sys.stderr,
                     )
-            from .indexers import failed_files
+            from .analysis.tools.scip.indexers import failed_files
 
             for path, entry in sorted(report["coverage"].items()):
                 if entry["status"] != "covered":
@@ -232,7 +232,7 @@ def main(argv=None) -> int:
             # index (no go.mod, built on no platform) is reported, not fatal.
             return 3 if failed_files(report) else 0
         if args.command == "index-typescript":
-            from .scip_indexing import index_typescript
+            from .analysis.tools.scip.indexing import index_typescript
 
             receipt = index_typescript(
                 args.workspace,

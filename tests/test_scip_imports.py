@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought import indexers
+from deepthought.analysis.tools.scip import indexers
 
 
 def write(root, files):
@@ -157,7 +157,7 @@ class ShadowedPackageTest(unittest.TestCase):
         import subprocess
 
         from deepthought.analysis_tools.tree_sitter import TreeSitterTool
-        from deepthought.scip import ingest_scip
+        from deepthought.analysis.tools.scip.ingest import ingest_scip
 
         with tempfile.TemporaryDirectory() as scratch:
             root, site = Path(scratch) / "repo", Path(scratch) / "site"
@@ -448,7 +448,7 @@ class GoImportTest(unittest.TestCase):
         )
 
     def test_versions_are_the_ones_go_mod_requires(self):
-        from deepthought.scip_imports import _GoModules
+        from deepthought.analysis.tools.scip.imports import _GoModules
 
         with tempfile.TemporaryDirectory() as scratch:
             write(

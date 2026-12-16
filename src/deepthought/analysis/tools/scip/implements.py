@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 import posixpath
 import re
 
-from .scip_calls import ScipReferences, _declaration, _key
+from .calls import ScipReferences, _declaration, _key
 
 SCIP_GO_IMPLEMENTATION = "scip.go-implementation"
 SCIP_TYPESCRIPT_IMPLEMENTATION = "scip.typescript-implementation"
@@ -74,7 +74,8 @@ class ScipImplementations:
 
 def bind_implementations(result, references: ScipReferences) -> ScipImplementations:
     """The links scip-go records between declarations of ``result``.
-    ``references`` is a ``deepthought.scip_calls.ScipReferences`` over the
+    ``references`` is a
+    ``deepthought.analysis.tools.scip.calls.ScipReferences`` over the
     run's indexes."""
     languages = {item.file: item.language for item in result.coverage}
     views = {}

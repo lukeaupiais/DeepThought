@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from deepthought.indexers import INDEXERS, locate
+from deepthought.analysis.tools.scip.indexers import INDEXERS, locate
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "ts_member_dispatch.cjs"
 

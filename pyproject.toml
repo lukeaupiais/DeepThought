@@ -94,4 +94,4 @@ NOTICE = "deepthought/NOTICE"
 include = ["src", "tests", "tools", "evals", "docs/evaluation.md", "docs/evaluation-validation.md", "docs/graph-port.md", "docs/verification.md", "pyproject.toml", "README.md", "LICENSE", "NOTICE", "licenses"]
 
 [tool.ruff]
-extend-exclude = ["src/deepthought/_scip/scip_pb2.py", "tests/fixtures"]
+extend-exclude = ["src/deepthought/analysis/tools/scip/proto/scip_pb2.py", "tests/fixtures"]

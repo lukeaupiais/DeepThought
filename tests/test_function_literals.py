@@ -3,7 +3,7 @@
 import importlib.util
 import unittest
 
-from deepthought.indexers import LANGUAGE_SUFFIXES
+from deepthought.analysis.tools.scip.indexers import LANGUAGE_SUFFIXES
 from deepthought.syntax import extract, extract_call_sites, make_parser, parse_source
 
 GRAMMARS = all(

@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepthought.analysis_tools.tree_sitter import _declaration_sources
-from deepthought import engine, signature_types
+from deepthought import engine
+from deepthought.analysis.tools.scip import signature_types
 from deepthought.engine import analyze_repository
 
 FILES = {

@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.scip_uses import _Returns
+from deepthought.analysis.tools.scip.uses import _Returns
 
 CASES = {
     "a.ts": (

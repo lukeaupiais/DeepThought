@@ -367,7 +367,7 @@ def _read_file(job):
 def _signatures(trees, language, relative, definitions):
     """(signature_key, signature_spans) of a file's definitions from its
     tree, or None where signature_types reads the file another way."""
-    from . import signature_types
+    from .analysis.tools.scip import signature_types
 
     if not trees or signature_types._language(relative) != language:
         return None

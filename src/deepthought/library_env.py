@@ -1,13 +1,13 @@
 """Environment variables the code of an installed library's symbol reads.
 
-A Python or JavaScript library can read the process environment itself: a
-cloud client reads its emulator's address, an SDK its key or region. A call
-into such a library depends on that variable as much as a lookup the
-repository writes. While an index's installed packages are still on disk
-(``deepthought.indexers.run_indexer``), each package symbol the index names
-gets the variables its code reads: those the file declaring it reads when
-it loads, and those the function (a class's constructor) reaches through
-calls inside the package (``_PythonPackage``, ``_JavascriptPackage``).
+A Python or JavaScript library can read the process environment itself: a cloud
+client reads its emulator's address, an SDK its key or region. A call into such
+a library depends on that variable as much as a lookup the repository writes.
+While an index's installed packages are still on disk
+(``deepthought.analysis.tools.scip.indexers.run_indexer``), each package symbol
+the index names gets the variables its code reads: those the file declaring it
+reads when it loads, and those the function (a class's constructor) reaches
+through calls inside the package (``_PythonPackage``, ``_JavascriptPackage``).
 Lookups count with a constant name:
 
 * Python: ``os.environ.get(N)``, ``os.environ[N]``, ``os.getenv(N)``,

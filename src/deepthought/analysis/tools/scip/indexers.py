@@ -31,15 +31,17 @@ import tempfile
 import threading
 import time
 
-from .common.path_patterns import matches_any
-from .common import scratch as scratch_directories
-from .common.walk import is_go_vendor
-from .analysis.adapters.languages.go.callgraph import (
+from deepthought.common.path_patterns import matches_any
+from deepthought.common import scratch as scratch_directories
+from deepthought.common.walk import is_go_vendor
+from deepthought.analysis.adapters.languages.go.callgraph import (
     early_call_graph_running,
     wait_early,
 )
-from .analysis.adapters.languages.typescript.dependencies import pnpm_workspace
-from .core.models import Diagnostic, is_relative_file
+from deepthought.analysis.adapters.languages.typescript.dependencies import (
+    pnpm_workspace,
+)
+from deepthought.core.models import Diagnostic, is_relative_file
 
 PROFILE_VERSION = 2
 
@@ -220,7 +222,7 @@ def _scip_go(found, environ, install):
 
 
 def _scip_go_build(environ):
-    from .analysis.adapters.languages.go.facts import build
+    from deepthought.analysis.adapters.languages.go.facts import build
 
     go = shutil.which("go", path=environ.get("PATH"))
     if go is None:
@@ -231,7 +233,7 @@ def _scip_go_build(environ):
             timeout=900,
             program="scipgo",
             package=SCIP_GO_PACKAGE,
-            directory=resources.files(__package__).joinpath("scipgo"),
+            directory=resources.files(__package__).joinpath("native", "scipgo"),
         )[0]
     except (OSError, subprocess.SubprocessError):
         return None
@@ -368,7 +370,9 @@ def python_source_roots(root):
     A project's own directory is not added: pyright already resolves a flat
     layout's imports from the importing file's directory, and two services'
     ``app`` packages on one path would bind to whichever came first."""
-    from .analysis.adapters.languages.python.dependencies import project_directories
+    from deepthought.analysis.adapters.languages.python.dependencies import (
+        project_directories,
+    )
 
     root = Path(root)
     sources = []
@@ -991,7 +995,7 @@ def run_indexer(
             "Only scip-go, scip-typescript and scip-python index one directory "
             "of a workspace"
         )
-    from ._scip import scip_pb2
+    from .proto import scip_pb2
 
     started = time.monotonic()
     root = Path(workspace).resolve(strict=True)
@@ -1022,7 +1026,7 @@ def run_indexer(
         if spec.name == "scip-go":
             run.detail += (
                 " (built with golang.org/x/tools v0.53.0 or later: go install "
-                f"{SCIP_GO_PACKAGE} in src/deepthought/scipgo)"
+                f"{SCIP_GO_PACKAGE} in src/deepthought/analysis/tools/scip/native/scipgo)"
             )
         return run
     receipt_path = Path(str(output) + ".sources.json")
@@ -1146,7 +1150,7 @@ def run_indexer(
             )
             dependencies = {"modcache": prepared["modcache"], "workfile": workfile}
         if spec.name == "scip-python":
-            from .analysis.adapters.languages.python.dependencies import (
+            from deepthought.analysis.adapters.languages.python.dependencies import (
                 install,
                 workspace_distributions,
             )
@@ -1198,7 +1202,10 @@ def run_indexer(
         if "--yarn-workspaces" in argv:
             # scip-typescript runs `yarn workspaces info`: the pinned Yarn,
             # which the engine installs itself when it is not on PATH.
-            from .common.tool_provisioning import ToolInstallFailed, locate_yarn
+            from deepthought.common.tool_provisioning import (
+                ToolInstallFailed,
+                locate_yarn,
+            )
 
             try:
                 yarn = locate_yarn(env)
@@ -1214,7 +1221,7 @@ def run_indexer(
             # meet, `pnpm ls` too: the exact release named there (or, for a
             # range, the one packageManager pins) lists the workspaces,
             # through corepack, as it installed them.
-            from .analysis.adapters.languages.typescript.dependencies import (
+            from deepthought.analysis.adapters.languages.typescript.dependencies import (
                 _corepack_environment,
                 pnpm_release,
             )
@@ -1419,7 +1426,7 @@ def run_indexer(
                 spec, parsed, dependencies, [base, indexed_root]
             )
         if spec.name == "scip-typescript":
-            from .scip_uses import put_methods
+            from .uses import put_methods
 
             # Read now: the copy the packages were installed in is gone
             # when the uses are bound.
@@ -1598,8 +1605,8 @@ def _probe_fixtures(
     second run over a rewritten copy of the workspace's Python files, limited
     to the directory holding this run's rewritten files. Returns the counts for
     the receipt, or None when nothing is rewritten."""
-    from ._scip import scip_pb2
-    from .analysis.adapters.frameworks.pytest.fixture_probes import (
+    from .proto import scip_pb2
+    from deepthought.analysis.adapters.frameworks.pytest.fixture_probes import (
         HELPERS,
         HELPERS_TEXT,
         merge,
@@ -1684,7 +1691,7 @@ def _library_env(spec, parsed, dependencies, directories):
     """{package: {descriptors: [[variable, where]]}} for the symbols of
     installed packages the index names whose code reaches a read of a
     variable inside its package, while the packages are on disk."""
-    from .library_env import (
+    from deepthought.library_env import (
         javascript_symbol_env,
         python_symbol_env,
         referenced_symbols,
@@ -1695,7 +1702,7 @@ def _library_env(spec, parsed, dependencies, directories):
         if spec.name == "scip-python":
             site = (dependencies or {}).get("site")
             return python_symbol_env(site, packages) if site else {}
-        from .analysis.adapters.languages.typescript.dependencies import (
+        from deepthought.analysis.adapters.languages.typescript.dependencies import (
             install_directories,
         )
 
@@ -1716,11 +1723,14 @@ def _link_protocols(parsed, cwd, env, environ, scratch, timeout):
     index was made in
     (``deepthought.analysis.adapters.languages.python.protocols``). Pyright is
     required here as wherever Python calls are bound."""
-    from .analysis.adapters.languages.python.pyright_calls import (
+    from deepthought.analysis.adapters.languages.python.pyright_calls import (
         PYRIGHT_VERSION,
         locate_pyright,
     )
-    from .analysis.adapters.languages.python.protocols import candidates, link_protocols
+    from deepthought.analysis.adapters.languages.python.protocols import (
+        candidates,
+        link_protocols,
+    )
 
     if not candidates(parsed):
         return None
@@ -1777,7 +1787,7 @@ def _dependency_steps(spec):
 def _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name):
     if spec.name not in _KEPT_INDEXERS:
         return None
-    from .common.cache import cache_directory
+    from deepthought.common.cache import cache_directory
 
     name = _digest(
         {
@@ -1978,7 +1988,9 @@ def _node_heap_limit_mb(env):
 def _indexer_heap_mb():
     """The heap a Node indexer run alone gets: a share of the memory free
     now (see js_callgraph._available_mb), or None when that is unknown."""
-    from .analysis.adapters.languages.typescript.callgraph import _available_mb
+    from deepthought.analysis.adapters.languages.typescript.callgraph import (
+        _available_mb,
+    )
 
     available = _available_mb()
     return None if available is None else int(available * INDEXER_HEAP_SHARE)
@@ -2007,7 +2019,7 @@ def _prepared_packages(root, directory, environ, timeout):
     """The workspace's packages for scip-typescript, installed once per
     ``directory`` (see
     ``deepthought.analysis.adapters.languages.typescript.dependencies``)."""
-    from .analysis.adapters.languages.typescript.dependencies import prepare
+    from deepthought.analysis.adapters.languages.typescript.dependencies import prepare
 
     record = directory / "typescript-packages.json"
     if record.is_file():
@@ -2022,7 +2034,7 @@ def _prepared_packages(root, directory, environ, timeout):
 def _prepared_python(root, directory, environ, timeout):
     """The workspace's Python environment for scip-python
     (``python_dependencies.install``), installed once per ``directory``."""
-    from .analysis.adapters.languages.python.dependencies import (
+    from deepthought.analysis.adapters.languages.python.dependencies import (
         install,
         workspace_distributions,
     )
@@ -2046,7 +2058,7 @@ def _prepared_python(root, directory, environ, timeout):
 def _prepared_go_modules(root, directory, environ, timeout):
     """What the workspace's Go modules require, downloaded once per
     ``directory`` (see ``deepthought.analysis.adapters.languages.go.dependencies``)."""
-    from .analysis.adapters.languages.go.dependencies import download
+    from deepthought.analysis.adapters.languages.go.dependencies import download
 
     record = directory / "go-modules.json"
     if record.is_file():
@@ -2096,7 +2108,7 @@ _UNRESOLVED_CONFIG = re.compile(r"error TS6053: File '([^']+)' not found")
 
 
 def _extends_of(config):
-    from .syntax import _strip_jsonc
+    from deepthought.syntax import _strip_jsonc
 
     try:
         data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
@@ -2399,7 +2411,7 @@ def _selects_everything(config):
     """Whether a tsconfig.json compiles every file below its directory: it
     names no ``files``, ``include`` or ``references``, and extends no other
     configuration that could."""
-    from .syntax import _strip_jsonc
+    from deepthought.syntax import _strip_jsonc
 
     try:
         data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
@@ -2414,7 +2426,7 @@ def _selects_nothing(config):
     """Whether a tsconfig.json names no file to compile: an empty ``files``
     list and neither ``include`` nor ``references`` (nor an ``extends`` that
     could give them)."""
-    from .syntax import _strip_jsonc
+    from deepthought.syntax import _strip_jsonc
 
     try:
         data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
@@ -3297,7 +3309,7 @@ def ingest_indexed(report, repository_id, workspace=None):
     so their size is not capped the way an index from elsewhere is: scip-python
     writes over 100 MB for a large monorepo. With ``workspace``, each index is
     first checked against its receipt."""
-    from .scip import ingest_scip
+    from .ingest import ingest_scip
 
     sources = []
     for run in report["runs"]:
@@ -3491,7 +3503,7 @@ def left_out_packages(run):
 
 def missing_dependencies(run):
     """A Diagnostic naming what the run's indexer could not load, or None."""
-    from .core.models import Diagnostic
+    from deepthought.core.models import Diagnostic
 
     dependencies = run.get("dependencies") or {}
     if dependencies.get("status") not in {"partial", "failed"}:

@@ -59,7 +59,7 @@ def dump(workspace, languages, repository_id="determinism"):
         ),
         Path(workspace),
     )
-    from deepthought.indexers import required_indexes
+    from deepthought.analysis.tools.scip.indexers import required_indexes
 
     tool = TreeSitterTool(Path(workspace))
     with tempfile.TemporaryDirectory() as scratch:

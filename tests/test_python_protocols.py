@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from deepthought._scip import scip_pb2
+from deepthought.analysis.tools.scip.proto import scip_pb2
 from deepthought.analysis.adapters.languages.python.protocols import (
     candidates,
     check_source,

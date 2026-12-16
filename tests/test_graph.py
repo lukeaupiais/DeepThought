@@ -11,7 +11,7 @@ import sys
 from deepthought import AnalysisResult, GraphSnapshot, analyze_repository
 
 import deepthought
-from deepthought._scip import scip_pb2 as wire
+from deepthought.analysis.tools.scip.proto import scip_pb2 as wire
 
 
 FIRST = "scip-python python fixture 1 `lib.first`/helper()."
