@@ -443,3 +443,7 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-step.is-grey { background: var(--dt-trail); }
 .dt-step.is-planned { border: 2px dashed #3949ab; color: #3949ab; font-weight: 600; }
 .dt-step.is-planned .dt-step-kind { color: #3949ab; }
+.dt-flow-steps > li { display: flex; gap: 6px; align-items: stretch; }
+.dt-step-next { all: unset; box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--dt-line); border-radius: 5px; cursor: pointer; font-size: 12.5px; color: var(--dt-accent); white-space: nowrap; }
+.dt-step-next:hover { border-color: var(--dt-accent); }
+.dt-step-next:focus-visible { outline: 2px solid var(--dt-accent); }

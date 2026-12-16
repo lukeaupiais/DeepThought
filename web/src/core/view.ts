@@ -793,8 +793,8 @@ export interface FlowStep {
   line: number | null;
   /** The declaration the step is in. */
   within: string | null;
-  /** The declaration that handles what a request or message step sends. */
-  to?: string;
+  /** The code that handles what a request or message step sends, and its part. */
+  to?: { id: string; name: string | null; file: string | null; line: number | null; component: { id: string; name: string; kind: string | null } | null };
   plan?: PlanTone;
 }
 

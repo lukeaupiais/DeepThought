@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { GraphClient } from './client';
+import { shortName } from './names';
 import type { Flow, FlowStep, FlowsView } from './view';
 
 /** A step in a few words: what it does, then to what. */
@@ -36,7 +37,8 @@ export interface FlowsProps {
 /**
  * What a part does, one flow per entry: the routes it handles, the messages
  * it consumes and the code nothing calls, each a column of steps in the
- * order the code runs them. Tapping a step opens its code. With a plan,
+ * order the code runs them. Tapping a step opens its code; a request or
+ * message step leads on to the code that answers it, in its own part. With a plan,
  * colour says what the plan does: red needs you, indigo the plan changes
  * it, grey settled; code the plan adds is a dashed step where it goes.
  */
@@ -94,6 +96,16 @@ export function Flows({ client, repo, snapshot, component, plan, goTo }: FlowsPr
                           <span className="dt-step-words">{words}</span>
                           {step.line ? <span className="dt-step-line">:{step.line}</span> : null}
                         </button>
+                        {step.to?.file && step.to.line ? (
+                          <button
+                            type="button"
+                            className="dt-step-next"
+                            title={`${step.to.name ?? ''} · ${step.to.file}:${step.to.line}`}
+                            onClick={() => goTo(step.to!.file!, step.to!.line!, step.to!.name ?? undefined)}
+                          >
+                            → {shortName(step.to.component?.name ?? step.to.name ?? '')}
+                          </button>
+                        ) : null}
                       </li>
                     );
                   })}

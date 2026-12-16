@@ -900,7 +900,7 @@ class SystemViews:
         places = None
         if plan is not None:
             _, places, _ = await self._plan_marks(repo_url, snapshot_id, plan)
-        return assemble_flows(
+        view = assemble_flows(
             repo_url,
             snapshot_id,
             {
@@ -910,6 +910,22 @@ class SystemViews:
             rows,
             places,
         )
+        # Name the part that answers each request or message, so a flow
+        # leads on into the flow on the other side.
+        answers = [
+            step["to"]
+            for flow in view["flows"]
+            for step in flow["steps"]
+            if isinstance(step.get("to"), dict)
+        ]
+        homes = await self._homes(
+            repo_url, snapshot_id, {a["file"] for a in answers if a.get("file")}
+        )
+        from .lens_view import _component
+
+        for answer in answers:
+            answer["component"] = _component(homes, answer.get("file"))
+        return view
 
     async def source(self, repo_url, snapshot_id, path, first=None, last=None):
         """The text of a file of the snapshot (``source_view.read_source``)."""

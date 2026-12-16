@@ -148,7 +148,11 @@ def test_an_uncalled_entry_needs_steps_and_requests_join_their_handler():
                     "id": "route",
                     "name": "GET /items/{id}",
                     "table": None,
-                    "answer": "catalog::getItem",
+                    "answer": {
+                        "id": "catalog::getItem",
+                        "file": "catalog/main.go",
+                        "line": 30,
+                    },
                 }
             ],
             file="web/src/page.ts",
@@ -172,7 +176,7 @@ def test_an_uncalled_entry_needs_steps_and_requests_join_their_handler():
     view = assemble_flows("shop", "s1", {"id": "w", "name": "web"}, rows)
     assert [f["name"] for f in view["flows"]] == ["showItem"]
     (step,) = view["flows"][0]["steps"]
-    assert (step["kind"], step["target"], step["to"]) == (
+    assert (step["kind"], step["target"], step["to"]["id"]) == (
         "requests",
         "GET /items/{id}",
         "catalog::getItem",

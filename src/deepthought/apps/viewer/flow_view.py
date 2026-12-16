@@ -11,7 +11,8 @@ already holds:
 - ``checks``: a call whose answer or failure a branch tests (``decides`` on
   the CALLS link), and whether the branch stops there;
 - ``requests`` / ``sends``: a contract it requests or a message it
-  publishes, joined to the flow that handles it when the graph knows one;
+  publishes, joined to the code that handles it (and the part that code
+  is in) when the graph knows one, so a flow leads on into the next;
 - ``setting``: an environment variable it reads;
 - ``takes`` / ``answers``: the request and response types its route
   carries.
@@ -83,7 +84,9 @@ WHERE type(r) <> 'CALLS' OR r.decides IS NOT NULL
 OPTIONAL MATCH (t:Contract)-[:HAS_COLUMN]->(x)
 OPTIONAL MATCH (o:Symbol)-[a:HANDLES|CONSUMES]->(x)
 WHERE $answered[type(r)] = type(a)
-WITH e, triggers, s, order, r, x, t, collect(o.qualified_name)[0] AS answer
+WITH e, triggers, s, order, r, x, t, collect(CASE WHEN o IS NULL THEN null ELSE
+  {{id: o.qualified_name, name: coalesce(o.display_name, o.name),
+    file: o.file_path, line: o.start_line}} END)[0] AS answer
 WITH e, triggers, s, order, collect(CASE WHEN r IS NULL THEN null ELSE
   {{relation: type(r), line: r.line, decides: r.decides,
     id: x.qualified_name, name: coalesce(x.display_name, x.name),
