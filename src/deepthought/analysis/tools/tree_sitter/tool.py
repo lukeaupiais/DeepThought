@@ -18,43 +18,51 @@ import subprocess
 import time
 from copy import deepcopy
 
-from .._version import __version__
-from ..common.background import Background
-from .. import calls as call_rules
-from .. import imports as import_rules
-from ..analysis.adapters.languages.go import interfaces as go_interfaces
-from .. import grammar_gaps
-from .. import inheritance as base_rules
-from ..engine import (
+from deepthought._version import __version__
+from deepthought.common.background import Background
+from . import calls as call_rules
+from . import imports as import_rules
+from deepthought.analysis.adapters.languages.go import interfaces as go_interfaces
+from deepthought import grammar_gaps
+from . import inheritance as base_rules
+from deepthought.engine import (
     RUST_ITEM_MACROS,
     analyze_repository,
     announce_analysis,
     map_in_workers,
 )
-from ..generated_files import generated_files
-from ..analysis.adapters.languages.typescript import (
+from deepthought.generated_files import generated_files
+from deepthought.analysis.adapters.languages.typescript import (
     callgraph as js_callgraph,
     modules as ts_modules,
 )
-from ..analysis.tools.scip import calls as scip_calls
-from ..analysis.adapters.languages.python import value_calls as python_value_calls
-from ..analysis.adapters.languages.python.pyright_calls import PyrightDefinitions
-from ..analysis.tools.scip.signature_types import signature_types
-from ..analysis.tools.scip.calls import ScipReferences, bind_calls
-from ..analysis.tools.scip import bases as scip_bases
-from ..analysis.tools.scip import implements as scip_implements
-from ..analysis.adapters.languages.go import types_implements as go_types_implements
-from ..edge_coverage import edge_coverage
-from ..analysis.adapters.frameworks.fastapi.dependencies import dependency_uses
-from ..analysis.adapters.frameworks.pytest.fixtures import FixtureUse
-from ..analysis.adapters.languages.python.ast_facts import ast_facts
-from ..analysis.adapters.languages.python.runtime import read_ast_facts
-from ..analysis.tools.scip import uses as scip_uses
-from ..service_contracts import environment_reads
-from ..analysis.tools.components.tool import environment_name
-from ..analysis.tools.scip import imports as scip_imports
-from ..analysis.adapters.languages.go import callgraph as go_callgraph
-from ..syntax import (
+from ..scip import calls as scip_calls
+from deepthought.analysis.adapters.languages.python import (
+    value_calls as python_value_calls,
+)
+from deepthought.analysis.adapters.languages.python.pyright_calls import (
+    PyrightDefinitions,
+)
+from ..scip.signature_types import signature_types
+from ..scip.calls import ScipReferences, bind_calls
+from ..scip import bases as scip_bases
+from ..scip import implements as scip_implements
+from deepthought.analysis.adapters.languages.go import (
+    types_implements as go_types_implements,
+)
+from deepthought.edge_coverage import edge_coverage
+from deepthought.analysis.adapters.frameworks.fastapi.dependencies import (
+    dependency_uses,
+)
+from deepthought.analysis.adapters.frameworks.pytest.fixtures import FixtureUse
+from deepthought.analysis.adapters.languages.python.ast_facts import ast_facts
+from deepthought.analysis.adapters.languages.python.runtime import read_ast_facts
+from ..scip import uses as scip_uses
+from deepthought.service_contracts import environment_reads
+from ..components.tool import environment_name
+from ..scip import imports as scip_imports
+from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
+from .syntax import (
     DEFAULT_LANGUAGES,
     LANGUAGES,
     RustExpander,
@@ -63,15 +71,15 @@ from ..syntax import (
     parse_source,
     script_source,
 )
-from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
-from ..core.tools.contracts import (
+from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from ..core.tools.evidence import EvidenceRule, register_rule
-from ..core.tools.registry import register_tool
+from deepthought.core.tools.evidence import EvidenceRule, register_rule
+from deepthought.core.tools.registry import register_tool
 
 CONTAINS_RULE = register_rule(
     EvidenceRule(
@@ -1085,7 +1093,9 @@ def _checker_members(root, result):
     """``ts_implements.implemented_members`` for the JavaScript and
     TypeScript files whose classes have implements clauses, and the class
     values any analyzed file converts to an interface."""
-    from ..analysis.adapters.languages.typescript import implements as ts_implements
+    from deepthought.analysis.adapters.languages.typescript import (
+        implements as ts_implements,
+    )
 
     typescript = (".ts", ".tsx", ".mts", ".cts")
     files = sorted(
@@ -1148,7 +1158,7 @@ def _property_calls(root, result, found):
     """{call site id: function ids}: the parsed call site spanning each
     property call, and the innermost function or method declaration of
     the name it runs that holds the function's name."""
-    from ..analysis.tools.scip.calls import _Lines, _to_utf8
+    from ..scip.calls import _Lines, _to_utf8
 
     if not found:
         return {}
@@ -1506,8 +1516,8 @@ class TreeSitterTool(AnalysisTool):
     def _index(self, repo_url, languages, file_patterns, skip_patterns):
         import shutil
 
-        from ..analysis.tools.scip.indexers import index_for_analysis
-        from ..common.scratch import make_directory, remove_abandoned
+        from ..scip.indexers import index_for_analysis
+        from deepthought.common.scratch import make_directory, remove_abandoned
 
         remove_abandoned()
         directory = make_directory("deepthought-scip-")

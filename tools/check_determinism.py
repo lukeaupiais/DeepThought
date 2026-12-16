@@ -45,9 +45,12 @@ def dump(workspace, languages, repository_id="determinism"):
     """The canonical bytes of everything the engine derives from WORKSPACE."""
     import deepthought
     from deepthought.analysis_tools import TreeSitterTool
-    from deepthought.calls import resolve_calls
-    from deepthought.imports import resolve_imports
-    from deepthought.inheritance import resolve_rust_impls, resolve_supertypes
+    from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
+    from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
+    from deepthought.analysis.tools.tree_sitter.inheritance import (
+        resolve_rust_impls,
+        resolve_supertypes,
+    )
 
     from deepthought.analysis.adapters.languages.typescript.modules import (
         with_compiler_modules,

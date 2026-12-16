@@ -27,7 +27,11 @@ import shutil
 import subprocess
 
 from deepthought.analysis.tools.tree_sitter import embedded_scripts
-from deepthought.imports import _SCRIPT_KINDS, ImportLink, ImportResolution
+from deepthought.analysis.tools.tree_sitter.imports import (
+    _SCRIPT_KINDS,
+    ImportLink,
+    ImportResolution,
+)
 
 TYPESCRIPT_VERSION = "6.0.3"
 TYPESCRIPT_TOOL = f"typescript@{TYPESCRIPT_VERSION}"
@@ -294,7 +298,7 @@ def _compiler_modules(root, files, environ, timeout):
 def _components(root, files, environ):
     """{Vue or Svelte component of ``files``: its script, as the compiler
     reads it}."""
-    from deepthought.syntax import component_reader
+    from deepthought.analysis.tools.tree_sitter.syntax import component_reader
 
     found = {}
     for reader in {component_reader(f) for f in files} - {None}:
@@ -473,7 +477,7 @@ def injected_calls(result):
     compiled = result.compiler_modules
     if compiled is None or not compiled.injections:
         return {}
-    from deepthought.inheritance import resolve_supertypes
+    from deepthought.analysis.tools.tree_sitter.inheritance import resolve_supertypes
 
     by_id = {d.id: d for d in result.definitions}
     by_symbol = defaultdict(list)

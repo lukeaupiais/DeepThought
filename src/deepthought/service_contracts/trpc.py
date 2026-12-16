@@ -29,7 +29,7 @@ import re
 from pathlib import PurePosixPath
 
 from ..core.definition_files import in_file
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .folding import text
 from .http import PLACEHOLDER
 from .model import HttpRequest, HttpRoute

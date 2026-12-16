@@ -120,7 +120,7 @@ func publish(ctx context.Context, pool *pgxpool.Pool, payload string) {
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class CodeTests(unittest.TestCase):
     def _found(self, language, suffix, source, index=None):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser(language, suffix).parse(source)
         return pg_notify.endpoints(

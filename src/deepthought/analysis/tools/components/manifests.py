@@ -20,7 +20,7 @@ from deepthought.common.path_patterns import matches_any
 from . import deploy_facts
 from deepthought.core.models import is_relative_file
 from deepthought.common.repo_files import LinkOutsideRepository, open_repository_file
-from deepthought.syntax import extract_go_module
+from deepthought.analysis.tools.tree_sitter.syntax import extract_go_module
 from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
 
 # Manifest file name -> component kind.

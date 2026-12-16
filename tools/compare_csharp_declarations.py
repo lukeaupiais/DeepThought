@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from deepthought.syntax import extract_csharp, make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import extract_csharp, make_parser
 
 TYPES = {
     "class_declaration": "Class",

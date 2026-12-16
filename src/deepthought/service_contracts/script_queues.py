@@ -52,7 +52,7 @@ a name not fixed that way is unread (``destination_not_literal``).
 
 import re
 
-from ..syntax import adjacent_decorators
+from ..analysis.tools.tree_sitter.syntax import adjacent_decorators
 from .folding import PLACEHOLDER, Folder, alternatives, alternatives_fold
 from .script_constants import fold_through_calls
 from .python_jobs import _at, _text, _walk

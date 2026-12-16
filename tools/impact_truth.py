@@ -668,8 +668,8 @@ def score(
     any other file (a Go file behind a build tag the index was not built
     with) is one the oracle never saw: unjudged, not extra.
     """
-    from deepthought.calls import resolve_calls
-    from deepthought.syntax import TEST_KINDS
+    from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
+    from deepthought.analysis.tools.tree_sitter.syntax import TEST_KINDS
 
     known = {}
     known.update(nodes or {})

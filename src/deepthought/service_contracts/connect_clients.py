@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 
 from .grpc import _GRPC_PB, STUB_CALL, GrpcCall, _enclosing
-from ..syntax import adjacent_decorators, identifier
+from ..analysis.tools.tree_sitter.syntax import adjacent_decorators, identifier
 
 CONNECT_CALL = "service-contracts.grpc-connect-client-call"
 CONNECT_IMPL = "service-contracts.grpc-ts-service-impl"  # grpc.CONNECT_TS_IMPL

@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from deepthought.analysis.adapters.languages.typescript import callgraph as js_callgraph
-from deepthought.analysis_tools import tree_sitter
+from deepthought.analysis.tools.tree_sitter import tool as tree_sitter
 
 
 class EarlyPointsToTests(unittest.TestCase):

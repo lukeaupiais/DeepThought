@@ -42,7 +42,12 @@ import subprocess
 import clang.cindex as ci
 
 import deepthought
-from deepthought.syntax import extract_c, extract_cpp, make_parser, prepare_source
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    extract_c,
+    extract_cpp,
+    make_parser,
+    prepare_source,
+)
 
 _KINDS = {
     "FUNCTION_DECL": "Function",

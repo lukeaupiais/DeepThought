@@ -4,8 +4,9 @@ A call site in a file an index covers takes its target from that index: the
 SCIP reference at the start of the callee's last name (``CallSite.callee_at``)
 names a symbol, and the symbol's SCIP definition is read back to the parsed
 declaration whose name starts there. Call sites in files no index covers keep
-the parser's name-binding rules (``deepthought.calls``), which also run in
-shadow over covered files so that the two can be compared.
+the parser's name-binding rules
+(``deepthought.analysis.tools.tree_sitter.calls``), which also run in shadow
+over covered files so that the two can be compared.
 
 Where scip-python 0.6.8 is known to be wrong (a name re-exported through a star
 import gets another name's symbol; a method named like a builtin is recorded as
@@ -22,7 +23,7 @@ from pathlib import Path
 import re
 import weakref
 
-from deepthought.calls import (
+from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_IMPORTED_NAME,
     CALL_MODULE_ATTRIBUTE,
     CALL_TS_COMPILER_EXPORT,
@@ -30,7 +31,7 @@ from deepthought.calls import (
     CallResolution,
     resolve_calls,
 )
-from deepthought.inheritance import resolve_supertypes
+from deepthought.analysis.tools.tree_sitter.inheritance import resolve_supertypes
 from deepthought.core.models import AnalysisResult
 
 SCIP_CALL_OCCURRENCE = "scip.call-occurrence"

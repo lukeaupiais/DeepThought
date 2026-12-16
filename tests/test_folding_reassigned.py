@@ -27,7 +27,7 @@ READY = all(
 
 
 def _values(language, extension, code, needle):
-    from deepthought.syntax import make_parser
+    from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
     tree = make_parser(language, extension).parse(code.encode())
     at = code.rindex(needle)

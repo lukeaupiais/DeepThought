@@ -18,7 +18,7 @@ import json
 import re
 from pathlib import PurePosixPath
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .http import ANY_METHOD
 from .model import HttpRoute
 from .nextjs import _exports

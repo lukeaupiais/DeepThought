@@ -71,7 +71,7 @@ q.add('x');
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ScriptJobTests(unittest.TestCase):
     def endpoints(self, content, language="typescript", suffix=".ts"):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser(language, suffix).parse(content)
         found, unread = script_jobs.endpoints(
@@ -199,7 +199,7 @@ class _Index:
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class IndexedQueueTests(unittest.TestCase):
     def test_queues_another_file_makes(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         files = {"queue.ts": QUEUE_FILE, "use.ts": USE_FILE}
         index = _Index(files)

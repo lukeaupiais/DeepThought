@@ -18,7 +18,7 @@ def write(root, files):
 
 
 def analyze(files, languages):
-    from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+    from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
     with tempfile.TemporaryDirectory() as scratch:
         write(scratch, files)

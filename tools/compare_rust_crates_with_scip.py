@@ -21,7 +21,7 @@ from pathlib import Path
 import posixpath
 
 import deepthought
-from deepthought.imports import resolve_imports
+from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
 
 
 def _discovered(file, packages):

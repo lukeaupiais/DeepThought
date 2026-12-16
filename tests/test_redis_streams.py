@@ -66,7 +66,7 @@ func Run(ctx context.Context, rdb *redis.Client, name string) {
 
 
 def _parse(language, suffix, source):
-    from deepthought.syntax import make_parser, parse_source
+    from deepthought.analysis.tools.tree_sitter.syntax import make_parser, parse_source
 
     return parse_source(make_parser(language, suffix), language, suffix, source)
 

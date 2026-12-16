@@ -27,7 +27,7 @@ fix leaves the route's base unknown.
 
 import re
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .folding import Folder, name_at, text
 from .http import PLACEHOLDER, join_paths
 from .model import HttpRoute, Unread

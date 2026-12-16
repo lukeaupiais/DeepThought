@@ -17,7 +17,10 @@ from deepthought.core.tools.contracts import (
 )
 from deepthought.graph_queries import GraphQueryService
 from deepthought.result_text import text_check_lines, text_search_sentence
-from deepthought.text_check import declaration_lines, mentions
+from deepthought.analysis.tools.tree_sitter.text_check import (
+    declaration_lines,
+    mentions,
+)
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 

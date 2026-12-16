@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 
 import deepthought
-from deepthought.inheritance import resolve_supertypes
+from deepthought.analysis.tools.tree_sitter.inheritance import resolve_supertypes
 
 
 def main():

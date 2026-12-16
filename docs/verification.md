@@ -1059,7 +1059,7 @@ resolution. Analyses are computed once; each mutant only re-resolves.
 python tools/mutate_resolution.py --module calls     # about 20 minutes
 ```
 
-Results for `src/deepthought/calls.py` (187 mutants):
+Results for `src/deepthought/analysis/tools/tree_sitter/calls.py` (187 mutants):
 
 | Outcome | Mutants |
 |---|---|

@@ -10,7 +10,7 @@ import unittest
 from uuid import uuid4
 
 from deepthought.analysis.tools.scip import indexers
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.adapters.languages.python.parameter_calls import (
     parameter_facts,
 )

@@ -34,8 +34,8 @@ import json
 import posixpath
 import re
 
-from deepthought.calls import name_bindings, package_peers
-from deepthought.imports import _go_modules, _within
+from deepthought.analysis.tools.tree_sitter.calls import name_bindings, package_peers
+from deepthought.analysis.tools.tree_sitter.imports import _go_modules, _within
 from deepthought.core.models import AnalysisResult
 
 GO_INTERFACE_METHOD_SET = "tree-sitter.go-interface-method-set"

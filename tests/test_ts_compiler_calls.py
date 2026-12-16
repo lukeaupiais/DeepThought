@@ -11,8 +11,8 @@ import tempfile
 import unittest
 
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
-from deepthought.calls import (
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_IMPORTED_NAME,
     CALL_MODULE_ATTRIBUTE,
     CALL_TS_COMPILER_EXPORT,

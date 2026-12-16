@@ -770,7 +770,7 @@ def scoped(endpoints, facts):
     from collections import defaultdict
     from dataclasses import replace
 
-    from ..syntax import identifier
+    from ..analysis.tools.tree_sitter.syntax import identifier
 
     slices = {path for found in facts.paths.values() for _, path in found}
 

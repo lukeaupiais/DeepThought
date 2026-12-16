@@ -146,7 +146,7 @@ for module in ('tree_sitter', 'tree_sitter_python', 'tree_sitter_typescript', 'n
         with self.assertRaises(ValueError):
             tool.get_performance_estimate(-1)
         with patch(
-            "deepthought.analysis_tools.tree_sitter.importlib.util.find_spec",
+            "deepthought.analysis.tools.tree_sitter.tool.importlib.util.find_spec",
             return_value=None,
         ):
             self.assertFalse(asyncio.run(tool.check_availability()))

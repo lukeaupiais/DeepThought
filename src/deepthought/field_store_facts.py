@@ -14,7 +14,12 @@ is added or removed. Files whose bytes differ from the snapshot's
 from hashlib import sha256
 from pathlib import Path
 
-from .syntax import declaration_sources, make_parser, parse_source, script_source
+from .analysis.tools.tree_sitter.syntax import (
+    declaration_sources,
+    make_parser,
+    parse_source,
+    script_source,
+)
 
 # Languages whose functions carry the property.
 LANGUAGES = ("go", "javascript", "python", "typescript")

@@ -6,7 +6,10 @@ import tempfile
 import unittest
 
 from deepthought import analyze_repository
-from deepthought.syntax import declaration_sources, make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    declaration_sources,
+    make_parser,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_ruby"

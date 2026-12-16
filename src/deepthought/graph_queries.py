@@ -16,7 +16,12 @@ from pathlib import Path
 from . import checkout_cypher
 from .analysis.tools.components.manifests import PACKAGE_KINDS
 from .core.source_roles import GENERATED_ROLE, ROLE_PATTERNS, exclusion_pattern
-from .text_check import CODE, COMMENT, declaration_lines, mentions
+from .analysis.tools.tree_sitter.text_check import (
+    CODE,
+    COMMENT,
+    declaration_lines,
+    mentions,
+)
 
 # A query that is one identifier also finds members named by it.
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")

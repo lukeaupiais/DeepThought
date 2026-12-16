@@ -12,7 +12,7 @@ read; a request keeps it as a placeholder).
 from pathlib import PurePosixPath
 import re
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from .compose import compose_units
 from .model import HttpRequest, HttpRoute, Unread

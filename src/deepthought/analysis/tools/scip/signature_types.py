@@ -26,7 +26,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .calls import _IndexView, _Lines, _declaration, _key, _to_utf8
-from deepthought.syntax import LANGUAGES, make_parser, parse_source, script_source
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    LANGUAGES,
+    make_parser,
+    parse_source,
+    script_source,
+)
 
 # Declarations whose signatures are read, and the ones that are types.
 FUNCTION_KINDS = frozenset({"Function", "Method", "Constructor"})

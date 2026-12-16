@@ -18,7 +18,7 @@ nodes, new links, or links resolved differently.
 from hashlib import sha256
 from pathlib import Path
 
-from .analysis_tools.tree_sitter import FLOW_KEYS, _flow
+from .analysis.tools.tree_sitter.tool import FLOW_KEYS, _flow
 from .storage.graph.encoding import encode_properties
 
 # Languages whose calls carry these facts (``syntax.extract_call_sites``).

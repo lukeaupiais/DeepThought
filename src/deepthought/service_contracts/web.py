@@ -17,7 +17,7 @@ from collections import defaultdict
 import re
 
 from ..core.definition_files import in_file
-from ..syntax import decorated_members, identifier
+from ..analysis.tools.tree_sitter.syntax import decorated_members, identifier
 from .folding import (
     ALTERNATIVES,
     ITEMS,

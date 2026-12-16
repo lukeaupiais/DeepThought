@@ -9,7 +9,7 @@ from deepthought.service_contracts.folding import Folder
 from deepthought.service_contracts.http import PLACEHOLDER
 from deepthought.service_contracts.indexed_calls import IndexedCalls
 from deepthought.service_contracts.web import extract_web
-from deepthought.syntax import make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"

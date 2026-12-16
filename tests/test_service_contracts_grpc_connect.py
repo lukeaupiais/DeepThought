@@ -763,7 +763,7 @@ class ConnectGoRegistrationTests(unittest.TestCase):
     the syntax where the generated package is not committed."""
 
     def registrations(self, code):
-        from deepthought import syntax
+        from deepthought.analysis.tools.tree_sitter import syntax
         from deepthought.service_contracts.grpc import go_registrations
 
         content = code.encode()

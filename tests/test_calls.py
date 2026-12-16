@@ -11,7 +11,7 @@ from uuid import uuid4
 import deepthought
 from deepthought import analyze_repository
 from deepthought.core.tools.evidence import registered_rules
-from deepthought.calls import (
+from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_IMPORTED_NAME,
     CALL_JS_MEMBER_CHAIN,
     CALL_JS_STATIC_METHOD,

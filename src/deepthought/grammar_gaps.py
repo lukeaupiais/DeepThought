@@ -78,7 +78,7 @@ def _script_rejected(root, files, environ, timeout):
         node, typescript = locate_typescript(environ)
     except TypeScriptUnavailable:
         return None
-    from .syntax import component_reader, script_source
+    from .analysis.tools.tree_sitter.syntax import component_reader, script_source
 
     # A component (Vue, Svelte) is read as its script blocks, and so is
     # what the compiler parses of it.
@@ -341,7 +341,12 @@ _TEMPLATE_TAG = re.compile(rb"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}|<%.*?%>")
 def _template_tag_in_code(root, file, language):
     """Whether ``file`` has a template engine's tag where its language
     would have code: outside every string and comment of its parse tree."""
-    from .syntax import LANGUAGES, make_parser, parse_source, script_source
+    from .analysis.tools.tree_sitter.syntax import (
+        LANGUAGES,
+        make_parser,
+        parse_source,
+        script_source,
+    )
 
     if language not in LANGUAGES:
         return False

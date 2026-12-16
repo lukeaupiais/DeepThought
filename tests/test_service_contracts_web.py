@@ -10,7 +10,7 @@ from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
 from deepthought.service_contracts.folding import Folder
 from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.syntax import make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 from deepthought.storage.graph.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,

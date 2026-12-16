@@ -50,7 +50,7 @@ U, S, V = "src/users.ts", "src/store.ts", "src/view.ts"
 @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
 class ToolkitTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {U: SLICE, S: STORE, V: VIEW}
         references = {
@@ -160,7 +160,7 @@ W, C = "src/wrapper.ts", "src/counter.ts"
 @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
 class WrappedToolkitTests(unittest.TestCase):
     def test_slices_made_by_an_apps_own_create_slice(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         sources = {W: WRAPPER, C: APP_SLICE}
         own = "scip-typescript npm app 1.0.0 src/`wrapper.ts`/createAppSlice."
@@ -220,7 +220,7 @@ P, PS = "src/posts.ts", "src/store.ts"
 @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
 class DefaultExportedReducerTests(unittest.TestCase):
     def test_store_key_of_a_default_imported_slice_reducer(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         sources = {P: POSTS, PS: POSTS_STORE}
         posts = "scip-typescript npm app 1.0.0 src/`posts.ts`/"

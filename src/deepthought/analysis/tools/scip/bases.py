@@ -5,7 +5,7 @@ A base written in a class or interface declaration (``class A(B)``,
 the base's last name. The declaration that reference names is the base, as
 the compiler or type checker reads it: through imports, re-exports, aliases
 and shadowing. Files no index covers keep the name-matched rules of
-``deepthought.inheritance``.
+``deepthought.analysis.tools.tree_sitter.inheritance``.
 
 A reference the index records but that names nothing the repository
 declares (a base from an installed package) links nothing, even where a
@@ -19,7 +19,7 @@ parser's resolution stands.
 from collections import defaultdict
 from dataclasses import dataclass
 
-from deepthought.calls import CallResolution
+from deepthought.analysis.tools.tree_sitter.calls import CallResolution
 
 SCIP_PYTHON_BASE = "scip.python-base"
 SCIP_TYPESCRIPT_BASE = "scip.typescript-base"

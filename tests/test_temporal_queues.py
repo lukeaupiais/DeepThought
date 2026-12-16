@@ -53,7 +53,7 @@ SCRIPT_READY = READY and importlib.util.find_spec("tree_sitter_typescript")
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class TemporalQueueTests(unittest.TestCase):
     def test_workers_consume_and_starts_publish_their_task_queue(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         sources = {"app.py": SOURCE}
         tree = make_parser("python", ".py").parse(SOURCE)
@@ -94,7 +94,7 @@ class TemporalQueueTests(unittest.TestCase):
 
     @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
     def test_script_options_name_their_task_queue(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         sources = {"start.ts": SCRIPT}
         tree = make_parser("typescript", ".ts").parse(SCRIPT)

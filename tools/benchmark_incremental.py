@@ -19,7 +19,7 @@ import tempfile
 import time
 
 from deepthought.engine import analyze_repository
-from deepthought.syntax import LANGUAGES
+from deepthought.analysis.tools.tree_sitter.syntax import LANGUAGES
 
 
 def timed(root, languages, **options):

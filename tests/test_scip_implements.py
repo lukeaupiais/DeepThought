@@ -71,7 +71,7 @@ FILES = {
 class ScipGoImplementationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             for path, text in FILES.items():
@@ -204,7 +204,7 @@ TYPESCRIPT_FILES = {
 class ScipTypeScriptDispatchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             for path, text in TYPESCRIPT_FILES.items():
@@ -308,7 +308,7 @@ PYTHON_FILES = {
 class ScipPythonDispatchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             for path, text in PYTHON_FILES.items():
@@ -389,7 +389,7 @@ class UnbuiltSiblingPackageTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             for path, text in cls.files.items():

@@ -5596,7 +5596,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
     failure is that check's denial. Code that only reads or shapes data
     (a formatter, a loader) is none of these, so changing it changes no
     one's access to the data."""
-    from .result_use import stops_its_caller, tests_result
+    from .analysis.tools.tree_sitter.result_use import stops_its_caller, tests_result
 
     ids = sorted(seeds)
     if await _applied_to_handlers(tx, ids, repo_url, snapshot_id):

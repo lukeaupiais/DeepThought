@@ -2,12 +2,12 @@
 
 Every ``.rb`` file under ROOT is parsed by Prism
 (tools/ruby_declarations_prism.rb), and the scoping rules of
-deepthought.syntax.extract_ruby are applied to Prism's tree: modules,
-classes and methods, with symbols joining enclosing modules and classes.
-A declaration matches when Prism reports one of the same kind, name and
-symbol at the same line and column of its name in the same file. A
-difference on a line where Prism reported a syntax error, or after one in
-the same file, is put down to it; every other difference is unexplained.
+deepthought.analysis.tools.tree_sitter.syntax.extract_ruby are applied to
+Prism's tree: modules, classes and methods, with symbols joining enclosing
+modules and classes. A declaration matches when Prism reports one of the same
+kind, name and symbol at the same line and column of its name in the same file.
+A difference on a line where Prism reported a syntax error, or after one in the
+same file, is put down to it; every other difference is unexplained.
 
 Usage:
   python tools/compare_ruby_declarations_with_prism.py ROOT
@@ -20,7 +20,7 @@ from pathlib import Path
 import subprocess
 
 import deepthought
-from deepthought.syntax import extract_ruby, make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import extract_ruby, make_parser
 
 SCRIPT = Path(__file__).with_name("ruby_declarations_prism.rb")
 

@@ -6774,7 +6774,7 @@ class GormTests(unittest.TestCase):
 
     def test_chains_through_table_and_variables(self):
         from deepthought.data_contracts import extract_gorm
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         source = b"""package db
 
@@ -6807,7 +6807,7 @@ func Summary(conn *gorm.DB, id string) {
 
     def test_variadic_records_and_their_range_elements_name_the_model(self):
         from deepthought.data_contracts import extract_gorm
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         source = b"""package db
 

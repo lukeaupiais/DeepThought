@@ -1095,7 +1095,7 @@ class DefaultIndexTest(unittest.TestCase):
         import asyncio
         from argparse import Namespace
 
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
         from deepthought.graph_cli import index_scip
 
         with tempfile.TemporaryDirectory() as scratch:

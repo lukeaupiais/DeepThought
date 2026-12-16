@@ -19,7 +19,7 @@ belongs to the file.
 import re
 from pathlib import PurePosixPath
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .http import ANY_METHOD, HTTP_METHODS
 from .model import HttpRoute
 

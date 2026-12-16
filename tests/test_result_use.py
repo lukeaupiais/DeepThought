@@ -2,8 +2,8 @@
 
 import unittest
 
-from deepthought import result_use as ru
-from deepthought.result_use import result_use
+from deepthought.analysis.tools.tree_sitter import result_use as ru
+from deepthought.analysis.tools.tree_sitter.result_use import result_use
 
 PY = """def a():
     return helper()
@@ -164,7 +164,12 @@ class DecidesTests(unittest.TestCase):
     the same in Go, Python, TypeScript and JavaScript."""
 
     def decided(self, path, source):
-        from deepthought.result_use import _is_call, _tree, _walk_nodes, decides
+        from deepthought.analysis.tools.tree_sitter.result_use import (
+            _is_call,
+            _tree,
+            _walk_nodes,
+            decides,
+        )
 
         tree, content = _tree(path, source)
         cache, out = {}, {}

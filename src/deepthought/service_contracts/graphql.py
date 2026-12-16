@@ -24,7 +24,7 @@ templates (tagged ``gql``/``graphql``, marked ``/* GraphQL */`` or starting
 from dataclasses import dataclass
 import re
 
-from ..syntax import decorated_members
+from ..analysis.tools.tree_sitter.syntax import decorated_members
 from .folding import text
 from .model import Unread
 from .web import _js_modules, _js_object, _walk, _Context

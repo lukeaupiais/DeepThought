@@ -22,7 +22,7 @@ from deepthought.core.models import (
     Reference,
     is_relative_file,
 )
-from deepthought.syntax import identifier
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
 from deepthought._version import __version__
 
 

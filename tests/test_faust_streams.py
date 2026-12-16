@@ -70,7 +70,7 @@ OWN = "scip-python python workspace 0 streams/{}"
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class FaustStreamTests(unittest.TestCase):
     def setUp(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.sources = {"streams.py": STREAMS, "web.py": WEB}
         self.trees = {
@@ -177,7 +177,7 @@ class FaustStreamTests(unittest.TestCase):
     def test_an_agent_named_by_keyword_gets_that_topic(self):
         source = STREAMS.replace(b"@app.agent()", b'@app.agent(name="notices")')
         self.sources["streams.py"] = source
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         self.trees["streams.py"] = make_parser("python", ".py").parse(source)
         references = {

@@ -1393,7 +1393,13 @@ def _declarations(root, file, cache):
     if file in cache:
         return cache[file]
     from .engine import _source_language
-    from .syntax import LANGUAGES, extract, make_parser, parse_source, script_source
+    from .analysis.tools.tree_sitter.syntax import (
+        LANGUAGES,
+        extract,
+        make_parser,
+        parse_source,
+        script_source,
+    )
 
     found = []
     language = _source_language(file, tuple(LANGUAGES))
