@@ -1,4 +1,4 @@
-"""Scratch directories marked with their owner (deepthought.scratch)."""
+"""Scratch directories marked with their owner (deepthought.common.scratch)."""
 
 import json
 import os
@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 
-from deepthought import scratch
+from deepthought.common import scratch
 
 
 class AbandonedScratchTests(unittest.TestCase):

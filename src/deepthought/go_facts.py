@@ -43,7 +43,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import scratch as scratch_directories
+from .common import scratch as scratch_directories
 from .component_dependencies import _go_directives
 
 PLACEHOLDER = "\x00"  # gofacts' stand-in for text the code does not fix

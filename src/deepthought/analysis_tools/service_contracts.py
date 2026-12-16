@@ -25,7 +25,7 @@ import subprocess
 import time
 
 from .._version import __version__
-from ..background import Background
+from ..common.background import Background
 from ..data_contracts import (
     GO_SQL_PACKAGES,
     PYTHON_SQL_MODULES,

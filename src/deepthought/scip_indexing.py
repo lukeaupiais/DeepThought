@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from . import scratch as scratch_directories
+from .common import scratch as scratch_directories
 from .models import is_relative_file
 
 

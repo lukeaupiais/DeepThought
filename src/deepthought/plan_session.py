@@ -27,7 +27,7 @@ import weakref
 from uuid import uuid4
 
 from . import answer_format as fmt
-from . import call_budget
+from .common import call_budget
 from . import plan_shape as shape
 from .blast_radius import (
     _CONTRACT_KINDS,
