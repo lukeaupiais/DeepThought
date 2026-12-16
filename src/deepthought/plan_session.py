@@ -798,6 +798,39 @@ async def _read_step(service, edit, repo_url, snapshot_id, timeout):
         ) from error
 
 
+# The records a file defines: declarations holding members (fields or
+# properties) and no code of their own.
+_FILE_RECORDS = (
+    "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: $path})"
+    "-[:DEFINES|DECLARES|CONTAINS]->(s) "
+    "WHERE s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
+    "AND s.qualified_name IS NOT NULL "
+    "AND EXISTS { (s)-[:CONTAINS]->(:Field) } "
+    "RETURN DISTINCT s.name AS name, s.qualified_name AS qualified "
+    "ORDER BY qualified"
+)
+
+
+async def _member_owner(tx, root, edit, repo_url, snapshot_id):
+    """The qualified name of the record an ``add`` step targeting a whole
+    file adds its member to: the record its name is written under
+    (``Owner.member``), else the file's only record. ``None`` when the file
+    holds no such record or the step does not say which."""
+    rows = await _rows(
+        tx, _FILE_RECORDS, path=root.get("file"), **_scope(repo_url, snapshot_id)
+    )
+    if not rows:
+        return None
+    name = str(edit.get("name") or "")
+    owner = name.rsplit(".", 1)[0] if "." in name else ""
+    named = [r for r in rows if owner and r["name"] == owner.rsplit(".", 1)[-1]]
+    if len(named) == 1:
+        return named[0]["qualified"]
+    if not owner and len(rows) == 1:
+        return rows[0]["qualified"]
+    return None
+
+
 async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     """Resolve one edit and read what it forces and what hides from it."""
     target = copied_target(edit["target"])
@@ -816,6 +849,13 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         try:
             await service._marker(tx, repo_url, snapshot_id)
             root, seeds = await edit_seeds(tx, target, op, repo_url, snapshot_id)
+            if op == "add" and root.get("file_node"):
+                # A member added "in a file" is a member added to the record
+                # of that file it belongs to: the same intent, however the
+                # target is written, reaches the same code.
+                owner = await _member_owner(tx, root, edit, repo_url, snapshot_id)
+                if owner:
+                    root, seeds = await edit_seeds(tx, owner, op, repo_url, snapshot_id)
             seeds, names_changed = await _named_seeds(
                 tx, root, seeds, edit, repo_url, snapshot_id
             )

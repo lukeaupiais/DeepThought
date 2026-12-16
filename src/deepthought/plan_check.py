@@ -400,7 +400,8 @@ def parse_plan(plan):
         if not isinstance(edit, dict):
             raise ValueError(f"edit {number} must be an object")
         unknown = sorted(
-            set(edit) - {"id", "op", "target", "note", "replacement", "parts", "reach"}
+            set(edit)
+            - {"id", "op", "target", "note", "replacement", "parts", "reach", "name"}
         )
         if unknown:
             raise ValueError(f"edit {number} has unknown fields: {', '.join(unknown)}")
@@ -448,6 +449,13 @@ def parse_plan(plan):
             | ({"parts": sorted({p.strip() for p in parts})} if parts else {})
             | ({"replacement": replacement.strip()} if replacement else {})
             | ({"note": note} if note else {})
+            | (
+                {"name": edit["name"].strip()}
+                if op == "add"
+                and isinstance(edit.get("name"), str)
+                and edit["name"].strip()
+                else {}
+            )
             | ({"reach": reach} if reach else {})
         )
     title = plan.get("title")
