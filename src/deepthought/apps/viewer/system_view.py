@@ -213,6 +213,22 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
     }
 
 
+def parsed_declarations(rows):
+    """The declarations a file is drawn with.
+
+    A file can hold two layers of symbols: the declarations its syntax tree
+    names, and the symbols a code indexer (SCIP) reports, marked analyzed_by scip, which repeat the
+    same declarations (bound to them) and add locals, parameters and
+    fields. Where the file has parsed declarations only those are drawn,
+    so each declaration is one box; links of indexer symbols still land
+    in the declaration whose lines hold them. A file only an indexer read
+    keeps its indexer symbols.
+    """
+    parsed = [row for row in rows if not row.get("indexed")]
+    kept = parsed or rows
+    return [{k: v for k, v in row.items() if k != "indexed"} for row in kept]
+
+
 class SystemViews:
     """Whole-snapshot reads for viewers, over the same driver the tools use."""
 
@@ -793,11 +809,13 @@ class SystemViews:
                 "WITH s, collect(p.qualified_name)[0] AS parent "
                 "RETURN s.qualified_name AS id, "
                 "coalesce(s.display_name, s.name) AS name, s.kind AS kind, "
-                "s.start_line AS line, parent",
+                "s.start_line AS line, parent, "
+                "'scip' IN coalesce(s.analyzed_by, []) AS indexed",
                 repo_url,
                 snapshot_id,
                 file=scope_path,
             )
+            declarations = parsed_declarations(declarations)
         # Every link is counted per file pair in the query above a file,
         # where boxes are files and folders; a file in view, or the links
         # behind one line, need each link with its declarations.

@@ -13,6 +13,7 @@ from deepthought.apps.viewer.system_view import (
     SystemViews,
     assemble_service_map,
     line_id,
+    parsed_declarations,
     strongest,
 )
 from deepthought.apps.viewer.server import ViewServer
@@ -554,3 +555,41 @@ class StoredViewTests(unittest.IsolatedAsyncioTestCase):
             await self.views.service_map(self.repo, "rev-missing")
         with self.assertRaises(ValueError):
             await self.views.line_evidence(self.repo, self.snapshot, "CALLS", "a", "b")
+
+
+class ParsedDeclarationTests(unittest.TestCase):
+    def test_a_file_is_drawn_with_its_parsed_declarations(self):
+        def row(name, indexed):
+            return {
+                "id": name,
+                "name": name,
+                "kind": "Function",
+                "line": 1,
+                "parent": None,
+                "indexed": indexed,
+            }
+
+        # Indexer symbols repeat parsed ones and add locals: drawn once.
+        self.assertEqual(
+            [
+                r["id"]
+                for r in parsed_declarations(
+                    [row("main", False), row("main#", True), row("err", True)]
+                )
+            ],
+            ["main"],
+        )
+        # A file only an indexer read keeps what it reported.
+        kept = parsed_declarations([row("main#", True)])
+        self.assertEqual(
+            kept,
+            [
+                {
+                    "id": "main#",
+                    "name": "main#",
+                    "kind": "Function",
+                    "line": 1,
+                    "parent": None,
+                }
+            ],
+        )
