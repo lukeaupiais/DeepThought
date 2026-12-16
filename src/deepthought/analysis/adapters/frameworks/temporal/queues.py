@@ -21,8 +21,13 @@ keyword out keeps its parent's queue and adds nothing.
 
 import re
 
-from .folding import PLACEHOLDER, Folder
-from .python_jobs import _at, _named, _text, _walk
+from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
+from deepthought.analysis.tools.service_contracts.python_jobs import (
+    _at,
+    _named,
+    _text,
+    _walk,
+)
 
 BROKER = "temporal"
 # The task_queue parameter of a temporalio callable, as scip-python names it
@@ -54,7 +59,10 @@ def endpoints(
     JavaScript file: a consume site at each Temporal worker it creates and a
     publish site at each call or options object putting work on a task
     queue."""
-    from .messaging import MessageUnread, _Sites
+    from deepthought.analysis.tools.service_contracts.messaging import (
+        MessageUnread,
+        _Sites,
+    )
 
     sites = _Sites(tree, content, repository_id, file, definitions)
     folder = Folder(language, tree.root_node, content, externals)

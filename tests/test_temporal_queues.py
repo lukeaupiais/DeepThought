@@ -6,7 +6,7 @@ names the task_queue keyword and scip-typescript the taskQueue property
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts import temporal_queues
+from deepthought.analysis.adapters.frameworks.temporal import queues as temporal_queues
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""from temporalio import workflow
