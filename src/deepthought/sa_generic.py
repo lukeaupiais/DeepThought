@@ -166,6 +166,7 @@ def generic_uses(python_trees, result, references, accesses):
         "classes": 0,
         "calls": 0,
         "values": 0,
+        "row_writes": 0,
     }
     if references is None:
         return [], counts
@@ -195,12 +196,17 @@ def generic_uses(python_trees, result, references, accesses):
     bodies = {}  # (file, line, column) of a function: (file, content, node)
     init_parameters = {}  # class: names of its __init__ parameters
     held_fields = {}  # SCIP symbol of a self attribute: (class, parameter)
-    made = {}  # (file, line, column) of a variable: the self attribute called
     assigned = defaultdict(list)  # (file, line, column) of a variable: values
+    iterated = {}  # (file, line, column) of a loop variable: what it iterates
+    row_parameters = defaultdict(set)  # parameter place: {(class, index)}
+    mutations = []  # (file, content, variable node, method name node or None)
+    limits = []  # (class, index, file, bound or type parameter node, content)
     parameters = {}  # class: its type parameter names
     bases = defaultdict(list)  # class: [(base class, [entries] or None)]
     nodes = []
+    roots = {}
     for file, content, tree in python_trees:
+        roots[file] = (tree.root_node, content)
         stack = [tree.root_node]
         while stack:
             node = stack.pop()
@@ -213,15 +219,53 @@ def generic_uses(python_trees, result, references, accesses):
                 right = node.child_by_field_name("right")
                 if left is not None and right is not None and left.type == "identifier":
                     assigned[(file, *_point(left))].append((file, right, content))
+            if node.type in ("assignment", "augmented_assignment"):
+                # ``row.name = value``: the object's state changes.
+                left = node.child_by_field_name("left")
+                held = (
+                    left.child_by_field_name("object")
+                    if left is not None and left.type == "attribute"
+                    else None
+                )
+                if held is not None and held.type == "identifier":
+                    if _text(held, content) not in ("self", "cls"):
+                        mutations.append((file, content, held, None))
+            if node.type == "for_statement":
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                if left is not None and right is not None and left.type == "identifier":
+                    iterated[(file, *_point(left))] = (file, right, content)
+            if node.type == "call":
+                function = node.child_by_field_name("function")
+                arguments = node.child_by_field_name("arguments")
+                first = (
+                    arguments.named_children[0]
+                    if arguments is not None and arguments.named_children
+                    else None
+                )
                 if (
-                    left is not None
-                    and left.type == "identifier"
-                    and right is not None
-                    and right.type == "call"
+                    function is not None
+                    and function.type == "identifier"
+                    and _text(function, content) == "setattr"
+                    and first is not None
+                    and first.type == "identifier"
                 ):
-                    # ``row = self.model(...)`` or a query of it
-                    # (``db.query(self.model).get(id)``): its instances.
-                    made[(file, *_point(left))] = list(_held_attributes(right, content))
+                    # ``setattr(row, name, value)``.
+                    mutations.append((file, content, first, None))
+                elif function is not None and function.type == "attribute":
+                    # ``row.update(...)``: a change where the method sets
+                    # the object's own attributes.
+                    held = function.child_by_field_name("object")
+                    if held is not None and held.type == "identifier":
+                        if _text(held, content) not in ("self", "cls"):
+                            mutations.append(
+                                (
+                                    file,
+                                    content,
+                                    held,
+                                    function.child_by_field_name("attribute"),
+                                )
+                            )
             if node.type == "function_definition":
                 bodies[(file, *_point(node))] = (file, content, node)
                 if (
@@ -236,6 +280,8 @@ def generic_uses(python_trees, result, references, accesses):
                 continue
             names = _parameters(node, content)
             parameters[owner] = names
+            for index, written in _parameter_bounds(node, content):
+                limits.append((owner, index, file, written, content))
             listed = node.child_by_field_name("superclasses")
             for base in listed.named_children if listed is not None else ():
                 written = (
@@ -260,6 +306,15 @@ def generic_uses(python_trees, result, references, accesses):
                         entries.append(written_class(file, argument, content))
                 bases[owner].append((target, entries))
             body = node.child_by_field_name("body")
+            # A method parameter typed as an instance of a type parameter
+            # (``def update(self, row: M)``).
+            for method in body.named_children if body is not None else ():
+                if method.type == "decorated_definition":
+                    method = method.child_by_field_name("definition")
+                if method is None or method.type != "function_definition":
+                    continue
+                for name, index in _instance_parameters(method, content, names):
+                    row_parameters[(file, *_point(name))].add((owner, index))
             # A class attribute holding the model (model: type[M]), which
             # the binding class sets or the base's type argument gives.
             for attribute, index in _class_attributes(body, content, names):
@@ -322,32 +377,113 @@ def generic_uses(python_trees, result, references, accesses):
     # The lookups of each generic class: (parameter index, writes).
     lookups = defaultdict(set)
     own_lookups = defaultdict(set)  # function id: {(generic, index, writes)}
+    # The class each type parameter is bound to (``class Repo[M: Base]``,
+    # ``M = TypeVar("M", bound=Base)``): where the index cannot type a
+    # method called on an instance of it, the method is looked up there.
+    upper = {}
+    for owner, index, file, written, content in limits:
+        if written.type == "identifier":
+            for place in references.definition_places(file, *_point(written)) or ():
+                for inner_file, value, inner_content in assigned.get(place, ()):
+                    bound_to = _typevar_bound(value, inner_content)
+                    if bound_to is not None:
+                        written, file, content = bound_to, inner_file, inner_content
+        if written.type in ("identifier", "attribute"):
+            cls = written_class(file, written, content)
+            if cls is None and written.type == "identifier" and file in roots:
+                # A bound the index leaves unresolved: the name the
+                # module binds (its import or class statement).
+                binding = _module_binding(*roots[file], _text(written, content))
+                if binding is not None:
+                    cls = declared(file, binding, _text(written, content))
+            if cls is not None:
+                upper[(owner, index)] = cls
+    below = defaultdict(set)  # class: the classes listing it as a base
+    for cls, listed in bases.items():
+        for base, _ in listed:
+            below[base].add(cls)
+
+    def extending(cls):
+        found, stack = [], [cls]
+        while stack:
+            current = stack.pop()
+            if current in found:
+                continue
+            found.append(current)
+            stack.extend(sorted(below.get(current, ()), key=lambda d: d.id))
+        return found
+
+    rows = _Rows(references, functions, bodies, fields, parameters, assigned)
+    rows.iterated = iterated
+    rows.parameters_held = row_parameters
     for access in accesses:
         if access.how == "instance":
-            # session.add(row) where row = self.model(...): a write of the
-            # held model.
-            symbols = []
-            for place in (
-                references.definition_places(
+            # session.add(row) where row holds instances of the held model:
+            # made by it (``self.model(...)``), fetched by a query of it, or
+            # returned by a method of the class doing either.
+            held = rows.variable(access.file, access.model_line, access.model_column)
+        elif access.model.startswith(("self.", "cls.")):
+            held = {
+                fields[s]
+                for s in references.symbols(
                     access.file, access.model_line, access.model_column
                 )
                 or ()
-            ):
-                for attribute in made.get(place, ()):
-                    symbols += references.symbols(place[0], *_point(attribute)) or ()
-        elif access.model.startswith(("self.", "cls.")):
-            symbols = references.symbols(
-                access.file, access.model_line, access.model_column
-            )
+                if s in fields
+            }
         else:
             continue
-        held = [fields[s] for s in symbols or () if s in fields]
         if not held:
             continue
         counts["lookups"] += 1
         for owner, index in held:
             lookups[owner].add((index, access.writes))
             own_lookups[access.caller_id].add((owner, index, access.writes))
+    # A change to the state of such an instance (``row.name = value``,
+    # ``setattr(row, ...)``, a method setting its own attributes) writes the
+    # model, whichever method fetched it.
+    for file, content, variable, method in mutations:
+        held = rows.variable(file, *_point(variable))
+        if not held:
+            continue
+        if method is not None:
+            called = [
+                d
+                for d in references.declarations(
+                    file, *_point(method), _text(method, content)
+                )
+                or ()
+                if d.kind != "Class"
+            ]
+            if not called and not references.symbols(file, *_point(method)):
+                # Not typed at all (a method of a type parameter's
+                # instance): looked up on the parameter's bound and the
+                # classes extending it, one of which the instance is.
+                called = [
+                    _member(functions, bases, cls, _text(method, content))
+                    for h in held
+                    if h in upper
+                    for cls in extending(upper[h])
+                ]
+            if not any(d is not None and rows.mutates(d) for d in called):
+                continue
+        line, column = _point(variable)
+        caller = min(
+            (
+                d
+                for d in functions.get(file, ())
+                if d.kind != "Class"
+                and (d.line, d.column) <= (line, column) <= (d.end_line, d.end_column)
+            ),
+            key=lambda d: (d.end_line - d.line, d.end_column - d.column),
+            default=None,
+        )
+        counts["row_writes"] += 1
+        for owner, index in held:
+            lookups[owner].add((index, True))
+            own_lookups[caller.id if caller is not None else None].add(
+                (owner, index, True)
+            )
 
     def bound(cls, generic, seen=()):
         """The entries ``cls`` gives ``generic``'s parameters (a class, a
@@ -474,6 +610,314 @@ def generic_uses(python_trees, result, references, accesses):
         if not any(u.generic == generic.symbol.rsplit(".", 1)[-1] for u in uses)
     )
     return uses, counts
+
+
+def _parameter_bounds(node, content):
+    """(index, node) of each type parameter of a class: its bound where the
+    class declares one (``class C[M: Base]``), else the parameter's name
+    in ``Generic[...]`` (whose ``TypeVar`` may declare it)."""
+    own = node.child_by_field_name("type_parameters")
+    if own is not None:
+        for index, written in enumerate(own.named_children):
+            inner = written
+            while inner is not None and inner.type == "type":
+                inner = inner.named_children[0] if inner.named_children else None
+            if inner is not None and inner.type == "constrained_type":
+                limit = inner.named_children[-1]
+                while limit is not None and limit.type == "type":
+                    limit = limit.named_children[0] if limit.named_children else None
+                if limit is not None:
+                    yield index, limit
+        return
+    bases = node.child_by_field_name("superclasses")
+    for base in bases.named_children if bases is not None else ():
+        if base.type != "subscript":
+            continue
+        value = base.child_by_field_name("value")
+        if value is None or _text(value, content).rsplit(".", 1)[-1] not in (
+            "Generic",
+            "Protocol",
+        ):
+            continue
+        for index, argument in enumerate(base.children_by_field_name("subscript")):
+            if argument.type == "identifier":
+                yield index, argument
+        return
+
+
+def _module_binding(root, content, name):
+    """The name node a module's own top-level import or class statement
+    binds ``name`` at, else None."""
+    for statement in root.named_children:
+        if statement.type == "class_definition":
+            written = statement.child_by_field_name("name")
+            if written is not None and _text(written, content) == name:
+                return written
+        if statement.type != "import_from_statement":
+            continue
+        for imported in statement.children_by_field_name("name"):
+            written = imported
+            if imported.type == "aliased_import":
+                written = imported.child_by_field_name("alias")
+            if written is None:
+                continue
+            if _text(written, content) == name:
+                if written.type == "dotted_name" and written.named_children:
+                    written = written.named_children[-1]
+                return written
+    return None
+
+
+def _typevar_bound(value, content):
+    """The ``bound=`` of a ``TypeVar(...)`` call, else None."""
+    if value.type != "call":
+        return None
+    arguments = value.child_by_field_name("arguments")
+    for argument in arguments.named_children if arguments is not None else ():
+        if argument.type != "keyword_argument":
+            continue
+        name = argument.child_by_field_name("name")
+        if name is not None and _text(name, content) == "bound":
+            written = argument.child_by_field_name("value")
+            if written is not None and written.type == "string":
+                return None
+            return written
+    return None
+
+
+def _bare_type(written, content):
+    """The name a type annotation names, without ``None`` alternatives
+    (``M | None``, ``Optional[M]``) or quotes, else None."""
+    text = _text(written, content).replace(" ", "").strip("'\"")
+    for wrapper in ("Optional[", "typing.Optional["):
+        if text.startswith(wrapper) and text.endswith("]"):
+            text = text[len(wrapper) : -1]
+    parts = [p for p in text.split("|") if p != "None"]
+    return parts[0] if len(parts) == 1 else None
+
+
+def _instance_parameters(function, content, names):
+    """(name node, index) of each parameter of a method typed as an
+    instance of one of its class's type parameters ``names``."""
+    listed = function.child_by_field_name("parameters")
+    for parameter in listed.named_children if listed is not None else ():
+        if parameter.type not in ("typed_parameter", "typed_default_parameter"):
+            continue
+        name = parameter.child_by_field_name("name") or next(
+            (c for c in parameter.named_children if c.type == "identifier"), None
+        )
+        written = parameter.child_by_field_name("type")
+        if name is None or written is None:
+            continue
+        bare = _bare_type(written, content)
+        if bare in names:
+            yield name, names.index(bare)
+
+
+class _Rows:
+    """Where a value holds instances (rows) of a model a generic class
+    holds: made from it (``self.model(...)``), fetched by a query naming it
+    (``db.query(self.model).get(key)``), returned by a method of the class
+    that makes or fetches them (by its return statements, or typed as the
+    type parameter: ``def one(self, key) -> M``), a parameter typed as the
+    type parameter, or a loop over any of these. Each is followed as a
+    value: a variable through what is assigned to it, a call on ``self``
+    through the method's returns."""
+
+    def __init__(self, references, functions, bodies, fields, parameters, assigned):
+        self.references = references
+        self.functions = functions
+        self.bodies = bodies
+        self.fields = fields
+        self.parameters = parameters
+        self.assigned = assigned
+        self.iterated = {}
+        self.parameters_held = {}
+        self.memo = {}
+        self.changes = {}
+
+    def variable(self, file, line, column, depth=0):
+        found = set()
+        for place in self.references.definition_places(file, line, column) or ():
+            if place in self.memo:
+                found |= self.memo[place]
+                continue
+            self.memo[place] = set()
+            held = set(self.parameters_held.get(place, ()))
+            sources = list(self.assigned.get(place, ()))
+            if place in self.iterated:
+                sources.append(self.iterated[place])
+            for inner_file, value, content in sources:
+                held |= self.expression(inner_file, value, content, depth + 1)
+            self.memo[place] = held
+            found |= held
+        return found
+
+    def expression(self, file, node, content, depth=0):
+        if depth > _DEPTH:
+            return set()
+        if node.type == "identifier":
+            return self.variable(file, *_point(node), depth)
+        found = set()
+        for attribute in _held_attributes(node, content):
+            for symbol in self.references.symbols(file, *_point(attribute)) or ():
+                if symbol in self.fields:
+                    found.add(self.fields[symbol])
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            if current.type in ("lambda", "function_definition"):
+                continue
+            stack.extend(current.named_children)
+            if current.type != "call":
+                continue
+            function = current.child_by_field_name("function")
+            if function is None or function.type != "attribute":
+                continue
+            receiver = function.child_by_field_name("object")
+            name = function.child_by_field_name("attribute")
+            if receiver is None or name is None:
+                continue
+            called = [
+                d
+                for d in self.references.declarations(
+                    file, *_point(name), _text(name, content)
+                )
+                or ()
+                if d.kind != "Class"
+            ]
+            if receiver.type == "identifier" and _text(receiver, content) in (
+                "self",
+                "cls",
+            ):
+                for definition in called:
+                    found |= self.returned(definition, depth + 1)
+                continue
+            if receiver.type == "identifier":
+                # A query held in a variable (``q.filter(...).first()``).
+                found |= self.variable(file, *_point(receiver), depth + 1)
+            if not called:
+                # A library call handed a query held in a variable
+                # (``session.execute(q)``) returns its rows.
+                arguments = current.child_by_field_name("arguments")
+                for argument in (
+                    arguments.named_children if arguments is not None else ()
+                ):
+                    if argument.type == "identifier":
+                        found |= self.variable(file, *_point(argument), depth + 1)
+        return found
+
+    def owner(self, definition):
+        inside = [
+            d
+            for d in self.functions.get(definition.file, ())
+            if d.kind == "Class"
+            and (d.line, d.column) < (definition.line, definition.column)
+            and (definition.end_line, definition.end_column)
+            <= (d.end_line, d.end_column)
+        ]
+        return max(inside, key=lambda d: (d.line, d.column), default=None)
+
+    def returned(self, definition, depth):
+        held = self.bodies.get((definition.file, definition.line, definition.column))
+        if held is None or depth > _DEPTH:
+            return set()
+        file, content, node = held
+        found = set()
+        written = node.child_by_field_name("return_type")
+        cls = self.owner(definition)
+        names = self.parameters.get(cls, ()) if cls is not None else ()
+        if written is not None and _bare_type(written, content) in names:
+            found.add((cls, names.index(_bare_type(written, content))))
+        for expression in _returns(node):
+            found |= self.expression(file, expression, content, depth + 1)
+        return found
+
+    def mutates(self, definition, depth=0):
+        """Whether a method sets its own object's attributes (``self.x =``,
+        ``setattr(self, ...)``, ``self.__init__(...)``), directly or through
+        another method it calls on ``self``."""
+        key = definition.id
+        if key in self.changes:
+            return self.changes[key]
+        self.changes[key] = False
+        held = self.bodies.get((definition.file, definition.line, definition.column))
+        if held is None or depth > 2:
+            return False
+        file, content, node = held
+        changes = False
+        stack = [node.child_by_field_name("body")]
+        while stack and not changes:
+            current = stack.pop()
+            if current is None or current.type in (
+                "function_definition",
+                "class_definition",
+                "lambda",
+            ):
+                continue
+            stack.extend(current.named_children)
+            if current.type in ("assignment", "augmented_assignment"):
+                left = current.child_by_field_name("left")
+                target = (
+                    left.child_by_field_name("object")
+                    if left is not None and left.type == "attribute"
+                    else None
+                )
+                changes = target is not None and _text(target, content) == "self"
+            elif current.type == "call":
+                function = current.child_by_field_name("function")
+                arguments = current.child_by_field_name("arguments")
+                if function is None:
+                    continue
+                if function.type == "identifier" and _text(function, content) == (
+                    "setattr"
+                ):
+                    first = (
+                        arguments.named_children[0]
+                        if arguments is not None and arguments.named_children
+                        else None
+                    )
+                    changes = first is not None and _text(first, content) == "self"
+                elif function.type == "attribute":
+                    receiver = function.child_by_field_name("object")
+                    name = function.child_by_field_name("attribute")
+                    if receiver is None or _text(receiver, content) != "self":
+                        continue
+                    if _text(name, content) == "__init__":
+                        changes = True
+                        continue
+                    changes = any(
+                        self.mutates(d, depth + 1)
+                        for d in self.references.declarations(
+                            file, *_point(name), _text(name, content)
+                        )
+                        or ()
+                        if d.kind != "Class"
+                    )
+        self.changes[key] = changes
+        return changes
+
+
+def _member(functions, bases, cls, name, seen=()):
+    """The method ``name`` of the parsed class ``cls``, else of its bases in
+    order, as Python looks it up."""
+    if cls in seen:
+        return None
+    inside = [
+        d
+        for d in functions.get(cls.file, ())
+        if d.kind != "Class"
+        and (cls.line, cls.column) < (d.line, d.column)
+        and (d.end_line, d.end_column) <= (cls.end_line, cls.end_column)
+        and d.symbol.rsplit(".", 1)[-1] == name
+    ]
+    if inside:
+        return min(inside, key=lambda d: (d.line, d.column))
+    for base, _ in bases.get(cls, ()):
+        found = _member(functions, bases, base, name, seen + (cls,))
+        if found is not None:
+            return found
+    return None
 
 
 def _parameter_names(function, content):
@@ -631,27 +1075,10 @@ def _value_uses(
                     found |= kinds(inner, depth + 1, seen + (definition.id,))
         return found
 
-    def member(cls, name, seen=()):
-        """The method ``name`` of ``cls``, else of its bases in order: a
-        receiver whose class the value flow found, though the index could
-        not type it, looks its method up as Python does."""
-        if cls in seen:
-            return None
-        inside = [
-            d
-            for d in functions.get(cls.file, ())
-            if d.kind != "Class"
-            and (cls.line, cls.column) < (d.line, d.column)
-            and (d.end_line, d.end_column) <= (cls.end_line, cls.end_column)
-            and d.symbol.rsplit(".", 1)[-1] == name
-        ]
-        if inside:
-            return min(inside, key=lambda d: (d.line, d.column))
-        for base, _ in bases.get(cls, ()):
-            found = member(base, name, seen + (cls,))
-            if found is not None:
-                return found
-        return None
+    def member(cls, name):
+        # A receiver whose class the value flow found, though the index
+        # could not type it, looks its method up as Python does.
+        return _member(functions, bases, cls, name)
 
     def methods_of(file, function, content, value):
         """The methods a call ``x.name(...)`` on ``value`` runs."""
