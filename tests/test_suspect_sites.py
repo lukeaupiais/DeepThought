@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from deepthought.analysis.tools.service_contracts import suspects as suspect_sites
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.query import suspects
 
@@ -110,6 +111,84 @@ class SuspectSiteTest(unittest.TestCase):
         )
         self.assertEqual([f for f in found if f[0] == "shared_key"], [])
 
+    def test_two_numbered_files_taking_one_number(self):
+        found, edges, _ = suspect_rows(
+            {
+                "db/migrations/0001_init.up.sql": "create table a (id int);\n",
+                "db/migrations/0001_init.down.sql": "drop table a;\n",
+                "db/migrations/0002_users.up.sql": "create table u (id int);\n",
+                "db/migrations/0003_items.up.sql": "create table i (id int);\n",
+                "db/migrations/0003_tags.up.sql": "create table t (id int);\n",
+                "db/migrations/migrate.go": "package migrations\n",
+            }
+        )
+        numbered = [f for f in found if f[0] == "sequence_number"]
+        self.assertEqual(
+            [(f[1], f[3]) for f in numbered],
+            [
+                (
+                    "db/migrations/0003_items.up.sql",
+                    "number 3 also taken by 0003_tags.up.sql",
+                ),
+                (
+                    "db/migrations/0003_tags.up.sql",
+                    "number 3 also taken by 0003_items.up.sql",
+                ),
+            ],
+        )
+        sources = {
+            e.source_match["qualified_name"]
+            for e in edges
+            if e.target_match["qualified_name"].endswith("sequence_number")
+        }
+        self.assertEqual(
+            sources,
+            {
+                "r::db/migrations/0003_items.up.sql::file",
+                "r::db/migrations/0003_tags.up.sql::file",
+            },
+        )
+
+
+class SequenceCollisionTest(unittest.TestCase):
+    def test_only_folders_numbered_in_order(self):
+        found = suspect_sites.sequence_collisions(
+            [
+                # The halves of one step share its number.
+                "m/000606_keys.up.sql",
+                "m/000606_keys.down.sql",
+                "m/000606_projects.up.sql",
+                "m/000607_more.up.sql",
+                "m/000608_last.up.sql",
+                # A folder with a few numbered files among others is no
+                # sequence.
+                "docs/1_intro.md",
+                "docs/1_setup.md",
+                "docs/2_use.md",
+                "docs/3_api.md",
+                "docs/index.md",
+                "docs/faq.md",
+                "docs/about.md",
+            ]
+        )
+        self.assertEqual(
+            sorted((s.file, s.text) for s in found),
+            [
+                (
+                    "m/000606_keys.down.sql",
+                    "number 606 also taken by 000606_projects.up.sql",
+                ),
+                (
+                    "m/000606_keys.up.sql",
+                    "number 606 also taken by 000606_projects.up.sql",
+                ),
+                (
+                    "m/000606_projects.up.sql",
+                    "number 606 also taken by 000606_keys.down.sql, 000606_keys.up.sql",
+                ),
+            ],
+        )
+
 
 class PathShapeTest(unittest.TestCase):
     def test_a_long_text_that_is_not_a_path_is_turned_down_at_once(self):
@@ -203,6 +282,29 @@ class LookHereTest(unittest.TestCase):
         )
         lines = suspects.lines(found, more)
         self.assertTrue(lines[0].startswith("a.js:3 writes '/api/items/{}'"))
+
+    def test_lists_a_reached_file_taking_another_files_number(self):
+        async def rows(tx, query, **parameters):
+            if query == suspects._REACHED:
+                return []
+            if query == suspects._FILES:
+                return [{"file": "m/0003_items.up.sql"}]
+            if query == suspects._MATCHING:
+                self.assertEqual(parameters["files"], ["m/0003_items.up.sql"])
+                return [
+                    {
+                        "kind": "sequence_number",
+                        "text": "number 3 also taken by 0003_tags.up.sql",
+                        "file": "m/0003_items.up.sql",
+                        "line": 1,
+                    }
+                ]
+            return []
+
+        found, more = asyncio.run(suspects.look_here(None, ["1"], "r", "s", rows=rows))
+        lines = suspects.lines(found, more)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("number 3 also taken by 0003_tags.up.sql", lines[0])
 
 
 if __name__ == "__main__":
