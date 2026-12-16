@@ -34,7 +34,7 @@ import signal
 import subprocess
 import sys
 
-from .path_patterns import matches_any
+from .common.path_patterns import matches_any
 from .go_facts import (
     _cache_directory,
     _environment,
@@ -409,7 +409,7 @@ def _module_settings(environment, root, module, modfiles, go=None):
 def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=None):
     """``_dynamic_calls`` over the repository's modules joined
     (``joined_modules``)."""
-    from . import scratch as scratch_directories
+    from .common import scratch as scratch_directories
 
     from . import go_generated
 

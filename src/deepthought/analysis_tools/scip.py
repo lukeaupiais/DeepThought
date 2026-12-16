@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 import time
 
-from ..path_patterns import matches_any
+from ..common.path_patterns import matches_any
 from .._version import __version__
 from ..graph import compose_graph
 from ..scip import ingest_scip

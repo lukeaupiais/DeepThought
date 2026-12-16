@@ -22,7 +22,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
-from ..canonical_json import json_sha256
+from ..common.canonical_json import json_sha256
 
 logger = logging.getLogger(__name__)
 

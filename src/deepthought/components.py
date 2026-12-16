@@ -16,10 +16,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
-from .path_patterns import matches_any
+from .common.path_patterns import matches_any
 from . import deploy_facts
 from .models import is_relative_file
-from .repo_files import LinkOutsideRepository, open_repository_file
+from .common.repo_files import LinkOutsideRepository, open_repository_file
 from .syntax import extract_go_module
 
 # Manifest file name -> component kind.

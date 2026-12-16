@@ -601,7 +601,7 @@ async def execute(args):
 
     scip_report, scip_indexes, scratch = None, [], None
     if args.command == "index":
-        from .scratch import make_directory, remove_abandoned
+        from .common.scratch import make_directory, remove_abandoned
 
         # Scratch left by killed runs can fill the disk this run needs.
         for path in remove_abandoned():

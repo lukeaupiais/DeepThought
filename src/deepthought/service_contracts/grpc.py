@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 
 from ..definition_files import in_directory, in_file
-from ..path_patterns import matches_any
+from ..common.path_patterns import matches_any
 from ..syntax import identifier, make_parser
 from .web import _js_modules
 
