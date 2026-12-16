@@ -39,8 +39,14 @@ symbol at the method, the class or the name), never the text.
 
 import re
 
-from .folding import PLACEHOLDER, Folder
-from .python_jobs import _arguments, _at, _named, _text, _walk
+from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
+from deepthought.analysis.tools.service_contracts.python_jobs import (
+    _arguments,
+    _at,
+    _named,
+    _text,
+    _walk,
+)
 
 _KINDS = "kafka|confluent|rabbit|nats|redis"
 _METHOD = re.compile(
@@ -283,7 +289,10 @@ def endpoints(file, tree, content, indexed, declared, repository_id, definitions
     """(MessageEndpoints, MessageUnreads) of one Python file: a consume site
     at each subscriber function, a publish site at each publisher function,
     each broker send and each send of a publisher object."""
-    from .messaging import MessageUnread, _Sites
+    from deepthought.analysis.tools.service_contracts.messaging import (
+        MessageUnread,
+        _Sites,
+    )
 
     sites = _Sites(tree, content, repository_id, file, definitions)
     folder = Folder("python", tree.root_node, content)
