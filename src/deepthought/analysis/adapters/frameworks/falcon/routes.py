@@ -15,11 +15,17 @@ parameters. Falcon has no mounting, so the template is the path.
 
 import re
 
-from ..tree_sitter.syntax import identifier
-from .folding import Folder, text
-from .http import PLACEHOLDER, join_paths
-from .model import HttpRoute, Unread
-from .tornado_routes import _Classes, _name_node, _positional, _symbols, _walk
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER, join_paths
+from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
+from deepthought.analysis.tools.service_contracts.tornado_routes import (
+    _Classes,
+    _name_node,
+    _positional,
+    _symbols,
+    _walk,
+)
 
 # scip-python names compiled Falcon wheels under the workspace package, so
 # the module, not the package, says the method is Falcon's; a module the
