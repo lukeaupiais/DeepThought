@@ -135,7 +135,13 @@ def session_edit(c, proposed):
     if op == "add":
         if not target:
             return None
-        return {**edit, "op": "add", "target": target}
+        # The added code's name says which record of a file it joins.
+        return {
+            **edit,
+            "op": "add",
+            "target": target,
+            **({"name": c["name"]} if c.get("name") else {}),
+        }
     if op == "remove":
         return {**edit, "op": "remove", "target": target}
     if op == "replace":

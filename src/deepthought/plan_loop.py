@@ -502,7 +502,7 @@ async def _mechanical(plan):
                         first - n["start"] + 1,
                         last - n["start"] + 1,
                         names,
-                        c["name"],
+                        c["name"].rsplit(".", 1)[-1],
                     )
                     or changed
                 )
@@ -513,7 +513,7 @@ async def _mechanical(plan):
                 left.append(
                     f"{n['file']}:{min(site['lines'] or [n['start']])} "
                     f"{n['name']}: copies the record, but not one member per "
-                    f"element; add {c['name']} by hand"
+                    f"element; add {c['name'].rsplit('.', 1)[-1]} by hand"
                 )
             continue
         old = next(
@@ -3464,6 +3464,7 @@ async def _edit_plan(
         earlier = _changes(record)
         for edit in given:
             c = ov.normal(edit)
+            c.pop("replaces", None)
             c["id"] = _new_id(record) if not added else _bump(added[-1]["id"], record)
             await ov.annotate(
                 service, c, earlier + added, record["repo_url"], record["snapshot_id"]
@@ -3511,6 +3512,14 @@ async def _edit_plan(
             commit = await _commit(
                 record, {"kind": "add_step", "steps": added}, says, author
             )
+        # A step given with replaces=[ids] rewords those steps: they go in
+        # the same change, unless the new wording drops places they broke.
+        kept_steps = await _replace_steps(
+            record, given, refused, bool(added), reason, author
+        )
+        if kept_steps:
+            lines.append(kept_steps)
+            says = "; ".join(lines)
         await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
@@ -3567,11 +3576,37 @@ async def _edit_plan(
                 "the plan has no step " + ", ".join(repr(r) for r in unknown)
             )
         removed = list(dict.fromkeys(removed))
+        lost = _forced_lost(record, removed) if _exact() else []
+        if lost and not (reason or "").strip():
+            # The places a step provably breaks are the graph's to decide,
+            # not the agent's: dropping the step that brought them is a
+            # design choice, so it is made with a reason, never silently.
+            shown = lost[:_WIDE_SHOWN]
+            return {
+                "plan": plan,
+                "not_removed": removed,
+                "says": (
+                    f"Removing {', '.join(removed)} drops {len(lost)} place(s) "
+                    "the graph found must change with "
+                    + ("them" if len(removed) > 1 else "it")
+                    + ": "
+                    + "; ".join(shown)
+                    + (
+                        f"; and {len(lost) - len(shown)} more"
+                        if len(lost) > len(shown)
+                        else ""
+                    )
+                    + ". If the design no longer needs them, remove again with a "
+                    "reason saying what replaces the change; to reword a step, "
+                    "add it again with replaces=[its id] instead."
+                ),
+            }
         for step_id in removed:
             await ps.drop_edit(service, session_id, step_id)
             commit = await _commit(
                 record,
-                {"kind": "remove_step", "step": step_id},
+                {"kind": "remove_step", "step": step_id}
+                | ({"reason": reason.strip()} if lost and reason else {}),
                 f"remove {step_id}",
                 author,
             )
@@ -4477,6 +4512,60 @@ def _noted(reached, decided):
         f"affected: {why}"
         for (area, why), files in sorted(by.items(), key=lambda kv: -len(kv[1]))
     ]
+
+
+async def _replace_steps(plan, given, refused, any_added, reason, author):
+    """Drop the steps the given steps replace; answer with what was kept."""
+    current = _steps(plan)
+    replaced = []
+    for edit in given:
+        ids = edit.get("replaces") or []
+        ids = [ids] if isinstance(ids, str) else list(ids)
+        if not ids or not any_added:
+            continue
+        if any(r.get("target") == edit.get("target") for r in refused):
+            continue
+        replaced += [i for i in ids if i in current and i not in replaced]
+    if not replaced:
+        return ""
+    lost = _forced_lost(plan, replaced) if _exact() else []
+    if lost and not (reason or "").strip():
+        return (
+            f"kept {', '.join(replaced)}: the new wording drops {len(lost)} "
+            f"place(s) it must change ({'; '.join(lost[:_WIDE_SHOWN])}); "
+            "replace again with a reason if the design no longer needs them"
+        )
+    for step_id in replaced:
+        await ps.drop_edit(plan["service"], plan["session_id"], step_id)
+        await _commit(
+            plan,
+            {"kind": "remove_step", "step": step_id}
+            | ({"reason": reason.strip()} if lost and reason else {}),
+            f"remove {step_id} (replaced)",
+            author,
+        )
+    return f"replaced {', '.join(replaced)}"
+
+
+def _forced_lost(plan, removed):
+    """The places the removed steps provably break (their forced sites)
+    that no remaining step forces or changes, as ``file:line name``."""
+    if "session_id" not in plan:
+        return []
+    edits = ps._session(plan["service"], plan["session_id"])["edits"]
+    kept = set()
+    for edit_id, state in edits.items():
+        if edit_id in removed:
+            continue
+        kept.update(state.get("forced") or ())
+        kept.update(state.get("seeds") or ())
+    lost = {}
+    for edit_id in removed:
+        for node, site in ((edits.get(edit_id) or {}).get("forced") or {}).items():
+            if node not in kept:
+                line = min(site.get("lines") or [0])
+                lost[node] = f"{site.get('file')}:{line} {site.get('name')}"
+    return sorted(lost.values())
 
 
 def _dropped(before, after, decided, what):
