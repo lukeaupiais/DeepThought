@@ -42,12 +42,13 @@ it before adding or moving code. `tests/test_layout.py` enforces it.
 
 - Layers import only downwards: `common`, `core`, `storage`, `analysis`
   (engine, plugin tools, adapters), `query`, `planning`, `apps`.
-- Each language and each framework is a self-contained adapter in
+- Analysis tools (`analysis/tools/<tool>/tool.py`) are mechanisms that
+  work across languages: they never name a language or a framework.
+- Each language and each framework is a self-contained plugin in
   `analysis/adapters/languages/<language>/` or
-  `analysis/adapters/frameworks/<framework>/`. An adapter never imports
-  another adapter. Anything shared goes below the adapters, in `core` or
-  `common`.
-- Plugin tools live in `analysis/tools/<tool>/tool.py`.
+  `analysis/adapters/frameworks/<framework>/`. When it loads, it registers
+  what it contributes to the tools. Plugins depend on tools and core, never
+  the other way round, and never on each other.
 - No new modules at the package root. A module never sits beside a folder
   of the same name. Helper programs in other languages go in a `native/`
   folder of the package that runs them.

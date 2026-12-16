@@ -132,6 +132,12 @@ def adapter(name):
     return None
 
 
+def part(name):
+    """'tools', 'engine' or 'adapters' for a module of the analysis layer."""
+    parts = name.split(".")
+    return parts[2] if parts[1:2] == ["analysis"] and len(parts) > 2 else None
+
+
 def violations():
     found = {}
     for path in engine_modules():
@@ -151,10 +157,12 @@ def violations():
                 found[(source, target)] = f"{source_layer} imports {target_layer}"
             elif adapter(target) and adapter(target) != adapter(source):
                 found[(source, target)] = (
-                    "imports another adapter"
+                    "a plugin imports another plugin"
                     if adapter(source)
-                    else "reaches an adapter directly instead of through what it registered"
+                    else "reaches a plugin instead of what it registered"
                 )
+            elif adapter(source) and part(target) == "engine":
+                found[(source, target)] = "a plugin imports the engine"
     return found
 
 
