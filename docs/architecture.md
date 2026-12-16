@@ -133,11 +133,12 @@ analysis/tools/<tool>/
   native/   README.md
 ```
 
-A folder holds at most ten loose modules (`__init__`, `__main__`, `plugin`
-and `tool` not counted). Past that, the files are grouped into named
-sub-packages. Tests mirror the source tree. `tests/test_layout.py` checks
-both rules; `CROWDED_FOLDERS` and `PLUGINS_BEFORE_TEMPLATE` list what has not
-been brought into shape yet, and both lists only shrink.
+A folder holds at most ten loose modules (`__init__`, `__main__`,
+`contributions`, `plugin` and `tool` not counted). Past that, the files are
+grouped into named sub-packages. Tests mirror the source tree.
+`tests/test_layout.py` checks both rules; `CROWDED_FOLDERS` and
+`PLUGINS_BEFORE_TEMPLATE` list what has not been brought into shape yet, and
+both lists only shrink.
 
 ## Pull requests
 
