@@ -441,6 +441,109 @@ def _constructor_value(cls, name, content):
     return found[0].child_by_field_name("right") if count == 1 else None
 
 
+def _constructor_parameters(cls, content):
+    """The parameter nodes of the constructor of ``cls`` (``[]`` without
+    one), None when one is a rest parameter."""
+    body = cls.child_by_field_name("body")
+    constructor = next(
+        (
+            m
+            for m in (body.named_children if body is not None else ())
+            if m.type == "method_definition"
+            and text(m.child_by_field_name("name"), content) == "constructor"
+        ),
+        None,
+    )
+    if constructor is None:
+        return []
+    listed = constructor.child_by_field_name("parameters")
+    found = []
+    for parameter in listed.named_children if listed is not None else ():
+        if parameter.type == "comment":
+            continue
+        pattern = parameter.child_by_field_name("pattern") or parameter
+        if pattern.type in ("rest_pattern", "rest_parameter"):
+            return None
+        if pattern.type == "assignment_pattern":
+            pattern = pattern.child_by_field_name("left")
+        found.append(pattern)
+    return found
+
+
+def _parameter_index(cls, node, content):
+    """The position of the constructor parameter of ``cls`` the identifier
+    ``node`` names, else None."""
+    if node is None or node.type != "identifier":
+        return None
+    listed = _constructor_parameters(cls, content) or ()
+    names = [text(p, content) if p.type == "identifier" else None for p in listed]
+    name = text(node, content)
+    return names.index(name) if names.count(name) == 1 else None
+
+
+def _super_arguments(cls, content):
+    """The argument nodes of the one ``super(...)`` statement written
+    directly in the body of the constructor of ``cls``; None without one,
+    or when an argument is spread."""
+    body = cls.child_by_field_name("body")
+    constructor = next(
+        (
+            m
+            for m in (body.named_children if body is not None else ())
+            if m.type == "method_definition"
+            and text(m.child_by_field_name("name"), content) == "constructor"
+        ),
+        None,
+    )
+    block = constructor.child_by_field_name("body") if constructor else None
+    calls = []
+    for statement in block.named_children if block is not None else ():
+        expression = (
+            statement.named_children[0]
+            if statement.type == "expression_statement" and statement.named_children
+            else None
+        )
+        if (
+            expression is not None
+            and expression.type == "call_expression"
+            and expression.child_by_field_name("function").type == "super"
+        ):
+            calls.append(expression)
+    if len(calls) != 1:
+        return None
+    arguments = calls[0].child_by_field_name("arguments")
+    found = [
+        a
+        for a in (arguments.named_children if arguments is not None else ())
+        if a.type != "comment"
+    ]
+    if any(a.type == "spread_element" for a in found):
+        return None
+    return found
+
+
+def _known_start(value):
+    """``value`` when it is text whose start is known, else None: a value
+    handed through a constructor whose leading part did not fold could
+    match any address ending the same way."""
+    if isinstance(value, str) and value and not value.startswith(PLACEHOLDER):
+        return value
+    return None
+
+
+def _called_value(folder, value, arguments, depth):
+    """What the function ``value`` names returns (folded in ``folder``)
+    with its parameters taking ``arguments``, when that is a string."""
+    function = folder.function_value(value) if value is not None else None
+    if function is None:
+        return None
+    returned = _returned(function.child_by_field_name("body"))
+    if returned is None:
+        return None
+    found = folder.with_arguments(function, arguments).evaluate(returned, depth + 1)
+    return found if isinstance(found, str) else None
+
+
 class _SubclassFields:
     """The values a concrete subclass gives instance members: the
     initializer of the nearest field declaration from the subclass up to
@@ -449,15 +552,96 @@ class _SubclassFields:
     Field initializers and constructor bodies of a subclass run after the
     base constructor returns, so either wins over what the base assigns. A
     member a constructor parameter property declares, or that the declaring
-    module assigns through ``this`` elsewhere, has none."""
+    module assigns through ``this`` elsewhere, has none. A member the
+    constructor of a class above assigns from one of its parameters
+    (``this.baseRoute = baseRoute``) holds what the class below hands that
+    parameter in its ``super(...)`` call (``_handed``)."""
 
-    def __init__(self, folder_of, node, file, above, files):
+    def __init__(self, folder_of, node, file, above, files, top=None):
         self.folder_of = folder_of
         self.node = node
         self.file = file
         self.above = above
         self.files = files
+        # (file, node) of the class whose members are read.
+        self.top = top
         self._values = {}
+
+    def _chain(self):
+        """[(folder, class node)] from the subclass up to the class whose
+        members are read, then on through the bases its own file declares
+        (where that class's code finds a constructor-assigned member)."""
+        found = []
+        node, file = self.node, self.file
+        while node is not None:
+            found.append((self.folder_of(file), node))
+            if node.id not in self.above:
+                break
+            base = self.above[node.id][1]
+            file = self.files.get(base.id)
+            if file is None and self.top is not None and base.id == self.top[1].id:
+                file = self.top[0]
+            node = base if file is not None else None
+        if found and self.top is not None and found[-1][1].id == self.top[1].id:
+            folder, node = found[-1]
+            seen = {node.id}
+            node = folder._base_class(node)
+            while node is not None and node.id not in seen:
+                seen.add(node.id)
+                found.append((folder, node))
+                node = folder._base_class(node)
+        return found
+
+    def _handed(self, name):
+        """(folder, node) of the argument handed through ``super(...)`` calls
+        to the nearest constructor above the subclass that assigns
+        ``this.NAME`` from its parameter (directly, or as a parameter
+        property): the argument each class below passes at that position,
+        followed down while it is that class's own constructor parameter.
+        None when no such chain gives one."""
+        chain = self._chain()
+        for level, (folder, node) in enumerate(chain):
+            if level == 0:
+                continue
+            content = folder.content
+            fields, parameter = folder._fields(node, name)
+            index = None
+            if parameter is not None:
+                listed = _constructor_parameters(node, content) or []
+                pattern = parameter.child_by_field_name("pattern")
+                index = next(
+                    (i for i, p in enumerate(listed) if p.id == pattern.id), None
+                )
+            elif not fields or fields[0].child_by_field_name("value") is None:
+                index = _parameter_index(
+                    node, _constructor_value(node, name, content), content
+                )
+            if index is None:
+                if fields or parameter is not None:
+                    return None  # declared here with a value of its own
+                continue
+            # Down the chain: what each class's super(...) passes there.
+            for below in range(level - 1, -1, -1):
+                handing, cls = chain[below]
+                if _constructor_parameters(cls, handing.content) == [] and not any(
+                    m.type == "method_definition"
+                    and text(m.child_by_field_name("name"), handing.content)
+                    == "constructor"
+                    for m in cls.child_by_field_name("body").named_children
+                ):
+                    if below == 0:
+                        return None
+                    continue  # no constructor: its arguments pass through
+                arguments = _super_arguments(cls, handing.content)
+                if arguments is None or index >= len(arguments):
+                    return None
+                argument = arguments[index]
+                inner = _parameter_index(cls, argument, handing.content)
+                if inner is None or below == 0:
+                    return handing, argument
+                index = inner
+            return None
+        return None
 
     def get(self, name, default=None):
         if name not in self._values:
@@ -493,8 +677,9 @@ class _SubclassFields:
                 else (None, None)
             )
             if node is not None and file is None:
-                return None  # the class whose members are read
-        return None
+                break  # the class whose members are read
+        handed = self._handed(name)
+        return _known_start(handed[0].argument(handed[1])) if handed else None
 
     def called(self, name, arguments, depth=0):
         """What ``this.NAME(...)`` returns for this subclass's instances when
@@ -513,24 +698,19 @@ class _SubclassFields:
                 return None  # a method of its own: not followed here
             if fields:
                 value = fields[0].child_by_field_name("value")
-                function = folder.function_value(value) if value is not None else None
-                if function is None:
-                    return None
-                returned = _returned(function.child_by_field_name("body"))
-                if returned is None:
-                    return None
-                found = folder.with_arguments(function, arguments).evaluate(
-                    returned, depth + 1
-                )
-                return found if isinstance(found, str) else None
+                return _called_value(folder, value, arguments, depth)
             node, file = (
                 (self.above[node.id][1], self.files.get(self.above[node.id][1].id))
                 if node.id in self.above
                 else (None, None)
             )
             if node is not None and file is None:
-                return None
-        return None
+                break
+        # A function handed to the base constructor (super(r, (id) => ...)).
+        handed = self._handed(name)
+        if handed is None:
+            return None
+        return _known_start(_called_value(*handed, arguments, depth))
 
     def __eq__(self, other):
         return self is other
@@ -955,7 +1135,9 @@ class ScriptCalls:
         for subclass_file, node, _ in found:
             if node.type == "abstract_class_declaration":
                 continue
-            given = _SubclassFields(self._folder, node, subclass_file, above, files)
+            given = _SubclassFields(
+                self._folder, node, subclass_file, above, files, top=(file, cls)
+            )
             values.append((given, f"{subclass_file}:{node.start_point.row + 1}"))
         return values
 
