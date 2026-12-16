@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from deepthought import AnalysisResult, check_source_consistency
-from deepthought.models import FileCoverage
+from deepthought.core.models import FileCoverage
 
 
 class ConsistencyCliTests(unittest.TestCase):

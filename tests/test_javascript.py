@@ -9,7 +9,7 @@ import unittest
 
 import deepthought
 from deepthought import analyze_repository
-from deepthought.models import AnalysisResult
+from deepthought.core.models import AnalysisResult
 from deepthought.calls import (
     CALL_IMPORTED_NAME,
     CALL_TS_COMPILER_EXPORT,

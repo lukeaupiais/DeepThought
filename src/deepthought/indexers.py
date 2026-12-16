@@ -34,7 +34,7 @@ from .common import scratch as scratch_directories
 from .components import is_go_vendor
 from .go_callgraph import early_call_graph_running, wait_early
 from .js_dependencies import pnpm_workspace
-from .models import Diagnostic, is_relative_file
+from .core.models import Diagnostic, is_relative_file
 
 PROFILE_VERSION = 2
 
@@ -3437,7 +3437,7 @@ def left_out_packages(run):
 
 def missing_dependencies(run):
     """A Diagnostic naming what the run's indexer could not load, or None."""
-    from .models import Diagnostic
+    from .core.models import Diagnostic
 
     dependencies = run.get("dependencies") or {}
     if dependencies.get("status") not in {"partial", "failed"}:

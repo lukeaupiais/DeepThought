@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.core.tools.evidence import get_rule
 from deepthought.service_contracts import openapi_specs
 from deepthought.service_contracts.http import PLACEHOLDER
 from typescript_ready import needs_typescript

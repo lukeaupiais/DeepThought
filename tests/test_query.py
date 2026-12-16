@@ -17,7 +17,7 @@ from deepthought import (
     ingest_scip,
     query_graph,
 )
-from deepthought.models import Definition, Diagnostic, FileCoverage
+from deepthought.core.models import Definition, Diagnostic, FileCoverage
 from test_graph import FIRST, SECOND, result_for
 
 

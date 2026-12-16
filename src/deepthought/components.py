@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 
 from .common.path_patterns import matches_any
 from . import deploy_facts
-from .models import is_relative_file
+from .core.models import is_relative_file
 from .common.repo_files import LinkOutsideRepository, open_repository_file
 from .syntax import extract_go_module
 

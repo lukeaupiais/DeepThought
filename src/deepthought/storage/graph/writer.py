@@ -29,7 +29,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from ...analysis_tools.evidence import validate_edge_evidence
+from ...core.tools.evidence import validate_edge_evidence
 from ...common.canonical_json import json_sha256
 from .encoding import encode_properties
 

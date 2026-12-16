@@ -41,8 +41,8 @@ from pathlib import Path, PurePosixPath
 
 from .common.path_patterns import matches_any
 from . import codeowners
-from .analysis_tools.contracts import NodeData, RelationshipData
-from .analysis_tools.evidence import EvidenceRule, register_rule
+from .core.tools.contracts import NodeData, RelationshipData
+from .core.tools.evidence import EvidenceRule, register_rule
 from .components import PACKAGE_KINDS, kept_directories
 
 GROUPINGS = ("owner", "namespace", "compose_profile")

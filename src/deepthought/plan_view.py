@@ -477,7 +477,7 @@ def plan_notes(placed):
     rank = {role: i for i, role in enumerate(NOTE_ORDER)}
     reach = {kind: i for i, kind in enumerate(REACH_ORDER)}
 
-    from .source_roles import source_roles
+    from .core.source_roles import source_roles
 
     def order(n):
         # Code that runs comes before tests, examples and generated code

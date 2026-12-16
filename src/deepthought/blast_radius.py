@@ -43,7 +43,7 @@ from .common import call_budget
 from .edge_coverage import EXTERNAL_REASONS
 from . import impact_groups
 from . import observability
-from .source_roles import source_roles
+from .core.source_roles import source_roles
 from .components import PACKAGE_KINDS
 
 # ``tree-sitter.function-literal-value``: code holding a named function

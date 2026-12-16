@@ -36,7 +36,7 @@ import re
 
 from .calls import name_bindings, package_peers
 from .imports import _go_modules, _within
-from .models import AnalysisResult
+from .core.models import AnalysisResult
 
 GO_INTERFACE_METHOD_SET = "tree-sitter.go-interface-method-set"
 

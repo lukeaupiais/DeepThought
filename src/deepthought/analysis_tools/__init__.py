@@ -1,13 +1,13 @@
 """AnalysisTool plugin port; optional grammars remain lazily provisioned."""
 
-from .base import AnalysisTool, ToolCapability, ToolMetadata
-from .contracts import (
+from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from ..core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from .registry import ToolRegistry, register_tool, tool_registry
+from ..core.tools.registry import ToolRegistry, register_tool, tool_registry
 from .tree_sitter import TreeSitterTool
 from .scip import ScipAnalysisTool
 from .components import ComponentsTool

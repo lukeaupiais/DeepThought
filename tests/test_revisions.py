@@ -13,7 +13,7 @@ import unittest
 from uuid import uuid4
 
 import deepthought
-from deepthought.revisions import CommitLink, commit_link, head_commit, is_commit
+from deepthought.core.revisions import CommitLink, commit_link, head_commit, is_commit
 
 GIT = shutil.which("git")
 GIT_ENV = {

@@ -24,15 +24,15 @@ from ..components import (
     enclosing_components,
     scan_components,
 )
-from .base import AnalysisTool, ToolCapability, ToolMetadata
-from .contracts import (
+from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from ..core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from .evidence import EvidenceRule, register_rule
-from .registry import register_tool
+from ..core.tools.evidence import EvidenceRule, register_rule
+from ..core.tools.registry import register_tool
 
 CONTAINS_RULE = register_rule(
     EvidenceRule(
@@ -510,7 +510,7 @@ def bind_shared_settings(nodes, relationships):
     service, so the code reading it reaches the service. Run when tool
     outputs are combined, as the reads come from another tool.
     """
-    from ..source_roles import source_roles
+    from ..core.source_roles import source_roles
 
     by_component, paths, functions = {}, {}, {}
     for node in nodes:

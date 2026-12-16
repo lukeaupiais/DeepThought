@@ -18,7 +18,7 @@ from deepthought.analysis_tools import (
     DataContractTool,
     TreeSitterTool,
 )
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.core.tools.evidence import get_rule
 from deepthought import indexers
 from deepthought.go_facts import GoFacts, GoMissing
 from deepthought.data_contracts import (
