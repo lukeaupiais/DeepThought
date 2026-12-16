@@ -121,6 +121,38 @@ class TypeScriptEngineTest(unittest.TestCase):
         self.assertIn("price(id: string, currency?: string): number;", prices)
         self.assertIn('p.price("a") + f.price("b")', self.read("src/app.ts"))
 
+    def test_a_call_holding_a_variable_of_the_parameter_passes_it(self):
+        (self.root / "src/more.ts").write_text(
+            'import { total } from "./lib/prices";\n\n'
+            "export function held(limit: number): number {\n"
+            "  return total([1], 2);\n"
+            "}\n\n"
+            "export function wrong(limit: string): number {\n"
+            "  return total([3], 4);\n"
+            "}\n"
+        )
+        result = self.done(
+            run(
+                self.root,
+                [
+                    EditRequest(
+                        "add_parameter",
+                        "src/lib/prices.ts",
+                        10,
+                        "total",
+                        parameter=Parameter("limit", type="number", value="0"),
+                    )
+                ],
+            )
+        )
+        more = self.read("src/more.ts")
+        self.assertIn("total([1], 2, limit)", more)
+        self.assertIn("total([3], 4, 0)", more)
+        self.assertIn("total([1], 2, 0)", self.read("src/app.ts"))
+        self.assertIn(
+            "1 calls pass the limit they already hold", result.outcomes[0][1].notes
+        )
+
     def test_constructor_parameter_reaches_new_and_super(self):
         self.done(
             run(

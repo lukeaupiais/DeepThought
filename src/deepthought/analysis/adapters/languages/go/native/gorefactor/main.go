@@ -308,6 +308,7 @@ func addParameter(pkgs []*packages.Package, file string, req request, c changes)
 		return nil, fmt.Errorf("Go has no default parameters: existing calls of %s need the value to pass", req.Name)
 	}
 	members := family(pkgs, fn)
+	passed := map[string]bool{}
 	var notes []string
 	noted := map[string]bool{}
 	for _, pkg := range pkgs {
@@ -341,7 +342,12 @@ func addParameter(pkgs []*packages.Package, file string, req request, c changes)
 					if sel, ok := pkg.TypesInfo.Selections[selector(n.Fun)]; ok && sel.Kind() == types.MethodExpr {
 						at++ // T.M(recv, ...)
 					}
-					if note := pass(fset, name, n, at, *req.Parameter.Value, c); note != "" && !noted[note] {
+					value := *req.Parameter.Value
+					if inScope(pkg, n, req.Parameter) {
+						value = req.Parameter.Name
+						passed[fset.Position(n.Pos()).String()] = true
+					}
+					if note := pass(fset, name, n, at, value, c); note != "" && !noted[note] {
 						noted[note] = true
 						notes = append(notes, note)
 					}
@@ -366,6 +372,9 @@ func addParameter(pkgs []*packages.Package, file string, req request, c changes)
 		}
 	}
 	sort.Strings(notes)
+	if len(passed) > 0 {
+		notes = append(notes, fmt.Sprintf("%d calls pass the %s they already hold", len(passed), req.Parameter.Name))
+	}
 	return notes, nil
 }
 
@@ -798,4 +807,28 @@ func importSpan(src []byte) ([2]int, error) {
 		return [2]int{at, at}, nil
 	}
 	return [2]int{start, end}, nil
+}
+
+// inScope reports whether a variable named like the new parameter, of a
+// type assignable to it, is in scope at call: such a call passes that
+// variable (a caller holding its own ctx passes ctx) instead of the
+// value given for calls that have nothing better.
+func inScope(pkg *packages.Package, call *ast.CallExpr, p parameter) bool {
+	if p.Name == "_" || p.Value != nil && *p.Value == p.Name {
+		return false
+	}
+	scope := pkg.Types.Scope().Innermost(call.Pos())
+	if scope == nil {
+		return false
+	}
+	_, obj := scope.LookupParent(p.Name, call.Pos())
+	v, ok := obj.(*types.Var)
+	if !ok || v.IsField() {
+		return false
+	}
+	want, err := types.Eval(pkg.Fset, pkg.Types, call.Pos(), p.Type)
+	if err != nil || !want.IsType() {
+		return false
+	}
+	return types.AssignableTo(v.Type(), want.Type)
 }
