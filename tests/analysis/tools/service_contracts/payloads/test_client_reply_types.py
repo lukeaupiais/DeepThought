@@ -362,22 +362,25 @@ WRAPPED_BASE_FILES = {
 class WrappedTypeParameterReplyTests(unittest.TestCase):
     def test_the_wrapper_and_the_subclass_type_argument(self):
         # The base class requests a page of its own type parameter: the
-        # reply is the page, and what each subclass gives the parameter.
+        # reply is the page, and what each subclass gives the parameter
+        # sits in the page's items.
         with tempfile.TemporaryDirectory() as directory:
             write(directory, WRAPPED_BASE_FILES)
             output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
         self.assertEqual(
-            sorted({(f, t, r) for f, t, _, _, r in client_side(output)}),
+            sorted({(f, t, v, r) for f, t, _, v, r in client_side(output)}),
             [
                 (
                     "src/base.ts",
                     "Page",
+                    None,
                     "service-contracts.client-reply-type-argument",
                 ),
                 (
                     "src/items.ts",
                     "Item",
-                    "service-contracts.client-reply-type-argument",
+                    "Page.items",
+                    "service-contracts.ts-field-type",
                 ),
             ],
         )
