@@ -3204,7 +3204,7 @@ class DataContractTool(AnalysisTool):
 
         for access in sa_accesses:
             if access.model.startswith(("self.", "cls.")):
-                continue  # A held model: deepthought.sa_generic reads it.
+                continue  # A held model: deepthought.analysis.adapters.frameworks.sqlalchemy.generic_models reads it.
             core = core_table(access)
             if core is not None:
                 target, scip = core
@@ -3333,7 +3333,9 @@ class DataContractTool(AnalysisTool):
             )
         # A generic class's lookups of the model it holds, through each
         # class or call binding it.
-        from ..sa_generic import generic_uses
+        from ..analysis.adapters.frameworks.sqlalchemy.generic_models import (
+            generic_uses,
+        )
 
         sa_generic, sa_counts["generic"] = generic_uses(
             python_trees, result, references, sa_accesses

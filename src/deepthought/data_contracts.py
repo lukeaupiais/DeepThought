@@ -3469,7 +3469,7 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 ):
                     # ``self.model``: the model an attribute holds, named
                     # ``self.model`` and written at ``model`` (see
-                    # ``deepthought.sa_generic``).
+                    # ``deepthought.analysis.adapters.frameworks.sqlalchemy.generic_models``).
                     name = argument.child_by_field_name("attribute")
                     access(
                         node,
