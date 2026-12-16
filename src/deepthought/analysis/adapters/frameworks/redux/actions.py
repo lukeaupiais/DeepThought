@@ -27,8 +27,11 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from .folding import PLACEHOLDER, Folder
-from .python_jobs import _at as _at_any, _walk
+from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
+from deepthought.analysis.tools.service_contracts.python_jobs import (
+    _at as _at_any,
+    _walk,
+)
 
 
 def _at(symbols, file, node):
@@ -361,7 +364,10 @@ def endpoints(
     """(MessageEndpoints, MessageUnreads) of one JavaScript or TypeScript
     file's Redux action sites; ``known`` is what ``reducers`` found across
     the repository."""
-    from .messaging import MessageUnread, _Sites
+    from deepthought.analysis.tools.service_contracts.messaging import (
+        MessageUnread,
+        _Sites,
+    )
 
     sites = _Sites(tree, content, repository_id, file, definitions)
     folder = Folder(language, tree.root_node, content)
@@ -452,7 +458,10 @@ def _returned_lines(function, content):
     """The lines whose values reach what ``function`` returns (its return
     statements' own lines and the assignments they read, element by
     element); () for anything but a function."""
-    from ..tree_sitter.syntax import _return_sources, _value_sources
+    from deepthought.analysis.tools.tree_sitter.syntax import (
+        _return_sources,
+        _value_sources,
+    )
 
     if function.type not in _FUNCTIONS:
         return ()
@@ -800,7 +809,7 @@ class Toolkit:
     ):
         """(MessageEndpoints, MessageUnreads) of one file's creator calls
         and Redux Toolkit case reducers."""
-        from .messaging import _Sites
+        from deepthought.analysis.tools.service_contracts.messaging import _Sites
 
         sites = _Sites(tree, content, repository_id, file, definitions)
         folder = Folder(language, tree.root_node, content)

@@ -109,11 +109,11 @@ from . import (
     redis_pubsub,
     script_jobs,
     script_queues,
-    store_actions,
     store_slices,
     python_signals,
     python_sockets,
 )
+from deepthought.analysis.adapters.frameworks.redux import actions as store_actions
 from deepthought.analysis.adapters.frameworks.temporal import queues as temporal_queues
 from deepthought.analysis.adapters.frameworks.faust import streams as faust_streams
 from deepthought.analysis.adapters.frameworks.faststream import (
