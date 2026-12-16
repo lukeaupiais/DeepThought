@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 import unittest
 
-from deepthought.analysis_tools import ToolRegistry, TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.registry import ToolRegistry
 from deepthought.evaluation import compare, finalize_record, load_scenario, prepare
 
 ROOT = Path(__file__).resolve().parents[1]

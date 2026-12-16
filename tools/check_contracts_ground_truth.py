@@ -346,7 +346,7 @@ def score(corpus, workspace, line_tolerance=3, kind="http", tests=False):
     """Scores of one link kind. Requests and calls from test source files
     (``test_source``) are left out unless ``tests``: the labels cover
     application code."""
-    from deepthought.analysis_tools import ServiceContractTool
+    from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
     tool = ServiceContractTool(Path(workspace))
     output = asyncio.run(tool.analyze("corpus"))

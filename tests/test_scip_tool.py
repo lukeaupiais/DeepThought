@@ -9,7 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from deepthought.analysis_tools import ScipAnalysisTool, ToolCapability, tool_registry
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+from deepthought.core.tools.base import ToolCapability
+from deepthought.analysis.engine.tools import load_tools
 from deepthought.analysis.tools.scip.ingest import ingest_scip
 from deepthought.analysis.tools.scip.indexing import (
     capture_inputs,
@@ -17,6 +19,8 @@ from deepthought.analysis.tools.scip.indexing import (
     validate_index,
 )
 from deepthought.storage.graph.writer import _prepare
+
+tool_registry = load_tools()
 
 PROTOBUF = (
     importlib.util.find_spec("google") is not None

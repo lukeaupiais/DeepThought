@@ -19,7 +19,7 @@ import os
 import tempfile
 from uuid import uuid4
 
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.query.service import GraphQueryService
 from deepthought.analysis.tools.scip.indexers import required_indexes
 from deepthought.storage.graph import Neo4jConnectionManager, setup_schema

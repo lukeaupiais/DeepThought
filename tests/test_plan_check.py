@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 from deepthought.query.service import GraphQueryService
 from deepthought.planning.check import parse_plan

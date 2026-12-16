@@ -10,7 +10,7 @@ import unittest
 
 from deepthought import AnalysisResult, analyze_repository
 from deepthought.core.models import CallSite, Definition
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_SELF_METHOD,
     JAVA_ENCLOSING_METHOD,

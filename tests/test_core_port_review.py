@@ -10,12 +10,12 @@ import unittest
 from uuid import uuid4
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools import (
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
-    TreeSitterTool,
 )
 from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinator,

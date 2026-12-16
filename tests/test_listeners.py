@@ -115,7 +115,9 @@ class ListenSiteTests(unittest.TestCase):
         )
 
     def analyze(self, files):
-        from deepthought.analysis_tools import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -17,11 +17,7 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 
 # Folders at the package root that have not moved yet: packages and the
 # helper programs of root modules.
-LEGACY_ROOT_FOLDERS = frozenset(
-    """
-    analysis_tools
-    """.split()
-)
+LEGACY_ROOT_FOLDERS = frozenset()
 LAYERS = frozenset(
     {"common", "core", "storage", "analysis", "query", "planning", "apps"}
 )

@@ -20,7 +20,7 @@ FAILED = [{"tool": "components", "error": "AttributeError: 'NoneType' object"}]
 
 class FailedToolTests(unittest.TestCase):
     def test_the_snapshot_records_failed_tools(self):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "a.py").write_text("def f():\n    return 1\n")
@@ -66,7 +66,9 @@ class IndexToolFailureTests(unittest.TestCase):
         from uuid import uuid4
 
         from deepthought.apps import graph_cli
-        from deepthought.analysis_tools import tool_registry
+        from deepthought.analysis.engine.tools import load_tools
+
+        tool_registry = load_tools()
 
         repo = "https://github.com/deepthought-tool-failure/" + uuid4().hex
         self.addCleanup(lambda: asyncio.run(self.cleanup(repo)))

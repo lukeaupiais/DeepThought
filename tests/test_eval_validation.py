@@ -10,15 +10,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.analysis_tools import (
-    AnalysisTool,
+from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from deepthought.core.tools.contracts import (
     NodeData,
     StandardizedOutput,
-    ToolCapability,
     ToolExecutionMetadata,
-    ToolMetadata,
-    ToolRegistry,
 )
+from deepthought.core.tools.registry import ToolRegistry
 from deepthought.evaluation import (
     compare,
     finalize_record,

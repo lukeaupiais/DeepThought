@@ -6,7 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
 from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,

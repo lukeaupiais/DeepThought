@@ -44,7 +44,7 @@ def _strip_timing(value):
 def dump(workspace, languages, repository_id="determinism"):
     """The canonical bytes of everything the engine derives from WORKSPACE."""
     import deepthought
-    from deepthought.analysis_tools import TreeSitterTool
+    from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
     from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
     from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
     from deepthought.analysis.tools.tree_sitter.inheritance import (

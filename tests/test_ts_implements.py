@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
 API = """export interface Server {
   getUser(id: string): Promise<string>;

@@ -12,7 +12,8 @@ import test_plan_check
 from test_plan_check import READY
 
 from deepthought.planning import contract_checks, loop as plan_loop
-from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
 

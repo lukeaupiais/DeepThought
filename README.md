@@ -10,9 +10,9 @@ does not advertise the legacy analyzer's broader language and flow capabilities.
 ```python
 import asyncio
 from pathlib import Path
-from deepthought.analysis_tools import tool_registry
+from deepthought.analysis.engine.tools import load_tools
 
-tool = tool_registry.get_tool("tree-sitter", Path("./workspace"))
+tool = load_tools().get_tool("tree-sitter", Path("./workspace"))
 output = asyncio.run(tool.analyze("my-project", languages={"python"}))
 print(output.get_statistics())
 ```

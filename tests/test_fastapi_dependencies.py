@@ -205,7 +205,7 @@ def scip_index(sources, occurrences, directory):
 
 
 def analyze(sources, occurrences):
-    from deepthought.analysis_tools import TreeSitterTool
+    from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
     with (
         tempfile.TemporaryDirectory() as directory,

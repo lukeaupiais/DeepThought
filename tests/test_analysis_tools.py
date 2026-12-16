@@ -11,19 +11,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools import (
-    AnalysisTool,
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
+from deepthought.core.tools.base import AnalysisTool, ToolCapability
+from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
-    ToolCapability,
     ToolExecutionMetadata,
-    ToolRegistry,
-    TreeSitterTool,
-    tool_registry,
 )
+from deepthought.analysis.engine.tools import load_tools
+from deepthought.core.tools.registry import ToolRegistry
 
 from evidence_fixtures import FIXTURE_EVIDENCE
+
+tool_registry = load_tools()
 
 GRAMMARS = all(
     importlib.util.find_spec(name) is not None
@@ -124,12 +125,12 @@ class RegistryTests(unittest.TestCase):
     def test_import_does_not_load_optional_analyzer_or_storage_dependencies(self):
         code = """
 import sys
-import deepthought.analysis_tools as tools
+from deepthought.analysis.engine.tools import load_tools
 import deepthought.storage.graph
 import deepthought.query.service
 import deepthought.apps.graph_cli
 import deepthought.apps.mcp_server
-assert [m.name for m in tools.tool_registry.list_tools()] == ['components', 'data-contracts', 'scip', 'service-contracts', 'tree-sitter']
+assert [m.name for m in load_tools().list_tools()] == ['components', 'data-contracts', 'scip', 'service-contracts', 'tree-sitter']
 for module in ('tree_sitter', 'tree_sitter_python', 'tree_sitter_typescript', 'neo4j', 'mcp', 'torch'):
     assert module not in sys.modules, module
 """

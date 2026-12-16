@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepthought.analysis_tools import DataContractTool
+from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 from deepthought.analysis.tools.data_contracts.tables import sql_text_statement
 from deepthought.analysis.adapters.languages.go.facts import GoFacts
 

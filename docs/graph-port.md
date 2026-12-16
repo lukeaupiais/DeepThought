@@ -7808,7 +7808,7 @@ call and import coverage uses too:
   `unread: 0` is not a proof that every site is in the graph.
 
 The readers per family are `CONTRACT_READERS` in
-`analysis_tools/service_contracts.py`:
+`analysis/tools/service_contracts/tool.py`:
 
 | Family | Languages read |
 | --- | --- |

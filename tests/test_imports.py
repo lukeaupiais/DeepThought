@@ -479,7 +479,7 @@ class ImportSchemaTests(unittest.TestCase):
 class ImportDifferentialTests(unittest.TestCase):
     def test_tree_sitter_import_edges_match_scip_witnessed_file_dependencies(self):
         """Independent check: compiler-backed SCIP indexes of the same fixtures."""
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         for language in ("python", "typescript"):
             with self.subTest(language=language):
@@ -555,7 +555,7 @@ class ImportNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.close()
 
     async def test_file_imports_query_returns_stored_edges_with_evidence(self):
-        from deepthought.analysis_tools import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
         from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:

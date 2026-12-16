@@ -9,7 +9,8 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools import ScipAnalysisTool, TreeSitterTool
+from deepthought.analysis.tools.scip.tool import ScipAnalysisTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.core.tools.contracts import (
     NodeData,
     RelationshipData,

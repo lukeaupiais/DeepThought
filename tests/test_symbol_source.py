@@ -10,7 +10,7 @@ import unittest
 from uuid import uuid4
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.tools.tree_sitter.tool import _declaration_sources
 from deepthought.storage.graph.writer import _prepare
 from deepthought.analysis.tools.tree_sitter.syntax import _signature

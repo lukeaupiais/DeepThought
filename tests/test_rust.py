@@ -18,7 +18,7 @@ from deepthought.analysis.tools.tree_sitter.imports import (
     RUST_USE_REEXPORT,
     resolve_imports,
 )
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.tools.tree_sitter.calls import (
     RUST_CALL_ASSOCIATED,
     RUST_CALL_ENUM_VARIANT,

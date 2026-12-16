@@ -11,7 +11,7 @@ from deepthought import analyze_repository
 from deepthought.analysis.adapters.languages.go import (
     types_implements as go_types_implements,
 )
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.adapters.languages.go.interfaces import (
     GO_INTERFACE_METHOD_SET,
     _import_name,

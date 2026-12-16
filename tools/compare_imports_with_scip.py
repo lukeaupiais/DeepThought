@@ -22,7 +22,7 @@ from pathlib import Path
 import posixpath
 
 import deepthought
-from deepthought.analysis_tools import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
 
 def _package_level(edges, scip):
