@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.service_contracts import store_actions
+from deepthought.analysis.tools.service_contracts import store_actions
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""import { combineReducers } from 'redux';

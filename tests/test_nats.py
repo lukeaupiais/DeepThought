@@ -10,8 +10,8 @@ import unittest
 
 from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts import nats
-from deepthought.service_contracts.messaging import MessageEndpoint
+from deepthought.analysis.tools.service_contracts import nats
+from deepthought.analysis.tools.service_contracts.messaging import MessageEndpoint
 from go_stubs import go_mod, go_stub_files, needs_go
 
 PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

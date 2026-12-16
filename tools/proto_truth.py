@@ -3,7 +3,7 @@
     python tools/proto_truth.py REPO [REPO ...] [--oracle BINARY]
 
 The engine reads .proto files only with protoc
-(``deepthought.service_contracts.protoc.read_protos``). The oracle is
+(``deepthought.analysis.tools.service_contracts.protoc.read_protos``). The oracle is
 github.com/emicklei/proto (``tools/proto_oracle``, built with ``go build``
 when ``--oracle`` is not given), a Go parser that shares no code with
 protoc. For every .proto file git tracks in REPO, both list each rpc as
@@ -79,7 +79,7 @@ def oracle_declarations(oracle, repo, protos):
 
 def engine_declarations(repo, protos):
     """(rpcs, bindings, files read) as the engine's protoc reader reads them."""
-    from deepthought.service_contracts.protoc import read_protos
+    from deepthought.analysis.tools.service_contracts.protoc import read_protos
 
     texts = {p: (repo / p).read_text("utf-8", "replace") for p in protos}
     read = read_protos(repo, protos, texts)

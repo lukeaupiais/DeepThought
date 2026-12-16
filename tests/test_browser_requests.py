@@ -6,8 +6,8 @@ same expression, and page loads (``location.href = url``,
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.web import extract_web
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.web import extract_web
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
 READY = (

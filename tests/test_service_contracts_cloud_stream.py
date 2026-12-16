@@ -624,7 +624,9 @@ public class Integration {
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class HelperBindingTests(unittest.TestCase):
     def test_bindings_through_private_helpers(self):
-        from deepthought.service_contracts.cloud_stream import extract_stream
+        from deepthought.analysis.tools.service_contracts.cloud_stream import (
+            extract_stream,
+        )
         from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         content = HELPERS.encode()

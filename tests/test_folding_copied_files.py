@@ -5,7 +5,7 @@ content object, and equal contents would be one key of a mapping."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.folding import (
     PLACEHOLDER,
     Folder,
     compiler_values,

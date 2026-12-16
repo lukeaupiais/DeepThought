@@ -3,7 +3,7 @@
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.datastores import (
+from deepthought.analysis.tools.service_contracts.datastores import (
     script_addresses,
     script_constructions,
 )

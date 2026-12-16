@@ -5,7 +5,7 @@ to its own callers."""
 import types
 import unittest
 
-from deepthought.service_contracts.script_constants import (
+from deepthought.analysis.tools.service_contracts.script_constants import (
     _NEEDED,
     ScriptCalls,
     ScriptConstants,

@@ -31,7 +31,7 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 # helper programs of root modules.
 LEGACY_ROOT_FOLDERS = frozenset(
     """
-    analysis_tools bufcheck genfiles gocheck oasdiffcheck service_contracts
+    analysis_tools bufcheck genfiles gocheck oasdiffcheck
     """.split()
 )
 LAYERS = frozenset(
@@ -215,6 +215,42 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.data_contracts.tool",
         "deepthought.analysis.adapters.languages.typescript.receivers",
     ): "language and framework parts of the data-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.config_documents",
+        "deepthought.analysis.adapters.languages.python.runtime",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.grpc",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.grpc",
+        "deepthought.analysis.adapters.languages.typescript.dependencies",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.languages.go.callgraph",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.languages.go.facts",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.languages.typescript.callgraph",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.languages.typescript.dependencies",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.languages.typescript.facts",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.languages.typescript.modules",
+    ): "language and framework parts of the service-contracts tool; move into plugins with registration",
 }
 
 

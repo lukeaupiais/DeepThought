@@ -3,7 +3,10 @@
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.datastores import python_candidates, python_uses
+from deepthought.analysis.tools.service_contracts.datastores import (
+    python_candidates,
+    python_uses,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"

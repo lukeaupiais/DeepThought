@@ -8,8 +8,10 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.environment_reads import environment_value
-from deepthought.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.environment_reads import (
+    environment_value,
+)
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 
 from deploy_tools_ready import needs_deploy_tools
 from go_stubs import go_mod, go_stub_files, needs_go

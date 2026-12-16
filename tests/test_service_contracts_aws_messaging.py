@@ -9,7 +9,7 @@ import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.service_contracts import aws_messaging
+from deepthought.analysis.tools.service_contracts import aws_messaging
 
 from go_stubs import go_mod, go_stub_files, needs_go
 from typescript_ready import needs_typescript

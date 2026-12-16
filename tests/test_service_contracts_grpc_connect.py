@@ -10,7 +10,7 @@ import unittest
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
 from deepthought.analysis.tools.data_contracts.tables import satisfies, workspace_links
-from deepthought.service_contracts.connect_clients import (
+from deepthought.analysis.tools.service_contracts.connect_clients import (
     CONNECT_CALL,
     CONNECT_IMPL,
     NEST_CALL,
@@ -764,7 +764,7 @@ class ConnectGoRegistrationTests(unittest.TestCase):
 
     def registrations(self, code):
         from deepthought.analysis.tools.tree_sitter import syntax
-        from deepthought.service_contracts.grpc import go_registrations
+        from deepthought.analysis.tools.service_contracts.grpc import go_registrations
 
         content = code.encode()
         tree = syntax.make_parser("go", ".go").parse(content)
@@ -807,7 +807,10 @@ class ConnectGoPackageTests(unittest.TestCase):
     def test_the_proto_directory_the_package_path_ends_in(self):
         from types import SimpleNamespace
 
-        from deepthought.service_contracts.grpc import ProtoIndex, _service_of_package
+        from deepthought.analysis.tools.service_contracts.grpc import (
+            ProtoIndex,
+            _service_of_package,
+        )
 
         index = ProtoIndex(
             [

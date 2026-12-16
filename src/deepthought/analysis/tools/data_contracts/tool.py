@@ -59,7 +59,7 @@ from deepthought.analysis.adapters.frameworks.typeorm.naming import (
 )
 from ..components.manifests import PACKAGE_KINDS, scan_components
 from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
-from deepthought.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 from .tables import (
     GoType,
     _owner_at,
@@ -185,7 +185,7 @@ from deepthought.analysis.adapters.frameworks.prisma.schema import (
 from ..scip.calls import ScipReferences
 from ..components import deploy_facts
 from ..components.deployments import compose_databases, compose_init_scripts
-from deepthought.service_contracts.spring import (
+from deepthought.analysis.tools.service_contracts.spring import (
     SpringConfig,
     _module_root,
     java_constants,
@@ -3541,7 +3541,9 @@ class DataContractTool(AnalysisTool):
         python_files = {file for file, _, _ in python_trees}
         query_loaders = {}
         if any(q.name for q in sql_queries):
-            from deepthought.service_contracts.web import _python_module_file
+            from deepthought.analysis.tools.service_contracts.web import (
+                _python_module_file,
+            )
 
             python_modules = {}
 

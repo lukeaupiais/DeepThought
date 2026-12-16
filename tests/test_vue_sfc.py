@@ -13,7 +13,7 @@ import unittest
 from deepthought.analysis.adapters.frameworks.vue import sfc as vue_sfc
 from deepthought.analysis.tools.tree_sitter import embedded_scripts
 from deepthought.analysis.tools.data_contracts.tool import DataContractTool
-from deepthought.analysis_tools.service_contracts import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.engine import analyze_repository
 from deepthought.analysis.adapters.languages.typescript.modules import (

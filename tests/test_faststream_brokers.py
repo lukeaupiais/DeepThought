@@ -5,7 +5,7 @@ as the scip-python index names FastStream's API
 import importlib.util
 import unittest
 
-from deepthought.service_contracts import faststream_brokers
+from deepthought.analysis.tools.service_contracts import faststream_brokers
 from test_python_jobs import _Index
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

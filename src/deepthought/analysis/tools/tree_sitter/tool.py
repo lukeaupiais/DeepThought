@@ -58,7 +58,7 @@ from deepthought.analysis.adapters.frameworks.pytest.fixtures import FixtureUse
 from deepthought.analysis.adapters.languages.python.ast_facts import ast_facts
 from deepthought.analysis.adapters.languages.python.runtime import read_ast_facts
 from ..scip import uses as scip_uses
-from deepthought.service_contracts import environment_reads
+from deepthought.analysis.tools.service_contracts import environment_reads
 from ..components.tool import environment_name
 from ..scip import imports as scip_imports
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph

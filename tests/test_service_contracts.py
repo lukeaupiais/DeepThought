@@ -8,7 +8,7 @@ import unittest
 
 from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.service_contracts.http import (
+from deepthought.analysis.tools.service_contracts.http import (
     PLACEHOLDER,
     best_routes,
     join_paths,
@@ -16,7 +16,10 @@ from deepthought.service_contracts.http import (
     request_target,
     route_template,
 )
-from deepthought.service_contracts.resolve import HTTP_PATH, HTTP_SERVICE_PATH
+from deepthought.analysis.tools.service_contracts.resolve import (
+    HTTP_PATH,
+    HTTP_SERVICE_PATH,
+)
 from deepthought.storage.graph.write_coordinator import (
     WriteCoordinatorConfig,
     _combine,

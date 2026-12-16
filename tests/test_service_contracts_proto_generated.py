@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.protoc import (
+from deepthought.analysis.tools.service_contracts.protoc import (
     available,
     declared_types,
     flattened_types,

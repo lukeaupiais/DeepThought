@@ -4,7 +4,7 @@ resolves their calls and option properties to the libraries' declarations."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts import script_queues
+from deepthought.analysis.tools.service_contracts import script_queues
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""import { boss } from './boss';

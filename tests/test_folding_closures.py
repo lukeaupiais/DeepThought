@@ -6,7 +6,7 @@ function's callers in Python, JavaScript/TypeScript and Go alike."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.folding import Folder
+from deepthought.analysis.tools.service_contracts.folding import Folder
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
 READY = (

@@ -7,7 +7,7 @@ import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
 
-from deepthought.service_contracts.protoc import available, read_protos
+from deepthought.analysis.tools.service_contracts.protoc import available, read_protos
 from typescript_ready import needs_typescript
 
 COMMON = """
@@ -106,7 +106,7 @@ class ProtocReaderTests(unittest.TestCase):
     def test_missing_protoc_fails_loudly(self):
         from unittest import mock
 
-        from deepthought.service_contracts import protoc
+        from deepthought.analysis.tools.service_contracts import protoc
 
         with mock.patch.object(protoc, "available", return_value=None):
             with self.assertRaises(protoc.ProtocMissing):
