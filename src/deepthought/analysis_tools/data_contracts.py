@@ -25,13 +25,13 @@ from .. import go_facts as gofacts
 from .. import document_stores
 from .. import ts_modules
 from .. import grammar_gaps
-from ..gorm_naming import NOT_SELECTED as GORM_NOT_SELECTED
-from ..gorm_naming import lookup as gorm_lookup
+from ..analysis.adapters.frameworks.gorm.naming import NOT_SELECTED as GORM_NOT_SELECTED
+from ..analysis.adapters.frameworks.gorm.naming import lookup as gorm_lookup
 from ..sqlc_models import find_configs as find_sqlc_configs
 from ..sqlc_models import match_models as match_sqlc_models
 from ..sqlc_models import model_structs as sqlc_model_structs
 from ..sqlc_models import read_config as read_sqlc_config
-from ..gorm_naming import table_names as gorm_table_names
+from ..analysis.adapters.frameworks.gorm.naming import table_names as gorm_table_names
 from ..analysis.adapters.frameworks.django.naming import (
     column_names as django_column_names,
 )
