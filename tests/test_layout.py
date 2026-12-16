@@ -364,7 +364,7 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.litestar.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.sveltekit",
+        "deepthought.analysis.adapters.frameworks.sveltekit.routes",
         "deepthought.analysis.adapters.frameworks.nextjs.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
@@ -406,6 +406,10 @@ KNOWN_EXCEPTIONS = {
     (
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.starlette.routes",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.sveltekit.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
 
