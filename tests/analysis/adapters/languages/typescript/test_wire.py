@@ -24,6 +24,7 @@ export type ReadItemResponses = {
   '201': Item;
   404: unknown;
 };
+export type Shown = Base & { label: string } & ({ kind: "a"; at: number } | { kind: "b" });
 """
 
 
@@ -47,6 +48,14 @@ class TypeScriptWireTests(unittest.TestCase):
         self.assertEqual(
             members(self.tree, SOURCE, 7, True),
             [("price", 9, "price"), ("owner", 11, "owner")],
+        )
+
+    def test_intersection_literals(self):
+        # "kind" is written in two literals: left out, as the index leaves
+        # it; the named part (Base) is not read here.
+        self.assertEqual(
+            members(self.tree, SOURCE, 20, True),
+            [("label", 20, "label"), ("at", 20, "at")],
         )
 
     def test_replies_by_status_code_are_their_success_bodies(self):
