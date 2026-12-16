@@ -4270,6 +4270,57 @@ class EffectsAndOrderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({r["name"] for r in effects}, {"report"})
         self.assertEqual({r["name"] for r in order}, {"report", "checkout"})
 
+    async def test_effects_naming_data_clear_the_readers_of_other_data(self):
+        repo = "plan-" + uuid4().hex
+        self.repos.append(repo)
+        scope = {"repo_url": repo, "snapshot_id": "s"}
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "CREATE (save:Function $s) SET save.name = 'save', "
+                    "save.file_path = 'store.py' "
+                    "CREATE (orders:Table $s) SET orders.name = 'orders' "
+                    "CREATE (audit:Table $s) SET audit.name = 'audit_log' "
+                    "CREATE (save)-[:WRITES {line: 3}]->(orders) "
+                    "CREATE (save)-[:WRITES {line: 4}]->(audit) "
+                    "CREATE (report:Function $s) SET report.name = 'report', "
+                    "report.file_path = 'report.go' "
+                    "CREATE (report)-[:READS {line: 8}]->(orders) "
+                    "CREATE (trail:Function $s) SET trail.name = 'trail', "
+                    "trail.file_path = 'trail.ts' "
+                    "CREATE (trail)-[:READS {line: 2}]->(audit)",
+                    s=scope,
+                )
+            ).consume()
+            ids = [
+                r["id"]
+                async for r in await session.run(
+                    "MATCH (n {repo_url: $repo, name: 'save'}) "
+                    "RETURN elementId(n) AS id",
+                    repo=repo,
+                )
+            ]
+            cleared = []
+            effects = await plan_statements.reached(
+                session,
+                {"kind": "effects", "data": "audit_log"},
+                ids,
+                [],
+                repo,
+                "s",
+                cleared,
+            )
+            unknown = await plan_statements.reached(
+                session, {"kind": "effects", "data": "payments"}, ids, [], repo, "s"
+            )
+        self.assertEqual({r["name"] for r in effects}, {"trail"})
+        self.assertEqual([r["name"] for r in cleared], ["report"])
+        self.assertIn("audit_log", cleared[0]["proven"])
+        # Naming data the code does not write clears nothing.
+        self.assertEqual({r["name"] for r in unknown}, {"report", "trail"})
+
 
 @unittest.skipUnless(
     os.environ.get("DEEPTHOUGHT_NEO4J_URI"), "Provision isolated Neo4j"

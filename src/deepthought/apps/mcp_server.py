@@ -609,7 +609,11 @@ def create_server(instructions=None):
           before it, changes), input (it needs more from what it is
           given: callers through pass-through callers), every (the
           change applies to every user of one shared declaration:
-          ``of``), or shape (give the header instead). Shape and
+          ``of``), or shape (give the header instead). ``answer`` on
+          range names the one member of the answer that changes, and
+          ``data`` on failure, effects or order the data whose writing
+          changes: users reading only other members or other data are
+          then proven unaffected and left out. Shape and
           failure places are exact (each reads the changed part or
           handles the failure, or not); the others come grouped by how
           they use the changed thing. A step on a data

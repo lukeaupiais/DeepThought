@@ -383,7 +383,37 @@ def _go_failure_last(signature):
     return failure, len(results) > (1 if failure else 0)
 
 
-def value_flow(path, source_code, start_line, lines, names, callee_signature=None):
+# Member access in each grammar: the node kind, and the fields holding the
+# value read from and the member read.
+_MEMBERS = {
+    "attribute": ("object", "attribute"),
+    "member_expression": ("object", "property"),
+    "selector_expression": ("operand", "field"),
+}
+
+
+def _other_member(read, part):
+    """Whether ``read`` (a name holding a call's answer) only reads one
+    member of it, named by none of the dotted segments of ``part``, without
+    calling it: such a read cannot see a change confined to ``part``."""
+    up = read.parent
+    fields = _MEMBERS.get(up.type) if up is not None else None
+    if fields is None:
+        return False
+    held, member = (up.child_by_field_name(f) for f in fields)
+    if held is None or member is None or held.id != read.id:
+        return False
+    if member.text.decode() in str(part).split("."):
+        return False
+    call = up.parent
+    # A method called on the answer works on all of it.
+    function = call.child_by_field_name("function") if call is not None else None
+    return not (_is_call(call) and function is not None and function.id == up.id)
+
+
+def value_flow(
+    path, source_code, start_line, lines, names, callee_signature=None, part=None
+):
     """How the calls to any of ``names`` on ``lines`` reach their caller,
     per channel, followed through the names the caller keeps them in:
     ``{"answer": ..., "failure": ...}``, each ``none`` (never read there),
@@ -394,7 +424,10 @@ def value_flow(path, source_code, start_line, lines, names, callee_signature=Non
     ``error`` it returns last (``callee_signature`` says which results are
     there). ``None`` when the language has no grammar or no such call is
     found. Several calls: the strongest reach per channel wins. ``direct``
-    is true when every such call is itself the value returned."""
+    is true when every such call is itself the value returned. With
+    ``part`` naming the one member of the answer that changes, a read of
+    another member of the held answer is not a read (``members`` is then
+    true when such reads were set aside)."""
     if not source_code or start_line is None or not lines or not names:
         return None
     tree, content = _tree(path, source_code)
@@ -426,16 +459,21 @@ def value_flow(path, source_code, start_line, lines, names, callee_signature=Non
                 callee = node.child_by_field_name("function") if node else None
                 if callee is None or not (callee.start_byte <= start < callee.end_byte):
                     continue
-                got = _channels(node, content, go, failure_last, answers)
+                got = _channels(node, content, go, failure_last, answers, part)
                 got["answers"] = answers
                 got.setdefault("direct", False)
+                got.setdefault("members", False)
                 if out is None:
                     out = got
                 else:
                     out = {
                         k: max(out[k], got[k], key=rank.__getitem__)
                         for k in ("answer", "failure")
-                    } | {"answers": answers, "direct": out["direct"] and got["direct"]}
+                    } | {
+                        "answers": answers,
+                        "direct": out["direct"] and got["direct"],
+                        "members": out["members"] or got["members"],
+                    }
     return out
 
 
@@ -452,7 +490,7 @@ def _nested(call):
     return functions > 1
 
 
-def _channels(call, content, go, failure_last, answers):
+def _channels(call, content, go, failure_last, answers, part=None):
     failure = (READ if _in_try(call) else HANDED) if not go else NONE
     if _nested(call):
         # A function written inside the declaration hands what it returns
@@ -492,6 +530,9 @@ def _channels(call, content, go, failure_last, answers):
             reach[channel] = READ
             continue
         for read in reads:
+            if part and channel == "answer" and _other_member(read, part):
+                reach["members"] = True
+                continue
             if _returned(read) or (
                 channel == "failure" and _passes_failure(read, held, content)
             ):

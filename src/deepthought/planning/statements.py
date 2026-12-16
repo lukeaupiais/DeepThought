@@ -33,6 +33,16 @@ own.
 - ``every``: the same change applies to every user of one shared
   declaration (``of``). Reaches every other user of it.
 
+Two keys narrow a grouped statement to what the rule names, so the graph
+can prove the rest unaffected:
+- ``answer`` (``range``): the one member of the answer that changes, as a
+  dotted path from the answer (``total``, ``page.total``). A caller that
+  reads only other members of what it gets back, without calling them,
+  cannot see the change (``result_use.value_flow``).
+- ``data`` (``failure``, ``effects``, ``order``): the data whose writing
+  changes (a field, column, table or configuration key the code writes).
+  Readers of the other data the code writes cannot see the change.
+
 Shape and failure are exact: each place either reads the changed part or
 handles the failure, or does not. The others change meaning, which only
 the code's intent decides: their places come grouped (``TIERS``).
@@ -190,8 +200,55 @@ _READERS = (
     "MATCH (d)-[k:READS_FIELD|READS_COLUMN|READS|READS_CONFIG]->(v) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "AND NOT elementId(d) IN $ids "
-    "RETURN DISTINCT v.name AS via, k.line AS line, " + _NODE
+    "RETURN DISTINCT v.name AS via, k.line AS line, true AS data, " + _NODE
 )
+
+
+def names_data(part, name):
+    """Whether a change to the data ``part`` can show in a read of the data
+    ``name`` (a field, column, table or configuration key): the same name,
+    one is the other's last dotted segments (``pool`` and ``DataBase.pool``),
+    or one holds the other (a read of ``order`` sees a change to
+    ``order.total``, and a read of ``order.total`` one to ``order``)."""
+    if not part or not name:
+        return False
+    a, b = str(part), str(name)
+    return (
+        a == b
+        or b.endswith("." + a)
+        or a.endswith("." + b)
+        or b.startswith(a + ".")
+        or a.startswith(b + ".")
+    )
+
+
+def _split_data(rows, part):
+    """Rows reached through data, split by ``part`` (a statement's
+    ``data``: one name or a list): when it names at least one thing the
+    code writes, the readers of the other things it writes cannot see the
+    stated change and come back as cleared (their ``proven`` says why);
+    otherwise every row stays."""
+    parts = [p for p in (part if isinstance(part, (list, tuple)) else [part]) if p]
+    data = [r for r in rows if r.get("data")]
+
+    def named(r):
+        return any(names_data(p, r["via"]) for p in parts)
+
+    if not parts or not any(named(r) for r in data):
+        return rows, []
+    kept = [r for r in rows if not r.get("data") or named(r)]
+    said = ", ".join(str(p) for p in parts)
+    cleared = [
+        {
+            **r,
+            "proven": f"reads {r['via']}; the step says only what it does to "
+            f"{said} changes",
+        }
+        for r in data
+        if not named(r)
+    ]
+    return kept, cleared
+
 
 _USERS_OF = (
     "UNWIND $of AS id MATCH (t) WHERE elementId(t) = id "
@@ -326,9 +383,12 @@ async def _rows(tx, query, **params):
     return [r.data() async for r in result]
 
 
-async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
+async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id, cleared=None):
     """The places one statement reaches from the declarations ``ids``
-    (element ids), each ``{"id", "file", "line", "name", "via"}``."""
+    (element ids), each ``{"id", "file", "line", "name", "via"}``. With
+    ``data`` naming data the code writes, a ``failure``, ``effects`` or
+    ``order`` statement says only what it does to that data changes: the
+    readers of the other data it writes go to ``cleared`` instead."""
     scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
     kind = statement["kind"]
     ids = sorted(ids)
@@ -363,7 +423,12 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
         return out
     rows = await _rows(tx, _CLIENTS, ids=ids, **scope)
     if kind in ("failure", "effects", "order"):
-        rows += await _rows(tx, _READERS, ids=ids, **scope)
+        rows, outside = _split_data(
+            rows + await _rows(tx, _READERS, ids=ids, **scope),
+            statement.get("data"),
+        )
+        if cleared is not None:
+            cleared += outside
     if kind == "order" or not rows:
         # What runs before or after the code is decided by its callers;
         # with no contract or data between, a changed answer or failure

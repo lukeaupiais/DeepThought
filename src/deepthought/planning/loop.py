@@ -461,7 +461,9 @@ async def _refresh_stated(plan):
             async with service.driver.session(
                 database=service.database, default_access_mode="READ"
             ) as s:
-                found = await st.reached(s, x, ids, of_ids, repo, snap)
+                outside = []
+                found = await st.reached(s, x, ids, of_ids, repo, snap, outside)
+            proven += [{**r, "step": ident, "statement": x} for r in outside]
             if x["kind"] in ("users", "range", "failure"):
                 # Who uses the changed code, and the callers a changed
                 # answer or check reaches, are sorted by what each does
@@ -477,6 +479,7 @@ async def _refresh_stated(plan):
                     # A failure is exact: a caller that only hands it on is
                     # replaced by its callers, where it is handled.
                     follow=x["kind"] in ("users", "failure"),
+                    answer=x.get("answer") if x["kind"] == "range" else None,
                 )
                 proven += [{**r, "step": ident, "statement": x} for r in cleared]
         except Exception:  # noqa: BLE001 - a statement's reach, never a failure
@@ -497,13 +500,17 @@ async def _refresh_stated(plan):
             r = {
                 k: v
                 for k, v in r.items()
-                if k not in ("passes", "callee_signature", "callee_kind")
+                if k not in ("passes", "callee_signature", "callee_kind", "data")
             }
             if given:
                 r["gives"] = f"{given} {str(x['part']).rsplit('.', 1)[-1]}"
             rows.append(
                 {**r, "step": ident, "statement": x, "tier": st.tier(x["kind"])}
             )
+    # A place one statement of a step clears and another reaches stays to
+    # decide: it is proven unaffected only by everything the step says.
+    reached_by = {(r["step"], r["id"]) for r in rows}
+    proven = [r for r in proven if (r["step"], r["id"]) not in reached_by]
     await _covering_tests(plan, rows)
     plan["stated"] = {"key": key, "rows": rows, "proven": proven}
 
@@ -895,9 +902,9 @@ _FAILURE_WORDS = "acts on whether it failed"
 def _changed_channels(said, go, answers):
     """What of a call a behaviour step changes, by its statements: what the
     call answers (``range``, ``input``, ``shape``), or that and whether it
-    fails (``check``). With none, or ``every``, what it returns: the answer
+    fails (``failure``). With none, or ``every``, what it returns: the answer
     and, in Go, the failure it returns beside it (a thrown failure is a
-    ``check``'s to name). A call with no answer (a Go function returning
+    ``failure``'s to name). A call with no answer (a Go function returning
     only ``error``) changes in its failure whatever is said."""
     said = set(said or ())
     if not said or said - {"range", "input", "shape", "failure"}:
@@ -916,10 +923,12 @@ def _changed_channels(said, go, answers):
     return out
 
 
-def _proof(changed, flow):
+def _proof(changed, flow, answer=None):
     """Why a user that reads none of what changes sees no difference."""
     parts = []
-    if "answer" in changed:
+    if "answer" in changed and flow.get("members"):
+        parts.append(f"reads only other parts of what the call answers than {answer}")
+    elif "answer" in changed:
         parts.append("never reads what the call answers")
     if "failure" in changed:
         parts.append("never reads whether it fails")
@@ -937,7 +946,9 @@ def _proof(changed, flow):
     return said
 
 
-async def _sorted_users(plan, rows, ids, said=(), proven=None, follow=True):
+async def _sorted_users(
+    plan, rows, ids, said=(), proven=None, follow=True, answer=None
+):
     """Sort the users a behaviour step reaches by what each does with the
     changed call, read from its own syntax and followed through the names
     it keeps the call's answer and failure in (``result_use.value_flow``),
@@ -951,7 +962,10 @@ async def _sorted_users(plan, rows, ids, said=(), proven=None, follow=True):
     says what it does (``use``); each user left out goes to ``proven`` with
     the reason (``proven``). With ``follow`` off (the places a statement
     reaches itself), a caller that hands the change back stays listed,
-    saying so, instead of being replaced by its callers."""
+    saying so, instead of being replaced by its callers. With ``answer``
+    naming the one member of the answer that changes (a dotted path from
+    the answer itself), a caller that reads only other members of the
+    answer cannot see the change either."""
     service = plan["service"]
     scope = {"repo_url": plan["repo_url"], "snapshot_id": plan["snapshot_id"]}
     out, seen = [], set(ids)
@@ -984,6 +998,7 @@ async def _sorted_users(plan, rows, ids, said=(), proven=None, follow=True):
                     [r["line"]],
                     [r["via"]],
                     r.get("callee_signature"),
+                    part=answer,
                 )
             if flow is None:
                 out.append({**r, "use": None})
@@ -1011,7 +1026,7 @@ async def _sorted_users(plan, rows, ids, said=(), proven=None, follow=True):
                 else:
                     out.append({**r, "use": _USE_WORDS[result_use_mod.RETURNS]})
             elif proven is not None:
-                proven.append({**r, "proven": _proof(changed, flow)})
+                proven.append({**r, "proven": _proof(changed, flow, answer)})
         if not onward:
             break
         seen |= set(onward)
