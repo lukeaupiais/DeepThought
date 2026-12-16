@@ -186,6 +186,31 @@ class GoEngineTest(unittest.TestCase):
         )
         self.assertFalse(across.outcomes[0][1].done)
 
+    def test_lists_written_one_item_a_line_stay_that_way(self):
+        (self.root / "store/lines.go").write_text(
+            "package store\n\nfunc Lines(\n\ta int,\n\tb int,\n) int {\n\treturn a\n}\n\n"
+            "func use() int {\n\treturn Lines(\n\t\t1,\n\t\t2,\n\t)\n}\n"
+        )
+        self.done(
+            run(
+                self.root,
+                [
+                    EditRequest(
+                        "add_parameter",
+                        "store/lines.go",
+                        3,
+                        "Lines",
+                        parameter=Parameter("c", type="int", value="3"),
+                    )
+                ],
+            )
+        )
+        self.assertEqual(
+            self.read("store/lines.go"),
+            "package store\n\nfunc Lines(\n\ta int,\n\tb int,\n\tc int,\n) int {\n"
+            "\treturn a\n}\n\nfunc use() int {\n\treturn Lines(\n\t\t1,\n\t\t2,\n\t\t3,\n\t)\n}\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

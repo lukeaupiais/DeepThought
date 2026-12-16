@@ -233,6 +233,29 @@ class RopeEngineTest(unittest.TestCase):
             "g(1, z=None)\n",
         )
 
+    def test_lists_written_one_item_a_line_stay_that_way(self):
+        (self.root / "shop/lines.py").write_text(
+            "def f(\n    a,\n    b=1,\n    **kw,\n):\n    return a\n\n\n"
+            "def g(x):\n    return f(\n        x,\n        b=2,\n    )\n"
+        )
+        run(
+            self.root,
+            [
+                EditRequest(
+                    "add_parameter",
+                    "shop/lines.py",
+                    1,
+                    "f",
+                    parameter=Parameter("c", default="None", value="3"),
+                )
+            ],
+        )
+        self.assertEqual(
+            self.read("shop/lines.py"),
+            "def f(\n    a,\n    b=1,\n    c=None,\n    **kw,\n):\n    return a\n\n\n"
+            "def g(x):\n    return f(\n        x,\n        b=2,\n        c=3,\n    )\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

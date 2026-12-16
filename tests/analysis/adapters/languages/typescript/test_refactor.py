@@ -194,6 +194,31 @@ class TypeScriptEngineTest(unittest.TestCase):
         )
         self.assertIn('function area(w, h, unit = "m") {', self.read("lib/geo.js"))
 
+    def test_lists_written_one_item_a_line_stay_that_way(self):
+        (self.root / "src/lines.ts").write_text(
+            "export function f(\n  a: number,\n  b: number,\n): number {\n  return a;\n}\n"
+            "f(\n  1,\n  2,\n);\n"
+        )
+        self.done(
+            run(
+                self.root,
+                [
+                    EditRequest(
+                        "add_parameter",
+                        "src/lines.ts",
+                        1,
+                        "f",
+                        parameter=Parameter("c", type="number", value="3"),
+                    )
+                ],
+            )
+        )
+        self.assertEqual(
+            self.read("src/lines.ts"),
+            "export function f(\n  a: number,\n  b: number,\n  c: number,\n): number {\n"
+            "  return a;\n}\nf(\n  1,\n  2,\n  3,\n);\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -150,11 +150,15 @@ function offsetOf(text, line, name) {
   const lines = text.split("\n");
   if (!line || line < 1 || line > lines.length) return -1;
   const re = new RegExp(`(?<![\\w$])${name.replace(/[$]/g, "\\$")}(?![\\w$])`);
-  const m = re.exec(lines[line - 1]);
-  if (!m) return -1;
-  let at = 0;
-  for (let i = 0; i < line - 1; i++) at += lines[i].length + 1;
-  return at + m.index;
+  // The graph may give the line a declaration's decorators start on.
+  for (let l = line; l <= Math.min(lines.length, line + 20); l++) {
+    const m = re.exec(lines[l - 1]);
+    if (!m) continue;
+    let at = 0;
+    for (let i = 0; i < l - 1; i++) at += lines[i].length + 1;
+    return at + m.index;
+  }
+  return -1;
 }
 
 function nodeAt(sf, pos) {
@@ -184,6 +188,24 @@ function functionAt(sf, pos) {
     return p.initializer;
   }
   return undefined;
+}
+
+// The indentation elements share when each starts a line of its own (a
+// list written one item a line), else null.
+function ownLines(text, starts) {
+  const indents = new Set();
+  for (const at of starts) {
+    const lineStart = text.lastIndexOf("\n", at - 1) + 1;
+    const before = text.slice(lineStart, at);
+    if (lineStart === 0 || before.trim()) return null;
+    indents.add(before);
+  }
+  return indents.size === 1 ? [...indents][0] : null;
+}
+
+function gap(text, nodes, sf) {
+  const indent = ownLines(text, nodes.map((n) => n.getStart(sf)));
+  return indent === null ? ", " : ",\n" + indent;
 }
 
 function isJs(file) {
@@ -305,10 +327,11 @@ function parameters(ls, source, file, pos, request, edits, notes) {
       const js = isJs(s.fileName);
       const written = p.name + (p.type && !js ? `: ${p.type}` : "") + (p.default != null ? ` = ${p.default}` : "");
       const list = f.parameters;
+      const sep = gap(s.text, [...list], s);
       if (index < list.length) {
-        edits.add(s.fileName, list[index].getStart(s), list[index].getStart(s), written + ", ");
+        edits.add(s.fileName, list[index].getStart(s), list[index].getStart(s), written + sep);
       } else if (list.length) {
-        edits.add(s.fileName, list[list.length - 1].getEnd(), list[list.length - 1].getEnd(), ", " + written);
+        edits.add(s.fileName, list[list.length - 1].getEnd(), list[list.length - 1].getEnd(), sep + written);
       } else {
         const open = s.text.indexOf("(", f.name ? f.name.getEnd() : f.getStart(s));
         edits.add(s.fileName, open + 1, open + 1, written);
@@ -403,10 +426,11 @@ function callArgument(s, call, index, request, edits, notes) {
       notes.push(`${where()}: the call leaves out earlier optional arguments; pass ${p.value} by hand`);
       return;
     }
+    const sep = gap(s.text, [...args], s);
     if (index < args.length) {
-      edits.add(s.fileName, args[index].getStart(s), args[index].getStart(s), p.value + ", ");
+      edits.add(s.fileName, args[index].getStart(s), args[index].getStart(s), p.value + sep);
     } else if (args.length) {
-      edits.add(s.fileName, args[args.length - 1].getEnd(), args[args.length - 1].getEnd(), ", " + p.value);
+      edits.add(s.fileName, args[args.length - 1].getEnd(), args[args.length - 1].getEnd(), sep + p.value);
     } else {
       const close = call.getEnd() - 1;
       edits.add(s.fileName, close, close, p.value);

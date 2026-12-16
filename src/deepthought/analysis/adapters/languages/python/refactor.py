@@ -20,6 +20,8 @@ from deepthought.analysis.tools.refactor.model import (
     Outcome,
 )
 
+_NEAR = 20
+
 
 def available():
     try:
@@ -48,12 +50,13 @@ def _offset(text, line, name):
         found = pattern.search(text)
         return found.start() if found else None
     lines = text.split("\n")
-    if not 1 <= line <= len(lines):
-        return None
-    found = pattern.search(lines[line - 1])
-    if not found:
-        return None
-    return sum(len(x) + 1 for x in lines[: line - 1]) + found.start()
+    # The graph may give the line a declaration starts on (its decorators):
+    # the name is on it or a few lines below.
+    for at in range(line, min(len(lines), line + _NEAR) + 1):
+        found = pattern.search(lines[at - 1]) if at >= 1 else None
+        if found:
+            return sum(len(x) + 1 for x in lines[: at - 1]) + found.start()
+    return None
 
 
 def _function(text, offset):
@@ -225,6 +228,19 @@ def _drop(text, start, end, before, after):
     return text[:start] + text[end:]
 
 
+def _own_lines(text, starts):
+    """The indentation the elements starting at ``starts`` share when each
+    is on a line of its own (a list written one item a line), else None."""
+    indents = set()
+    for at in starts:
+        line_start = text.rfind("\n", 0, at) + 1
+        before = text[line_start:at]
+        if line_start == 0 or before.strip():
+            return None
+        indents.add(before)
+    return indents.pop() if len(indents) == 1 else None
+
+
 class _Calls:
     """A rope call changer that edits only what the request changes: the
     parameter in the declaration, and in each call the one argument added
@@ -273,12 +289,15 @@ class _Calls:
                 _span(text, starts, defaults[a.arg])[1] if a.arg in defaults else e
                 for a, (_, e) in zip(_declared(tree), spans, strict=True)
             ]
+            indent = _own_lines(text, [a for a, _ in spans])
             if self.index < len(spans):
                 at = spans[self.index][0]
-                text = text[:at] + written + ", " + text[at:]
+                gap = ",\n" + indent if indent is not None else ", "
+                text = text[:at] + written + gap + text[at:]
             elif spans:
                 at = ends[self.index - 1]
-                text = text[:at] + ", " + written + text[at:]
+                gap = ",\n" + indent if indent is not None else ", "
+                text = text[:at] + gap + written + text[at:]
             else:
                 at = text.index("(") + 1
                 text = text[:at] + written + text[at:]
@@ -349,12 +368,14 @@ class _Calls:
                 written = value
             else:
                 written, slot = f"{self.parameter.name}={value}", len(spans)
+            indent = _own_lines(text, [a for a, _ in spans])
+            gap = ",\n" + indent if indent is not None else ", "
             if slot < len(spans):
                 at = spans[slot][0]
-                text = text[:at] + written + ", " + text[at:]
+                text = text[:at] + written + gap + text[at:]
             elif spans:
                 at = spans[-1][1]
-                text = text[:at] + ", " + written + text[at:]
+                text = text[:at] + gap + written + text[at:]
             else:
                 at = text.rindex(")", 0, len(text) - 1)
                 text = text[:at] + written + text[at:]
