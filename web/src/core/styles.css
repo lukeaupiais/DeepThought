@@ -362,10 +362,12 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-f-stat .is-added { fill: #2e7d32; }
 .dt-f-stat .is-changed { fill: #1565c0; }
 .dt-f-stat .is-removed { fill: #c62828; }
+.dt-f-stat .is-missed { fill: #e65100; }
 .dt-f-undecided { font-size: 13px; font-weight: 600; fill: #6b7280; }
 .dt-f-box.is-added > rect, .dt-f-box.is-here.is-added > rect { stroke: #2e7d32; stroke-width: 3; stroke-dasharray: 6 4; }
 .dt-f-box.is-changed > rect, .dt-f-box.is-here.is-changed > rect { stroke: #1565c0; stroke-width: 3; }
 .dt-f-box.is-removed > rect, .dt-f-box.is-here.is-removed > rect { stroke: #c62828; stroke-width: 3; }
+.dt-f-box.is-missed > rect, .dt-f-box.is-here.is-missed > rect { stroke: #e65100; stroke-width: 3; stroke-dasharray: 3 3; }
 
 /* A plan layer's decisions: notes joined to the boxes they are about. */
 .dt-f-decision { cursor: pointer; }
@@ -387,6 +389,7 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-plankey i.is-added { border-color: #2e7d32; border-style: dashed; }
 .dt-plankey i.is-changed { border-color: #1565c0; }
 .dt-plankey i.is-removed { border-color: #c62828; }
+.dt-plankey i.is-missed { border-color: #e65100; border-style: dotted; }
 .dt-plankey i.is-decision { width: 11px; height: 11px; border: 0; background: #d97706; transform: rotate(45deg); border-radius: 1px; }
 /* On a plan picture a box outside this area keeps a plain outline: dashes mean "new". */
 .dt-focused.is-plan .dt-f-box.is-outside rect, .dt-focused.is-plan .dt-f-box.is-outside path, .dt-focused.is-plan .dt-f-box.is-outside ellipse { stroke-dasharray: none; }

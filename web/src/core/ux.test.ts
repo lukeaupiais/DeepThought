@@ -208,13 +208,22 @@ describe('plan headline', () => {
 
 describe('a plan reads like a diff', () => {
   it('counts decisions to change as changed code and leaves the rest out', () => {
-    expect(diffStat({ added: 1, removed: 2, changed: 3, change: 4, open: 9, covered: 5 })).toEqual({ added: 1, removed: 2, changed: 7, written: 3 });
+    expect(diffStat({ added: 1, removed: 2, changed: 3, change: 4, open: 9, covered: 5 })).toEqual({ added: 1, removed: 2, changed: 7, written: 3, missed: 0 });
+  });
+  it('draws a checked plan file: its edits change, its gaps are missed', () => {
+    const d = diffStat({ edit: 1, gap: 2, covered: 1 });
+    expect(d).toEqual({ added: 0, removed: 0, changed: 1, written: 0, missed: 2 });
+    expect(diffKind(d)).toBe('missed');
+    expect(diffKind(diffStat({ edit: 1, covered: 1 }))).toBe('changed');
+    const w = noteWords([{ role: 'edit', name: 'Load' }, { role: 'gap', name: 'reprice' }], 400);
+    expect(w?.stat.map((x) => x.n)).toEqual(['1 to change', '1 missed by the plan']);
+    expect(w?.note.name).toBe('reprice');
   });
   it('strikes a box out only when everything there is removed', () => {
-    expect(diffKind({ added: 0, removed: 2, changed: 0, written: 0 })).toBe('removed');
-    expect(diffKind({ added: 0, removed: 40, changed: 600, written: 0 })).toBe('changed');
-    expect(diffKind({ added: 3, removed: 0, changed: 0, written: 0 })).toBe('added');
-    expect(diffKind({ added: 0, removed: 0, changed: 0, written: 0 })).toBeNull();
+    expect(diffKind({ added: 0, removed: 2, changed: 0, written: 0, missed: 0 })).toBe('removed');
+    expect(diffKind({ added: 0, removed: 40, changed: 600, written: 0, missed: 0 })).toBe('changed');
+    expect(diffKind({ added: 3, removed: 0, changed: 0, written: 0, missed: 0 })).toBe('added');
+    expect(diffKind({ added: 0, removed: 0, changed: 0, written: 0, missed: 0 })).toBeNull();
   });
   it('notes a box with its stat and the code it is most about', () => {
     const w = noteWords(

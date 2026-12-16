@@ -86,26 +86,34 @@ export interface DiffStat {
   changed: number;
   /** Of `changed`, the pieces the plan already has proposed code for. */
   written: number;
+  /** Places that must change with the plan and that no edit of it names. */
+  missed: number;
 }
 
 export function diffStat(counts: Record<string, number | undefined> | undefined): DiffStat {
   const c = counts ?? {};
-  return { added: c.added ?? 0, removed: c.removed ?? 0, changed: (c.changed ?? 0) + (c.change ?? 0), written: c.changed ?? 0 };
+  // A checked plan file names its own edits ("edit"); a review, the planned
+  // edits a diff carried out ("done"). Both are changes. Places that must
+  // change and no edit names ("gap", or "missing" from a diff) are missed.
+  const changed = (c.changed ?? 0) + (c.change ?? 0) + (c.edit ?? 0) + (c.done ?? 0);
+  return { added: c.added ?? 0, removed: c.removed ?? 0, changed, written: c.changed ?? 0, missed: (c.gap ?? 0) + (c.missing ?? 0) };
 }
 
 export function diffTotal(d: DiffStat): number {
-  return d.added + d.removed + d.changed;
+  return d.added + d.removed + d.changed + d.missed;
 }
 
 /** The kind of change a box shows: added, removed, changed, or none. */
-export function diffKind(d: DiffStat): 'added' | 'removed' | 'changed' | null {
+export function diffKind(d: DiffStat): 'added' | 'removed' | 'changed' | 'missed' | null {
   if (!diffTotal(d)) return null;
+  // A box with places the plan misses shows that first: it is what to fix.
+  if (d.missed) return 'missed';
   if (d.removed && !d.added && !d.changed) return 'removed';
   if (d.added && !d.removed && !d.changed) return 'added';
   return 'changed';
 }
 
-const DIFF_ROLES = ['removed', 'added', 'changed', 'change'];
+const DIFF_ROLES = ['gap', 'missing', 'removed', 'added', 'changed', 'change', 'edit', 'done'];
 
 /** The note beside a box: its diff stat, and the code it is most about. */
 export function noteWords(notes: PlanNote[], room: number, counts?: Record<string, number | undefined>): { stat: { sign: string; n: number | string; kind: string }[]; lines: string[]; note: PlanNote } | null {
@@ -121,6 +129,7 @@ export function noteWords(notes: PlanNote[], room: number, counts?: Record<strin
     { sign: '', n: d.added, kind: 'added', word: 'new' },
     { sign: '', n: d.removed, kind: 'removed', word: 'deleted' },
     { sign: '', n: d.changed, kind: 'changed', word: changeWord },
+    { sign: '', n: d.missed, kind: 'missed', word: 'missed by the plan' },
   ]
     .filter((x) => x.n > 0)
     .map(({ n, kind, word }) => ({ sign: '', n: `${n} ${word}`, kind }));
@@ -371,6 +380,7 @@ function PlanKey({ shown, grey, decisions }: { shown: Set<string>; grey: boolean
       {shown.has('added') && <span><i className="is-added" />New</span>}
       {shown.has('changed') && <span><i className="is-changed" />Changes</span>}
       {shown.has('removed') && <span><i className="is-removed" />Removed</span>}
+      {shown.has('missed') && <span><i className="is-missed" />Must change, not in the plan</span>}
       {grey && <span className="dt-muted">Grey: not touched</span>}
       {decisions && <span><i className="is-decision" />Decision, tap to read</span>}
     </div>
