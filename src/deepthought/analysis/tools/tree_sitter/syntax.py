@@ -2949,11 +2949,12 @@ _LOCAL_DECLARATIONS = {
 }
 
 
-def _decides(node, content, go, cache):
-    """``CallSite.decides`` of the call ``node`` (``result_use.decides``)."""
-    from .result_use import decides
+def _tested(node, content, go, cache):
+    """(``CallSite.decides``, ``CallSite.stops_with``) of the call ``node``
+    (``result_use.tested``)."""
+    from .result_use import tested
 
-    return decides(node, content, go=go, cache=cache)
+    return tested(node, content, go=go, cache=cache)
 
 
 def _result_use(node):
@@ -8320,6 +8321,11 @@ def extract_call_sites(
                 )
                 ordinal = ordinals.get(callee, 0)
                 ordinals[callee] = ordinal + 1
+                decides, stops_with = (
+                    _tested(node, content, go, decisions)
+                    if script or python or go
+                    else (None, None)
+                )
                 sites.append(
                     CallSite(
                         id=identifier(repository_id, file, callee, "Call", ordinal),
@@ -8350,9 +8356,8 @@ def extract_call_sites(
                         result_use=_result_use(node)
                         if script or python or go
                         else None,
-                        decides=_decides(node, content, go, decisions)
-                        if script or python or go
-                        else None,
+                        decides=decides,
+                        stops_with=stops_with,
                         forwards=_forwards(node, content, lines.get(caller))
                         if script or python or go
                         else None,

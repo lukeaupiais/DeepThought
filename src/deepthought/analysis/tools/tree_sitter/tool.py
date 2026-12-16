@@ -1391,6 +1391,7 @@ def _evidence(rule):
 FLOW_KEYS = (
     "result_use",
     "decides",
+    "stops_with",
     "forwards",
     "runs_in",
     "caught",
@@ -1412,6 +1413,8 @@ def _flow(site):
         found["result_use"] = site.result_use
     if site.decides is not None:
         found["decides"] = site.decides
+    if site.stops_with is not None:
+        found["stops_with"] = site.stops_with
     if site.forwards:
         found["forwards"] = list(site.forwards)
     if site.runs_in:
@@ -2133,6 +2136,14 @@ class TreeSitterTool(AnalysisTool):
                                 if site.result_use
                                 else {}
                             ),
+                            # A branch on what a library call answered is
+                            # a check of the caller's, linked or not.
+                            **({"decides": site.decides} if site.decides else {}),
+                            **(
+                                {"stops_with": site.stops_with}
+                                if site.stops_with
+                                else {}
+                            ),
                             **_evidence(UNLINKED_CALL_RULE),
                         },
                     )
@@ -2315,6 +2326,7 @@ class TreeSitterTool(AnalysisTool):
                         **({"lines": list(use.lines)} if use.sites > 1 else {}),
                         **({"returned": True} if use.returned else {}),
                         **({"decides": use.decides} if use.decides else {}),
+                        **({"stops_with": use.stops_with} if use.stops_with else {}),
                         **_produced(use.producer),
                         **_evidence(USE_RULES[use.kind]),
                     },

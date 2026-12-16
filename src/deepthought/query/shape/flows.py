@@ -93,7 +93,8 @@ _FACTS = (
     "RETURN elementId(d) AS id, d.name AS within, "
     "coalesce(d.file_path, d.path) AS file, type(r) AS how, r.line AS line, "
     "r.evidence_type AS evidence, r.decides AS decides, "
-    "r.catch_handling AS handling, x.name AS target, x.reason AS reason, "
+    "r.stops_with AS stops_with, r.catch_handling AS handling, "
+    "coalesce(x.callee, x.name) AS target, x.reason AS reason, "
     "[l IN labels(x) WHERE NOT l IN ['GraphNode', 'Contract']] AS kinds"
 )
 
@@ -155,6 +156,7 @@ def _element(kind, row):
             "what": target,
             "link": how,
             "decides": row["decides"],
+            "stops_with": row.get("stops_with"),
             "handling": row["handling"],
             "within": row["within"],
             "at": place,
@@ -188,7 +190,11 @@ def _kind_of(row):
     if how in CHECK_LINKS:
         return "checks"
     if how == "HAS_UNRESOLVED_CALL":
-        return None if row["reason"] in EXTERNAL_REASONS else "blind"
+        # A library's call whose answer a branch tests is a check; any
+        # other call nothing linked is a blind spot.
+        if row["reason"] in EXTERNAL_REASONS:
+            return "checks" if row["decides"] else None
+        return "blind"
     return None
 
 
@@ -217,9 +223,8 @@ def signature(card):
             continue
         for e in card[kind]:
             if kind == "checks":
-                out.add(
-                    f"checks {e['what']} {e['decides']} {e['handling'] or ''}".strip()
-                )
+                words = [e["what"], e["decides"], e["handling"], e.get("stops_with")]
+                out.add(" ".join(["checks", *(str(w) for w in words if w)]))
             elif kind in ("answers", "takes"):
                 out.add(f"{kind} {e['what']}")
             else:

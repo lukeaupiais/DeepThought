@@ -43,7 +43,7 @@ LAST = 10**9
 
 # Links that are a step where a branch tests what they give (``decides``):
 # a call's answer, a field's or module value's value.
-CHECK_LINKS = ("CALLS", "READS_FIELD", "READS_VALUE")
+CHECK_LINKS = ("CALLS", "HAS_UNRESOLVED_CALL", "READS_FIELD", "READS_VALUE")
 # How each link reads as a step.
 STEP_OF = {
     "READS": "reads",
@@ -86,13 +86,21 @@ def _steps(code, order, effects):
             steps.append(
                 {
                     "kind": "checks",
-                    "target": _tail(effect.get("name")),
+                    # A value or a library call reads better with its owner
+                    # (``HourModel.Hour``, ``session.get``).
+                    "target": (
+                        _tail(effect.get("name"))
+                        if relation == "CALLS"
+                        else effect.get("name")
+                    ),
                     "detail": (
                         ("missing" if what == "failure" else "value")
-                        if relation != "CALLS"
+                        if relation in ("READS_FIELD", "READS_VALUE")
                         else ("fails" if what == "failure" else "answer")
                     ),
                     "stops": stops == "stops",
+                    # The statement the code stops by, as written.
+                    "stops_with": effect.get("stops_with"),
                     "ids": [effect.get("id")],
                     "line": line,
                     # The branch runs after the call returns or the value

@@ -519,6 +519,11 @@ class CallSite:
     # either with ``":stops"`` when a branch it decides leaves the caller.
     # None when no branch tests it, and elsewhere.
     decides: str | None = None
+    # The same calls, where a branch on the value stops: the statement the
+    # first such branch leaves the caller by, as written on one line
+    # (``raise HTTPException(status_code=404)``, ``return nil, ErrClosed``),
+    # cut to ``result_use.STOP_TEXT`` characters. None elsewhere.
+    stops_with: str | None = None
     # The same calls: ``"i:name"`` for each argument at position ``i``
     # (from 0, or ``"name=name"`` for a keyword argument) that is the
     # caller's own parameter ``name`` passed on as it is. None when there is
@@ -1087,6 +1092,8 @@ class AnalysisResult:
                 del item["result_use"]
             if item.get("decides", 0) is None:
                 del item["decides"]
+            if item.get("stops_with", 0) is None:
+                del item["stops_with"]
             if item["forwards"] is None:
                 del item["forwards"]
             if item["runs_in"] is None:
