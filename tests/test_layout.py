@@ -443,6 +443,18 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.redux.slices",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.datastores",
+        "deepthought.analysis.adapters.frameworks.connect.clients",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.grpc",
+        "deepthought.analysis.adapters.frameworks.connect.clients",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.redis_pubsub",
+        "deepthought.analysis.adapters.frameworks.connect.clients",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
 
 

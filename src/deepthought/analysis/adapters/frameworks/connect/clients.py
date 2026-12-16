@@ -32,8 +32,16 @@ from __future__ import annotations
 
 import re
 
-from .grpc import _GRPC_PB, STUB_CALL, GrpcCall, _enclosing
-from ..tree_sitter.syntax import adjacent_decorators, identifier
+from deepthought.analysis.tools.service_contracts.grpc import (
+    _GRPC_PB,
+    STUB_CALL,
+    GrpcCall,
+    _enclosing,
+)
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    adjacent_decorators,
+    identifier,
+)
 
 CONNECT_CALL = "service-contracts.grpc-connect-client-call"
 CONNECT_IMPL = "service-contracts.grpc-ts-service-impl"  # grpc.CONNECT_TS_IMPL
@@ -815,7 +823,10 @@ def providers(scripts, definitions, index):
     ``router.service(X, impl)`` takes) or ts-proto's
     ``XServiceImplementation`` (nice-grpc's ``server.add``). The method
     of C named as an rpc (lowerCamel) serves it."""
-    from .grpc import GrpcHandler, lower_camel
+    from deepthought.analysis.tools.service_contracts.grpc import (
+        GrpcHandler,
+        lower_camel,
+    )
 
     by_file = {}
     for d in definitions:
@@ -905,7 +916,10 @@ def nest_handlers(scripts, definitions, index):
     writes it or in lowerCamel. A class decorated with a function that
     applies GrpcMethod for one service (ts-proto's ``XControllerMethods()``)
     serves each rpc of that service by its method named lowerCamel."""
-    from .grpc import GrpcHandler, lower_camel
+    from deepthought.analysis.tools.service_contracts.grpc import (
+        GrpcHandler,
+        lower_camel,
+    )
 
     by_file = {}
     for d in definitions:

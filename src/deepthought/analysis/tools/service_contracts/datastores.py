@@ -204,7 +204,7 @@ def script_declared_uses(tree, content, file):
     this.redis }``, method ``passed``). Read from the declarations when the
     index names no method there (the client's package was not installed,
     or the client came through a dependency-injection token)."""
-    from .connect_clients import imports
+    from deepthought.analysis.adapters.frameworks.connect.clients import imports
 
     imported = imports(tree.root_node, content)
     clients = {
