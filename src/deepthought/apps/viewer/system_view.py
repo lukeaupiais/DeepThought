@@ -263,6 +263,8 @@ class SystemViews:
         # Inside views of a stored snapshot never change: the last few are
         # kept, since a large component can take a minute to read.
         self._inside_views = OrderedDict()
+        # What changed between two snapshots, for the last few pairs.
+        self._changes = OrderedDict()
         # The same for Lens impact walks, which take up to a minute there.
         self._impacts = OrderedDict()
 
@@ -910,6 +912,22 @@ class SystemViews:
             rows,
             places,
         )
+
+    async def changes(self, repo_url, snapshot_id, base_snapshot_id):
+        """What changed from ``base_snapshot_id`` to ``snapshot_id``
+        (``change_view``), as marks keyed by the ids views give boxes.
+        Kept: two snapshots never change."""
+        from .change_view import read_changes
+
+        _text(base_snapshot_id, "base_snapshot_id")
+        key = (repo_url, snapshot_id, base_snapshot_id)
+        if key not in self._changes:
+            self._changes[key] = await read_changes(
+                self._rows, repo_url, snapshot_id, base_snapshot_id
+            )
+            while len(self._changes) > 8:
+                self._changes.popitem(last=False)
+        return self._changes[key]
 
     async def source(self, repo_url, snapshot_id, path, first=None, last=None):
         """The text of a file of the snapshot (``source_view.read_source``)."""
