@@ -54,7 +54,6 @@ UNCOUNTED = frozenset({"__init__", "__main__", "contributions", "plugin", "tool"
 # this list when it is brought into the template.
 PLUGINS_BEFORE_TEMPLATE = frozenset(
     """
-    frameworks/aspnet
     frameworks/aws_cdk
     frameworks/aws_sdk
     frameworks/connect
@@ -347,10 +346,6 @@ KNOWN_EXCEPTIONS = {
         "deepthought.apps.graph_cli",
         "deepthought.evaluation.neo4j",
     ): "records queries for evaluation runs; the recorder moves into query",
-    (
-        "deepthought.analysis.tools.service_contracts.tool",
-        "deepthought.analysis.adapters.frameworks.aspnet.routes",
-    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.aws_cdk.constructs",

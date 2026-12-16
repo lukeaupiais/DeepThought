@@ -47,7 +47,7 @@ from deepthought.analysis.adapters.languages.typescript import (
     dependencies as js_dependencies,
     facts as ts_facts,
 )
-from .contributions import indexed_route_readers
+from .contributions import file_route_readers, indexed_route_readers
 from . import grpc as grpc_contracts
 from . import jsonrpc as jsonrpc_contracts
 from . import openapi_specs
@@ -154,7 +154,6 @@ from deepthought.analysis.adapters.frameworks.oapi_codegen.clients import (
     generated_requests,
 )
 from .openapi import generated_apis
-from deepthought.analysis.adapters.frameworks.aspnet.routes import extract_aspnet
 from .csharp_http import (
     extract_csharp_requests,
     extract_refit_requests,
@@ -7206,12 +7205,18 @@ class ServiceContractTool(AnalysisTool):
                 )
         tests = {coverage.file for coverage, _, _ in test_sources}
         for coverage, content, tree in sources + test_sources:
+            # Routes that framework plugins read from one file's syntax.
+            file_routes, file_unread = [], []
+            for languages, read in file_route_readers():
+                if coverage.language in languages:
+                    found_routes, found_unread = read(
+                        tree, content, repo_url, coverage.file, result.definitions
+                    )
+                    file_routes.extend(found_routes)
+                    file_unread.extend(found_unread)
             if coverage.language == "csharp":
-                routes_found, _, unread_found = extract_aspnet(
-                    tree, content, repo_url, coverage.file, result.definitions
-                )
                 found = (
-                    routes_found,
+                    [],
                     extract_csharp_requests(
                         tree,
                         content,
@@ -7233,7 +7238,7 @@ class ServiceContractTool(AnalysisTool):
                         if b"interface" in content
                         else []
                     ),
-                    unread_found,
+                    [],
                 )
             elif coverage.language == "php":
                 found = extract_php(
@@ -7338,6 +7343,12 @@ class ServiceContractTool(AnalysisTool):
                         ),
                         spec_operations=spec_operations(),
                     )
+            if file_routes or file_unread:
+                found = (
+                    file_routes + list(found[0]),
+                    found[1],
+                    file_unread + list(found[2]),
+                )
             if coverage.file in tests:
                 requests.extend(
                     dataclasses.replace(r, test_source=True) for r in found[1]
