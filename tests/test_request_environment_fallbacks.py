@@ -33,12 +33,22 @@ FILES = {
         "import client from './client';\n"
         "export const users = () => client.get('/users/me');\n"
     ),
+    # The read kept in a configuration object, the fallback given where
+    # the object's member is read.
+    "web/src/env.ts": "export const ENV = { API: import.meta.env.VITE_API_URL };\n",
+    "web/src/orders.ts": (
+        "import axios from 'axios';\n"
+        "import { ENV } from './env';\n"
+        "const api = axios.create({ baseURL: ENV.API || '/api' });\n"
+        "export const orders = () => api.get('/orders');\n"
+    ),
     "server/package.json": "{}",
     "server/src/app.ts": (
         "import express from 'express';\n"
         "const app = express();\n"
         "app.get('/api/items', (req, res) => res.json([]));\n"
         "app.get('/api/users/me', (req, res) => res.json({}));\n"
+        "app.get('/api/orders', (req, res) => res.json([]));\n"
     ),
 }
 
@@ -64,6 +74,7 @@ class RequestEnvironmentFallbackTests(unittest.TestCase):
             [
                 ("web/src/api.ts", 3, "/api/items"),
                 ("web/src/api.ts", 4, "/api/{?}/raw"),
+                ("web/src/orders.ts", 4, "/api/orders"),
                 ("web/src/users.ts", 2, "/api/users/me"),
             ],
         )
@@ -77,6 +88,7 @@ class RequestEnvironmentFallbackTests(unittest.TestCase):
             linked,
             [
                 ("web/src/api.ts", 3, "service-contracts.http-path"),
+                ("web/src/orders.ts", 4, "service-contracts.http-path"),
                 ("web/src/users.ts", 2, "service-contracts.http-path"),
             ],
         )

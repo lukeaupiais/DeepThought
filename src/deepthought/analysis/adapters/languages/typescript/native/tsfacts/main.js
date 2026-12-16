@@ -712,10 +712,13 @@ function analyze(program, checker, file, seen) {
       (node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
         node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
     ) {
-      const left = environmentName(node.left);
+      // The read may come through a name (ENV.BASE || "/api"); a fallback
+      // given there already is the one it takes.
+      const left = environmentOf(node.left, depth + 1);
       if (left === null) return null;
+      if (left.fallback !== null) return left;
       const fallback = valueOf(node.right, depth + 1);
-      return fallback === null ? null : { env: left, fallback };
+      return fallback === null ? null : { env: left.env, fallback };
     }
     if (ts.isCallExpression(node) && node.arguments.length === 0) {
       const target = called(node);
@@ -730,6 +733,16 @@ function analyze(program, checker, file, seen) {
         ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const &&
         declaration.initializer &&
         ts.isIdentifier(declaration.name)
+      ) {
+        return environmentOf(declaration.initializer, depth + 1);
+      }
+      // A member of a const object no code writes (ENV = {BASE:
+      // import.meta.env.VITE_BASE}), as the value folds read it.
+      if (
+        declaration &&
+        ts.isPropertyAssignment(declaration) &&
+        constObject(declaration.parent) &&
+        !written(declaration.parent, propertyKey(declaration.name))
       ) {
         return environmentOf(declaration.initializer, depth + 1);
       }

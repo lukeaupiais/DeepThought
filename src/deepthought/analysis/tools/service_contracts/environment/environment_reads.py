@@ -482,7 +482,8 @@ class EnvironmentValues:
       ``os``, ``environ`` or ``getenv``.
     - JavaScript and TypeScript: ``process.env.NAME``,
       ``process.env[name]`` and ``import.meta.env.NAME``, and those read
-      with a fallback, ``read || text`` or ``read ?? text``.
+      with a fallback, ``read || text`` or ``read ?? text``, the read also
+      one the compiler follows through names (``ENV.BASE || "/api"``).
     """
 
     def __init__(self, language, root, content, resolve, file=None, aliases=None):
@@ -568,7 +569,16 @@ class EnvironmentValues:
             operator = node.child_by_field_name("operator")
             if operator is None or operator.type not in ("||", "??"):
                 return None
-            name = self._script_read(node.child_by_field_name("left"), folder, depth)
+            left = node.child_by_field_name("left")
+            name = self._script_read(left, folder, depth)
+            if name is None and left is not None:
+                # A read the compiler follows through names (a member of a
+                # configuration object holding import.meta.env.NAME).
+                read = getattr(folder, "compiler_environment", {}).get(
+                    (left.start_byte, left.end_byte)
+                )
+                if read is not None and read[1] is None:
+                    name = read[0]
             if name is None:
                 return None
             fallback = _fallback(
