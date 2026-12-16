@@ -3,7 +3,7 @@
 import importlib.util
 import unittest
 
-from deepthought.document_stores import (
+from deepthought.analysis.tools.data_contracts.document_stores import (
     collection_uses,
     go_calls,
     python_calls,

@@ -40,7 +40,7 @@ import shutil
 import subprocess
 import tempfile
 
-from deepthought.data_contracts import PrismaModel
+from deepthought.analysis.tools.data_contracts.tables import PrismaModel
 from deepthought.common.cache import cache_directory
 from deepthought.common.npm import enclosing_directories, npm_view, read_json
 

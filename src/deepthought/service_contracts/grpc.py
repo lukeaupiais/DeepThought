@@ -1247,7 +1247,7 @@ def typed_handlers(servers, definitions, index):
 def script_resolver(root, files):
     """(file, module) -> the repository script an import names: a relative
     path, a tsconfig ``paths`` alias or a workspace package."""
-    from ..data_contracts import (
+    from ..analysis.tools.data_contracts.tables import (
         read_package_entries,
         read_tsconfig_out,
         read_tsconfig_paths,

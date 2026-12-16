@@ -902,7 +902,7 @@ accesses.
 ### SQL statements
 
 The manifest entry `sql-statements-sqlc-endtoend` scores the engine's SQL
-reader (`deepthought.data_contracts.statement_tables`) statement by statement,
+reader (`deepthought.analysis.tools.data_contracts.tables.statement_tables`) statement by statement,
 with no workspace to fetch. Its labels come from the database engines' own
 parsers, not from the reader under test. `tools/sql_statement_truth.py
 SQLC_TESTDATA` reads sqlc's end-to-end cases (`internal/endtoend/testdata` at

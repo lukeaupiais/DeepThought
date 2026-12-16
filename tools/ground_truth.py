@@ -985,7 +985,7 @@ def score_tables(corpus, workspace, examples=10, cache=None):
     """
     import asyncio
 
-    from deepthought.analysis_tools.data_contracts import DataContractTool
+    from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
     labels = json.loads((CORPUS / corpus["labels"]).read_text("utf-8"))
     language = corpus.get("language", "ruby")
@@ -1091,7 +1091,7 @@ def score_driver_collections(labels, workspace, examples=10):
     """
     import asyncio
 
-    from deepthought.analysis_tools.data_contracts import DataContractTool
+    from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
     output = asyncio.run(
         DataContractTool(Path(workspace)).analyze(
@@ -1148,7 +1148,10 @@ def score_sql_statements(labels, examples=10):
     planner drops (an unused LEFT JOIN), so for SQLite a read the labels do
     not name is not judged.
     """
-    from deepthought.data_contracts import statement_tables, table_key
+    from deepthought.analysis.tools.data_contracts.tables import (
+        statement_tables,
+        table_key,
+    )
 
     found = wrong = missed = 0
     samples = {"wrong": [], "missed": [], "extra": []}
@@ -1290,7 +1293,7 @@ def score_line_tables(
     """
     import asyncio
 
-    from deepthought.analysis_tools.data_contracts import DataContractTool
+    from deepthought.analysis.tools.data_contracts.tool import DataContractTool
 
     output = asyncio.run(
         DataContractTool(Path(workspace)).analyze(

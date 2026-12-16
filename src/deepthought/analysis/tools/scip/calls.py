@@ -445,7 +445,8 @@ def _dotted_name(node):
 
 class ScipReferences:
     """The parsed declarations that SCIP references at written names resolve
-    to, for rules other than call binding (``deepthought.data_contracts``).
+    to, for rules other than call binding
+    (``deepthought.analysis.tools.data_contracts.tables``).
 
     ``indexes`` are pairs of an ingested SCIP index and its receipt digest,
     as ``bind_calls`` takes them, and ``root`` holds the sources."""

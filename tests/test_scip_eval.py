@@ -213,7 +213,7 @@ class CombinedPreparationTests(unittest.TestCase):
 
     def test_contributing_tools_resolve_names_through_the_same_indexes(self):
         import deepthought.evaluation as evaluation
-        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis.tools.data_contracts.tool import DataContractTool
         from deepthought.evaluation.neo4j import prepare_neo4j
 
         runs, given = [], []

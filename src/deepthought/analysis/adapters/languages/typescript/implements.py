@@ -110,7 +110,7 @@ def workspace_packages(root):
     file and its tsconfig.json's outDir and rootDir: an import of the
     package resolves there when it is not installed or not built. A name
     two package.json files carry is left out."""
-    from deepthought.data_contracts import read_tsconfig_out
+    from deepthought.analysis.tools.data_contracts.tables import read_tsconfig_out
 
     root = Path(root)
     found, seen = {}, set()
@@ -187,7 +187,7 @@ def _source(root, path, out, source):
 
 def _out_dir(relative, text):
     """A tsconfig's own ``compilerOptions.outDir``, workspace-relative."""
-    from deepthought.data_contracts import _strip_jsonc
+    from deepthought.analysis.tools.data_contracts.tables import _strip_jsonc
 
     try:
         config = json.loads(_strip_jsonc(text.decode("utf-8", "replace")))
