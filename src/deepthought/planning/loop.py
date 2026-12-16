@@ -353,7 +353,88 @@ def _reached(plan):
             if is_named(out[key], node, [ident]):
                 out[key]["named"] = True
                 out[key]["auto"] = "step"
+    settled = _flow_settled(plan, out)
+    if plan.get("flows"):
+        plan["flows"]["settled"] = [
+            {
+                "place": key,
+                "file": out[key]["place"].file,
+                "line": out[key]["place"].line,
+                "name": out[key]["place"].name,
+                "kind": out[key]["kind"],
+                "how": out[key]["place"].mechanism or "",
+                "steps": sorted(out[key]["steps"]),
+                "flows": flows,
+            }
+            for key, flows in sorted(settled.items())
+        ]
+    for key in settled:
+        del out[key]
     return out
+
+
+# Places a rule or a use reaches that the plan's flows can settle.
+_SETTLE_KINDS = ("stated", "retest")
+
+
+def _flow_settled(plan, rows):
+    """``{anchor: flows}`` of the places the plan leaves alone flow by flow
+    (``_refresh_flows``): a place a rule or a changed use reaches, that no
+    step covers, run by at least one flow and only by flows the plan's
+    layer leaves as they are (same signature, no changed code run, no
+    changed data read, walked to the end), when every flow of the
+    checkout was walked."""
+    flows = plan.get("flows") or {}
+    marks = flows.get("marks")
+    if not marks or not flows.get("whole") or flows.get("key") != _overlay_key(plan):
+        return {}
+    out = {}
+    for key, row in rows.items():
+        if row["kind"] not in _SETTLE_KINDS or row["auto"] or row.get("node") is None:
+            continue
+        found = marks.get(row["node"])
+        if found and all(m is None for m in found):
+            out[key] = len(found)
+    return out
+
+
+async def _refresh_flows(plan):
+    """The marks the plan's layer gives each flow, by the declarations each
+    runs (``layer_checks.flow_changes``), read again once the layer is
+    written for new proposed code (``_overlay_key``)."""
+    from . import layer_checks
+
+    key = _overlay_key(plan)
+    if (plan.get("flows") or {}).get("key") == key:
+        return
+    plan["flows"] = {"key": key}
+    if not _overlay(plan):
+        return
+    try:
+        found = await layer_checks.flow_changes(
+            plan["service"],
+            pl.layer_id(plan["plan_id"], plan["branch"]),
+            node_marks=True,
+        )
+    except Exception:  # noqa: BLE001 - settles places, never a failure
+        return
+    plan["flows"] = {
+        "key": key,
+        "marks": found.get("node_marks") or {},
+        "whole": found.get("whole", False),
+    }
+
+
+def _overlay_key(plan, items=None):
+    """What the plan's proposed code is, as a key: it changes when the
+    snapshot or a step's operation, target or links change."""
+    items = _overlay(plan) if items is None else items
+    return json.dumps(
+        [plan["snapshot_id"]]
+        + [[e["step"], e["op"], e.get("target"), e.get("links")] for e in items],
+        sort_keys=True,
+        default=str,
+    )
 
 
 async def _refresh_holds(plan):
@@ -361,12 +442,7 @@ async def _refresh_holds(plan):
     (``plan_overlay.holds``), read again only when the overlay or the
     snapshot changes."""
     items = _overlay(plan)
-    key = json.dumps(
-        [plan["snapshot_id"]]
-        + [[e["step"], e["op"], e.get("target"), e.get("links")] for e in items],
-        sort_keys=True,
-        default=str,
-    )
+    key = _overlay_key(plan, items)
     cached = plan.get("holds") or {}
     if cached.get("key") == key:
         return
@@ -2889,8 +2965,10 @@ async def _commit(plan, change, message, author="agent"):
 
 
 async def _materialize(plan, reached, decided):
-    """Write the plan's proposed code as its branch's layer."""
+    """Write the plan's proposed code as its branch's layer, then read
+    what it does to the flows."""
     await pl.sync(plan, reached, decided, _overlay(plan))
+    await _refresh_flows(plan)
 
 
 async def _documents(plan):
@@ -5015,6 +5093,9 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
         "branch": branch,
         "steps": list(_steps(record).values()),
         "places": places,
+        # Places a rule or a use reached that every flow running them keeps
+        # as it is under the plan (``_flow_settled``).
+        "settled_by_flow": (record.get("flows") or {}).get("settled") or [],
         "moves": _moves(record, reached),
         "overlay": _overlay(record),
         "documents": [

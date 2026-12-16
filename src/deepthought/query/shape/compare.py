@@ -22,6 +22,8 @@ copies, new nodes and tombstones).
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 from .flows import flow_cards, signature
 
 MARKS = ("proven", "added", "removed", "blind", "look here")
@@ -129,7 +131,9 @@ def compare(base, plan, base_changed, plan_changed):
     }
 
 
-async def flow_changes(base_read, plan_read, touched, visible, **options):
+async def flow_changes(
+    base_read, plan_read, touched, visible, *, node_marks=False, **options
+):
     """``compare`` of the flows ``plan_read`` (a plan layer's checkout)
     and ``base_read`` (the snapshot it sits on) read. ``touched``: the
     keys (qualified names) the layer changes, adds or deletes; ``visible``:
@@ -141,4 +145,65 @@ async def flow_changes(base_read, plan_read, touched, visible, **options):
     base_changed = await _names(base_read, base_nodes, touched)
     plan_nodes = {n for c in plan["flows"] for n in c["nodes"]} & set(visible)
     plan_changed = await _names(plan_read, plan_nodes)
-    return compare(base, plan, base_changed, plan_changed)
+    found = compare(base, plan, base_changed, plan_changed)
+    if node_marks:
+        found["node_marks"] = marks_by_node(plan, found)
+        found["whole"] = not plan["uncalled_omitted"]
+    return found
+
+
+def reached_flows(cards, seeds):
+    """The flows a change in the flows ``seeds`` (ids) can reach through
+    what flows share, followed until nothing more is reached: data one
+    writes and another reads or checks, and a contract one sends to and
+    another serves (the server's input and the sender's answer both
+    change)."""
+    readers, servers, senders = defaultdict(set), defaultdict(set), defaultdict(set)
+    for card in cards:
+        for entry in card["reads"] + card["checks"]:
+            readers[entry["what"]].add(card["id"])
+        contract = (card.get("start") or {}).get("contract")
+        if contract:
+            servers[contract].add(card["id"])
+        for entry in card["sends"]:
+            senders[entry["what"]].add(card["id"])
+    by_id = {card["id"]: card for card in cards}
+    reached, todo = set(seeds), list(seeds)
+    while todo:
+        card = by_id.get(todo.pop())
+        if card is None:
+            continue
+        nxt = set()
+        for entry in card["writes"]:
+            nxt |= readers[entry["what"]]
+        for entry in card["sends"]:
+            nxt |= servers[entry["what"]]
+        contract = (card.get("start") or {}).get("contract")
+        if contract:
+            nxt |= senders[contract]
+        for other in nxt - reached:
+            reached.add(other)
+            todo.append(other)
+    return reached
+
+
+def marks_by_node(plan, found):
+    """``{element id: [mark, ...]}``: for each declaration the plan's flows
+    run, the mark of each flow that runs it: None when the change leaves
+    the flow as it is and no flow it shares data or a contract with,
+    directly or through others, is marked (``reached_flows``); ``"reached"``
+    when one is; ``"cut"`` when its walk stopped short (what it runs past
+    that point is unknown). A declaration the change leaves alone has the
+    same element id in the plan checkout as in the snapshot."""
+    mark_of = {e["id"]: e["mark"] for e in found["flows"]}
+    reached = reached_flows(plan["flows"], set(mark_of))
+    out = {}
+    for card in plan["flows"]:
+        mark = mark_of.get(card["id"])
+        if mark is None and card["id"] in reached:
+            mark = "reached"
+        if mark is None and not card.get("complete", True):
+            mark = "cut"
+        for node in card["nodes"]:
+            out.setdefault(node, []).append(mark)
+    return out
