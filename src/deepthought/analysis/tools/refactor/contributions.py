@@ -12,6 +12,12 @@ its op.
   created and deleted files there, and returns an ``Outcome``. It must
   leave the workspace as it found it when it returns ``done=False``.
 
+``FORMATTERS``: a ``Formatter`` for a code formatter a language's code is
+kept in. After the engines' edits, each changed file whose text before
+the edits was already exactly what a formatter makes of it (so the
+project keeps it in that formatter's style) is formatted again; a file
+the project does not keep formatted keeps the engines' text.
+
 ``GENERATORS``: a ``CodeGenerator`` for a code generator a repository
 configures (a framework's or a language's own). ``find(root)`` returns a
 ``Generation`` for each configuration of it in the repository at
@@ -26,6 +32,7 @@ from deepthought.core.plugins import plugin_registry
 
 ENGINES = "refactor.engines"
 GENERATORS = "refactor.generators"
+FORMATTERS = "refactor.formatters"
 
 
 @dataclass(frozen=True)
@@ -81,3 +88,26 @@ class CodeGenerator:
 def generators():
     """``(plugin, CodeGenerator)`` for each generator, in plugin load order."""
     return tuple((c.plugin, c.value) for c in plugin_registry.contributions(GENERATORS))
+
+
+@dataclass(frozen=True)
+class Formatter:
+    """``tool``: the formatter's name. ``suffixes``: the file suffixes it
+    formats. ``format(root, path, text)``: ``text`` as the formatter
+    writes the file at ``path`` (relative to ``root``, whose settings it
+    reads), or None when it cannot run or the text does not parse."""
+
+    tool: str
+    suffixes: tuple[str, ...]
+    format: Callable
+
+
+def formatters_for(path):
+    """The formatters for ``path``'s suffix, in plugin load order."""
+    name = path.rsplit("/", 1)[-1]
+    suffix = "." + name.rsplit(".", 1)[-1] if "." in name else ""
+    return tuple(
+        c.value
+        for c in plugin_registry.contributions(FORMATTERS)
+        if suffix in c.value.suffixes
+    )

@@ -13,7 +13,7 @@ It adds nothing to the graph, so it has no `tool.py`: the planner calls
 | Module | Does |
 | --- | --- |
 | `model.py` | `EditRequest` (op, declaration, arguments), `Outcome`, `Result` |
-| `contributions.py` | The `RefactorEngine` interface and its registry |
+| `contributions.py` | The `RefactorEngine`, `CodeGenerator` and `Formatter` interfaces and their registries |
 | `run.py` | Runs requests in a workspace (or a copy of it, `run_on_copy`) and records them as one patch |
 | `generate.py` | `regenerate`: runs again every generator the repository configures to read a changed contract (buf built in; others from plugins) |
 
@@ -23,11 +23,18 @@ It adds nothing to the graph, so it has no `tool.py`: the planner calls
 | --- | --- | --- |
 | `refactor.engines` | `RefactorEngine(tool, suffixes, operations, edit, available)` | language plugins |
 | `refactor.generators` | `CodeGenerator(tool, find)`; `find(root)` gives `Generation(config, inputs, command, cwd)` | language and framework plugins (go:generate, sqlc, OpenAPI Generator, GraphQL Code Generator) |
+| `refactor.formatters` | `Formatter(tool, suffixes, format)`; `format(root, path, text)` gives the text formatted | language plugins (black, gofmt) |
 
 `edit(root, request)` performs one request in the workspace with the
 language's own tool and returns an `Outcome`. A request an engine cannot
 perform safely is declined with the reason (for example a parameter added
 without a value for existing callers to pass), never guessed.
+
+After the edits, a changed file is formatted again with the formatter its
+project keeps it in: the first contributed formatter whose output was
+exactly the file's text before the edits. So a long signature wraps as the
+project's formatter wraps it, and a file kept in another style (or none)
+keeps the engine's text.
 
 A contract is not edited on its generated ends: after its text changes,
 `regenerate` runs the generator the repository configures, with that

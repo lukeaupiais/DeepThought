@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .contributions import engine_for
+from .contributions import engine_for, formatters_for
 from .generate import regenerate
 from .model import REGENERATE, Outcome, Result
 
@@ -61,6 +61,39 @@ def _snapshot(store, root):
 
 
 _NOT_COPIED = (".git", "node_modules")
+
+
+def _reformat(store, root, before):
+    """Format each file the edits changed with the formatter its project
+    keeps it in: the first whose output was the file's text before the
+    edits. A file no formatter left unchanged keeps the edited text."""
+    edited = _snapshot(store, root)
+    changed = _git(
+        store,
+        root,
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=M",
+        before,
+        edited,
+    )
+    for name in filter(None, changed.split("\n")):
+        kept = formatters_for(name)
+        if not kept:
+            continue
+        original = _git(store, root, "show", f"{before}:{name}")
+        path = Path(root) / name
+        with open(path, encoding="utf-8", newline="") as handle:
+            text = handle.read()
+        for formatter in kept:
+            if formatter.format(root, name, original) != original:
+                continue
+            formatted = formatter.format(root, name, text)
+            if formatted is not None:
+                with open(path, "w", encoding="utf-8", newline="") as handle:
+                    handle.write(formatted)
+            break
 
 
 def run_on_copy(root, requests):
@@ -127,6 +160,7 @@ def run(root, requests):
             except Exception as error:  # noqa: BLE001 - reported per request
                 outcome = Outcome(False, f"{engine.tool} failed: {error}")
             outcomes.append((request, outcome))
+        _reformat(store, root, before)
         after = _snapshot(store, root)
         patch = _git(store, root, "diff", "--no-color", "--binary", before, after)
         files = [
