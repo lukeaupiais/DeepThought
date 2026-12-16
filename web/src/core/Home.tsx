@@ -4,6 +4,7 @@ import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { CodePane, type CodeSpot } from './CodePane';
 import { Panel, repoName } from './Panel';
+import { Search, type Jump } from './Search';
 import type { Repository } from './view';
 
 export interface HomeProps {
@@ -35,6 +36,20 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
   // in it that the picture follows, as it would an editor's cursor.
   const [code, setCode] = useState<CodeSpot | null>(null);
   const [follow, setFollow] = useState<CodeSpot | null>(null);
+  // Go to anything: Ctrl-K or Cmd-K, or / outside a text field.
+  const [searching, setSearching] = useState(false);
+  const [jump, setJump] = useState<(Jump & { at: number }) | null>(null);
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+      if (((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !typing)) {
+        e.preventDefault();
+        setSearching(true);
+      }
+    };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
   const shown = useMemo<HostBridge>(
     () =>
       bridge.canOpenFiles
@@ -62,6 +77,7 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
     setChosen(url);
     setCode(null);
     setFollow(null);
+    setJump(null);
     const params = new URLSearchParams(window.location.search);
     params.set('repo', url);
     window.history.replaceState(null, '', `?${params}`);
@@ -81,7 +97,22 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
         ) : (
           <span className="dt-home-repo">{repoName(repo.repo_url)}</span>
         )}
+        <button type="button" className="dt-home-search" onClick={() => setSearching(true)} title="Go to anything (Ctrl-K)">
+          Go to… <kbd>Ctrl K</kbd>
+        </button>
       </header>
+      {searching && (
+        <Search
+          client={client}
+          repo={repo.repo_url}
+          snapshot={repo.snapshot_id}
+          onClose={() => setSearching(false)}
+          onPick={(to) => {
+            setJump({ ...to, at: Date.now() });
+            if (to.to === 'code') shown.openFile(to.path, to.line);
+          }}
+        />
+      )}
       <div className="dt-home-body">
         <Panel
           key={`${repo.repo_url}\n${repo.snapshot_id}`}
@@ -93,6 +124,7 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
           start={{ level: 'system' }}
           cursor={bridge.canOpenFiles ? cursor : (follow ?? undefined)}
           onCode={bridge.canOpenFiles ? undefined : setCode}
+          jump={jump}
           wide={wide}
         />
         {code && (

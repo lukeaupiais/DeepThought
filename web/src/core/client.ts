@@ -1,4 +1,5 @@
 import type {
+  SearchView,
   ArchitectureView,
   DataView,
   OpenAt,
@@ -48,6 +49,8 @@ export interface GraphClient {
   source(repo: string, snapshot: string, path: string, from?: number, to?: number): Promise<SourceText>;
   /** What each line of a file links to, for chips beside the code. */
   sourceLinks(repo: string, snapshot: string, path: string): Promise<SourceLinks>;
+  /** Services, contracts, files and declarations whose name holds the text. */
+  search(repo: string, snapshot: string, text: string): Promise<SearchView>;
 }
 
 function opening(at: Opening): Record<string, string> {
@@ -125,6 +128,10 @@ export class HttpGraphClient implements GraphClient {
 
   sourceLinks(repo: string, snapshot: string, path: string) {
     return this.get<SourceLinks>('/api/source/links', { repo, snapshot, path });
+  }
+
+  search(repo: string, snapshot: string, text: string) {
+    return this.get<SearchView>('/api/search', { repo, snapshot, text });
   }
 
   lens(repo: string, snapshot: string, path: string, line: number) {

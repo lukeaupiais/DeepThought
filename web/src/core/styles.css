@@ -416,3 +416,20 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-chip { font: inherit; font-family: var(--dt-sans, system-ui, sans-serif); font-size: 11px; border: 1px solid var(--dt-line); border-radius: 999px; padding: 0 8px; background: var(--dt-surface); color: var(--dt-fg); cursor: pointer; white-space: nowrap; }
 .dt-chip.is-contract { border-color: var(--dt-move-line); background: var(--dt-move-soft); color: var(--dt-move); }
 .dt-chip:hover { text-decoration: underline; }
+
+/* Go to anything (Search.tsx). */
+.dt-home-search { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--dt-line); border-radius: 6px; background: var(--dt-surface); color: var(--dt-muted); font: inherit; font-size: 13px; padding: 4px 8px; cursor: pointer; }
+.dt-home-search kbd { font: inherit; font-size: 11px; border: 1px solid var(--dt-line); border-radius: 4px; padding: 0 4px; }
+.dt-home-top .dt-home-search + * { margin-left: 0; }
+.dt-search-back { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.25); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
+.dt-search { width: min(640px, calc(100vw - 24px)); background: var(--dt-surface); color: var(--dt-fg); border: 1px solid var(--dt-line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2); overflow: hidden; }
+.dt-search-input { width: 100%; box-sizing: border-box; border: 0; border-bottom: 1px solid var(--dt-line); padding: 12px 14px; font: inherit; font-size: 15px; background: transparent; color: inherit; outline: none; }
+.dt-search-list { list-style: none; margin: 0; padding: 4px 0; max-height: 56vh; overflow: auto; }
+.dt-search-group { padding: 8px 14px 4px; font-size: 11.5px; font-weight: 600; color: var(--dt-muted); }
+.dt-search-row { display: flex; align-items: baseline; gap: 10px; padding: 6px 14px; cursor: pointer; }
+.dt-search-row.is-at { background: var(--dt-move-soft); }
+.dt-search-name { font-weight: 600; overflow-wrap: anywhere; }
+.dt-search-kind, .dt-search-where, .dt-search-uses { font-size: 12px; color: var(--dt-muted); }
+.dt-search-where { font-family: var(--dt-mono, ui-monospace, monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.dt-search-uses { margin-left: auto; white-space: nowrap; }
+.dt-search-none { padding: 10px 14px; color: var(--dt-muted); font-size: 13px; }

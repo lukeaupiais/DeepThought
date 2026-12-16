@@ -31,6 +31,8 @@ endpoints over ``SystemViews``:
   ``source_view``), and whether it still matches what was indexed;
 - ``GET /api/source/links?repo=&snapshot=&path=``: what each line of that
   file links to (contracts and calls), for chips beside the code;
+- ``GET /api/search?repo=&snapshot=&text=``: services, contracts, files and
+  declarations whose name holds the text, for the go-to-anything box;
 - ``GET /api/plans[?repo=]`` and ``GET /api/plan?repo=&snapshot=&plan=``:
   the plans in the directory given with ``--plans`` (with ``repo``, also the
   plans kept in the graph for it, named ``graph:PLAN_ID``), and one checked
@@ -212,6 +214,15 @@ class ViewServer:
                         _required(query, "snapshot"),
                         _required(query, "path"),
                         int(line),
+                    ),
+                )
+            if path == "/api/search":
+                return _json(
+                    200,
+                    await self.views.search(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "text"),
                     ),
                 )
             if path == "/api/source/links":

@@ -230,6 +230,9 @@ class FakeViews:
     async def source_links(self, repo, snapshot, path):
         return {"links": [path]}
 
+    async def search(self, repo, snapshot, text):
+        return {"search": [repo, snapshot, text]}
+
     async def inside(
         self, repo, snapshot, component, path=None, symbol=None, line=None
     ):
@@ -327,6 +330,13 @@ class ServerTests(unittest.TestCase):
             "GET /api/source/links?repo=r&snapshot=s&path=a.py HTTP/1.1"
         )
         self.assertEqual(json.loads(body)["links"], ["a.py"])
+        status, _, body = self.request(
+            "GET /api/search?repo=r&snapshot=s&text=item HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["search"], ["r", "s", "item"])
+        self.assertEqual(
+            self.request("GET /api/search?repo=r&snapshot=s HTTP/1.1")[0], 400
+        )
         status, _, body = self.request(
             "GET /api/lens?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
         )
@@ -666,3 +676,18 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(roots, {None: self.root, "shop": self.root / "src"})
         with self.assertRaises(ValueError):
             source_roots([str(self.root / "nope")])
+
+
+class SearchResultTests(unittest.TestCase):
+    def test_keeps_one_result_per_declaration(self):
+        from deepthought.apps.viewer.system_view import _one_per_place
+
+        rows = [
+            {"name": "Item", "file": "a.go", "line": 3, "kind": "Symbol", "uses": 0},
+            {"name": "Item", "file": "a.go", "line": 3, "kind": "Struct", "uses": 0},
+            {"name": "load", "file": "a.go", "line": 9, "kind": "Function", "uses": 1},
+            {"name": "load", "file": "a.go", "line": 9, "kind": "Symbol", "uses": 4},
+            {"name": "a.go", "file": "a.go", "line": 1, "kind": "File", "uses": 0},
+        ]
+        kept = {(r["name"], r["kind"], r["uses"]) for r in _one_per_place(rows)}
+        self.assertEqual(kept, {("Item", "Struct", 0), ("load", "Symbol", 4)})
