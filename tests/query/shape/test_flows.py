@@ -525,3 +525,27 @@ class EmptyFieldTests(unittest.TestCase):
         # Two reads of the name on that line: which one is called is unknown.
         self.assertFalse(self.run_nothing({"never", "copy"}))
         self.assertFalse(self.run_nothing({"never"}, callee_read_line=5))
+
+
+class NullWriteTests(EmptyFieldTests):
+    FIELDS = {
+        **EmptyFieldTests.FIELDS,
+        # Assigned None, at both of its sites.
+        "nulls": {
+            "complete": True,
+            "writes": [{"file_path": "a.py", "line": 4, "sites": 2, "empty_sites": 2}],
+            "copies": [],
+        },
+        # Assigned None at one of two sites.
+        "some": {
+            "complete": True,
+            "writes": [{"file_path": "a.py", "line": 4, "sites": 2, "empty_sites": 1}],
+            "copies": [],
+        },
+    }
+
+    def test_empty_fields(self):
+        from deepthought.query.shape.flows import _empty_fields
+
+        empty = asyncio.run(_empty_fields(self.read, set(self.FIELDS)))
+        self.assertEqual(empty, {"never", "copy", "nulls"})

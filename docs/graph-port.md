@@ -945,10 +945,18 @@ the chat model. The port answers from stored edges only:
   all. A language plugin says where its code writes a field without naming
   it (`tree_sitter.unnamed_field_writes`); Go's are positional composite
   literals, `&x.f`, types defined from another (`type T U`), and exported
-  fields of a package other modules may import, and a field of a language
-  with no such scan is never marked. A field marked so is empty when none
-  of its writes exists or each copies a field that is empty (COPIES_FIELD
-  at the same place), and a call through it runs nothing. Flows join across services: a send
+  fields of a package other modules may import. Python's are assignments
+  where a field is defined (`self.x = v`, a class-level `x = v`) unless
+  the value is `None`, `setattr` by name, public fields, and every field of
+  a class whose constructor it does not define itself (a decorator, base or
+  metaclass gives one, or its `__init__` hands arguments on); `setattr`
+  with a computed name or a written `vars(o)` / `o.__dict__` makes every
+  Python field of the repository count as written. A field of a language
+  with no such scan is never marked. WRITES_FIELD counts the sites that
+  assign a null literal (`empty_sites`: `None`, `nil`, `null`,
+  `undefined`). A field marked so is empty when each of its writes assigns
+  a null literal at every site or copies a field that is empty
+  (COPIES_FIELD at the same place), and a call through it runs nothing. Flows join across services: a send
   continues in the flows serving its contract, and a write is shared with
   the flows reading the same table or column. `signature(card)` gives a
   flow's signature without places, for comparing two versions of it.

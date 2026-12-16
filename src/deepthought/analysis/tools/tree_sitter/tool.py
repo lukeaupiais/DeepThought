@@ -1536,7 +1536,7 @@ def _writes_complete(unnamed, language, owner, name):
     if language not in unnamed:
         return False
     types, fields = unnamed[language]
-    return owner not in types and name not in fields
+    return "*" not in types and owner not in types and name not in fields
 
 
 @register_tool
@@ -2397,6 +2397,7 @@ class TreeSitterTool(AnalysisTool):
                         **({"returned": True} if use.returned else {}),
                         **({"decides": use.decides} if use.decides else {}),
                         **({"stops_with": use.stops_with} if use.stops_with else {}),
+                        **({"empty_sites": use.empty_sites} if use.empty_sites else {}),
                         **_produced(use.producer),
                         **_evidence(USE_RULES[use.kind]),
                     },
