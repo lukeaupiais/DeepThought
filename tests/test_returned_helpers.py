@@ -7,7 +7,9 @@ property it reads, and the property to the function."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts.indexed_calls import IndexedCalls
+from deepthought.analysis.tools.service_contracts.values.indexed_calls import (
+    IndexedCalls,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"

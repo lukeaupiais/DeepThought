@@ -10,9 +10,15 @@ from collections import Counter
 from dataclasses import dataclass, replace
 import re
 
-from .gateways import forward
-from .http import PLACEHOLDER, best_routes, match_rank, request_target, route_template
-from .listeners import LOOPBACK, under
+from .routes.gateways import forward
+from .routes.http import (
+    PLACEHOLDER,
+    best_routes,
+    match_rank,
+    request_target,
+    route_template,
+)
+from .environment.listeners import LOOPBACK, under
 
 HTTP_SERVICE_PATH = "service-contracts.http-service-path"
 HTTP_PATH = "service-contracts.http-path"

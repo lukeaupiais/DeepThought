@@ -421,7 +421,7 @@ def _protoc(root, paths, includes, well_known, plugins, binaries, output):
 def generate(root, packages, scratch, environ=None):
     """``Generated`` for the Go modules of ``packages`` ({module directory:
     package directories}), generated files kept under ``scratch``."""
-    from deepthought.analysis.tools.service_contracts import protoc
+    from deepthought.analysis.tools.service_contracts.rpc import protoc
 
     root = Path(root).resolve()
     result = Generated()

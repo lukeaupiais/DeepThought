@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts import pg_notify
+from deepthought.analysis.tools.service_contracts.brokers import pg_notify
 from go_stubs import go_mod, go_stub_files, needs_go
 from test_python_jobs import READY, _Index
 

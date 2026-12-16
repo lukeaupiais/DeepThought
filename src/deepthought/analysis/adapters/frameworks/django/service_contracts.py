@@ -33,8 +33,12 @@ from deepthought.analysis.tools.tree_sitter.syntax import identifier
 from deepthought.analysis.adapters.frameworks.django_rest_framework.routers import (
     DrfRouters,
 )
-from deepthought.analysis.tools.service_contracts.folding import Folder, name_at, text
-from deepthought.analysis.tools.service_contracts.http import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
+    Folder,
+    name_at,
+    text,
+)
+from deepthought.analysis.tools.service_contracts.routes.http import (
     ANY_METHOD,
     PLACEHOLDER,
     join_paths,

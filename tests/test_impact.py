@@ -3421,7 +3421,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ServiceContractTool,
         )
         from go_stubs import go_mod, go_stub_files
-        from test_service_contracts_proto_generated import _descriptor, _generated
+        from analysis.tools.service_contracts.rpc.test_proto_generated import (
+            _descriptor,
+            _generated,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -3475,7 +3478,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ServiceContractTool,
         )
         from go_stubs import go_mod, go_stub_files
-        from test_service_contracts_proto_generated import _descriptor, _generated
+        from analysis.tools.service_contracts.rpc.test_proto_generated import (
+            _descriptor,
+            _generated,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -3640,7 +3646,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ServiceContractTool,
         )
         from go_stubs import go_mod, go_stub_files
-        from test_service_contracts_proto_generated import _descriptor, _generated
+        from analysis.tools.service_contracts.rpc.test_proto_generated import (
+            _descriptor,
+            _generated,
+        )
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)

@@ -5,7 +5,7 @@ parameters (a URL helper in another module)."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
     PLACEHOLDER,
     Folder,
     module_constants,
@@ -65,7 +65,7 @@ class _Index:
 @unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
 class ScriptReturnTests(unittest.TestCase):
     def test_a_helper_call_folds_to_what_the_helper_returns(self):
-        from deepthought.analysis.tools.service_contracts.script_returns import (
+        from deepthought.analysis.tools.service_contracts.values.script_returns import (
             ScriptReturns,
         )
         from deepthought.analysis.tools.tree_sitter.syntax import make_parser

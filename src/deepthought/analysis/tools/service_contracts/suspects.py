@@ -37,8 +37,8 @@ from dataclasses import dataclass
 
 from deepthought.core.tools.evidence import EvidenceRule, register_rule
 
-from .folding import Folder, text
-from .http import PLACEHOLDER
+from .values.folding import Folder, text
+from .routes.http import PLACEHOLDER
 
 RULES = {
     "path": register_rule(

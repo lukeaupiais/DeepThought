@@ -13,19 +13,23 @@ from pathlib import PurePosixPath
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.http import (
+from deepthought.analysis.tools.service_contracts.routes.http import (
     ANY_METHOD,
     HTTP_METHODS,
     PLACEHOLDER,
     join_paths,
 )
-from deepthought.analysis.tools.service_contracts.compose import compose_units
+from deepthought.analysis.tools.service_contracts.environment.compose import (
+    compose_units,
+)
 from deepthought.analysis.tools.service_contracts.model import (
     HttpRequest,
     HttpRoute,
     Unread,
 )
-from deepthought.analysis.tools.service_contracts.openapi import CLIENT_METHOD_SUFFIXES
+from deepthought.analysis.tools.service_contracts.routes.openapi import (
+    CLIENT_METHOD_SUFFIXES,
+)
 
 _WEB = "org.springframework.web.bind.annotation"
 _FEIGN = (

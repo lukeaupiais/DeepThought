@@ -39,8 +39,11 @@ symbol at the method, the class or the name), never the text.
 
 import re
 
-from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
-from deepthought.analysis.tools.service_contracts.python_jobs import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
+    PLACEHOLDER,
+    Folder,
+)
+from deepthought.analysis.tools.service_contracts.jobs.python_jobs import (
     _arguments,
     _at,
     _named,
@@ -289,7 +292,7 @@ def endpoints(file, tree, content, indexed, declared, repository_id, definitions
     """(MessageEndpoints, MessageUnreads) of one Python file: a consume site
     at each subscriber function, a publish site at each publisher function,
     each broker send and each send of a publisher object."""
-    from deepthought.analysis.tools.service_contracts.messaging import (
+    from deepthought.analysis.tools.service_contracts.brokers.messaging import (
         MessageUnread,
         _Sites,
     )

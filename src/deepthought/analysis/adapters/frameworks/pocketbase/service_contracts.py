@@ -26,7 +26,7 @@ from deepthought.analysis.tools.service_contracts.contributions import (
     GoRouter,
     ScriptClientMethod,
 )
-from deepthought.analysis.tools.service_contracts.go_routes import RouterModel
+from deepthought.analysis.tools.service_contracts.routes.go_routes import RouterModel
 from deepthought.core.tools.evidence import EvidenceRule, register_rule
 
 MODULES = (

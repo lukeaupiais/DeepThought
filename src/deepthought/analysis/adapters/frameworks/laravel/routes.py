@@ -30,7 +30,10 @@ import posixpath
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.http import ANY_METHOD, PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.routes.http import (
+    ANY_METHOD,
+    PLACEHOLDER,
+)
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 FACADE = "Illuminate\\Support\\Facades\\Route"
