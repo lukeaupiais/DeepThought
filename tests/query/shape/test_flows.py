@@ -286,3 +286,33 @@ class ValueCheckTests(unittest.TestCase):
             "values Item.owner_id, User.id are tested, then the flow stops", text
         )
         self.assertIn("value settings.DEBUG is tested, then the flow branches", text)
+
+
+class LibraryCheckTests(unittest.TestCase):
+    def test_a_branch_on_a_library_call_is_a_check_with_its_stop(self):
+        stop = 'raise HTTPException(status_code=404, detail="Item not found")'
+        card = build_cards(
+            [ENTRY],
+            {},
+            {"h": {"h": []}},
+            {
+                "h": [
+                    _fact(
+                        "HAS_UNRESOLVED_CALL",
+                        "session.get",
+                        reason="scip_external",
+                        decides="answer:stops",
+                        stops_with=stop,
+                        line=4,
+                    ),
+                    _fact("HAS_UNRESOLVED_CALL", "json.dumps", reason="scip_external"),
+                ]
+            },
+            {},
+            {},
+            set(),
+        )[0]
+        self.assertEqual([e["what"] for e in card["checks"]], ["session.get"])
+        self.assertEqual(card["blind"], [])
+        self.assertIn(f"checks session.get answer:stops {stop}", signature(card))
+        self.assertIn(f"then the flow stops: {stop}", card_text(card))

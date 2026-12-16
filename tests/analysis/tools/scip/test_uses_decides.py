@@ -53,12 +53,26 @@ class DecidesTests(unittest.TestCase):
             for name, (_, expected) in CASES.items():
                 for (line, column), want in expected.items():
                     with self.subTest(file=name, line=line, column=column):
-                        self.assertEqual(decides(name, line, column), want)
+                        self.assertEqual(decides(name, line, column)[0], want)
+
+    def test_a_stopping_branch_names_the_statement_it_leaves_by(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name, (source, _) in CASES.items():
+                Path(root, name).write_text(source)
+            decides = _Decides(Path(root))
+            self.assertEqual(
+                decides("a.py", 2, 16), ("answer:stops", "raise PermissionError()")
+            )
+            self.assertEqual(
+                decides("a.go", 4, 9), ("answer:stops", "return ErrClosed")
+            )
+            self.assertEqual(decides("a.ts", 2, 21), ("answer", None))
 
     def test_the_strongest_site_is_kept(self):
-        self.assertEqual(_stronger("answer", "failure:stops"), "failure:stops")
-        self.assertEqual(_stronger("answer:stops", None), "answer:stops")
-        self.assertEqual(_stronger(None, "failure"), "failure")
+        stops = ("failure:stops", "return err")
+        self.assertEqual(_stronger(("answer", None), stops), stops)
+        self.assertEqual(_stronger(stops, None), stops)
+        self.assertEqual(_stronger(None, ("failure", None)), ("failure", None))
 
 
 if __name__ == "__main__":

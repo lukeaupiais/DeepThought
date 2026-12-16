@@ -279,7 +279,7 @@ def test_a_branch_on_a_field_is_a_check_on_a_value():
     (step,) = view["flows"][0]["steps"]
     assert (step["kind"], step["target"], step["detail"], step["stops"]) == (
         "checks",
-        "Hidden",
+        "Item.Hidden",
         "value",
         True,
     )

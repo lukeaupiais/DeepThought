@@ -901,7 +901,11 @@ the chat model. The port answers from stored edges only:
   USES_DATASTORE), checks (CALLS with `decides`, and the handler's
   `catch_handling`; READS_FIELD and READS_VALUE with `decides`, a branch on
   a field's or module value's value such as `if not user.is_superuser and
-  item.owner_id != user.id: raise`), writes (WRITES, WRITES_COLUMN, SETS_METADATA), sends
+  item.owner_id != user.id: raise`; a library call, HAS_UNRESOLVED_CALL to
+  an external symbol, with `decides`), each with what a stopping branch
+  leaves by (`stops_with`: the return, raise, throw or panic as written,
+  such as `raise HTTPException(status_code=404)`, so a reader sees what a
+  stopped request answers), writes (WRITES, WRITES_COLUMN, SETS_METADATA), sends
   (REQUESTS, PUBLISHES) and answers or takes (the contract's CARRIES in
   the handler's process or a shared schema, never a copy in the code of a
   client that requests or publishes the contract), plus the calls in it nothing resolved for

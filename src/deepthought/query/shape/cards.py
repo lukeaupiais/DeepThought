@@ -60,6 +60,8 @@ def _check(e):
     text += "stops" if stops else "branches"
     if e.get("handling"):
         text += f" ({e['handling']})"
+    if e.get("stops_with"):
+        text += f": {e['stops_with']}"
     return text
 
 
@@ -90,7 +92,7 @@ def _one_test(elements):
         if e.get("link") not in ("READS_FIELD", "READS_VALUE"):
             out.append(e)
             continue
-        key = (e["at"], e["decides"], e.get("within"))
+        key = (e["at"], e["decides"], e.get("within"), e.get("stops_with"))
         if key in held:
             held[key]["what"] += f", {e['what']}"
             held[key]["many"] = True
