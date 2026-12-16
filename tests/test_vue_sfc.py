@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from deepthought import vue_sfc
+from deepthought.analysis.tools.tree_sitter import embedded_scripts
 from deepthought.analysis_tools.data_contracts import DataContractTool
 from deepthought.analysis_tools.service_contracts import ServiceContractTool
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
@@ -94,9 +95,11 @@ class ScriptSourceTests(unittest.TestCase):
         source = "<t>é</t>\r\n<script>\nlet x = 1;\n</script>\n".encode()
         start = source.index(b"\nlet")
         end = source.index(b"</script>")
-        masked = vue_sfc.script_source(
+        masked = embedded_scripts.script_source(
             source,
-            vue_sfc.Component((vue_sfc.ScriptBlock(start, end, None, False),), ()),
+            embedded_scripts.Component(
+                (embedded_scripts.ScriptBlock(start, end, None, False),), ()
+            ),
         )
         self.assertEqual(len(masked), len(source))
         self.assertEqual(masked[start:end], source[start:end])

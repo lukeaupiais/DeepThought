@@ -26,6 +26,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from .analysis.tools.tree_sitter import embedded_scripts
 from .imports import _SCRIPT_KINDS, ImportLink, ImportResolution
 
 TYPESCRIPT_VERSION = "6.0.3"
@@ -302,7 +303,9 @@ def _components(root, files, environ):
         read = reader.read(sources, environ) if sources else []
         for file, source, component in zip(components, sources, read):
             found[file] = {
-                "text": reader.script_source(source, component).decode("utf-8"),
+                "text": embedded_scripts.script_source(source, component).decode(
+                    "utf-8"
+                ),
                 "jsx": component.jsx,
             }
     return found

@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 import re
 import threading
 
+from .analysis.tools.tree_sitter import embedded_scripts
 from .core.models import (
     CallSite,
     Definition,
@@ -941,7 +942,7 @@ def script_source(file, content: bytes):
     """(suffix, source): what ``make_parser`` and ``parse_source`` read the
     file ``file`` with ``content`` as. A Vue (``.vue``) or Svelte
     (``.svelte``) component is read as its script blocks, every other byte
-    blanked (``vue_sfc.script_source``), in TypeScript, or TSX when a block
+    blanked (``embedded_scripts.script_source``), in TypeScript, or TSX when a block
     is written in TSX or JSX; every offset of a block is the component's
     own. Any other file is itself."""
     reader = component_reader(file)
@@ -950,7 +951,7 @@ def script_source(file, content: bytes):
     component = reader.component(content)
     return (
         ".tsx" if component.jsx else ".ts",
-        reader.script_source(content, component),
+        embedded_scripts.script_source(content, component),
     )
 
 
