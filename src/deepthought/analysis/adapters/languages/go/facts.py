@@ -510,9 +510,10 @@ class GoFacts:
     literals: list[GoLiteral] = field(default_factory=list)
     passes: list[GoPass] = field(default_factory=list)
     # Struct literals of the module's types setting an interface-typed field
-    # to one of their function's interface parameters (gofacts fill):
-    # (file, line, 0-based column, ((field reference, parameter reference),
-    # ...)).
+    # to one of their function's interface parameters, or to a value of a
+    # named type (gofacts fill): (file, line, 0-based column, ((field
+    # reference, parameter reference or None, (import path, type name) or
+    # None, declaration (file, line) or None), ...)).
     fills: list[tuple] = field(default_factory=list)
     # Calls of the module's own functions giving an interface parameter a
     # value of a named type the module declares (gofacts interface_pass):
@@ -1639,7 +1640,14 @@ def _read(text, directory, members, facts):
                     item["line"],
                     item["column"] - 1,
                     tuple(
-                        (ref(a["ref"]), ref(a["parameter"]))
+                        (
+                            ref(a["ref"]),
+                            ref(a.get("parameter")),
+                            _type(a.get("type")),
+                            (relative(a["type"]["file"]), a["type"]["line"])
+                            if (a.get("type") or {}).get("file")
+                            else None,
+                        )
                         for a in item.get("arguments") or ()
                     ),
                 )

@@ -518,10 +518,12 @@ func routeRecords(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef 
 // interfaceFills emits a "fill" fact for each struct literal, in a module
 // function, that sets an interface-typed field of a module struct to one of
 // the function's interface-typed parameters (APIResponse{Data: data} in
-// func NewSuccessResponse(message string, data any) APIResponse): each
-// argument pairs the field's reference with the parameter's. What a caller
-// passes that parameter is then what the field holds.
-func interfaceFills(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef func(types.Object) string, functionRef func(*types.Func) string, where func(token.Pos) (string, int, int), emit func(fact)) {
+// func NewSuccessResponse(message string, data any) APIResponse), or to a
+// value whose static type is a named type (PageResult{List: users}): each
+// argument pairs the field's reference with the parameter's, or carries
+// the value's type. What a caller passes that parameter, or that type, is
+// then what the field holds.
+func interfaceFills(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef func(types.Object) string, functionRef func(*types.Func) string, where func(token.Pos) (string, int, int), named func(types.Type) *namedType, emit func(fact)) {
 	callee := functionRef(fn)
 	if callee == "" {
 		return
@@ -533,9 +535,6 @@ func interfaceFills(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRe
 			params[sig.Params().At(i)] = true
 		}
 	}
-	if len(params) == 0 {
-		return
-	}
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		literal, ok := n.(*ast.CompositeLit)
 		if !ok {
@@ -545,34 +544,52 @@ func interfaceFills(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRe
 		if t == nil {
 			return true
 		}
-		named, ok := types.Unalias(t).(*types.Named)
-		if !ok || named.Obj().Pkg() == nil {
+		holder, ok := types.Unalias(t).(*types.Named)
+		if !ok || holder.Obj().Pkg() == nil {
 			return true
 		}
-		if f, _, _ := where(named.Obj().Pos()); f == "" {
+		if f, _, _ := where(holder.Obj().Pos()); f == "" {
 			return true
 		}
-		if _, ok := named.Underlying().(*types.Struct); !ok {
+		st, ok := holder.Underlying().(*types.Struct)
+		if !ok {
 			return true
 		}
 		out := fact{Kind: "fill", Callee: callee}
-		for _, element := range literal.Elts {
-			kv, ok := element.(*ast.KeyValueExpr)
-			if !ok {
+		for i, element := range literal.Elts {
+			// Keyed (Response{Data: data}) or positional (Response{code,
+			// data, msg}).
+			var field *types.Var
+			expr := element
+			if kv, ok := element.(*ast.KeyValueExpr); ok {
+				key, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				field, _ = info.Uses[key].(*types.Var)
+				expr = kv.Value
+			} else if i < st.NumFields() {
+				field = st.Field(i)
+			}
+			if field == nil || !field.IsField() || !types.IsInterface(field.Type()) {
 				continue
 			}
-			key, ok := kv.Key.(*ast.Ident)
-			if !ok {
+			from := objectRef(field)
+			if from == "" {
 				continue
 			}
-			field, _ := info.Uses[key].(*types.Var)
-			value, ok := ast.Unparen(kv.Value).(*ast.Ident)
-			if field == nil || !field.IsField() || !types.IsInterface(field.Type()) || !ok || !params[info.Uses[value]] {
+			if value, ok := ast.Unparen(expr).(*ast.Ident); ok && params[info.Uses[value]] {
+				if to := objectRef(info.Uses[value]); to != "" {
+					out.Arguments = append(out.Arguments, argument{Ref: from, Parameter: to})
+				}
 				continue
 			}
-			from, to := objectRef(field), objectRef(info.Uses[value])
-			if from != "" && to != "" {
-				out.Arguments = append(out.Arguments, argument{Ref: from, Parameter: to})
+			// A value of a named type (through pointers, slices and
+			// arrays): the field holds that type.
+			if vt := info.TypeOf(expr); vt != nil && !types.IsInterface(vt) {
+				if n := named(vt); n != nil && n.File != "" {
+					out.Arguments = append(out.Arguments, argument{Ref: from, Type: n})
+				}
 			}
 		}
 		if len(out.Arguments) > 0 {
@@ -5644,7 +5661,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		sig := fn.Type().(*types.Signature)
 		builtFields(fd, fn, info, objectRef, functionRef, where, emit)
 		routeRecords(fd, fn, info, objectRef, functionRef, function, where, emit)
-		interfaceFills(fd, fn, info, objectRef, functionRef, where, emit)
+		interfaceFills(fd, fn, info, objectRef, functionRef, where, named, emit)
 		if !routeShaped(sig) {
 			continue
 		}

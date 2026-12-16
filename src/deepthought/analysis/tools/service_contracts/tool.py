@@ -5211,8 +5211,9 @@ def _go_messaging_facts(root, sources):
 
 def _go_fills(facts):
     """{file: [(line, 0-based column, ((field reference, parameter
-    reference), ...))]} of the struct literals setting an interface field to
-    their function's interface parameter."""
+    reference or None, named type or None, declaration or None), ...))]} of
+    the struct literals setting an interface field to their function's
+    interface parameter or to a value of a named type."""
     found = defaultdict(list)
     for file, line, column, filled in facts.fills:
         found[file].append((line, column, filled))
@@ -9420,8 +9421,11 @@ class ServiceContractTool(AnalysisTool):
                 for line, column, filled in go_fills.get(in_file, ()):
                     if not start <= (line, column) < end:
                         continue
-                    for field_ref, parameter in filled:
-                        sent, where = bound.get(parameter, (None, None))
+                    for field_ref, parameter, typed, declared in filled:
+                        if parameter is None:
+                            sent, where = typed, declared
+                        else:
+                            sent, where = bound.get(parameter, (None, None))
                         if sent is None or where is None or field_ref is None:
                             continue
                         found = declaration(where[0], sent[1], where[1])
