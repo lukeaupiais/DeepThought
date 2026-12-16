@@ -1196,7 +1196,7 @@ if __name__ == "__main__":
 
 class ScipGoBuildTest(unittest.TestCase):
     """scip-go built with an x/tools that cannot read Go 1.27's export data
-    is replaced by the build ``scipgo/go.mod`` pins."""
+    is replaced by the build ``native/scipgo/go.mod`` pins."""
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -1227,7 +1227,11 @@ class ScipGoBuildTest(unittest.TestCase):
     def test_the_pin_module_builds_scip_go_with_the_required_x_tools(self):
         from importlib import resources
 
-        go_mod = resources.files("deepthought").joinpath("scipgo", "go.mod").read_text()
+        go_mod = (
+            resources.files("deepthought.analysis.tools.scip")
+            .joinpath("native", "scipgo", "go.mod")
+            .read_text()
+        )
         self.assertIn(f"tool {indexers.SCIP_GO_PACKAGE}\n", go_mod)
         self.assertIn(f"github.com/scip-code/scip-go v{self.spec.version} ", go_mod)
         self.assertIn(
