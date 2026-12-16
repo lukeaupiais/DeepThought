@@ -27,7 +27,8 @@ import sys
 import tempfile
 import threading
 
-PACKAGE = Path(__file__).resolve().parent
+# The deepthought package: every module a trace can name.
+PACKAGE = Path(__file__).resolve().parents[2]
 TRACE_VARIABLE = "DEEPTHOUGHT_CODE_TRACE"
 # Bumped when what a fingerprint covers changes.
 FINGERPRINT_VERSION = 1

@@ -15,7 +15,9 @@ from deepthought.core.models import Diagnostic
 import deepthought.analysis.tools.tree_sitter.calls
 import deepthought.analysis.tools.scip.indexers
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
-from deepthought.engine import analyze_repository as _analyze_repository
+from deepthought.analysis.engine.orchestrator import (
+    analyze_repository as _analyze_repository,
+)
 from deepthought.analysis.tools.scip import calls as scip_calls
 from deepthought.analysis.adapters.languages.typescript.modules import (
     TYPESCRIPT_TOOL,

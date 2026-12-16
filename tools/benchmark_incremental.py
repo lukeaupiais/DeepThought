@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from deepthought.engine import analyze_repository
+from deepthought.analysis.engine.orchestrator import analyze_repository
 from deepthought.analysis.tools.tree_sitter.syntax import LANGUAGES
 
 

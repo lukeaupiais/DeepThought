@@ -19,7 +19,7 @@ is retained in NOTICE and licenses/deepthought-original-MIT.txt.
 | libs/core/.../context/context_service.py | deepthought.graph_queries | File/line context, neighbouring relationships, fulltext search and file navigation |
 | applications/unified-server/src/main.py MCP tools | deepthought.graph_mcp | getCodeContext (now with paged declaration source), getFileStructure and searchCodeElements |
 | libs/storage/.../graph/updater.py and utils/git_utils.py `Repository.last_commit` | deepthought.core.revisions + WriteCoordinator.link_commit + GraphQueryService.list_snapshots | Each immutable snapshot lists the commits it was analyzed at, instead of one mutable last commit per repository (see below) |
-| libs/storage/.../graph/updater.py file-level incremental update (`get_changed_files`, file hashes) | deepthought.engine `previous=` + `deepthought analyze --previous` + `deepthought-graph index --previous-artifact` | Unchanged files reuse an earlier analysis's facts; the result is a new snapshot equal to a full run, not an in-place update (see below) |
+| libs/storage/.../graph/updater.py file-level incremental update (`get_changed_files`, file hashes) | deepthought.analysis.engine.orchestrator `previous=` + `deepthought analyze --previous` + `deepthought-graph index --previous-artifact` | Unchanged files reuse an earlier analysis's facts; the result is a new snapshot equal to a full run, not an in-place update (see below) |
 | libs/storage/.../graph/updater.py AST change detection (`apply_ast_diff`) | GraphQueryService.diff_snapshots | Read-only comparison of two immutable snapshots instead of mutating one graph (see below) |
 | libs/analysis/.../engine/data_access/graph_repository.py calls/imports (not exposed to agents in the original) | deepthought.graph_mcp + graph_cli | getFunctionCallers, getFunctionCalls, getFileImports, getFileImporters and explainEdge (see below) |
 | applications/unified-server/src/main.py `/api/v1/analysis/impact` (a chat prompt to the model) | GraphQueryService.get_impact/get_file_impact + graph_cli/graph_mcp | Bounded traversal of stored edges with each dependent's path and evidence; no model is asked (see below) |
@@ -62,7 +62,7 @@ retention; this port does not silently delete prior graphs. Failed or partial
 analysis rejects the publication, and any write error rolls back the transaction.
 A syntax error tree-sitter reports in a Go, JavaScript or TypeScript file the
 language's own parser accepts is the grammar's gap, not broken source
-(`deepthought.grammar_gaps`): tree-sitter-go 0.25 rejects Go 1.26's
+(`deepthought.analysis.engine.grammar_gaps`): tree-sitter-go 0.25 rejects Go 1.26's
 `new(expr)`, and tree-sitter-javascript 0.25 a call to a function named
 `using` after `await`. `gofmt -e` (the Go toolchain's parser) and the pinned
 TypeScript compiler's parser decide; a file they accept counts as analyzed,
@@ -793,7 +793,7 @@ also confirms those positions.
 
 A Tree-sitter File node that a generator wrote carries `generated_by`:
 - `linguist`: GitHub Linguist's rules, run by go-enry's port
-  (`enry.IsGenerated`, `deepthought.generated_files`). They read the file's
+  (`enry.IsGenerated`, `deepthought.analysis.engine.generated_files`). They read the file's
   name and content: generator headers such as "Code generated ... DO NOT
   EDIT.", protobuf, gRPC and Thrift outputs, minified or bundled JavaScript,
   source maps and lock files.

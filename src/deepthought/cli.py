@@ -8,12 +8,16 @@ import stat
 import sys
 from threading import Event
 
-from .consistency import check_source_consistency
-from .engine import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, analyze_repository
+from .analysis.engine.consistency import check_source_consistency
+from .analysis.engine.orchestrator import (
+    DEFAULT_MAX_FILES,
+    DEFAULT_MAX_TOTAL_BYTES,
+    analyze_repository,
+)
 from .analysis.tools.tree_sitter.syntax import DEFAULT_LANGUAGES
 from .analysis.tools.scip.ingest import ingest_scip
-from .graph import GraphSnapshot, compose_graph
-from .query import QueryRequest, query_graph
+from .analysis.engine.composition import GraphSnapshot, compose_graph
+from .analysis.engine.snapshot_query import QueryRequest, query_graph
 from .core.models import AnalysisResult
 
 

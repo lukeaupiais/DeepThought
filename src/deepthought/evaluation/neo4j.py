@@ -82,7 +82,7 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
         for name in later[: affordable_children(len(later))]:
 
             async def run(name=name):
-                from .. import code_trace
+                from ..analysis.engine import code_trace
 
                 code_trace.forked()
                 own = []

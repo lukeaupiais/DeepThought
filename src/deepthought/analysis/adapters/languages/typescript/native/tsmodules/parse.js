@@ -1,5 +1,5 @@
 // Which of the given files the TypeScript compiler finds no syntax error in
-// (deepthought.grammar_gaps). Nothing is type-checked.
+// (deepthought.analysis.engine.grammar_gaps). Nothing is type-checked.
 //
 // argv: path of the pinned typescript package's lib/typescript.js.
 // stdin: {"root": absolute workspace, "files": [workspace-relative paths],

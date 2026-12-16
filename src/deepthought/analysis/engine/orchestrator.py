@@ -14,10 +14,14 @@ from threading import Event
 
 from dataclasses import dataclass
 
-from .common.path_patterns import matches_any
-from .common.walk import kept_directories
-from .common.repo_files import LINK_OUTSIDE, LinkOutsideRepository, open_repository_file
-from .core.models import (
+from deepthought.common.path_patterns import matches_any
+from deepthought.common.walk import kept_directories
+from deepthought.common.repo_files import (
+    LINK_OUTSIDE,
+    LinkOutsideRepository,
+    open_repository_file,
+)
+from deepthought.core.models import (
     AnalysisResult,
     CallSite,
     Definition,
@@ -29,7 +33,7 @@ from .core.models import (
     Supertype,
     is_relative_file,
 )
-from .analysis.tools.tree_sitter.syntax import (
+from ..tools.tree_sitter.syntax import (
     DEFAULT_LANGUAGES,
     LANGUAGES,
     extract,
@@ -55,9 +59,9 @@ from .analysis.tools.tree_sitter.syntax import (
     sources_of_declarations,
     RustExpander,
 )
-from .analysis.adapters.frameworks.svelte import sfc as svelte_sfc
-from .analysis.adapters.frameworks.vue import sfc as vue_sfc
-from ._version import __version__
+from ..adapters.frameworks.svelte import sfc as svelte_sfc
+from ..adapters.frameworks.vue import sfc as vue_sfc
+from deepthought._version import __version__
 
 # Diagnostics a parsed file can produce; any other diagnostic for a recorded
 # file means the file was not fully parsed, so its facts are not reused.
@@ -367,7 +371,7 @@ def _read_file(job):
 def _signatures(trees, language, relative, definitions):
     """(signature_key, signature_spans) of a file's definitions from its
     tree, or None where signature_types reads the file another way."""
-    from .analysis.tools.scip import signature_types
+    from ..tools.scip import signature_types
 
     if not trees or signature_types._language(relative) != language:
         return None
@@ -691,7 +695,7 @@ def map_in_workers(function, jobs):
 _WORKER_PROGRAM = (
     "import pickle, sys\n"
     "sys.path[:0] = pickle.load(sys.stdin.buffer)\n"
-    "from deepthought.engine import _serve\n"
+    "from deepthought.analysis.engine.orchestrator import _serve\n"
     "_serve()\n"
 )
 
@@ -1180,7 +1184,7 @@ def source_digest():
     """The digest of every file of this package (its code and data) and of
     the Python running it: the same digest means the same engine code."""
     if not _SOURCE_DIGEST:
-        package = Path(__file__).resolve().parent
+        package = Path(__file__).resolve().parents[2]
         digest = sha256(sys.version.encode())
         for path in sorted(package.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:
@@ -1194,7 +1198,7 @@ def _kept_analysis_path(kept_as):
     """Where the analysis for ``kept_as`` is kept: beside the kept tool
     outputs, so that it counts against the same byte budget and the least
     recently used goes first (``evaluation._prune_kept``)."""
-    from .evaluation import _kept_path
+    from deepthought.evaluation import _kept_path
 
     key = sha256(json.dumps(["analysis", list(kept_as)]).encode()).hexdigest()
     return _kept_path(key) / "output.pickle"
@@ -1244,6 +1248,6 @@ def _keep_analysis(kept_as, analysis, sources):
         os.replace(temporary, path)
     except OSError:
         return
-    from .evaluation import _prune_kept
+    from deepthought.evaluation import _prune_kept
 
     _prune_kept(path.parent.parent.parent)

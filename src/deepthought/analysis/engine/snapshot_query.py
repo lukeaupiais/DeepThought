@@ -4,8 +4,8 @@ from collections import Counter
 from dataclasses import asdict, dataclass, replace
 import json
 
-from .graph import GraphSnapshot
-from .core.models import is_relative_file
+from .composition import GraphSnapshot
+from deepthought.core.models import is_relative_file
 
 
 @dataclass(frozen=True)

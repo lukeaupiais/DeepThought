@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from deepthought import engine
-from deepthought.engine import analyze_repository
+from deepthought.analysis.engine import orchestrator as engine
+from deepthought.analysis.engine.orchestrator import analyze_repository
 
 FILES = {
     "app/main.py": "def handler(request):\n    return request.body\n",

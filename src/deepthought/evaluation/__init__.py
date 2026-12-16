@@ -546,7 +546,7 @@ def prepare(
 def _run_prepared_tool(scenario, before, tool, repository, scip, on_analysed=None):
     """(SCIP receipts, tool output, what code produced them) for one tool's
     run on the verified workspace."""
-    from ..code_trace import Trace, trace
+    from ..analysis.engine.code_trace import Trace, trace
 
     recorded = Trace()
     recorded.complete = True
@@ -595,7 +595,7 @@ def _run_prepared_tool(scenario, before, tool, repository, scip, on_analysed=Non
             finally:
                 await tool.cleanup()
 
-        from .. import engine
+        from ..analysis.engine import orchestrator as engine
 
         called = []
 
@@ -628,7 +628,8 @@ def _merge_trace(into, recorded):
 
 
 # A tool's kept output is reused when nothing that decides it changed
-# (``_kept_key``, ``deepthought.code_trace``); set to 0 to always run tools.
+# (``_kept_key``, ``deepthought.analysis.engine.code_trace``); set to 0 to
+# always run tools.
 REUSE_VARIABLE = "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS"
 # The most bytes kept outputs take; the least recently used go first.
 KEPT_BYTES_VARIABLE = "DEEPTHOUGHT_KEPT_OUTPUT_BYTES"
@@ -736,7 +737,7 @@ def _kept_output(key):
     import os
     import pickle
 
-    from ..code_trace import unchanged
+    from ..analysis.engine.code_trace import unchanged
 
     if key is None:
         return None
@@ -806,7 +807,7 @@ def _write_kept(directory, indexed, output, recorded):
     import os
     import pickle
 
-    from ..code_trace import fingerprint
+    from ..analysis.engine.code_trace import fingerprint
 
     try:
         directory.mkdir(parents=True, exist_ok=True)

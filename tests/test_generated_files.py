@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.generated_files import generated_files
+from deepthought.analysis.engine.generated_files import generated_files
 
 
 def _write(root, files):

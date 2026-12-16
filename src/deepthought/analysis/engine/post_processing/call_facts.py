@@ -82,7 +82,7 @@ def _encoded(site):
 def read_facts(workspace, repository_id, files):
     """``{file: {call_id: encoded facts}}`` for the ``files`` (``{path:
     language}``) under ``workspace``, read as ``index`` reads them."""
-    from deepthought.engine import analyze_repository
+    from deepthought.analysis.engine.orchestrator import analyze_repository
 
     languages = tuple(sorted(set(files.values()) & set(LANGUAGES)))
     if not languages:

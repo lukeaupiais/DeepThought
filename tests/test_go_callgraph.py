@@ -11,7 +11,7 @@ from unittest import mock
 
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
-from deepthought.engine import analyze_repository
+from deepthought.analysis.engine.orchestrator import analyze_repository
 from deepthought.analysis.adapters.languages.go.callgraph import (
     GO_CALL_VTA,
     GO_CALLGRAPH_ENVIRONMENT_VARIABLE,

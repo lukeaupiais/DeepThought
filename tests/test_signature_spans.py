@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepthought.analysis.tools.scip import signature_types
-from deepthought.engine import analyze_repository
+from deepthought.analysis.engine.orchestrator import analyze_repository
 
 SOURCE = """def outer(a: int) -> str:
     def inner(b):

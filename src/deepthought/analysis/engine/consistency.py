@@ -10,9 +10,9 @@ import re
 import stat
 from threading import Event
 
-from .engine import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES
-from .core.models import AnalysisResult
-from .common.repo_files import link_target, open_without_links
+from .orchestrator import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES
+from deepthought.core.models import AnalysisResult
+from deepthought.common.repo_files import link_target, open_without_links
 
 
 @dataclass(frozen=True)

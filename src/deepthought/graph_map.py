@@ -18,7 +18,7 @@ import os
 from pathlib import PurePosixPath
 import subprocess
 
-from .edge_coverage import EXTERNAL_REASONS
+from .analysis.engine.edge_coverage import EXTERNAL_REASONS
 from .graph_queries import CONTRACT_KINDS, INTERNAL_LABEL
 from .storage.graph.encoding import decode_properties
 
