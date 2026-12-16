@@ -25,7 +25,7 @@ builds its own store.
 """
 
 from .python_jobs import _walk
-from .store_actions import (
+from deepthought.analysis.adapters.frameworks.redux.actions import (
     _FUNCTIONS,
     _at,
     _cases,
