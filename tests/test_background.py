@@ -2,7 +2,7 @@ import contextvars
 import threading
 import unittest
 
-from deepthought.background import Background
+from deepthought.common.background import Background
 
 _SETTING = contextvars.ContextVar("setting", default="unset")
 

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.core.tools.evidence import get_rule
 from deepthought.service_contracts.compose import compose_units
 from deepthought.service_contracts.spring import SpringConfig
 from deploy_tools_ready import needs_deploy_tools

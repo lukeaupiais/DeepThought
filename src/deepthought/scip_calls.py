@@ -31,7 +31,7 @@ from .calls import (
     resolve_calls,
 )
 from .inheritance import resolve_supertypes
-from .models import AnalysisResult
+from .core.models import AnalysisResult
 
 SCIP_CALL_OCCURRENCE = "scip.call-occurrence"
 SCIP_CALL_CONSTRUCTOR = "scip.call-constructor"

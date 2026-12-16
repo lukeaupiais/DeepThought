@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from typing import Iterable
 
-from .models import AnalysisResult, Definition, Reference
+from .core.models import AnalysisResult, Definition, Reference
 from .syntax import identifier
 
 # Changes to graph semantics require a new explicit contract, not a package bump.

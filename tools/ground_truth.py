@@ -2147,7 +2147,7 @@ def score_inherits(result, truth, examples=10):
 def call_rules():
     """The evidence rules call resolution can name."""
     from deepthought import calls
-    from deepthought.analysis_tools.evidence import registered_rules
+    from deepthought.core.tools.evidence import registered_rules
 
     rules = registered_rules()
     return sorted(

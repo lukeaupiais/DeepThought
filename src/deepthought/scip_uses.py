@@ -39,7 +39,7 @@ from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from .models import AnalysisResult
+from .core.models import AnalysisResult
 from .scip_calls import _declaration, _IndexView, _key, _Lines, _to_index, _to_utf8
 from .syntax import LANGUAGES, make_parser, parse_source, script_source
 

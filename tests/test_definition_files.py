@@ -3,7 +3,7 @@
 import unittest
 from dataclasses import dataclass
 
-from deepthought.definition_files import in_directory, in_file
+from deepthought.core.definition_files import in_directory, in_file
 
 
 @dataclass(frozen=True)

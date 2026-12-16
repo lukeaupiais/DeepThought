@@ -30,7 +30,7 @@ from collections import Counter, defaultdict
 import hashlib
 import json
 
-from .source_roles import source_roles
+from .core.source_roles import source_roles
 
 # A link that only registers or passes a function (a router or a handler
 # table taking it as a value) is wiring, not a use of it.

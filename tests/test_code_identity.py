@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepthought.code_identity import fingerprint, own_name
+from deepthought.core.code_identity import fingerprint, own_name
 
 
 class FingerprintTests(unittest.TestCase):

@@ -842,7 +842,7 @@ def _grouping_out(grouping):
 
 def _test_or_example(root):
     """Whether a part's own folder is test or example code."""
-    from .source_roles import source_roles
+    from .core.source_roles import source_roles
 
     if not root or root in (".", "/"):
         return False

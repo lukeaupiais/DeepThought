@@ -19,11 +19,7 @@ from ...analysis_tools.components import (
     bind_shared_settings,
 )
 from ...analysis_tools.saved_field_writes import saved_field_writes
-from ...analysis_tools.contracts import (
-    NodeData,
-    StandardizedOutput,
-    ToolExecutionMetadata,
-)
+from ...core.tools.contracts import NodeData, StandardizedOutput, ToolExecutionMetadata
 from .writer import BatchConfig, GraphWriter, WriteStats, _collector_paused
 
 
@@ -438,9 +434,9 @@ class WriteCoordinator:
 
         The link is an observation kept beside the snapshot, outside its content
         fingerprint: the same content analyzed at several commits is one snapshot
-        linked to each. Callers decide eligibility (see deepthought.revisions).
+        linked to each. Callers decide eligibility (see deepthought.core.revisions).
         """
-        from ...revisions import is_commit
+        from ...core.revisions import is_commit
 
         if not is_commit(commit):
             raise ValueError("commit must be a full lowercase hex Git object name")

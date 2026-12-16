@@ -19,7 +19,7 @@ from deepthought.imports import (
     resolve_imports,
 )
 from deepthought.ts_modules import TYPESCRIPT_COMPILER_MODULE, with_compiler_modules
-from deepthought.models import AnalysisResult, Import
+from deepthought.core.models import AnalysisResult, Import
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PYTHON_READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -396,7 +396,9 @@ class ImportSchemaTests(unittest.TestCase):
             snapshot_id="s",
             status="succeeded",
             definitions=(),
-            coverage=(deepthought.models.FileCoverage("a.py", "python", "analyzed"),),
+            coverage=(
+                deepthought.core.models.FileCoverage("a.py", "python", "analyzed"),
+            ),
             diagnostics=(),
             analyzer="tree-sitter",
             analyzer_versions=(),

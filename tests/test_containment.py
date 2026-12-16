@@ -10,7 +10,7 @@ import unittest
 from uuid import uuid4
 
 from deepthought.analysis_tools import TreeSitterTool
-from deepthought.analysis_tools.evidence import registered_rules
+from deepthought.core.tools.evidence import registered_rules
 
 READY = all(
     importlib.util.find_spec(name)

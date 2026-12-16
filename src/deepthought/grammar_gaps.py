@@ -23,8 +23,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .models import Diagnostic
-from .repo_files import LINK_OUTSIDE
+from .core.models import Diagnostic
+from .common.repo_files import LINK_OUTSIDE
 
 SYNTAX_ERROR = "syntax_error"
 GRAMMAR_GAP = "grammar_gap"

@@ -12,7 +12,7 @@ from typescript_ready import needs_typescript
 from deploy_tools_ready import needs_deploy_tools
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.analysis_tools.evidence import get_rule
+from deepthought.core.tools.evidence import get_rule
 
 READY = all(
     importlib.util.find_spec(name)

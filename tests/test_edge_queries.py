@@ -10,7 +10,7 @@ import re
 import unittest
 from uuid import uuid4
 
-from deepthought.analysis_tools.evidence import (
+from deepthought.core.tools.evidence import (
     EVIDENCE_MEANINGS,
     EVIDENCE_TYPES,
     registered_rules,

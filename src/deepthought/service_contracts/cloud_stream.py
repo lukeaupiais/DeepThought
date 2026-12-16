@@ -34,7 +34,7 @@ from dataclasses import dataclass
 import re
 import xml.etree.ElementTree as ElementTree
 
-from ..definition_files import in_file
+from ..core.definition_files import in_file
 from .folding import text
 from .http import PLACEHOLDER
 from .messaging import MessageUnread, _typed_names, _walk

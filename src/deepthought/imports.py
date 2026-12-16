@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import posixpath
 import string
 
-from .models import AnalysisResult, Import
+from .core.models import AnalysisResult, Import
 
 # Rule IDs; their evidence types are registered by the producing AnalysisTool.
 PYTHON_RELATIVE_MODULE = "tree-sitter.python-relative-module"

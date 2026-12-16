@@ -19,7 +19,7 @@ import time
 from copy import deepcopy
 
 from .._version import __version__
-from ..background import Background
+from ..common.background import Background
 from .. import calls as call_rules
 from .. import imports as import_rules
 from .. import go_interfaces
@@ -58,15 +58,15 @@ from ..syntax import (
     parse_source,
     script_source,
 )
-from .base import AnalysisTool, ToolCapability, ToolMetadata
-from .contracts import (
+from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
+from ..core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from .evidence import EvidenceRule, register_rule
-from .registry import register_tool
+from ..core.tools.evidence import EvidenceRule, register_rule
+from ..core.tools.registry import register_tool
 
 CONTAINS_RULE = register_rule(
     EvidenceRule(
@@ -1500,7 +1500,7 @@ class TreeSitterTool(AnalysisTool):
         import shutil
 
         from ..indexers import index_for_analysis
-        from ..scratch import make_directory, remove_abandoned
+        from ..common.scratch import make_directory, remove_abandoned
 
         remove_abandoned()
         directory = make_directory("deepthought-scip-")

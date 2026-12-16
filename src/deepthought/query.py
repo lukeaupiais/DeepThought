@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, replace
 import json
 
 from .graph import GraphSnapshot
-from .models import is_relative_file
+from .core.models import is_relative_file
 
 
 @dataclass(frozen=True)

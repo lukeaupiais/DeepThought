@@ -168,16 +168,16 @@ from .. import deploy_facts
 from ..deployments import compose_databases, compose_init_scripts
 from ..service_contracts.spring import SpringConfig, _module_root, java_constants
 from ..syntax import make_parser, parse_source, script_source
-from .base import AnalysisTool, ToolCapability, ToolMetadata
+from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
 from .components import _nearest_packages
-from .contracts import (
+from ..core.tools.contracts import (
     NodeData,
     RelationshipData,
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from .evidence import EvidenceRule, register_rule
-from .registry import register_tool
+from ..core.tools.evidence import EvidenceRule, register_rule
+from ..core.tools.registry import register_tool
 
 CONTAINS_RULE = register_rule(
     EvidenceRule(
@@ -7395,7 +7395,7 @@ def _receiver_facts(root, wanted, checked_calls, after=None):
     whose paths are the workspace's."""
     from ..indexers import INSTALL_TIMEOUT_FLOOR_SECONDS, install_timeout
     from ..js_dependencies import prepare
-    from ..scratch import temporary_directory
+    from ..common.scratch import temporary_directory
 
     if not wanted:
         return [], "none"
