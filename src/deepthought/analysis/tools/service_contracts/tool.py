@@ -147,6 +147,7 @@ from .messaging import (
     JS_CLIENT_PATTERNS,
     MessageEndpoint,
     MessageUnread,
+    PayloadKeys,
     extract_messaging,
     go_broker_file,
     stomp_prefixes,
@@ -9823,6 +9824,7 @@ class ServiceContractTool(AnalysisTool):
         nodes.extend(keys[k] for k in sorted(keys))
         topics = {}
         topics_on = set()
+        payload_keys = PayloadKeys(self.repo_path)
         for endpoint in endpoints:
             name = (
                 f"{repo_url}::{endpoint.broker}::message-destination::"
@@ -9909,6 +9911,18 @@ class ServiceContractTool(AnalysisTool):
                         {
                             "endpoint_id": endpoint.id,
                             "client": endpoint.client,
+                            # The keys of the literal the message is built
+                            # from, where the publishing call builds one.
+                            **(
+                                {"payload_keys": keys}
+                                if endpoint.role == "publish"
+                                and (
+                                    keys := payload_keys(
+                                        endpoint.file, endpoint.line, endpoint.column
+                                    )
+                                )
+                                else {}
+                            ),
                             # Sent by the caller giving a helper the value: the
                             # line of that call, the helper and its own line.
                             **(

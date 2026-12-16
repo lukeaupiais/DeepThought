@@ -11,7 +11,7 @@ Row fields: ``entry``, ``entry_name``, ``entry_file``, ``entry_line``,
 ``triggers`` [{relation, id, name, line, carries [{direction, name, file,
 line}]}], ``code`` {id, name, file, start, end}, ``order`` (call lines on
 the first path that reaches it), ``effects`` [{relation, line, decides,
-stops_with, id, name, table {id, name}, answer {id, name, file, line}}] and ``unresolved``
+stops_with, payload_keys, id, name, table {id, name}, answer {id, name, file, line}}] and ``unresolved``
 (calls the analysis could not link).
 """
 
@@ -84,6 +84,7 @@ _EFFECTS = (
     "OPTIONAL MATCH (t:Contract)-[:HAS_COLUMN]->(x) "
     "RETURN elementId(s) AS node, elementId(x) AS target, type(r) AS relation, "
     "r.line AS line, r.decides AS decides, r.stops_with AS stops_with, "
+    "r.payload_keys AS payload_keys, "
     "x.qualified_name AS id, "
     "coalesce(x.callee, x.display_name, x.name) AS name, "
     "t.qualified_name AS table_id, "
@@ -208,6 +209,7 @@ def _effect(row, answers):
         "line": row["line"],
         "decides": row["decides"],
         "stops_with": row["stops_with"],
+        "payload_keys": row["payload_keys"],
         "id": row["id"],
         "name": row["name"],
         "table": table,

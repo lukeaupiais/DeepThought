@@ -3597,3 +3597,275 @@ def extract_messaging(
         extract_nest_microservices(sites, language)
         extract_javascript_dapr(sites, language)
     return sites.endpoints, sites.unread
+
+
+# What a published message holds when the code builds it from a literal:
+# the keys of the dict, object or map literal in the publishing call's
+# arguments. Read from the syntax tree by node kinds alone, the same for
+# Python, Go, TypeScript and JavaScript: no library or function names.
+_LITERALS = frozenset({"dictionary", "object", "composite_literal"})
+_CALLS = frozenset({"call", "call_expression", "new_expression"})
+_PAIRS = frozenset({"pair", "keyed_element"})
+
+
+class PayloadKeys:
+    """``payload_keys(file, line, column)``: the sorted literal keys of the
+    message the call at that place publishes, or None when its arguments
+    build none.
+
+    The candidates are the dict, object and Go map literals in the call's
+    arguments, outside functions written there. A literal another call
+    serializes or wraps (``json.dumps({...})``, ``Buffer.from(JSON.stringify
+    ({...}))``) is the message, rather than an options literal beside it,
+    so when any candidate sits inside a call within the arguments, those
+    are taken; else the arguments' own literals. A literal holding another
+    candidate inside a call (``{topic, messages: [{value: encode({...})}]}``)
+    is an envelope, not the message. A key is a string literal or a plain
+    name (``{id}``, ``{id: x}``); a literal with any other key, or a Go
+    struct literal (its type names its fields), gives none."""
+
+    _KEPT = 16
+
+    def __init__(self, root):
+        from collections import OrderedDict
+
+        self.root = root
+        self.trees = OrderedDict()
+        self.parsers = {}
+
+    def _tree(self, file):
+        from pathlib import PurePosixPath
+
+        from ..tree_sitter.syntax import (
+            LANGUAGES,
+            make_parser,
+            parse_source,
+            script_source,
+        )
+
+        if file in self.trees:
+            self.trees.move_to_end(file)
+            return self.trees[file]
+        suffix = PurePosixPath(file).suffix
+        language = next(
+            (
+                name
+                for name, (suffixes, _, _) in LANGUAGES.items()
+                if suffix in suffixes
+                and name in ("python", "go", "typescript", "javascript")
+            ),
+            None,
+        )
+        found = (None, None, None)
+        if language is not None:
+            try:
+                suffix, content = script_source(file, (self.root / file).read_bytes())
+                key = (language, suffix)
+                if key not in self.parsers:
+                    self.parsers[key] = make_parser(language, suffix)
+                found = (
+                    language,
+                    parse_source(self.parsers[key], language, suffix, content),
+                    content,
+                )
+            except (OSError, ImportError, ValueError):
+                found = (None, None, None)
+        self.trees[file] = found
+        while len(self.trees) > self._KEPT:
+            self.trees.popitem(last=False)
+        return found
+
+    def __call__(self, file, line, column):
+        if line is None or column is None:
+            return None
+        language, tree, content = self._tree(file)
+        if tree is None:
+            return None
+        point = (line - 1, column)
+        node = tree.root_node.named_descendant_for_point_range(point, point)
+        while node is not None and node.type not in _CALLS:
+            node = node.parent
+        arguments = node.child_by_field_name("arguments") if node is not None else None
+        if arguments is None:
+            return None
+        found = []  # (literal, inside a call within the arguments)
+        stack = [(child, False) for child in arguments.named_children]
+        while stack:
+            current, wrapped = stack.pop()
+            if current.type in _FUNCTION_LITERALS:
+                continue
+            if current.type == "identifier":
+                # A name the code set to a literal before the call
+                # (``order = {"orderId": i}; publish(json.dumps(order))``).
+                held = self._held(current, node, content)
+                if held is not None:
+                    found.append((held, wrapped))
+                continue
+            if self._literal(current, language):
+                found.append((current, wrapped))
+            inner = wrapped or current.type in _CALLS
+            stack.extend((child, inner) for child in current.named_children)
+        if any(wrapped for _, wrapped in found):
+            found = [(f, w) for f, w in found if w]
+        literals = [f for f, _ in found]
+        # An envelope holds another candidate inside a call.
+        messages = [
+            f
+            for f in literals
+            if not any(
+                other is not f and self._serialized_within(other, f)
+                for other in literals
+            )
+        ]
+        keys = set()
+        for literal in messages:
+            named = self._keys(literal, content, language)
+            if named is None:
+                return None
+            keys |= named
+        return sorted(keys) or None
+
+    def _held(self, name, call, content):
+        """The literal the last assignment of ``name`` before ``call`` in
+        its scope (the function around it, or the file) gives it, or None
+        when that assignment gives anything else."""
+        text = content[name.start_byte : name.end_byte]
+        scope = call.parent
+        while scope is not None and scope.type not in _SCOPES:
+            scope = scope.parent
+        if scope is None:
+            return None
+        last = None
+        stack = [scope]
+        while stack:
+            current = stack.pop()
+            if current is not scope and current.type in _SCOPES:
+                continue
+            if current.start_byte >= call.start_byte:
+                continue
+            sides = _ASSIGNED.get(current.type)
+            if sides is not None:
+                left = current.child_by_field_name(sides[0])
+                right = current.child_by_field_name(sides[1])
+                if left is not None and left.type == "expression_list":
+                    left = (
+                        left.named_children[0] if left.named_child_count == 1 else None
+                    )
+                if right is not None and right.type == "expression_list":
+                    right = (
+                        right.named_children[0]
+                        if right.named_child_count == 1
+                        else None
+                    )
+                if (
+                    left is not None
+                    and left.type == "identifier"
+                    and content[left.start_byte : left.end_byte] == text
+                    and (last is None or current.start_byte > last[0])
+                ):
+                    last = (current.start_byte, right)
+            stack.extend(current.named_children)
+        if last is None or last[1] is None:
+            return None
+        return last[1] if self._literal(last[1], None) else None
+
+    @staticmethod
+    def _literal(node, language):
+        if node.type not in _LITERALS:
+            return False
+        if node.type == "composite_literal":
+            kind = node.child_by_field_name("type")
+            return kind is not None and kind.type == "map_type"
+        return True
+
+    @staticmethod
+    def _serialized_within(inner, outer):
+        up = inner.parent
+        through_call = False
+        while up is not None and up.id != outer.id:
+            if up.type in _CALLS:
+                through_call = True
+            up = up.parent
+        return up is not None and through_call
+
+    @staticmethod
+    def _keys(literal, content, language):
+        body = (
+            literal.child_by_field_name("body")
+            if literal.type == "composite_literal"
+            else literal
+        )
+        if body is None:
+            return None
+        keys = set()
+        for child in body.named_children:
+            if child.type == "comment":
+                continue
+            if child.type == "shorthand_property_identifier":
+                keys.add(content[child.start_byte : child.end_byte].decode())
+                continue
+            if child.type not in _PAIRS:
+                # A spread, a splat or a computed member: keys not known.
+                return None
+            key = (
+                child.child_by_field_name("key")
+                if child.type == "pair"
+                else (child.named_children[0] if child.named_children else None)
+            )
+            if key is not None and key.type == "literal_element":
+                key = key.named_children[0] if key.named_children else None
+            text = PayloadKeys._key_text(key, content)
+            if text is None:
+                return None
+            keys.add(text)
+        return keys
+
+    @staticmethod
+    def _key_text(key, content):
+        if key is None:
+            return None
+        if key.type in ("property_identifier",):
+            return content[key.start_byte : key.end_byte].decode()
+        if key.type in ("string", "interpreted_string_literal", "raw_string_literal"):
+            parts = [
+                c
+                for c in key.named_children
+                if c.type in ("string_content", "string_fragment")
+            ]
+            if len(parts) == 1:
+                return content[parts[0].start_byte : parts[0].end_byte].decode()
+            raw = content[key.start_byte : key.end_byte].decode()
+            inner = raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] else None
+            if inner is not None and not any(c in inner for c in "{}$\\"):
+                return inner
+        return None
+
+
+_FUNCTION_LITERALS = frozenset(
+    {"lambda", "arrow_function", "function_expression", "func_literal"}
+)
+# Where a name set before a call is looked up: the function around it, or
+# the file.
+_SCOPES = frozenset(
+    {
+        "function_definition",
+        "function_declaration",
+        "method_declaration",
+        "method_definition",
+        "arrow_function",
+        "function_expression",
+        "func_literal",
+        "lambda",
+        "module",
+        "program",
+        "source_file",
+    }
+)
+# Assignments by their (name, value) fields.
+_ASSIGNED = {
+    "assignment": ("left", "right"),
+    "variable_declarator": ("name", "value"),
+    "assignment_expression": ("left", "right"),
+    "short_var_declaration": ("left", "right"),
+    "assignment_statement": ("left", "right"),
+}

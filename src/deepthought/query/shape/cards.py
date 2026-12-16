@@ -76,6 +76,8 @@ def _line(kind, e):
         body = e["what"]
     else:
         body = f"{_kind(e['kind'])} {e['what']}"
+        if e.get("keys"):
+            body += f" (keys {', '.join(e['keys'])})"
     where = e["at"] + (f" in {e['within']}" if e.get("within") else "")
     return f"  {_LABEL[kind]:<8} {body}  ({where}){_sure(e.get('evidence'))}"
 

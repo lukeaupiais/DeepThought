@@ -906,7 +906,9 @@ the chat model. The port answers from stored edges only:
   leaves by (`stops_with`: the return, raise, throw or panic as written,
   such as `raise HTTPException(status_code=404)`, so a reader sees what a
   stopped request answers), writes (WRITES, WRITES_COLUMN, SETS_METADATA), sends
-  (REQUESTS, PUBLISHES) and answers or takes (the contract's CARRIES in
+  (REQUESTS, PUBLISHES; a publish built from a dict, object or map literal
+  carries the literal's keys, `payload_keys`, so adding or dropping a key
+  changes the signature) and answers or takes (the contract's CARRIES in
   the handler's process or a shared schema, never a copy in the code of a
   client that requests or publishes the contract), plus the calls in it nothing resolved for
   a reason other than a library (blind). Flows join across services: a send
