@@ -17,6 +17,7 @@ from . import dependencies as deps
 from . import declared_areas
 from . import deployments
 from . import environment
+from . import workspaces
 from .manifests import (
     COMPONENT_KINDS,
     PACKAGE_KINDS,
@@ -437,6 +438,29 @@ def _component_node(repo_url, component, coordinates=None):
     if coordinates is not None:
         properties["coordinates"] = coordinates
     return NodeData(["Component"], properties)
+
+
+def _workspace_files(repo_path, components):
+    """{path: text} of the files that may hold a workspace member list: each
+    package manifest, and pnpm-workspace.yaml or go.work beside one or at
+    the repository root."""
+    found = {}
+    places = {""}
+    for component in components:
+        if component.kind in PACKAGE_KINDS:
+            found[component.manifest] = None
+            if component.root is not None:
+                places.add(component.root)
+    for place in places:
+        for name in ("pnpm-workspace.yaml", "go.work"):
+            found[f"{place}/{name}" if place else name] = None
+    texts = {}
+    for path in found:
+        try:
+            texts[path] = (Path(repo_path) / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+    return texts
 
 
 def bind_components(nodes, repo_url):
@@ -1302,11 +1326,27 @@ class ComponentsTool(AnalysisTool):
                 )
             )
         counts = {}
+        outside = {
+            (item.root, item.kind): item
+            for item in workspaces.left_out(
+                _workspace_files(self.repo_path, scan.components),
+                [
+                    (component.root, component.kind)
+                    for component in scan.components
+                    if component.kind in PACKAGE_KINDS and component.root is not None
+                ],
+            )
+        }
         for component in scan.components:
             counts[component.kind] = counts.get(component.kind, 0) + 1
             node = _component_node(
                 repo_url, component, dict(scan.coordinates).get(component.manifest)
             )
+            item = outside.get((component.root, component.kind))
+            if item is not None:
+                # The workspace lists packages beside this one but not it.
+                node.properties["left_out_of"] = item.workspace
+                node.properties["listed_siblings"] = list(item.siblings)
             nodes.append(node)
             relationships.append(
                 RelationshipData(

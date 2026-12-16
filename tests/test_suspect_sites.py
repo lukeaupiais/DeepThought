@@ -478,6 +478,14 @@ class BelongsInTest(unittest.TestCase):
                     {"id": "r", "route": True, "name": "/api/v3/hooks/{t}"},
                     {"id": "v", "route": False, "name": "APP_DEBUG"},
                 ]
+            if query == suspects._PACKAGE_LISTS:
+                return [
+                    {
+                        "file": "pnpm-workspace.yaml",
+                        "subject": "workers/socket",
+                        "siblings": ["workers/observer"],
+                    }
+                ]
             if query == suspects._ROUTE_LISTS:
                 return [
                     {
@@ -498,12 +506,61 @@ class BelongsInTest(unittest.TestCase):
 
         out, more = asyncio.run(suspects.belongs_in(None, ["1"], "r", "s", rows=rows))
         self.assertEqual(more, 0)
+        # A package beside the changed one that its workspace leaves out.
+        self.assertEqual(out[0]["subject"], "workers/socket")
         # Only routes that share the first path segment are siblings.
-        self.assertEqual(out[0]["siblings"], ["/api/v1/client/{id}"])
-        self.assertEqual(out[1]["siblings"], ["APP_KEY", "APP_URL"])
+        self.assertEqual(out[1]["siblings"], ["/api/v1/client/{id}"])
+        self.assertEqual(out[2]["siblings"], ["APP_KEY", "APP_URL"])
         text = suspects.belongs_in_lines(out, more)
-        self.assertIn("web/server.js:7 lists /api/v1/client/{id} but not", text[0])
-        self.assertIn("but not APP_DEBUG", text[1])
+        self.assertEqual(
+            text[0],
+            "pnpm-workspace.yaml:1 lists workers/observer but not workers/socket: "
+            "decide whether it belongs there",
+        )
+        self.assertIn("web/server.js:7 lists /api/v1/client/{id} but not", text[1])
+        self.assertIn("but not APP_DEBUG", text[2])
+
+
+class WorkspaceMemberTest(unittest.TestCase):
+    def test_packages_left_out_beside_listed_siblings(self):
+        from deepthought.analysis.tools.components import workspaces
+
+        files = {
+            "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n  - '!**/test/**'\n"
+            "  - 'workers/observer'\n  - 'workers/resolver'\n",
+            "package.json": '{"workspaces": ["libs/*"]}',
+            "Cargo.toml": '[workspace]\nmembers = ["crates/a"]\nexclude = ["crates/b"]\n',
+            "go.work": "go 1.22\n\nuse (\n\t./svc/one\n\t// ./svc/old\n)\n",
+        }
+        packages = [
+            ("apps/web", "node_package"),
+            ("apps/web/test/fixture", "node_package"),
+            ("workers/observer", "node_package"),
+            ("workers/resolver", "node_package"),
+            ("workers/socket", "node_package"),
+            ("examples/demo", "node_package"),
+            ("crates/a", "cargo_package"),
+            ("crates/b", "cargo_package"),
+            ("crates/c", "cargo_package"),
+            ("svc/one", "go_module"),
+            ("svc/two", "go_module"),
+        ]
+        found = sorted(
+            (x.workspace, x.root, x.siblings)
+            for x in workspaces.left_out(files, packages)
+        )
+        self.assertEqual(
+            found,
+            [
+                ("Cargo.toml", "crates/c", ("crates/a",)),
+                ("go.work", "svc/two", ("svc/one",)),
+                (
+                    "pnpm-workspace.yaml",
+                    "workers/socket",
+                    ("workers/observer", "workers/resolver"),
+                ),
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -5340,7 +5340,7 @@ def _places(
     if completeness.get("belongs_in"):
         answer["belongs_in"] = completeness["belongs_in"]
         blind.append(
-            "lists name routes or settings like these but not them: decide "
+            "lists name routes, settings or packages like these but not them: decide "
             "for each line in belongs_in whether they belong there"
         )
     answer["completeness"] = fmt.completeness(

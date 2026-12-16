@@ -1022,8 +1022,8 @@ async def _blind_spots(plan):
     if listed:
         out["belongs_in"] = suspects.belongs_in_lines(listed, listed_more)
         out["belongs_in_read"] = (
-            "Each of these lists routes or settings like the ones the plan "
-            "reaches, but not them: decide whether each belongs in the list "
+            "Each of these lists routes, settings or packages like the ones the "
+            "plan reaches, but not them: decide whether each belongs in the list "
             "(editPlan add a step on it) or stays out on purpose."
         )
     if suspect:
