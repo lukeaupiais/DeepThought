@@ -2462,15 +2462,123 @@ class Folder:
         )
 
     def _this_call(self, node, depth):
-        """``this.name(...)`` folded: see ``_this_returned``."""
+        """``this.name(...)`` folded: see ``_this_returned``. A subclass that
+        declares ``name`` again as a field holding a function gives its
+        instances what that function returns (``_SubclassFields.called``);
+        when nothing here fixes the value, each subclass may."""
+        function = node.child_by_field_name("function")
+        cls = None
+        if (
+            function is not None
+            and function.type == "member_expression"
+            and function.child_by_field_name("object").type == "this"
+            and depth <= _CALL_FOLD_DEPTH
+        ):
+            cls = self.enclosing_class(function)
+        if cls is not None and cls.id in self.substitutions:
+            called = getattr(self.substitutions[cls.id], "called", None)
+            arguments = self._call_arguments(node, depth)
+            if called is not None and arguments is not None:
+                value = called(
+                    text(function.child_by_field_name("property"), self.content),
+                    arguments,
+                    depth + 1,
+                )
+                if value is not None:
+                    return value
+        seen = dict(self.parameters_seen)
+        seen_indexes = {k: set(v) for k, v in self.indexes_seen.items()}
+        value = None
+        inner = None
         found = self._this_returned(node, depth)
-        if found is None:
-            return None
-        inner, returned = found
-        if isinstance(returned, list):
-            return inner.returned_value(returned, depth + 1)
-        value = inner.evaluate(returned, depth + 1)
-        return value if isinstance(value, str) else None
+        if found is not None:
+            inner, returned = found
+            if isinstance(returned, list):
+                value = inner.returned_value(returned, depth + 1)
+            else:
+                value = inner.evaluate(returned, depth + 1)
+                value = value if isinstance(value, str) else None
+        if (
+            cls is not None
+            and cls.id not in self.substitutions
+            and (value is None or value == PLACEHOLDER)
+            and self.language in ("javascript", "typescript")
+            and (
+                inner is None
+                or cls.id in self.parameters_seen
+                or cls.id in inner.parameters_seen
+            )
+        ):
+            # Nothing here fixes any of it (no body here, or the body reads
+            # instance members only subclasses give): what the call's
+            # arguments read matters only once a subclass gives the function.
+            self.parameters_seen = {**seen, cls.id: cls}
+            self.indexes_seen = {**seen_indexes, cls.id: set()}
+        return value
+
+    def _call_arguments(self, node, depth):
+        """The call's arguments folded (``Arguments``), None when one is
+        spread."""
+        arguments = node.child_by_field_name("arguments")
+        values = Arguments()
+        undefined = set()
+        for index, argument in enumerate(
+            c
+            for c in (arguments.named_children if arguments else ())
+            if c.type != "comment"
+        ):
+            if argument.type == "spread_element":
+                return None
+            values[index] = self.argument(argument, depth + 1)
+            if self._omitted(argument):
+                undefined.add(index)
+        values.undefined = frozenset(undefined)
+        return values
+
+    def function_value(self, node, depth=0):
+        """The function node an expression names: a function or arrow
+        expression, a name bound once to one, or the property of an object
+        literal bound once to a name (``routes.itemOf``); None otherwise."""
+        while node is not None and depth <= _CALL_FOLD_DEPTH:
+            if node.type in (
+                "parenthesized_expression",
+                "as_expression",
+                "satisfies_expression",
+                "non_null_expression",
+            ):
+                node = next(
+                    (c for c in node.named_children if c.type != "comment"), None
+                )
+            elif node.type in _JS_FUNCTION_VALUES:
+                return node
+            elif node.type == "identifier":
+                bound = self.binding(node)
+                node = bound[1] if bound is not None else None
+            elif node.type == "member_expression":
+                owner = node.child_by_field_name("object")
+                key = text(node.child_by_field_name("property"), self.content)
+                bound = self.binding(owner) if owner.type == "identifier" else None
+                literal = bound[1] if bound is not None else None
+                while literal is not None and literal.type in (
+                    "as_expression",
+                    "satisfies_expression",
+                ):
+                    literal = literal.named_children[0]
+                if literal is None or literal.type != "object":
+                    return None
+                node = next(
+                    (
+                        p.child_by_field_name("value")
+                        for p in literal.named_children
+                        if p.type == "pair"
+                        and text(p.child_by_field_name("key"), self.content) == key
+                    ),
+                    None,
+                )
+            else:
+                return None
+            depth += 1
+        return None
 
     def returned_value(self, returns, depth):
         """The value a function with several ``return`` expressions gives,
@@ -2914,7 +3022,27 @@ class Folder:
             return self._fold(found[0].id, found[1], depth)
         assigned = self._constructor_assigned(node)
         if assigned is not None:
-            return self._constructed_field(*assigned, depth)
+            # The class whose code reads it: its subclasses give the value.
+            cls = self.enclosing_class(node)
+            if cls.id in self.substitutions:
+                # A subclass that declares the field again with an
+                # initializer gives its instances that value: class field
+                # initializers run after the base constructor returns.
+                given = self.substitutions[cls.id].get(
+                    text(node.child_by_field_name("property"), self.content)
+                )
+                if given is not None:
+                    return given
+                return self._constructed_field(*assigned, depth)
+            seen = dict(self.parameters_seen)
+            value = self._constructed_field(*assigned, depth)
+            if PLACEHOLDER in value and self.parameters_seen == seen:
+                # Nothing the module itself constructs gives it a value: each
+                # subclass that declares it again may (``ScriptCalls.calls``
+                # of the class, through ``fold_through_calls``).
+                self.parameters_seen[cls.id] = cls
+                self.indexes_seen.setdefault(cls.id, set())
+            return value
         unset = self.unset_member(node)
         if unset is None:
             return PLACEHOLDER
@@ -2930,7 +3058,8 @@ class Folder:
     def _constructor_assigned(self, node):
         """The value the constructor gives ``this.NAME`` (``node``), when that
         is the only assignment of it: one ``this.NAME = value`` statement
-        directly in the body of the enclosing class's constructor, no other
+        directly in the body of the constructor of the enclosing class, or of
+        the nearest same-file base declaring the field, no other
         ``this.NAME`` assignment or update anywhere in the file, the field
         declared at most once and without an initializer, and no same-file
         subclass declaring it again. The constructor runs before any method
@@ -2939,6 +3068,19 @@ class Folder:
         cls = self.enclosing_class(node)
         if cls is None or self._redeclared_below(cls, name):
             return None
+        while True:
+            fields, parameter = self._fields(cls, name)
+            if (
+                fields
+                or parameter is not None
+                or self._methods(cls, name)
+                or self._accessor(cls, name)
+            ):
+                break
+            above = self._base_class(cls)
+            if above is None:
+                break
+            cls = above
         fields, parameter = self._fields(cls, name)
         if parameter is not None or len(fields) > 1:
             return None
