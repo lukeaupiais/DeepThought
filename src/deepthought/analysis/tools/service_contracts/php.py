@@ -28,7 +28,11 @@ import re
 from deepthought.core.definition_files import in_file
 from ..tree_sitter.syntax import identifier
 from .http import ANY_METHOD, PLACEHOLDER, join_paths
-from .laravel import _array, _chain, _uses
+from deepthought.analysis.adapters.frameworks.laravel.routes import (
+    _array,
+    _chain,
+    _uses,
+)
 from .model import HttpRequest, HttpRoute, Unread
 
 _ROUTE_PACKAGES = (
