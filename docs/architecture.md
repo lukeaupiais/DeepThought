@@ -133,6 +133,16 @@ analysis/tools/<tool>/
   native/   README.md
 ```
 
+To add a framework, a language or a tool, copy its `_template` folder and
+follow the steps at the top of the copied `plugin.py` or `tool.py`:
+
+- `analysis/adapters/frameworks/_template/`
+- `analysis/adapters/languages/_template/`
+- `analysis/tools/_template/`
+
+The engine never loads a `_template` folder. Tests keep the templates
+complete and loadable, so a copy starts from working code.
+
 A folder holds at most ten loose modules (`__init__`, `__main__`,
 `contributions`, `plugin` and `tool` not counted). Past that, the files are
 grouped into named sub-packages. Tests mirror the source tree.

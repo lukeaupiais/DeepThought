@@ -738,6 +738,36 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(done, [], "a plugin in the template must leave the list")
         self.assertEqual(sorted(PLUGINS_BEFORE_TEMPLATE - set(plugins)), [])
 
+    def test_templates_hold_the_template_files(self):
+        """The folders copied to add a plugin or tool hold every part of the
+        template (docs/architecture.md)."""
+        analysis = PACKAGE / "analysis"
+        expected = {
+            "adapters/frameworks/_template": ("plugin.py", "README.md"),
+            "adapters/languages/_template": (
+                "plugin.py",
+                "README.md",
+                "toolchain/__init__.py",
+                "dependencies/__init__.py",
+            ),
+            "tools/_template": (
+                "tool.py",
+                "contributions.py",
+                "model.py",
+                "extract/__init__.py",
+                "resolve/__init__.py",
+                "emit/__init__.py",
+                "README.md",
+            ),
+        }
+        missing = [
+            f"{folder}/{name}"
+            for folder, names in expected.items()
+            for name in names
+            if not (analysis / folder / name).is_file()
+        ]
+        self.assertEqual(missing, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,8 @@ def plugin_modules():
         for found in sorted(
             pkgutil.iter_modules(package.__path__), key=lambda m: m.name
         ):
-            if not found.ispkg:
+            # ``_template`` is the folder to copy, not a plugin.
+            if not found.ispkg or found.name.startswith("_"):
                 continue
             name = f"{package.__name__}.{found.name}"
             if importlib.util.find_spec(f"{name}.plugin") is not None:
