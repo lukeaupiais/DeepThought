@@ -161,10 +161,9 @@ def _changes(project, root, request, text, resource, offset):
                     f"{parameter.name}: give a default or the value they pass",
                 )
             index = len(ordinary) if parameter.index is None else parameter.index
-            if index > len(names) - (1 if node.args.kwarg else 0):
-                return Outcome(
-                    False, f"{parameter.name} cannot follow {request.name}'s **kwargs"
-                )
+            # A position past the end is the end: after the last parameter,
+            # before **kwargs, which nothing may follow.
+            index = min(index, len(names) - (1 if node.args.kwarg else 0))
             defaulted = len(ordinary) - len(node.args.defaults)
             if parameter.default is None and defaulted < index <= len(ordinary):
                 return Outcome(

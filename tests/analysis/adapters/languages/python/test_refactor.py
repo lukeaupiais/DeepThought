@@ -288,15 +288,13 @@ class RopeEngineTest(unittest.TestCase):
             "shop/options.py",
             1,
             "fetch",
-            parameter=Parameter("late", default="1", index=5),
+            parameter=Parameter("late", default="1", index=9),
         )
         result = run(self.root, [first, last, positional, after_extra])
-        self.assertEqual(
-            [o.done for _, o in result.outcomes], [True, True, True, False]
-        )
+        self.assertTrue(all(o.done for _, o in result.outcomes), result.outcomes)
         self.assertEqual(
             self.read("shop/options.py"),
-            'def fetch(url, method="GET", *, timeout=5, proxy, **extra):\n'
+            'def fetch(url, method="GET", *, timeout=5, proxy, late=1, **extra):\n'
             "    return url\n\n\n"
             "def send(url, *parts, verify=True, retries=0):\n    return url\n\n\n"
             "def use():\n    fetch('a', timeout=1, proxy=None)\n"
