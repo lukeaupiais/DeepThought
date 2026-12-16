@@ -379,3 +379,92 @@ class LibraryReadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TABLE = {
+    "app/go.mod": "module example.test/app\n\ngo 1.22\n",
+    "app/options.go": """package main
+
+import (
+	"os"
+	"strings"
+)
+
+type option struct{ value string }
+
+type options struct{ table map[string]*option }
+
+func newOptions() *options {
+	return &options{table: map[string]*option{
+		"LISTEN_ADDR": {},
+		"LOG_LEVEL":   {},
+	}}
+}
+
+func (o *options) parse() {
+	o.lines(os.Environ())
+}
+
+func (o *options) lines(entries []string) {
+	for _, line := range entries {
+		key, value, _ := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		o.set(key, value)
+	}
+}
+
+func (o *options) set(key, value string) {
+	if field, ok := o.table[key]; ok {
+		field.value = value
+	}
+}
+
+func (o *options) logLevel() string { return o.table["LOG_LEVEL"].value }
+
+var seen = map[string]bool{"HOME": true}
+
+// A name with its prefix cut off is not the variable's name.
+func prefixed() {
+	for _, e := range os.Environ() {
+		name := strings.TrimPrefix(e, "APP_")
+		_ = seen[name]
+	}
+}
+
+func main() {
+	o := newOptions()
+	o.parse()
+	prefixed()
+	println(o.logLevel())
+}
+""",
+}
+
+
+@needs_go
+class EnvironmentTableTests(unittest.TestCase):
+    def test_names_of_a_table_the_environment_is_matched_against(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in TABLE.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        reads = sorted(
+            (
+                r.target_match["qualified_name"].rsplit("::", 1)[-1],
+                r.properties["line"],
+                r.source_match["qualified_name"].split("::")[-2],
+                r.properties["function"],
+            )
+            for r in output.relationships
+            if r.type == "READS_ENV"
+        )
+        self.assertEqual(
+            reads,
+            [
+                ("LISTEN_ADDR", 14, "newOptions", "os.Environ"),
+                ("LOG_LEVEL", 15, "newOptions", "os.Environ"),
+                ("LOG_LEVEL", 37, "options.logLevel", "os.Environ"),
+            ],
+        )

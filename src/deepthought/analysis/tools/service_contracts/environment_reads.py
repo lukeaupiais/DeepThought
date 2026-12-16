@@ -6,7 +6,11 @@
   locals assigned once); and calls of the module's environment helpers, its
   functions that pass a parameter unchanged to one of those (or to another
   helper), read at the helper's call with that argument
-  (``mustMapEnv(&addr, "CART_ADDR")``).
+  (``mustMapEnv(&addr, "CART_ADDR")``); and the names of a table the
+  whole environment is matched against: ``os.Environ()`` handed to a loop
+  over its entries whose names key a map, every string constant the
+  module indexes that map with (``c.options["LOG_FILE"]``) or writes as a
+  key of a map literal to it, read where that is written.
 - Python: ``os.getenv(name)``, ``os.environ[name]``, ``os.environ.get``,
   ``os.environ.setdefault``, ``os.environ.pop`` and ``name in os.environ``,
   where ``os`` (or ``environ``, ``getenv``) is what the file's imports bind;
@@ -57,6 +61,9 @@ GO_LOOKUPS = {
     ("os", "Getenv"): "os.Getenv",
     ("os", "LookupEnv"): "os.LookupEnv",
     ("syscall", "Getenv"): "syscall.Getenv",
+    # A name a table the whole environment is matched against holds
+    # (gofacts environmentTables).
+    ("os", "Environ"): "os.Environ",
 }
 _PYTHON_CALLS = {
     "os.getenv": "os.getenv",
