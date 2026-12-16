@@ -164,7 +164,9 @@ class TestCaseTests(unittest.TestCase):
             }
         )
         # A function passed after a string written out whole is a function
-        # literal named by its call (syntax.function_literal), not a test.
+        # literal named by its call (syntax.function_literal), not a test;
+        # the name bound to the call holding one is declared as a function
+        # instead (what the call builds from it).
         self.assertEqual(
             [
                 (d.kind, d.symbol, d.function_value)
@@ -172,7 +174,7 @@ class TestCaseTests(unittest.TestCase):
                 if d.file == "other.test.ts"
             ],
             [
-                ("Function", 'test("assigned")', True),
+                ("Function", "kept", None),
                 ("Function", 'runner.it("member")', True),
                 ("Function", 'it.sometimes("unknown modifier")', True),
                 ("Function", 'check("other function")', True),
@@ -185,6 +187,8 @@ class TestCaseTests(unittest.TestCase):
         ]
         self.assertEqual(len(sites), 8)
         self.assertEqual(sum(s.caller_id is None for s in sites), 4)
+        kept = next(d.id for d in result.definitions if d.symbol == "kept")
+        self.assertEqual([s.line for s in sites if s.caller_id == kept], [3])
 
     def test_javascript_test_cases_too(self):
         result = analyze(
