@@ -4437,7 +4437,7 @@ def extract_typeorm(tree, content, file, definitions):
                         model_id,
                         entity,
                         # Without a name, TypeORM's own naming strategy
-                        # gives it (deepthought.typeorm_naming).
+                        # gives it (deepthought.analysis.adapters.frameworks.typeorm.naming).
                         (
                             table_key(f"{schema}.{name}" if schema else name)
                             if name

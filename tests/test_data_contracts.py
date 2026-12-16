@@ -3889,7 +3889,9 @@ class ScriptOrmTests(unittest.TestCase):
         self.assertEqual(tables, ["core.workflowversion", "workflowversion"])
 
     def test_typeorm_release_of_an_entity(self):
-        from deepthought.typeorm_naming import project_release
+        from deepthought.analysis.adapters.frameworks.typeorm.naming import (
+            project_release,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             write(
@@ -3942,7 +3944,9 @@ class ScriptOrmTests(unittest.TestCase):
             )
 
     def test_typeorm_project_strategy_is_a_typeorm_class(self):
-        from deepthought.typeorm_naming import project_strategy
+        from deepthought.analysis.adapters.frameworks.typeorm.naming import (
+            project_strategy,
+        )
 
         asset = (
             "import { AssetNaming } from './asset-naming';\n"
@@ -3998,7 +4002,7 @@ class ScriptOrmTests(unittest.TestCase):
         NODE, "TypeORM's naming strategy is installed with npm from its registry"
     )
     def test_typeorm_project_naming_strategy(self):
-        from deepthought.typeorm_naming import (
+        from deepthought.analysis.adapters.frameworks.typeorm.naming import (
             _indexer_typescript,
             column_names,
             project_strategy,

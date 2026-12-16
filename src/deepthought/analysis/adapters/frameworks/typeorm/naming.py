@@ -1,6 +1,6 @@
 """TypeORM's default table names, from TypeORM's own naming strategy.
 
-``typeormnames/names.js`` calls ``DefaultNamingStrategy.tableName`` of the
+``native/names.js`` calls ``DefaultNamingStrategy.tableName`` of the
 typeorm release the entity's project pins, installed into the cache with
 ``npm install --ignore-scripts`` (no package scripts run, and nothing of the
 analyzed project is loaded). The release is looked up from the entity's
@@ -29,8 +29,8 @@ import shutil
 import subprocess
 import tempfile
 
-from .common.npm import enclosing_directories, npm_view, read_json
-from .common.cache import cache_directory
+from deepthought.common.npm import enclosing_directories, npm_view, read_json
+from deepthought.common.cache import cache_directory
 
 _TIMEOUT = 300
 _RELEASE = r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*"
@@ -272,7 +272,7 @@ def project_strategy(root, scripts):
 def _indexer_typescript():
     """The typescript package scip-typescript runs with, for a project
     whose own is not installed."""
-    from .indexers import INDEXERS, locate
+    from deepthought.indexers import INDEXERS, locate
 
     found = locate(INDEXERS["scip-typescript"], install=False)
     if found is None:
@@ -343,7 +343,7 @@ def _names(root, entities, environ=None, strategy=None):
             unread[file] = f"typeorm {found[1]}: {release}"
             continue
         by_release.setdefault(release, []).append((file, entity))
-    script = resources.files(__package__).joinpath("typeormnames/names.js")
+    script = resources.files(__package__).joinpath("native/names.js")
     for release, group in sorted(by_release.items()):
         try:
             package = install(npm, release, environ)
