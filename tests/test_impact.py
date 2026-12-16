@@ -16,7 +16,7 @@ from deepthought.core.tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.graph_queries import GraphQueryService
+from deepthought.query.service import GraphQueryService
 from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 
@@ -1808,7 +1808,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("shared_resources", store)
         # The startup map names it as a subject too.
-        from deepthought.graph_map import snapshot_facts
+        from deepthought.query.graph_map import snapshot_facts
 
         async with self.service.driver.session(
             database=self.service.database
@@ -4946,7 +4946,7 @@ if __name__ == "__main__":
 
 class ReachedThroughTests(unittest.TestCase):
     def test_what_is_reached_only_through_a_left_out_node_goes_with_it(self):
-        from deepthought.blast_radius import _reached_through
+        from deepthought.query.blast_radius import _reached_through
 
         # seed <- fake <- table <- reader; seed <- real; a <-> b loop.
         parent = {

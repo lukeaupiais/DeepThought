@@ -31,7 +31,7 @@ import asyncio
 import re
 import json
 
-from .blast_radius import _CONTRACT_KINDS, _NODE, _rows, _seeds, blast_radius
+from .query.blast_radius import _CONTRACT_KINDS, _NODE, _rows, _seeds, blast_radius
 
 # Edits whose users must change with them; ``change_behaviour`` only needs
 # its users re-tested, and ``add`` creates something nothing uses yet.

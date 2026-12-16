@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.graph_queries import GraphQueryService
+from deepthought.query.service import GraphQueryService
 from deepthought.storage.graph.writer import _prepare
 
 TREE_SITTER_READY = importlib.util.find_spec(

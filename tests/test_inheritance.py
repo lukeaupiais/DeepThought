@@ -432,7 +432,7 @@ class InheritanceCommandTests(unittest.TestCase):
     async def hierarchy(self, qualified_name, repo, snapshot):
         import os
 
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager
 
         manager = Neo4jConnectionManager(

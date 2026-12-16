@@ -1,8 +1,8 @@
-"""Folding a change's reach into groups (``deepthought.impact_groups``)."""
+"""Folding a change's reach into groups (``deepthought.query.impact_groups``)."""
 
 import unittest
 
-from deepthought.impact_groups import fold, interface_points, label
+from deepthought.query.impact_groups import fold, interface_points, label
 
 
 class Walk:

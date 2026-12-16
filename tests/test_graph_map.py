@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from deepthought.graph_map import instructions, outside_graph, render
+from deepthought.query.graph_map import instructions, outside_graph, render
 
 FACTS = {
     "repo_url": "https://example.test/shop",

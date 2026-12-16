@@ -556,7 +556,7 @@ class ImportNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_file_imports_query_returns_stored_edges_with_evidence(self):
         from deepthought.analysis_tools import TreeSitterTool
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1314,7 +1314,7 @@ class KubernetesTests(unittest.TestCase):
 )
 class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 

@@ -6,8 +6,8 @@ import asyncio
 import unittest
 from unittest import mock
 
-from deepthought import blast_radius
-from deepthought.blast_radius import _answers_with, _initializes
+from deepthought.query import blast_radius
+from deepthought.query.blast_radius import _answers_with, _initializes
 
 
 class InitializesTests(unittest.TestCase):

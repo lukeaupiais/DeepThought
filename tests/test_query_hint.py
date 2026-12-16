@@ -3,7 +3,7 @@
 import unittest
 
 from deepthought.graph_mcp import _empty_text, _walks
-from deepthought.query_guide import GUIDE
+from deepthought.query.query_guide import GUIDE
 
 
 class QueryHintTests(unittest.TestCase):

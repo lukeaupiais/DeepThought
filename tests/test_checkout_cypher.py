@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepthought.checkout_cypher import CheckoutQueryError, rewrite
+from deepthought.query.checkout_cypher import CheckoutQueryError, rewrite
 
 
 class RewriteTests(unittest.TestCase):

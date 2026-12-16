@@ -14,13 +14,13 @@ from deepthought.core.tools.contracts import (
     StandardizedOutput,
     ToolExecutionMetadata,
 )
-from deepthought.graph_queries import (
+from deepthought.query.service import (
     BUILTIN_PARAMETERS,
     _check_cypher,
     _named_anchor_pairs,
     _with_builtin_parameters,
 )
-from deepthought.query_guide import GUIDE, RECIPES
+from deepthought.query.query_guide import GUIDE, RECIPES
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 

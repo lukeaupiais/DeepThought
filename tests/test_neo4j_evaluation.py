@@ -67,7 +67,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
 
     async def query(self):
         from deepthought.graph_cli import connection_settings
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager
 
         manager = Neo4jConnectionManager(**connection_settings())
@@ -309,7 +309,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
                 self.assertEqual(event["run_id"], "transport-run")
                 self.assertEqual(event["content_hash"], self.graph["content_hash"])
                 self.assertEqual(
-                    event["interface"], "deepthought.graph_queries.GraphQueryService"
+                    event["interface"], "deepthought.query.service.GraphQueryService"
                 )
 
     def test_contaminated_or_reused_baseline_is_not_accepted(self):

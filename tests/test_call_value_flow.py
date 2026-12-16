@@ -4,7 +4,7 @@ them."""
 
 import unittest
 
-from deepthought.result_text import _flow
+from deepthought.query.result_text import _flow
 from deepthought.analysis.tools.tree_sitter.syntax import (
     extract,
     extract_call_sites,

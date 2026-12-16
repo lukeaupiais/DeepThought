@@ -283,7 +283,7 @@ class StorageNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]["n"], 0)
 
     async def test_abandoned_write_is_cleared_and_never_read(self):
-        from deepthought.graph_queries import GraphQueryService
+        from deepthought.query.service import GraphQueryService
 
         value = self.wide(5)
         snapshot = value.metadata.custom_metrics["snapshot_id"]

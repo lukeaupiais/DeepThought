@@ -538,7 +538,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 "deepthought.storage.graph.connection.Neo4jConnectionManager",
                 return_value=manager,
             ),
-            patch("deepthought.graph_queries.GraphQueryService.warm", AsyncMock()),
+            patch("deepthought.query.service.GraphQueryService.warm", AsyncMock()),
         ):
             low = create_server()._mcp_server
             async with low.lifespan(low) as first:
@@ -675,7 +675,7 @@ class CodegenTests(unittest.TestCase):
         self.assertTrue(_session_next(session, [], []).startswith("Nothing open"))
 
     def test_a_group_pastes_its_own_places_and_a_long_plan_pastes_by_file(self):
-        from deepthought import answer_format as fmt
+        from deepthought.query import answer_format as fmt
         from deepthought import plan_session
 
         places = [

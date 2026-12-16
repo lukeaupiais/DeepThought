@@ -22,7 +22,7 @@ from . import _digest, _shared_dict, _verify_source, prepare
 logger = logging.getLogger(__name__)
 
 
-INTERFACE = "deepthought.graph_queries.GraphQueryService"
+INTERFACE = "deepthought.query.service.GraphQueryService"
 
 
 def _prepare_tools(scenario, workspace, registry, access, additional_tools):

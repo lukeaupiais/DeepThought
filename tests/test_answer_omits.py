@@ -1,6 +1,6 @@
 import unittest
 
-from deepthought import answer_format as fmt
+from deepthought.query import answer_format as fmt
 from deepthought import plan_loop
 
 

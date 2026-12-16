@@ -15,15 +15,15 @@ is retained in NOTICE and licenses/deepthought-original-MIT.txt.
 | libs/storage/.../graph/writer.py | deepthought.storage.graph.writer | Tool-independent node/relationship batching and write statistics |
 | libs/analysis/.../engine/write_coordinator.py | deepthought.analysis.engine.write_coordinator | Repository management and ordered primary/supplemental tool contributions |
 | libs/storage/.../graph/schema.py | deepthought.storage.graph.schema | Constraints, indexes and code_search fulltext index |
-| libs/analysis/.../engine/data_access/graph_repository.py | deepthought.graph_queries | Calls/callers, imports/exports, hierarchy, paths, statistics and symbol lookup |
-| libs/core/.../context/context_service.py | deepthought.graph_queries | File/line context, neighbouring relationships, fulltext search and file navigation |
+| libs/analysis/.../engine/data_access/graph_repository.py | deepthought.query.service | Calls/callers, imports/exports, hierarchy, paths, statistics and symbol lookup |
+| libs/core/.../context/context_service.py | deepthought.query.service | File/line context, neighbouring relationships, fulltext search and file navigation |
 | applications/unified-server/src/main.py MCP tools | deepthought.graph_mcp | getCodeContext (now with paged declaration source), getFileStructure and searchCodeElements |
 | libs/storage/.../graph/updater.py and utils/git_utils.py `Repository.last_commit` | deepthought.core.revisions + WriteCoordinator.link_commit + GraphQueryService.list_snapshots | Each immutable snapshot lists the commits it was analyzed at, instead of one mutable last commit per repository (see below) |
 | libs/storage/.../graph/updater.py file-level incremental update (`get_changed_files`, file hashes) | deepthought.analysis.engine.orchestrator `previous=` + `deepthought analyze --previous` + `deepthought-graph index --previous-artifact` | Unchanged files reuse an earlier analysis's facts; the result is a new snapshot equal to a full run, not an in-place update (see below) |
 | libs/storage/.../graph/updater.py AST change detection (`apply_ast_diff`) | GraphQueryService.diff_snapshots | Read-only comparison of two immutable snapshots instead of mutating one graph (see below) |
 | libs/analysis/.../engine/data_access/graph_repository.py calls/imports (not exposed to agents in the original) | deepthought.graph_mcp + graph_cli | getFunctionCallers, getFunctionCalls, getFileImports, getFileImporters and explainEdge (see below) |
 | applications/unified-server/src/main.py `/api/v1/analysis/impact` (a chat prompt to the model) | GraphQueryService.get_impact/get_file_impact + graph_cli/graph_mcp | Bounded traversal of stored edges with each dependent's path and evidence; no model is asked (see below) |
-| applications/unified-server/src/main.py /api/v1/graph/query | deepthought.graph_queries + graph_cli/graph_mcp | Cypher execution, adapted to CLI and optional queryGraph MCP transport |
+| applications/unified-server/src/main.py /api/v1/graph/query | deepthought.query.service + graph_cli/graph_mcp | Cypher execution, adapted to CLI and optional queryGraph MCP transport |
 | Original analyzer repository/file projection | deepthought.analysis.tools.tree_sitter.tool | Repository -> CONTAINS -> File -> DEFINES -> declaration |
 | libs/analysis/.../parsers/builders/relationship_builder.py edge `confidence` and `resolution_status` | deepthought.core.tools.evidence | Replaced by evidence type plus rule ID on every relationship (see below) |
 | libs/analysis/.../parsers/builders/import_processor.py import tracking | deepthought.analysis.tools.tree_sitter.syntax.extract_imports + deepthought.analysis.tools.tree_sitter.imports | Static import facts, then File -> IMPORTS -> File by declared rules (see below) |
@@ -885,7 +885,7 @@ the chat model. The port answers from stored edges only:
 
 - `get_blast_radius(subject)` (`deepthought-graph blast-radius --subject`,
   MCP getBlastRadius) answers "what can this change reach, up to what runs
-  it" compactly (`src/deepthought/blast_radius.py`). The subject is a
+  it" compactly (`src/deepthought/query/blast_radius.py`). The subject is a
   qualified name, a place (`file:line`), a file path (all its declarations)
   or a contract (`GET /api/x`). It walks backwards breadth first, so each
   declaration is reached once, by a shortest chain, and the walk is linear in
@@ -1225,7 +1225,7 @@ the chat model. The port answers from stored edges only:
   re-index parses every file again.
 
   By default the answer is in the shared answer format
-  (`src/deepthought/answer_format.py`; `view="places"`): `says`, one
+  (`src/deepthought/query/answer_format.py`; `view="places"`): `says`, one
   sentence; `by_component`, one line per place, `file:line Name: how the
   change reaches it, what happens there` (`calls DataCache.get, falls back
   to the database`), where the line is the call or use that reaches the
@@ -1639,7 +1639,7 @@ the chat model. The port answers from stored edges only:
   nodes for what they add, the copies' links (stored as `LAYER_<type>`),
   `(:Layer)-[:CLEARS {key, reason}]->` places decided not affected, and
   `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
-  is never written. A checkout (`src/deepthought/checkout_cypher.py`) reads
+  is never written. A checkout (`src/deepthought/query/checkout_cypher.py`) reads
   the snapshot with a layer chain applied; raw queryGraph on a repository
   that has layers reads the snapshot alone through the same rewrite. Each answer lists what the plan newly
   reaches with no decision, coarse first; `checkPlan` lists what changed since
@@ -2021,7 +2021,7 @@ the chat model. The port answers from stored edges only:
   `plan-a-change` prompt give the workflow: contracts first, then
   components, then declarations, closing each layer before the next.
 
-- The shared answer format (`src/deepthought/answer_format.py`) is how
+- The shared answer format (`src/deepthought/query/answer_format.py`) is how
   graph and planning answers read, so an agent reads them as it reads grep
   or a file. A plain opening sentence; then every place, one line each,
   `file:line Name: how it is touched, outcome` (`calls DurableTask`,
@@ -11179,7 +11179,7 @@ The same dedicated-database checks and bounds apply. Reserved parameters
 `$test_path_pattern` may be used without passing it: the regular expression
 for test file paths that answers use to sort tests (`source_roles`).
 
-The tool's description is `deepthought.query_guide.GUIDE`, a usage guide for
+The tool's description is `deepthought.query.query_guide.GUIDE`, a usage guide for
 agents: use the graph for relationship questions (who uses a declaration in
 every way, what lies between two declarations, everything up the callers),
 read code with the shell, and keep replies to names and locations with a total
@@ -11214,7 +11214,7 @@ them once.
 
 `queryGraph` answers with JSON rows by default. With `format: "text"` on a call,
 or `DEEPTHOUGHT_QUERY_FORMAT=text` for the server, it writes the same rows as
-short sentences (`deepthought.result_text`): a declaration as `Name (file:line)`
+short sentences (`deepthought.query.result_text`): a declaration as `Name (file:line)`
 (with its kind, such as `class` or `type alias`, unless it is a function or
 method),
 a link as `A (a.go:10) calls B (b.go:4) at line 12` from the verb its type has

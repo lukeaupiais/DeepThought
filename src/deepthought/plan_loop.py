@@ -39,8 +39,8 @@ import os
 import re
 from uuid import uuid4
 
-from . import answer_format as fmt
-from . import blast_radius as br
+from .query import answer_format as fmt
+from .query import blast_radius as br
 from .common import call_budget
 from .core import code_identity as ci
 from . import plan_apply as apply_

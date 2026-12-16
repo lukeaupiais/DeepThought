@@ -25,7 +25,7 @@ import sys
 
 from neo4j import AsyncGraphDatabase
 
-from deepthought.graph_queries import GraphQueryService
+from deepthought.query.service import GraphQueryService
 from deepthought.storage.graph.schema import RELATIONSHIP_SENTENCES
 
 

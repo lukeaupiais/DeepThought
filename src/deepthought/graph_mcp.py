@@ -166,8 +166,8 @@ def plan_steps(op, target, targets, steps, **fields):
 async def startup_instructions(timeout=30):
     """The map of what the database's graph holds (``graph_map``), which the
     server sends to the client as its instructions before the first call."""
-    from .graph_map import graph_map
-    from .graph_queries import GraphQueryService
+    from .query.graph_map import graph_map
+    from .query.service import GraphQueryService
     from .storage.graph.connection import Neo4jConnectionManager
 
     settings = connection_settings()
@@ -195,7 +195,7 @@ def create_server(instructions=None):
     from mcp.types import CallToolResult, TextContent
     import pydantic_core
     from pydantic import Field
-    from .graph_queries import GraphQueryService
+    from .query.service import GraphQueryService
     from .storage.graph.connection import Neo4jConnectionManager
 
     # The lifespan below runs once per client connection, so a plan kept on
@@ -1647,7 +1647,7 @@ def create_server(instructions=None):
                         "tests": [],
                     }
             if service is not None and hasattr(service, "sibling_calls"):
-                from .graph_queries import sibling_sentences
+                from .query.service import sibling_sentences
 
                 try:
                     report["same_calls"] = await service.sibling_calls(
@@ -1676,7 +1676,7 @@ def create_server(instructions=None):
         if default_format not in ("json", "text"):
             raise ValueError("DEEPTHOUGHT_QUERY_FORMAT must be json or text")
 
-        from .query_guide import GUIDE
+        from .query.query_guide import GUIDE
 
         @server.tool(description=GUIDE)
         async def queryGraph(
@@ -1723,7 +1723,7 @@ def create_server(instructions=None):
             """
             service = ctx.request_context.lifespan_context
             if outline or uses:
-                from . import navigation
+                from .query import navigation
 
                 parts = []
                 if outline:

@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 
 from .analysis.tools.components import codeowners
-from .blast_radius import _CONTRACT_KINDS, _rows
+from .query.blast_radius import _CONTRACT_KINDS, _rows
 from .plan_check import BREAKING, check_plan
 from .plan_session import _sessions, _start_uncovered, _status, open_plan
 

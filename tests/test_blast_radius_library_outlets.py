@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from unittest import mock
 
-from deepthought import blast_radius
+from deepthought.query import blast_radius
 
 
 def _row(packages):
