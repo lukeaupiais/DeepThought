@@ -53,7 +53,7 @@ import shutil
 import subprocess
 import sys
 
-from .components import kept_directories
+from .common.walk import kept_directories
 
 # Known protoc plugins for Go: the command, the package ``go install``
 # builds it from, and the runtime module whose release names its version

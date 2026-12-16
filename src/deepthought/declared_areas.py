@@ -43,7 +43,8 @@ from .common.path_patterns import matches_any
 from . import codeowners
 from .core.tools.contracts import NodeData, RelationshipData
 from .core.tools.evidence import EvidenceRule, register_rule
-from .components import PACKAGE_KINDS, kept_directories
+from .components import PACKAGE_KINDS
+from .common.walk import kept_directories
 
 GROUPINGS = ("owner", "namespace", "compose_profile")
 # Where Kubernetes puts an object that names no namespace, and the release

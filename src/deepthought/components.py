@@ -21,6 +21,7 @@ from . import deploy_facts
 from .core.models import is_relative_file
 from .common.repo_files import LinkOutsideRepository, open_repository_file
 from .syntax import extract_go_module
+from .common.walk import SKIPPED_DIRECTORIES, kept_directories
 
 # Manifest file name -> component kind.
 MANIFESTS = {
@@ -37,28 +38,7 @@ PACKAGE_KINDS = frozenset(MANIFESTS.values())
 DEPLOYMENT_KINDS = frozenset({"compose_service", "k8s_workload", "k8s_service"})
 COMPONENT_KINDS = PACKAGE_KINDS | DEPLOYMENT_KINDS
 YAML_FILE = re.compile(r"\.ya?ml$")
-# Directories the source analyzer does not enter either.
-SKIPPED_DIRECTORIES = frozenset({".git", ".venv", "node_modules", "__pycache__"})
 _MAVEN_NS = re.compile(r"^\{[^}]*\}")
-
-
-def is_go_vendor(path):
-    """Whether ``path`` is a Go module's vendor directory: one named
-    ``vendor`` holding the ``modules.txt`` that ``go mod vendor`` writes. It
-    holds copies of the module's dependencies, not code of the repository."""
-    path = Path(path)
-    return path.name == "vendor" and (path / "modules.txt").is_file()
-
-
-def kept_directories(directory, dirs):
-    """The subdirectories of ``directory`` a walk of the repository's own
-    files enters, sorted: neither one of ``SKIPPED_DIRECTORIES`` nor a Go
-    vendor directory."""
-    return sorted(
-        d
-        for d in dirs
-        if d not in SKIPPED_DIRECTORIES and not is_go_vendor(Path(directory) / d)
-    )
 
 
 @dataclass(frozen=True)

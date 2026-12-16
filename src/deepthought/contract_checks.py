@@ -149,7 +149,7 @@ def _apply(root, diff, reverse):
 
 
 def _protos(root):
-    from .components import kept_directories
+    from .common.walk import kept_directories
 
     found = []
     for directory, dirs, names in os.walk(root):

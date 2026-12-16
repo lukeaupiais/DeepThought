@@ -45,7 +45,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from ..components import kept_directories
+from ..common.walk import kept_directories
 from ..syntax import identifier
 from .folding import Folder, text
 from .http import PLACEHOLDER

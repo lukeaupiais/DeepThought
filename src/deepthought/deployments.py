@@ -486,7 +486,7 @@ def _holds_code(root, source, package_roots, limit=_CODE_SCAN_LIMIT):
     a source file of a language the engine reads, outside folders that are
     package roots of their own. A folder too large to look through holds
     code."""
-    from .components import SKIPPED_DIRECTORIES
+    from .common.walk import SKIPPED_DIRECTORIES
     from .syntax import LANGUAGES
 
     path = Path(root) / source

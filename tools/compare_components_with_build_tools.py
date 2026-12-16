@@ -52,11 +52,8 @@ import subprocess
 import sys
 
 from deepthought.component_dependencies import NAME, resolve_dependencies
-from deepthought.components import (
-    SKIPPED_DIRECTORIES,
-    enclosing_components,
-    scan_components,
-)
+from deepthought.components import enclosing_components, scan_components
+from deepthought.common.walk import SKIPPED_DIRECTORIES
 
 NODE_SUFFIXES = (".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx", ".json")
 NODE_ORACLE = r"""

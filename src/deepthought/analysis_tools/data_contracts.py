@@ -37,12 +37,8 @@ from ..typeorm_naming import column_names as typeorm_column_names
 from ..typeorm_naming import project_strategy as typeorm_project_strategy
 from ..name_texts import Family as name_texts_family
 from ..typeorm_naming import table_names as typeorm_table_names
-from ..components import (
-    PACKAGE_KINDS,
-    SKIPPED_DIRECTORIES,
-    kept_directories,
-    scan_components,
-)
+from ..components import PACKAGE_KINDS, scan_components
+from ..common.walk import SKIPPED_DIRECTORIES, kept_directories
 from ..service_contracts.http import PLACEHOLDER
 from ..data_contracts import (
     GoType,
