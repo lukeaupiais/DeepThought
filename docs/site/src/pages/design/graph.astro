@@ -1,0 +1,20 @@
+---
+/**
+ * The graph design document. Its body is plain HTML with its own figures in
+ * src/design/graph/document.html, styled by document.css, which is scoped to
+ * the .dt-graph root so it cannot reach the rest of the site.
+ */
+import DesignDocument from '../../components/DesignDocument.astro';
+import body from '../../design/graph/document.html?raw';
+import '../../design/graph/document.css';
+---
+
+<DesignDocument
+	title="The DeepThought graph: what it holds and how code becomes it"
+	description="Every layer of the DeepThought graph, every node label and link type, and which tool and rule extracts each from Python, Go, TypeScript and JavaScript code."
+>
+	<!-- Labels each cell of a stacked table with its column name, for the narrow-screen layout. -->
+	<script is:inline>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+	<div class="dt-graph" set:html={body} />
+	<script is:inline>document.addEventListener('click',e=>{const b=e.target.closest('button.copy');if(!b)return;const t=b.parentElement.nextElementSibling.innerText;navigator.clipboard.writeText(t).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1500)})})</script>
+</DesignDocument>

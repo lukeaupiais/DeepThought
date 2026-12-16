@@ -1,0 +1,37 @@
+---
+title: DeepThought
+description: Code intelligence engine that turns source repositories into a queryable graph of code and system links.
+template: splash
+hero:
+  tagline: Turn source repositories into a graph of code and system links that people and AI agents can query, check and plan changes against.
+  actions:
+    - text: Get started
+      link: /getting-started/overview/
+      icon: right-arrow
+      variant: primary
+    - text: View on GitHub
+      link: https://github.com/lukeaupiais/DeepThought
+      icon: github
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid stagger>
+	<Card title="Graph first" icon="seti:graphql">
+		Answers come from parsed code, compilers and indexers, not guesses. Every
+		link records the evidence it came from.
+	</Card>
+	<Card title="Across services" icon="puzzle">
+		Follows calls, imports and types inside a service, and the links between
+		services: HTTP, RPC, queues, shared databases and deploy configuration.
+	</Card>
+	<Card title="Plans you can check" icon="list-format">
+		Change plans are checked against the graph, so missing places show up
+		before the code is written.
+	</Card>
+	<Card title="Built for agents" icon="rocket">
+		An MCP server exposes the graph to coding agents with a small set of
+		tools.
+	</Card>
+</CardGrid>
