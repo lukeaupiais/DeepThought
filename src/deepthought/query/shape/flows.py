@@ -96,6 +96,7 @@ _FACTS = (
     "r.stops_with AS stops_with, r.payload_keys AS payload_keys, "
     "r.catch_handling AS handling, "
     "coalesce(x.callee, x.name) AS target, x.reason AS reason, "
+    "x.literal_in AS literal_in, "
     "[l IN labels(x) WHERE NOT l IN ['GraphNode', 'Contract']] AS kinds"
 )
 
@@ -289,6 +290,16 @@ def build_cards(entries, roots, reach, facts, carries, users, truncated, left=No
                 kind = _kind_of(row)
                 if kind is None:
                     continue
+                if (
+                    kind == "blind"
+                    and row.get("literal_in")
+                    and any(holder in depth for holder in row["literal_in"])
+                ):
+                    # It runs a function literal written in code this flow
+                    # already runs, whose facts are on the card. The call
+                    # graph lists the literals of every caller; the one
+                    # this flow passes is the one written in code it runs.
+                    continue
                 element = _element(kind, row)
                 seen[kind].setdefault(_key(kind, element), element)
         # A compiler-resolved carrier first: the handler's own type rather
@@ -369,6 +380,28 @@ def _join(cards):
         card["shares_data_with"] = sorted(shared)
 
 
+_KEYED = (
+    "MATCH (n) WHERE n.qualified_name IN $keys "
+    "RETURN n.qualified_name AS key, elementId(n) AS id"
+)
+
+
+async def _literal_holders(read, facts):
+    """Turn each unlinked call's ``literal_in`` (keys of the declarations
+    holding the function literals it runs) into those declarations' ids."""
+    keys = sorted(
+        {k for rows in facts.values() for r in rows for k in r.get("literal_in") or ()}
+    )
+    ids = {}
+    for at in range(0, len(keys), 500):
+        for row in await read(_KEYED, keys=keys[at : at + 500]):
+            ids[row["key"]] = row["id"]
+    for rows in facts.values():
+        for r in rows:
+            if r.get("literal_in"):
+                r["literal_in"] = [ids.get(k, k) for k in r["literal_in"]]
+
+
 async def flow_cards(
     read, *, max_depth=12, max_nodes=5000, max_roots=500, keep_nodes=False
 ):
@@ -423,6 +456,7 @@ async def flow_cards(
             checks=list(CHECK_LINKS),
         ):
             facts[row["id"]].append(row)
+    await _literal_holders(read, facts)
     contracts = sorted({e["contract_id"] for e in entries})
     carries, users = defaultdict(list), defaultdict(list)
     for row in await read(_CONTRACT_USERS, ids=contracts):

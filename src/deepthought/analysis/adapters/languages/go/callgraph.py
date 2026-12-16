@@ -1151,6 +1151,44 @@ def bind_dynamic_calls(result, calls):
     return {site: tuple(sorted(ids)) for site, ids in sorted(targets.items())}
 
 
+def literal_calls(result, calls):
+    """{call site id: sorted declaration ids} for the dynamic calls that run
+    a function literal: the declarations the literal is written in (the
+    innermost parsed function or method holding it). A literal has no
+    declaration of its own (the call graph names it ``Outer$1``); its code is
+    part of the declaration that holds it, as the graph records it, so a call
+    running it runs code of that declaration. Literals outside every
+    declaration (a package-level variable) give none."""
+    sites = {}
+    for site in result.call_sites:
+        if site.callee_at is None or not site.file.endswith(".go"):
+            continue
+        line, column = site.callee_at
+        name = site.callee.rsplit(".", 1)[-1].encode("utf-8")
+        sites[(site.file, line, column + len(name))] = site.id
+    by_file = defaultdict(list)
+    for d in result.definitions:
+        if d.kind in {"Function", "Method"} and d.file.endswith(".go"):
+            by_file[d.file].append(d)
+    found = defaultdict(set)
+    for call in calls:
+        if "$" not in call.callee_name:
+            continue
+        site = sites.get((call.file, call.line, call.lparen))
+        if site is None:
+            continue
+        at = (call.callee_line, call.callee_column)
+        holding = [
+            d
+            for d in by_file.get(call.callee_file, ())
+            if (d.line, d.column) <= at <= (d.end_line, d.end_column)
+        ]
+        if holding:
+            inner = max(holding, key=lambda d: (d.line, d.column))
+            found[site].add(inner.id)
+    return {site: tuple(sorted(ids)) for site, ids in sorted(found.items())}
+
+
 def dynamic_call_instances(result, calls):
     """{(call site id, declaration id): sorted "caller|callee" pairs} of the
     type arguments each bound dynamic call runs with, for the calls made in
