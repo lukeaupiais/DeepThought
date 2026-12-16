@@ -116,8 +116,37 @@ def _parameter_line(root, file, line, name, parameter):
     return None
 
 
+_MODULE_FILES = frozenset({"go.mod", "go.sum", "go.work", "go.work.sum"})
+_SKIPPED = frozenset({".git", "node_modules", "vendor", "testdata"})
+
+
+def _module_files(root):
+    """The workspace's module files and their bytes. Loading packages with
+    ``-mod=mod`` may tidy them; an edit never means to, so they are put
+    back afterwards."""
+    found = {}
+    for folder, folders, files in os.walk(root):
+        folders[:] = [f for f in folders if f not in _SKIPPED]
+        for name in _MODULE_FILES.intersection(files):
+            path = Path(folder) / name
+            found[path] = path.read_bytes()
+    return found
+
+
 def edit(root, request):
     root = Path(root)
+    before = _module_files(root)
+    try:
+        return _edit(root, request)
+    finally:
+        for path, data in _module_files(root).items():
+            if path not in before:
+                path.unlink()
+            elif data != before[path]:
+                path.write_bytes(before[path])
+
+
+def _edit(root, request):
     if not (root / request.file).is_file():
         return Outcome(False, f"{request.file} does not exist")
     short = request.name.rsplit(".", 1)[-1] if request.name else None
