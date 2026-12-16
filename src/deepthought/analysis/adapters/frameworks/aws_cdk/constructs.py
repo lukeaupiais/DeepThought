@@ -39,10 +39,10 @@ from deepthought.analysis.adapters.frameworks.aws_sdk.messaging import (
     Template,
     _normal,
 )
-from deepthought.analysis.tools.service_contracts.folding import Folder, text
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
-from deepthought.analysis.tools.service_contracts.messaging import _walk
-from deepthought.analysis.tools.service_contracts.web import (
+from deepthought.analysis.tools.service_contracts.values.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.brokers.messaging import _walk
+from deepthought.analysis.tools.service_contracts.routes.web import (
     _js_modules,
     _python_imports,
 )

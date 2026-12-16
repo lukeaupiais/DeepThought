@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.go_modules import (
+from deepthought.analysis.tools.service_contracts.values.go_modules import (
     family,
     imported,
     nearest,

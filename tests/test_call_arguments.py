@@ -5,10 +5,12 @@ import functools
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts.folding import Folder
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
-from deepthought.analysis.tools.service_contracts.indexed_calls import IndexedCalls
-from deepthought.analysis.tools.service_contracts.web import extract_web
+from deepthought.analysis.tools.service_contracts.values.folding import Folder
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.values.indexed_calls import (
+    IndexedCalls,
+)
+from deepthought.analysis.tools.service_contracts.routes.web import extract_web
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -298,7 +300,7 @@ class Email(Worker):
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class PythonFoldedConsumerTests(unittest.TestCase):
     def test_callers_and_subclasses_give_the_queue(self):
-        from deepthought.analysis.tools.service_contracts.messaging import (
+        from deepthought.analysis.tools.service_contracts.brokers.messaging import (
             extract_messaging,
         )
 

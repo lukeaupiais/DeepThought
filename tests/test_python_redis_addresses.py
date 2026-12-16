@@ -3,11 +3,11 @@
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts.datastores import (
+from deepthought.analysis.tools.service_contracts.environment.datastores import (
     python_addresses,
     python_constructions,
 )
-from deepthought.analysis.tools.service_contracts.environment_reads import (
+from deepthought.analysis.tools.service_contracts.environment.environment_reads import (
     EnvRead,
     python_reads,
 )

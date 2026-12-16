@@ -30,8 +30,8 @@ from pathlib import PurePosixPath
 
 from deepthought.core.definition_files import in_file
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.folding import text
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.values.folding import text
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from deepthought.analysis.tools.service_contracts.model import HttpRequest, HttpRoute
 
 _KINDS = {"query": "GET", "mutation": "POST", "subscription": "GET"}

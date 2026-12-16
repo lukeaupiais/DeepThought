@@ -8,7 +8,7 @@ import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.analysis.tools.service_contracts.gateways import (
+from deepthought.analysis.tools.service_contracts.routes.gateways import (
     GatewayRoute,
     caddy_routes,
     forward,
@@ -17,7 +17,7 @@ from deepthought.analysis.tools.service_contracts.gateways import (
     spring_gateway_routes,
     yarp_routes,
 )
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from deepthought.analysis.tools.service_contracts.model import HttpRequest, HttpRoute
 from deepthought.analysis.tools.service_contracts.resolve import (
     HTTP_GATEWAY,

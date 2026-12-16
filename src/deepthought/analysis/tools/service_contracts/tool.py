@@ -59,11 +59,11 @@ from .contributions import (
     project_route_readers,
     wire_names,
 )
-from . import grpc as grpc_contracts
-from . import jsonrpc as jsonrpc_contracts
-from . import openapi_specs
+from .rpc import grpc as grpc_contracts
+from .rpc import jsonrpc as jsonrpc_contracts
+from .routes import openapi_specs
 from . import resolve as contract_rules
-from .config_documents import (
+from .environment.config_documents import (
     ConfigDocuments,
     ConstantItems,
     FileConfig,
@@ -77,12 +77,12 @@ from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings impor
     extract_stream,
 )
 from deepthought.analysis.adapters.frameworks.fastify.plugins import FastifyPlugins
-from .script_proxies import ProxyRoutes
-from .static_folders import origins as static_origins
-from .static_folders import static_folders
+from .routes.script_proxies import ProxyRoutes
+from .routes.static_folders import origins as static_origins
+from .routes.static_folders import static_folders
 from deepthought.analysis.adapters.frameworks.ts_rest.contracts import TsRest
-from .deployed import Deployments, command_line, deployed_units, locust_host
-from .folding import (
+from .environment.deployed import Deployments, command_line, deployed_units, locust_host
+from .values.folding import (
     Folder,
     compiler_values,
     config_values,
@@ -93,48 +93,46 @@ from .folding import (
     module_constants,
     remember_environment,
 )
-from .python_constants import ModuleConstants
-from .script_returns import ScriptReturns
-from .go_payloads import client_replies, handler_payloads
-from . import environment_reads
+from .values.python_constants import ModuleConstants
+from .values.script_returns import ScriptReturns
+from .payloads.go_payloads import client_replies, handler_payloads
+from .environment import environment_reads
 from . import suspects as suspect_sites
-from .dotenv_files import dotenv_units, with_dotenv
+from .environment.dotenv_files import dotenv_units, with_dotenv
 
 from ..components.tool import config_key_name, environment_name
-from . import go_modules
-from . import go_routes as go_routes_module
+from .values import go_modules
+from .routes import go_routes as go_routes_module
 from deepthought.analysis.adapters.frameworks.aws_cdk import constructs as aws_cdk
 from deepthought.analysis.adapters.frameworks.aws_sdk import messaging as aws_messaging
-from . import (
-    datastores,
-    error_codes,
+from .environment import datastores
+from . import error_codes
+from .brokers import (
     mqtt_topics,
     pg_notify,
-    python_jobs,
     redis_lists,
     redis_pubsub,
-    script_jobs,
-    script_queues,
     python_signals,
     python_sockets,
 )
+from .jobs import python_jobs, script_jobs, script_queues
 from deepthought.analysis.adapters.frameworks.redux import slices as store_slices
 from deepthought.analysis.adapters.frameworks.redux import actions as store_actions
 from deepthought.analysis.adapters.frameworks.temporal import queues as temporal_queues
-from .redis_pubsub import REDIS_PACKAGES
-from . import nats as nats_subjects
-from . import python_payloads
+from .brokers.redis_pubsub import REDIS_PACKAGES
+from .brokers import nats as nats_subjects
+from .payloads import python_payloads
 from .payloads import wire_fields
 from ..scip.calls import ScipReferences
 from ..scip.indexers import stand_in_configs
-from .gateways import (
+from .routes.gateways import (
     caddy_routes,
     nginx_routes,
     ocelot_routes,
     spring_gateway_routes,
     yarp_routes,
 )
-from .graphql import (
+from .rpc.graphql import (
     CLIENTS as GRAPHQL_CLIENTS,
     SERVERS as GRAPHQL_SERVERS,
     GraphqlDeclaration,
@@ -147,11 +145,11 @@ from .graphql import (
     schema_fields,
     template_schemas,
 )
-from .http import ANY_METHOD, PLACEHOLDER
+from .routes.http import ANY_METHOD, PLACEHOLDER
 from .model import HttpRequest, HttpRoute, Unread
-from . import listeners
-from .protoc import python_descriptors, route_path
-from .messaging import (
+from .environment import listeners
+from .rpc.protoc import python_descriptors, route_path
+from .brokers.messaging import (
     JS_CLIENT_PATTERNS,
     MessageEndpoint,
     MessageUnread,
@@ -160,8 +158,8 @@ from .messaging import (
     go_broker_file,
     stomp_prefixes,
 )
-from .openapi import generated_apis
-from .csharp_http import (
+from .routes.openapi import generated_apis
+from .routes.csharp_http import (
     extract_csharp_requests,
     extract_refit_requests,
     global_usings,
@@ -173,7 +171,7 @@ from deepthought.analysis.adapters.frameworks.laravel.routes import (
     route_loaders,
 )
 from deepthought.analysis.adapters.frameworks.trpc import procedures as trpc_contracts
-from .php import extract_php, php_wrapper_facts, symfony_argument_name
+from .routes.php import extract_php, php_wrapper_facts, symfony_argument_name
 from deepthought.analysis.adapters.frameworks.spring.web import (
     SpringConfig,
     _module_root,
@@ -181,10 +179,10 @@ from deepthought.analysis.adapters.frameworks.spring.web import (
     java_constants,
     java_constructions,
 )
-from .indexed_calls import IndexedCalls
-from .python_graphql import PythonGraphql
-from .script_constants import ScriptCalls, ScriptConstants, angular_defines
-from .web import (
+from .values.indexed_calls import IndexedCalls
+from .rpc.python_graphql import PythonGraphql
+from .values.script_constants import ScriptCalls, ScriptConstants, angular_defines
+from .routes.web import (
     compose_express_prefixes,
     script_reexports,
     compose_python_prefixes,
@@ -6386,7 +6384,7 @@ def _proto_type_graph(
     JavaScript/TypeScript code protoc-gen-js, protobuf-es and ts-proto
     generate. Returns the
     numbers of CARRIES and GENERATED_FROM edges written."""
-    from deepthought.analysis.tools.service_contracts.protoc import ProtoMessage
+    from deepthought.analysis.tools.service_contracts.rpc.protoc import ProtoMessage
 
     def key(item):
         return "message" if isinstance(item, ProtoMessage) else "enum"
@@ -6537,7 +6535,7 @@ def _proto_type_graph(
     # Go: protoc-gen-go's TypeBuilder lists, for its file's descriptor, the
     # Go type of each enum and message; a type whose descriptor the
     # repository's .proto files also declare is generated from it.
-    from deepthought.analysis.tools.service_contracts.protoc import flattened_types
+    from deepthought.analysis.tools.service_contracts.rpc.protoc import flattened_types
 
     generated = 0
     seen = set()
@@ -6567,7 +6565,7 @@ def _proto_type_graph(
     # Python: a module protoc's Python generator writes registers its
     # file's serialized descriptor; the module is generated from each type
     # that descriptor declares.
-    from deepthought.analysis.tools.service_contracts.protoc import declared_types
+    from deepthought.analysis.tools.service_contracts.rpc.protoc import declared_types
 
     for file, descriptors in python_modules:
         for serialized in descriptors:
@@ -6587,7 +6585,7 @@ def _proto_type_graph(
     import base64
     import binascii
 
-    from deepthought.analysis.tools.service_contracts.protoc import indexed_type
+    from deepthought.analysis.tools.service_contracts.rpc.protoc import indexed_type
 
     def link(source, kind, full_name, rule, extra=None):
         nonlocal generated

@@ -19,7 +19,7 @@ import re
 from pathlib import PurePosixPath
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.http import ANY_METHOD
+from deepthought.analysis.tools.service_contracts.routes.http import ANY_METHOD
 from deepthought.analysis.tools.service_contracts.model import HttpRoute
 from deepthought.analysis.adapters.frameworks.nextjs.service_contracts import _exports
 

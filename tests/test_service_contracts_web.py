@@ -9,8 +9,8 @@ import unittest
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.analysis.tools.service_contracts.folding import Folder
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.values.folding import Folder
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 from deepthought.analysis.engine.write_coordinator import (
     WriteCoordinatorConfig,
@@ -255,7 +255,7 @@ class FoldingTests(unittest.TestCase):
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class GoGeneratedHandlerTests(unittest.TestCase):
     def routes(self, source):
-        from deepthought.analysis.tools.service_contracts.web import extract_web
+        from deepthought.analysis.tools.service_contracts.routes.web import extract_web
 
         content = source.encode()
         tree = make_parser("go", ".go").parse(content)

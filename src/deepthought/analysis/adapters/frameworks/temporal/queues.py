@@ -21,8 +21,11 @@ keyword out keeps its parent's queue and adds nothing.
 
 import re
 
-from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
-from deepthought.analysis.tools.service_contracts.python_jobs import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
+    PLACEHOLDER,
+    Folder,
+)
+from deepthought.analysis.tools.service_contracts.jobs.python_jobs import (
     _at,
     _named,
     _text,
@@ -59,7 +62,7 @@ def endpoints(
     JavaScript file: a consume site at each Temporal worker it creates and a
     publish site at each call or options object putting work on a task
     queue."""
-    from deepthought.analysis.tools.service_contracts.messaging import (
+    from deepthought.analysis.tools.service_contracts.brokers.messaging import (
         MessageUnread,
         _Sites,
     )

@@ -5,7 +5,7 @@ them (service_contracts.python_jobs)."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts import python_jobs
+from deepthought.analysis.tools.service_contracts.jobs import python_jobs
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"

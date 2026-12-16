@@ -6233,7 +6233,7 @@ below):
   environment variables and remote config repositories are not read.
 
 Python, JavaScript/TypeScript and Go sources are read too
-(`deepthought.analysis.tools.service_contracts.web`), outside test files (`test_*.py`,
+(`deepthought.analysis.tools.service_contracts.routes.web`), outside test files (`test_*.py`,
 `*_test.py`, `*_test.go`, `*.test.js`, `*.spec.ts` and the like), from
 which only client requests are read:
 
@@ -6464,7 +6464,7 @@ which only client requests are read:
   `mux.Handle("/pkg.Service/Method", ...)` serve the RPC, which the gRPC
   contract already stands for. Gin, Echo, chi
   and Fiber routes (rules `gin-route`, `echo-route`, `chi-route`,
-  `fiber-route`) come from the Go type checker (`service_contracts/go_routes.py`
+  `fiber-route`) come from the Go type checker (`service_contracts/routes/go_routes.py`
   over gofacts): a route is a call whose receiver go/types types as one of
   the library's router types (Gin `Engine`, `RouterGroup`, `IRouter`,
   `IRoutes`; Echo `Echo`, `Group`; chi `Mux`, `Router`; Fiber v2 and v3
@@ -6791,7 +6791,7 @@ which only client requests are read:
 #### Angular HttpClient
 
 Angular services call `HttpClient` through a field, and keep the API root in
-a constant another module exports (`deepthought.analysis.tools.service_contracts.web`,
+a constant another module exports (`deepthought.analysis.tools.service_contracts.routes.web`,
 `script_constants`, `folding`):
 
 - **Clients.** `get`, `post`, `put`, `delete`, `patch`, `head`, `options`
@@ -7364,7 +7364,7 @@ server is one `GraphqlField` node (labels `GraphqlField`, `Contract`;
 `protocol` `graphql`), scoped to the Node package (the nearest
 `package.json`) of the files that declare or resolve it, or, for a Python
 server or a schema file outside any Node package, to its project (the
-nearest directory with a build manifest) (`deepthought.analysis.tools.service_contracts.graphql`):
+nearest directory with a build manifest) (`deepthought.analysis.tools.service_contracts.rpc.graphql`):
 
 - Schema files (`*.graphql`, `*.gql`) declare the fields of `type Query`,
   `type Mutation` and `type Subscription`, including `extend type` blocks.
@@ -7404,7 +7404,7 @@ nearest directory with a build manifest) (`deepthought.analysis.tools.service_co
 - In those packages, GraphQL templates declare fields as schema files do:
   templates tagged `gql` or `graphql`, marked by a `/* GraphQL */` comment,
   or starting with `#graphql`. A substitution (`${fragment}`) is not read.
-- Python servers (`deepthought.analysis.tools.service_contracts.python_graphql`).
+- Python servers (`deepthought.analysis.tools.service_contracts.rpc.python_graphql`).
   Strawberry and Graphene build the schema from classes, and the schema
   call says which class is which root: `strawberry.Schema(query=Query,
   mutation=Mutation)` (and Strawberry's federation `Schema`),
@@ -7656,7 +7656,7 @@ languages (Go, TypeScript and JavaScript, Python) is not followed.
 Browser and load-test code usually calls a gateway, not the service:
 robot-shop's pages call `/api/cart/...`, which nginx forwards to the cart
 service as `/...`. The tool reads four kinds of gateway route
-(`deepthought.analysis.tools.service_contracts.gateways`):
+(`deepthought.analysis.tools.service_contracts.routes.gateways`):
 
 - **Spring Cloud Gateway.** `spring.cloud.gateway.routes` (or
   `spring.cloud.gateway.server.webflux.routes`) in the YAML configuration of
@@ -7742,7 +7742,7 @@ A spec-first Spring service keeps its routes in an OpenAPI document, and
 `openapi-generator-maven-plugin` turns the document into Java interfaces at
 build time. Its controllers implement those interfaces, so the repository
 holds no mapping annotations for these routes
-(`deepthought.analysis.tools.service_contracts.openapi`). For each plugin execution in a
+(`deepthought.analysis.tools.service_contracts.routes.openapi`). For each plugin execution in a
 `pom.xml` with generator `spring` (library `spring-boot` or none), plugin
 version 7 or later, `interfaceOnly` true and no `delegatePattern`, every
 operation of the `inputSpec` file (OpenAPI 3 or Swagger 2, YAML or JSON) is
@@ -8225,7 +8225,7 @@ marked as test sources. No other request changed.
 ### gRPC
 
 The same tool reads gRPC contracts from `.proto` files and from Go, Python,
-Java, JavaScript and C# sources (`deepthought.analysis.tools.service_contracts.grpc`).
+Java, JavaScript and C# sources (`deepthought.analysis.tools.service_contracts.rpc.grpc`).
 
 - **Methods.** Every `rpc` of a `service` in a `.proto` file (directories
   `node_modules`, `vendor` and hidden ones skipped) is a `GrpcMethod` node
@@ -8241,7 +8241,7 @@ Java, JavaScript and C# sources (`deepthought.analysis.tools.service_contracts.g
   out when the copies of the proto disagree.
 - **Reading .proto files.** protoc reads them, from `grpcio-tools` (the
   `grpc` extra, also in `languages`;
-  `deepthought.analysis.tools.service_contracts.protoc`): each file compiles to a
+  `deepthought.analysis.tools.service_contracts.rpc.protoc`): each file compiles to a
   `FileDescriptorSet` with source info, and the services, rpcs, streaming
   kinds and the lines of the rpc names come from the descriptor. protoc
   needs the files a proto imports, under include roots the repository does
@@ -8692,7 +8692,7 @@ send using a message type from `vscode-languageclient` itself.
 ### Message destinations
 
 The same tool reads where code publishes messages and where it consumes them
-(`deepthought.analysis.tools.service_contracts.messaging`). Each destination is one
+(`deepthought.analysis.tools.service_contracts.brokers.messaging`). Each destination is one
 `MessageDestination` node (labels `MessageDestination`, `Contract`;
 `protocol` is `kafka`, `amqp` or `redis`), and publishers link to it by `PUBLISHES`
 and consumers by `CONSUMES`, from the enclosing declaration (a listener
@@ -8868,7 +8868,7 @@ names each. The rules are `service-contracts.redis-list-push` and
 `service-contracts.redis-list-pop`.
 
 A Redis stream used as a queue is a destination of broker `redis-stream`,
-the stream's key (`service_contracts/redis_streams.py`). `XADD` publishes to
+the stream's key (`service_contracts/brokers/redis_streams.py`). `XADD` publishes to
 it; `XREAD`, `XREADGROUP` and the consumer-group commands (`XGROUP CREATE`,
 `XACK`, `XCLAIM`, `XAUTOCLAIM`) consume from it, on calls the same type facts
 name as a Redis client's method. The key is read where each client's
@@ -8887,7 +8887,7 @@ calls pass (as for requests). The rules are
 `service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
 
 A NATS subject is a destination of broker `nats`
-(`service_contracts/nats.py`). Publishing and requests publish to it:
+(`service_contracts/brokers/nats.py`). Publishing and requests publish to it:
 nats.go `Publish`, `PublishMsg` (the `Subject` of a `nats.Msg` literal),
 `PublishRequest`, `PublishAsync`, `Request`, `RequestWithContext` (subject
 after the context), the `jetstream` package's `Publish(ctx, subject, ...)`;
@@ -8908,7 +8908,7 @@ matches, as the server delivers. The rules are
 
 A job queue of Bull or BullMQ is a destination of broker `bull` or `bullmq`
 (the two store jobs differently, so never share one), named by the queue
-(`service_contracts/script_jobs.py`). These are the libraries' documented
+(`service_contracts/jobs/script_jobs.py`). These are the libraries' documented
 APIs, read where the file imports them: BullMQ `new Queue(name)` and its
 `add`/`addBulk` publish, `new Worker(name, processor)` consumes; Bull's
 default export `new Queue(name)` and its `add`/`addBulk` publish, its
@@ -8922,7 +8922,7 @@ imported constants. Rules `service-contracts.bull-add`,
 (`@nestjs/bull`, queue names imported from a shared library) links its 3
 queues, 4 `add` sites to their 3 processors.
 
-pg-boss, graphile-worker and Agenda jobs (`service_contracts/script_queues.py`)
+pg-boss, graphile-worker and Agenda jobs (`service_contracts/jobs/script_queues.py`)
 are read through scip-typescript, run with the project's dependencies
 installed: a call is a site when the index resolves its method or function
 to the library's own declaration, however the receiver reached the call (an
@@ -8970,7 +8970,7 @@ In-process event buses are read the same way, as message destinations of
 their own broker; their events never leave the process, but a repository
 with two services using one event name joins them, as for any broker.
 EventEmitter2 (`eventemitter2`, the emitter NestJS's `@nestjs/event-emitter`
-injects; `service_contracts/script_queues.py`): a call scip-typescript
+injects; `service_contracts/jobs/script_queues.py`): a call scip-typescript
 resolves to `EventEmitter2#emit` or `emitAsync` publishes the event of its
 first argument; `on`, `once`, `many`, `addListener` and the prepend forms,
 and a method decorated with `@nestjs/event-emitter`'s `OnEvent`, consume it
@@ -9112,7 +9112,7 @@ server's emits were read (all go through such helpers); now 36 are, linking
 17 events to the web app's listeners.
 
 Python servers and clients join the same events
-(`service_contracts/python_sockets.py`, broker `socket.io`), so a browser's
+(`service_contracts/brokers/python_sockets.py`, broker `socket.io`), so a browser's
 `emit` links to a Python handler: a call scip-python resolves to `emit` or
 `call` (the event of the first argument) or `send` (the `message` event) of
 python-socketio's servers, clients, namespaces and client managers (the
@@ -9131,7 +9131,7 @@ untyped attribute or parameter. chainlit links all 14 events its TypeScript
 client emits to the Python handlers; its server's own emits go through a
 function stored on the session at connect time, unread.
 
-Django and blinker signals (`service_contracts/python_signals.py`, brokers
+Django and blinker signals (`service_contracts/brokers/python_signals.py`, brokers
 `django-signal` and `blinker`): the signal object is the destination, named
 by the dotted path of the name it is bound to (`shop.signals.order_paid`).
 A call scip-python resolves to the library's `Signal.send` (Django's
@@ -9256,7 +9256,7 @@ topics they read from arguments or the environment are unread
 
 
 A background job of a Python task queue is a destination named by the job,
-of broker `celery`, `rq`, `dramatiq` or `huey` (`service_contracts/python_jobs.py`).
+of broker `celery`, `rq`, `dramatiq` or `huey` (`service_contracts/jobs/python_jobs.py`).
 A worker runs the function registered under the job's name, and code
 anywhere, often another service, enqueues it by that name; one model covers
 each library, whose documented API says which decorator declares a job, its
@@ -9309,7 +9309,7 @@ django-configurations class attribute) links all 10 entries to their tasks,
 squest its 2 conditional entries; paperless-ngx builds its schedule in a
 function, unread.
 
-Django-Q (broker `django-q`, `service_contracts/python_jobs.py`) has no
+Django-Q (broker `django-q`, `service_contracts/jobs/python_jobs.py`) has no
 decorator: its cluster runs any function, named by its dotted path, as RQ
 does. A call scip-python resolves to `django_q.tasks`' `async_task`,
 `schedule` or `async_iter`, the `AsyncTask` class, or a row of its
@@ -9865,7 +9865,7 @@ meet at the `MessageDestination` of the same name:
   `@SendToUser` and `convertAndSendToUser` are `publish:user_destination`. A
   `@MessageMapping` method's default reply destination, used without
   `@SendTo`, is not read.
-- **Clients (JavaScript/TypeScript)** (`deepthought.analysis.tools.service_contracts.stomp_clients`).
+- **Clients (JavaScript/TypeScript)** (`deepthought.analysis.tools.service_contracts.brokers.stomp_clients`).
   The call must be on a name (`x`, or `this.x` for a class member) that
   every declaration and assignment in the file gives the same client kind.
   A value gives a kind when it is a factory call or `new` of the client
@@ -10062,7 +10062,7 @@ helper. With the Compose identity below, `contracts-packt-chapter07` and
 #### Services that Compose builds
 
 A Compose service whose `build` context is a module's directory runs that
-module (`deepthought.analysis.tools.service_contracts.compose`). Each Compose file is a
+module (`deepthought.analysis.tools.service_contracts.environment.compose`). Each Compose file is a
 deployment of its own, and every file name of the `compose*.yml` /
 `docker-compose*.yml` family counts, `docker-compose-kafka.yml` included.
 Such a module is a running service even without its own

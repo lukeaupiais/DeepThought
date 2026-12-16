@@ -764,7 +764,9 @@ class ConnectGoRegistrationTests(unittest.TestCase):
 
     def registrations(self, code):
         from deepthought.analysis.tools.tree_sitter import syntax
-        from deepthought.analysis.tools.service_contracts.grpc import go_registrations
+        from deepthought.analysis.tools.service_contracts.rpc.grpc import (
+            go_registrations,
+        )
 
         content = code.encode()
         tree = syntax.make_parser("go", ".go").parse(content)
@@ -807,7 +809,7 @@ class ConnectGoPackageTests(unittest.TestCase):
     def test_the_proto_directory_the_package_path_ends_in(self):
         from types import SimpleNamespace
 
-        from deepthought.analysis.tools.service_contracts.grpc import (
+        from deepthought.analysis.tools.service_contracts.rpc.grpc import (
             ProtoIndex,
             _service_of_package,
         )

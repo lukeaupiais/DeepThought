@@ -11,7 +11,7 @@ import unittest
 from deepthought.analysis.tools.scip.proto import scip_pb2
 from deepthought.analysis.tools.scip.ingest import ingest_scip
 from deepthought.analysis.tools.scip.calls import ScipReferences
-from deepthought.analysis.tools.service_contracts.messaging import (
+from deepthought.analysis.tools.service_contracts.brokers.messaging import (
     _class_key,
     _routed,
     extract_messaging,
@@ -211,7 +211,7 @@ class TypedScriptClientTests(unittest.TestCase):
 
 class RoutedTests(unittest.TestCase):
     def test_each_key_keeps_its_exchange(self):
-        from deepthought.analysis.tools.service_contracts.folding import (
+        from deepthought.analysis.tools.service_contracts.values.folding import (
             ALTERNATIVES,
             ITEMS,
         )

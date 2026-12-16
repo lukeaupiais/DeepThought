@@ -9,7 +9,7 @@ import unittest
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.analysis.tools.service_contracts.http import (
+from deepthought.analysis.tools.service_contracts.routes.http import (
     PLACEHOLDER,
     best_routes,
     join_paths,

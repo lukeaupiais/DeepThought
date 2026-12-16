@@ -28,8 +28,15 @@ fix leaves the route's base unknown.
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.folding import Folder, name_at, text
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER, join_paths
+from deepthought.analysis.tools.service_contracts.values.folding import (
+    Folder,
+    name_at,
+    text,
+)
+from deepthought.analysis.tools.service_contracts.routes.http import (
+    PLACEHOLDER,
+    join_paths,
+)
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 _FLASK_METHOD = re.compile(

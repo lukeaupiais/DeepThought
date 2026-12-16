@@ -8,7 +8,7 @@ import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.analysis.tools.service_contracts.grpc import (
+from deepthought.analysis.tools.service_contracts.rpc.grpc import (
     GO_REGISTER,
     GO_REGISTER_CONSTRUCTOR,
     JAVA_IMPL_BASE,
@@ -199,7 +199,7 @@ def _write(root, files):
 
 def read_proto(text, path):
     """(package, [ProtoMethod]) of one .proto file, as protoc reads it."""
-    from deepthought.analysis.tools.service_contracts.protoc import read_protos
+    from deepthought.analysis.tools.service_contracts.rpc.protoc import read_protos
 
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / path
@@ -799,7 +799,9 @@ class GrpcWithoutGeneratedCodeTests(unittest.TestCase):
         )
 
     def test_unread_options_leave_every_line_in_place(self):
-        from deepthought.analysis.tools.service_contracts.protoc import without_unread
+        from deepthought.analysis.tools.service_contracts.rpc.protoc import (
+            without_unread,
+        )
 
         text = without_unread(
             UNFETCHED_PROTO,

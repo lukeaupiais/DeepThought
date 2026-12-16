@@ -3,7 +3,7 @@ Flask-SocketIO), as scip-python resolves the libraries' methods."""
 
 import unittest
 
-from deepthought.analysis.tools.service_contracts import python_sockets
+from deepthought.analysis.tools.service_contracts.brokers import python_sockets
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""import socketio

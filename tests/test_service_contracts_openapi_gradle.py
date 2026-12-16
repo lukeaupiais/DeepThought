@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.openapi import generated_apis
+from deepthought.analysis.tools.service_contracts.routes.openapi import generated_apis
 from deepthought.analysis.adapters.frameworks.openapi_generator.gradle import (
     gradle_executions,
 )

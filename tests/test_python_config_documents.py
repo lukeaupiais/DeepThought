@@ -6,19 +6,19 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from deepthought.analysis.tools.service_contracts import mqtt_topics
-from deepthought.analysis.tools.service_contracts.config_documents import (
+from deepthought.analysis.tools.service_contracts.brokers import mqtt_topics
+from deepthought.analysis.tools.service_contracts.environment.config_documents import (
     ConfigDocuments,
     PythonConfigReads,
 )
-from deepthought.analysis.tools.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
     Folder,
     config_values,
     lists_fold,
     module_constants,
 )
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
-from deepthought.analysis.tools.service_contracts.python_constants import (
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.values.python_constants import (
     ModuleConstants,
 )
 from test_python_jobs import READY

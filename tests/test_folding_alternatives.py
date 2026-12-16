@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
-from deepthought.analysis.tools.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
     ALTERNATIVES,
     PLACEHOLDER,
     Folder,

@@ -11,8 +11,8 @@ import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.analysis.tools.service_contracts import openapi_specs
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.routes import openapi_specs
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from typescript_ready import needs_typescript
 
 READY = (

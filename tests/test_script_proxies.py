@@ -5,8 +5,8 @@ from dataclasses import replace
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts.gateways import GatewayRoute
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.routes.gateways import GatewayRoute
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from deepthought.analysis.tools.service_contracts.model import HttpRequest, HttpRoute
 from deepthought.analysis.tools.service_contracts.resolve import resolve_requests
 
@@ -85,7 +85,7 @@ def _sources(files):
 @unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
 class ProxyRouteTests(unittest.TestCase):
     def read(self, files, names):
-        from deepthought.analysis.tools.service_contracts.script_proxies import (
+        from deepthought.analysis.tools.service_contracts.routes.script_proxies import (
             ProxyRoutes,
         )
 
@@ -205,7 +205,7 @@ app.use("/api/fn", proxy(() => "http://fn:1"));
 @unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
 class ExpressProxyTests(unittest.TestCase):
     def test_mounted_proxies_forward_the_path_after_the_mount(self):
-        from deepthought.analysis.tools.service_contracts.script_proxies import (
+        from deepthought.analysis.tools.service_contracts.routes.script_proxies import (
             ProxyRoutes,
         )
 
@@ -251,7 +251,7 @@ class FastifyProxyTests(unittest.TestCase):
         from deepthought.analysis.adapters.frameworks.fastify.plugins import (
             FastifyPlugins,
         )
-        from deepthought.analysis.tools.service_contracts.script_proxies import (
+        from deepthought.analysis.tools.service_contracts.routes.script_proxies import (
             ProxyRoutes,
         )
 
