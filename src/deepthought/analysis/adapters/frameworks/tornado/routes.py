@@ -21,7 +21,9 @@ also answers the methods those answer (GET, and HEAD for static files). Tornado 
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.adapters.frameworks.django.urls import _regex_path
+from deepthought.analysis.adapters.frameworks.django.service_contracts import (
+    _regex_path,
+)
 from deepthought.analysis.tools.service_contracts.folding import Folder, text
 from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER, join_paths
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread

@@ -47,6 +47,7 @@ from deepthought.analysis.adapters.languages.typescript import (
     dependencies as js_dependencies,
     facts as ts_facts,
 )
+from .contributions import indexed_route_readers
 from . import grpc as grpc_contracts
 from . import jsonrpc as jsonrpc_contracts
 from . import openapi_specs
@@ -64,7 +65,6 @@ from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings impor
     MavenModules,
     extract_stream,
 )
-from deepthought.analysis.adapters.frameworks.django.urls import django_routes
 from deepthought.analysis.adapters.frameworks.tornado.routes import tornado_routes
 from deepthought.analysis.adapters.frameworks.falcon.routes import falcon_routes
 from deepthought.analysis.adapters.frameworks.flask_appbuilder.routes import (
@@ -7681,15 +7681,16 @@ class ServiceContractTool(AnalysisTool):
             routes.extend(
                 trpc_contracts.trpc_routes(trpc, repo_url, result.definitions)
             )
-        # Django URLconf entries, identified through the scip-python index.
-        found_django, unread_django = django_routes(
-            [source for source in sources if source[0].language == "python"],
-            indexed,
-            result.definitions,
-            repo_url,
-        )
-        routes.extend(found_django)
-        unread.extend(unread_django)
+        # Routes that framework plugins read through the SCIP index.
+        for languages, read in indexed_route_readers():
+            found, not_read = read(
+                [source for source in sources if source[0].language in languages],
+                indexed,
+                result.definitions,
+                repo_url,
+            )
+            routes.extend(found)
+            unread.extend(not_read)
         # Tornado rules, identified through the scip-python index.
         found_tornado, unread_tornado = tornado_routes(
             [source for source in sources if source[0].language == "python"],

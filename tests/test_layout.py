@@ -36,7 +36,7 @@ ALLOWED = {
 }
 
 # A folder holds at most this many loose modules (``__init__``, ``__main__``,
-# ``plugin`` and ``tool`` not counted); past it, files are grouped into named
+# ``contributions``, ``plugin`` and ``tool`` not counted); past it, files are grouped into named
 # sub-packages (docs/architecture.md). Folders still over the limit, with
 # their current count: a count may only fall, and a folder leaves the list
 # once it is within the limit.
@@ -47,7 +47,7 @@ CROWDED_FOLDERS = {
     "planning": 17,
     "tests": 374,
 }
-UNCOUNTED = frozenset({"__init__", "__main__", "plugin", "tool"})
+UNCOUNTED = frozenset({"__init__", "__main__", "contributions", "plugin", "tool"})
 
 # Plugins (``analysis/adapters/<kind>/<name>``) not yet in the plugin template:
 # a plugin.py that registers its contributions, and a README.md. Each leaves
@@ -58,7 +58,6 @@ PLUGINS_BEFORE_TEMPLATE = frozenset(
     frameworks/aws_cdk
     frameworks/aws_sdk
     frameworks/connect
-    frameworks/django
     frameworks/django_rest_framework
     frameworks/falcon
     frameworks/fastapi
@@ -104,7 +103,7 @@ PLUGINS_BEFORE_TEMPLATE = frozenset(
 # the import goes.
 KNOWN_EXCEPTIONS = {
     (
-        "deepthought.analysis.adapters.frameworks.django.naming",
+        "deepthought.analysis.adapters.frameworks.django.data_contracts",
         "deepthought.analysis.adapters.languages.python.dependencies",
     ): "reads the declared Django release; goes once Python registers it",
     (
@@ -221,7 +220,7 @@ KNOWN_EXCEPTIONS = {
     ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
     (
         "deepthought.analysis.tools.data_contracts.tool",
-        "deepthought.analysis.adapters.frameworks.django.naming",
+        "deepthought.analysis.adapters.frameworks.django.data_contracts",
     ): "language and framework parts of the data-contracts tool; move into plugins with registration",
     (
         "deepthought.analysis.tools.data_contracts.tool",
@@ -372,15 +371,11 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.tool",
-        "deepthought.analysis.adapters.frameworks.django.urls",
-    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
-    (
         "deepthought.analysis.adapters.frameworks.tornado.routes",
-        "deepthought.analysis.adapters.frameworks.django.urls",
+        "deepthought.analysis.adapters.frameworks.django.service_contracts",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.adapters.frameworks.django.urls",
+        "deepthought.analysis.adapters.frameworks.django.service_contracts",
         "deepthought.analysis.adapters.frameworks.django_rest_framework.routers",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (

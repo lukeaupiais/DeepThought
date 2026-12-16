@@ -44,7 +44,7 @@ from deepthought.analysis.adapters.frameworks.sqlc.models import (
 from deepthought.analysis.adapters.frameworks.gorm.naming import (
     table_names as gorm_table_names,
 )
-from deepthought.analysis.adapters.frameworks.django.naming import (
+from deepthought.analysis.adapters.frameworks.django.data_contracts import (
     column_names as django_column_names,
 )
 from deepthought.analysis.adapters.frameworks.typeorm.naming import (
