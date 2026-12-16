@@ -3741,7 +3741,12 @@ class DataContractTool(AnalysisTool):
                         symbol(field[0]),
                         f"{table(item.file, output[0])}::column::{output[1]}",
                         GO_ROW_SCAN_RULE,
-                        {"line": ref[2], "field": field[1], "scan_line": line},
+                        {
+                            "line": ref[2],
+                            "field": field[1],
+                            "scan_file": item.file,
+                            "scan_line": line,
+                        },
                         labels=("DbColumn", "Contract"),
                     )
 
