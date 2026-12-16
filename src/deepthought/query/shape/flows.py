@@ -313,6 +313,7 @@ def build_cards(entries, roots, reach, facts, carries, users, truncated, left=No
                 seen[kind].values(), key=lambda x: (x["what"] or "", x["at"])
             )
         card["runs"] = len(depth)
+        card["_nodes"] = sorted(depth)
         card["complete"] = card["_node"] not in truncated
         card["left_process"] = (left or {}).get(card["_node"], 0)
         card["started_by"] = sorted(
@@ -368,11 +369,14 @@ def _join(cards):
         card["shares_data_with"] = sorted(shared)
 
 
-async def flow_cards(read, *, max_depth=12, max_nodes=5000, max_roots=500):
+async def flow_cards(
+    read, *, max_depth=12, max_nodes=5000, max_roots=500, keep_nodes=False
+):
     """Every flow of the graph ``read`` reads, as cards (``build_cards``).
 
     Returns {"flows": [...], "uncalled_omitted": N}: flows that nothing
-    calls past ``max_roots`` are counted, not built."""
+    calls past ``max_roots`` are counted, not built. With ``keep_nodes``
+    each card names the declarations it runs (``nodes``, element ids)."""
     entries = [e for e in await read(_ENTRIES) if not is_test(e["file"])]
     starts = sorted({e["id"] for e in entries})
     callees, info = await hops(read, starts, max_depth)
@@ -444,6 +448,11 @@ async def flow_cards(read, *, max_depth=12, max_nodes=5000, max_roots=500):
     cards = build_cards(
         entries, roots, reached_by, facts, carries, users, truncated, left
     )
+    for card in cards:
+        nodes = card.pop("_nodes")
+        if keep_nodes:
+            # The declarations the flow runs, for comparing two checkouts.
+            card["nodes"] = nodes
     return {"flows": cards, "uncalled_omitted": omitted}
 
 

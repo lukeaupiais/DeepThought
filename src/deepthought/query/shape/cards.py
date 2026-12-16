@@ -205,3 +205,34 @@ def cards_text(result, *, full=False):
     blind = sum(1 for c in flows if c["blind"])
     head += f". {blind} flows hold calls nothing linked (blind)." if blind else "."
     return "\n\n".join([head] + [card_text(c, full=full) for c in flows])
+
+
+def changes_text(result):
+    """``compare.flow_changes`` as text: one block per flow a change
+    reaches, strongest mark first."""
+    counts = result["counts"]
+    head = ", ".join(f"{n} {mark}" for mark, n in counts.items() if n)
+    lines = [
+        f"{len(result['flows'])} flows the change reaches ({head or 'none'}); "
+        f"{result['unchanged']} unchanged."
+    ]
+    for e in result["flows"]:
+        lines.append("")
+        line = f"[{e['mark']}] {e['flow']}"
+        if e.get("changed_code"):
+            line += ", runs changed " + ", ".join(e["changed_code"])
+        if e.get("blind"):
+            line += f", {e['blind']} calls nothing linked"
+        lines.append(line)
+        for word in ("added", "removed"):
+            for item in e.get(word) or ():
+                lines.append(f"  {'+' if word == 'added' else '-'} {item}")
+        if e.get("signature") and e["mark"] in ("added", "removed"):
+            for item in e["signature"]:
+                lines.append(f"  {'+' if e['mark'] == 'added' else '-'} {item}")
+        if e.get("reads_changed_data"):
+            lines.append(
+                "  reads data a changed flow writes: "
+                + ", ".join(e["reads_changed_data"])
+            )
+    return "\n".join(lines)
