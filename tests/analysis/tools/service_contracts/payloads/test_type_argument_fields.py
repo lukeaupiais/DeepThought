@@ -84,6 +84,35 @@ class ScriptTypeArgumentFieldTests(unittest.TestCase):
         )
 
 
+    def test_an_alias_that_stands_for_its_parameter_adds_no_place(self):
+        # type Reply<T> = T: the reply is the argument itself, at the top.
+        files = {
+            **{k: v for k, v in TS_WRAPPED.items() if not k.startswith("src/")},
+            "src/api.ts": (
+                'import axios from "axios";\n'
+                "export type Reply<T> = T;\n"
+                "export type Maybe<T> = (T | null);\n"
+                "export interface Item { name: string; }\n"
+                "export function loadItem(base: string) {\n"
+                "  return axios.get<Reply<Item>>(base + '/items');\n"
+                "}\n"
+                "export function loadPage(base: string) {\n"
+                "  return axios.get<Maybe<Item>>(base + '/page');\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            found, _, _ = carried(directory, files)
+        self.assertEqual(
+            sorted({f[:4] for f in found if "client" in f[4]}),
+            [
+                ("Item", "response", (), None),
+                ("Maybe", "response", (), None),
+                ("Reply", "response", (), None),
+            ],
+        )
+
+
 SCHEMAS = """from typing import Generic, TypeVar
 from pydantic import BaseModel
 
