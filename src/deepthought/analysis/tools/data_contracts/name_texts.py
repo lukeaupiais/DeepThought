@@ -35,11 +35,13 @@ class Family:
     the kinds of the methods called on the result of ``call``: empty when
     none is. ``resolve(file, node)`` gives [(file, function node)] of the
     project's functions a callee written at ``node`` is, for a chain that
-    follows the result into them."""
+    follows the result into them. ``markers``: byte strings one of which a
+    source file holds when it can use the library."""
 
     name: str
     positions: object
     chain: object
+    markers: tuple = ()
 
 
 @dataclass(frozen=True)

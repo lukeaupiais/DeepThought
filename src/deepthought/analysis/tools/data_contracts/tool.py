@@ -1398,14 +1398,14 @@ TABLE_TEXT_RULE = register_rule(
     EvidenceRule(
         "data-contracts.table-name-text",
         "resolved",
-        "A table name is given as text where xorm or GORM takes one (the "
-        "first argument of their Table method, resolved through a scip-go "
-        "index), at the call itself or at a call of the project's own "
+        "A table name is given as text where a library takes one (xorm's "
+        "and GORM's Table, or an input a framework plugin declares, each "
+        "call resolved through a SCIP index), at the call itself or at a call of the project's own "
         "function whose parameter passes its value on to one (followed "
         "through any number of helpers, each call resolved through the "
         "index): the caller reads (READS) or writes (WRITES) that table, as "
-        "the methods chained on the library call say (both when the result "
-        "is held).",
+        "the library call or the methods chained on it say (both when the "
+        "result is held).",
     )
 )
 TYPEORM_CHILD_RULE = register_rule(
@@ -5159,11 +5159,8 @@ class DataContractTool(AnalysisTool):
         # Names of stored data given as text, through the project's own
         # helpers (deepthought.analysis.tools.data_contracts.name_texts).
         typeorm_named, typeorm_texts, table_texts, typeorm_named_counts = (
-            _name_texts(result, references, script_trees, go_trees)
-            if any(
-                b"typeorm" in content or b"xorm" in content or b"gorm" in content
-                for _, content, _ in [*script_trees, *go_trees]
-            )
+            _name_texts(result, references, script_trees, go_trees, families)
+            if (families := _name_text_families(script_trees, go_trees))
             else ({}, [], [], {})
         )
         # An @Entity without a name: TypeORM's DefaultNamingStrategy at the
@@ -7204,7 +7201,21 @@ def _script_module_constants(result, script_trees):
     return found
 
 
-def _name_texts(result, references, script_trees, go_trees):
+def _name_text_families(script_trees, go_trees):
+    """The name-text Families (this tool's and the plugins',
+    ``contributions.NAME_TEXT_FAMILIES``) whose library some source file
+    can use, by its markers."""
+    from .contributions import name_text_families
+
+    contents = [content for _, content, _ in [*script_trees, *go_trees]]
+    return tuple(
+        family
+        for family in (*NAME_TEXT_FAMILIES, *name_text_families())
+        if any(marker in content for marker in family.markers for content in contents)
+    )
+
+
+def _name_texts(result, references, script_trees, go_trees, families):
     """(typeorm classes, typeorm texts, table texts, counts) of the names of
     stored data the code gives as text
     (``deepthought.analysis.tools.data_contracts.name_texts``):
@@ -7225,8 +7236,9 @@ def _name_texts(result, references, script_trees, go_trees):
         trees[file] = ("go", content, tree)
     definitions = {d.id: d for d in result.definitions}
     declared = {}
+    typeorm = any(family.name == "typeorm" for family in families)
     for file, content, tree in script_trees:
-        if b"EntityTarget" not in content:
+        if not typeorm or b"EntityTarget" not in content:
             continue
         for owner, positions in typeorm_target_parameters(
             tree, content, file, result.definitions
@@ -7235,7 +7247,7 @@ def _name_texts(result, references, script_trees, go_trees):
             declared.setdefault((d.file, d.symbol), {}).setdefault(
                 "typeorm", set()
             ).update(positions)
-    texts, counts = name_texts(result, references, trees, NAME_TEXT_FAMILIES, declared)
+    texts, counts = name_texts(result, references, trees, families, declared)
     by_file = defaultdict(list)
     for d in result.definitions:
         if d.kind == "Class":
@@ -7562,7 +7574,10 @@ def _symbol_positions(pattern, positions):
 # Table first argument, with what the chain after each does to the named data.
 NAME_TEXT_FAMILIES = (
     name_texts_family(
-        "typeorm", _symbol_positions(TYPEORM_TARGET_SYMBOL, {0}), _typeorm_chain
+        "typeorm",
+        _symbol_positions(TYPEORM_TARGET_SYMBOL, {0}),
+        _typeorm_chain,
+        markers=(b"typeorm",),
     ),
     name_texts_family(
         "xorm",
@@ -7574,6 +7589,7 @@ NAME_TEXT_FAMILIES = (
             {0},
         ),
         _go_chain(XORM_READS, XORM_WRITES),
+        markers=(b"xorm",),
     ),
     name_texts_family(
         "gorm",
@@ -7587,6 +7603,7 @@ NAME_TEXT_FAMILIES = (
         _go_chain(
             GORM_CHAIN_READS | GORM_READ_WRITES, GORM_CHAIN_WRITES | GORM_READ_WRITES
         ),
+        markers=(b"gorm",),
     ),
 )
 
