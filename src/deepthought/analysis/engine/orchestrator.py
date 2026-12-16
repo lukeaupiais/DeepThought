@@ -1225,6 +1225,26 @@ def source_digest():
     return _SOURCE_DIGEST[0]
 
 
+def kept_path(*kept_as):
+    """Where something kept between runs under ``kept_as`` (strings) is
+    written: beside the kept tool outputs, so that it counts against the
+    same byte budget and the least recently used goes first
+    (``prune_kept``)."""
+    from deepthought.evaluation import _kept_path
+
+    return _kept_path(sha256(json.dumps(list(kept_as)).encode()).hexdigest()) / (
+        "output.pickle"
+    )
+
+
+def prune_kept(path):
+    """Delete the least recently used kept things past the byte budget,
+    after ``path`` (a ``kept_path``) was written."""
+    from deepthought.evaluation import _prune_kept
+
+    _prune_kept(path.parent.parent.parent)
+
+
 def _kept_analysis_path(kept_as):
     """Where the analysis for ``kept_as`` is kept: beside the kept tool
     outputs, so that it counts against the same byte budget and the least
