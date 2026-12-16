@@ -12,7 +12,7 @@ It adds nothing to the graph, so it has no `tool.py`: the planner calls
 
 | Module | Does |
 | --- | --- |
-| `model.py` | `EditRequest` (op, declaration, arguments), `Outcome`, `Result` |
+| `model.py` | `EditRequest` (op, declaration, arguments), `Parameter` with per-caller `CallValue`s, `Outcome`, `Result` |
 | `contributions.py` | The `RefactorEngine`, `CodeGenerator` and `Formatter` interfaces and their registries |
 | `run.py` | Runs requests in a workspace (or a copy of it, `run_on_copy`) and records them as one patch |
 | `generate.py` | `regenerate`: runs again every generator the repository configures to read a changed contract (buf built in; others from plugins) |
@@ -29,6 +29,15 @@ It adds nothing to the graph, so it has no `tool.py`: the planner calls
 language's own tool and returns an `Outcome`. A request an engine cannot
 perform safely is declined with the reason (for example a parameter added
 without a value for existing callers to pass), never guessed.
+
+A new parameter's argument can differ per caller: `Parameter.values`
+holds `CallValue(file, first, last, value)` spans, one per caller, and a
+call inside a span passes that value; other calls pass `value`, or keep
+their text when the parameter has a default. Every engine reads the call's
+place the same way, so one request carries the plan's choice for each
+caller. When a call is covered by neither and the parameter has no
+default, the whole request is declined with the calls named, so no call
+is left broken.
 
 After the edits, a changed file is formatted again with the formatter its
 project keeps it in: the first contributed formatter whose output was

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.analysis.tools.refactor.model import EditRequest, Parameter
+from deepthought.analysis.tools.refactor.model import CallValue, EditRequest, Parameter
 from deepthought.analysis.tools.refactor.run import run
 
 FILES = {
@@ -152,6 +152,54 @@ class TypeScriptEngineTest(unittest.TestCase):
         self.assertIn(
             "1 calls pass the limit they already hold", result.outcomes[0][1].notes
         )
+
+    def test_each_caller_passes_the_value_given_for_it(self):
+        (self.root / "src/more.ts").write_text(
+            'import { total } from "./lib/prices";\n\n'
+            "export function held(limit: number, n: number): number {\n"
+            "  return total([1], 2);\n"
+            "}\n"
+        )
+        limit = Parameter(
+            "limit",
+            type="number",
+            value="0",
+            values=(CallValue("src/more.ts", 3, 5, "n * 2"),),
+        )
+        self.done(
+            run(
+                self.root,
+                [
+                    EditRequest(
+                        "add_parameter",
+                        "src/lib/prices.ts",
+                        10,
+                        "total",
+                        parameter=limit,
+                    )
+                ],
+            )
+        )
+        # The value chosen for the caller wins over the variable it holds.
+        self.assertIn("total([1], 2, n * 2)", self.read("src/more.ts"))
+        self.assertIn("total([1], 2, 0)", self.read("src/app.ts"))
+
+    def test_a_call_with_no_value_given_leaves_the_edit_undone(self):
+        limit = Parameter(
+            "limit", type="number", values=(CallValue("src/other.ts", 1, 9, "1"),)
+        )
+        result = run(
+            self.root,
+            [
+                EditRequest(
+                    "add_parameter", "src/lib/prices.ts", 10, "total", parameter=limit
+                )
+            ],
+        )
+        outcome = result.outcomes[0][1]
+        self.assertFalse(outcome.done)
+        self.assertIn("src/app.ts:11", outcome.reason)
+        self.assertEqual(result.patch, "")
 
     def test_constructor_parameter_reaches_new_and_super(self):
         self.done(

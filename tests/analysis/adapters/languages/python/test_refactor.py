@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.analysis.tools.refactor.model import EditRequest, Parameter
+from deepthought.analysis.tools.refactor.model import CallValue, EditRequest, Parameter
 from deepthought.analysis.tools.refactor.run import run
 
 try:
@@ -117,6 +117,51 @@ class RopeEngineTest(unittest.TestCase):
         self.assertEqual(
             self.read("shop/loose.py"), "def other( a, b='' ):\n    return a\n"
         )
+
+    def test_each_caller_passes_the_value_given_for_it(self):
+        (self.root / "shop/report.py").write_text(
+            "from shop.prices import total\n\n\n"
+            "def daily(rows, region):\n"
+            "    return total(rows, 1)\n\n\n"
+            "def weekly(rows):\n"
+            "    return total(rows, 2)\n"
+        )
+        request = EditRequest(
+            "add_parameter",
+            "shop/prices.py",
+            4,
+            "total",
+            parameter=Parameter(
+                "currency",
+                values=(CallValue("shop/report.py", 4, 5, "region.currency"),),
+                value='"EUR"',
+            ),
+        )
+        result = run(self.root, [request])
+        self.assertTrue(result.outcomes[0][1].done, result.outcomes)
+        report = self.read("shop/report.py")
+        self.assertIn("return total(rows, 1, region.currency)", report)
+        self.assertIn('return total(rows, 2, "EUR")', report)
+        self.assertIn(
+            'total(items, tax=1, currency="EUR")', self.read("shop/checkout.py")
+        )
+
+    def test_a_call_with_no_value_given_leaves_the_edit_undone(self):
+        request = EditRequest(
+            "add_parameter",
+            "shop/prices.py",
+            4,
+            "total",
+            parameter=Parameter(
+                "currency",
+                values=(CallValue("shop/elsewhere.py", 1, 9, '"EUR"'),),
+            ),
+        )
+        result = run(self.root, [request])
+        outcome = result.outcomes[0][1]
+        self.assertFalse(outcome.done)
+        self.assertIn("shop/checkout.py:6", outcome.reason)
+        self.assertEqual(result.patch, "")
 
     def test_added_parameter_with_a_default_leaves_calls(self):
         run(

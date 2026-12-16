@@ -18,6 +18,18 @@ OPERATIONS = frozenset({RENAME, ADD_PARAMETER, REMOVE_PARAMETER, MOVE, REGENERAT
 
 
 @dataclass(frozen=True)
+class CallValue:
+    """The argument the calls inside lines ``first``..``last`` of ``file``
+    pass for a new parameter: a caller's own span, where the caller
+    decides what it hands on (a field it holds, a value it computes)."""
+
+    file: str
+    first: int
+    last: int
+    value: str
+
+
+@dataclass(frozen=True)
 class Parameter:
     """A parameter to add: ``name``; ``type`` as the language writes it
     (None when the language does not need one); ``default``, the default
@@ -27,13 +39,26 @@ class Parameter:
     default); ``index``, its position counted from 0 among the parameters
     as the declaration writes them, a method's receiver parameter
     (``self``) included where the language writes one (None = after the
-    last ordinary parameter)."""
+    last ordinary parameter); ``values``, the argument written into the
+    calls of particular callers (``CallValue``), which wins over
+    ``value`` there. A call that neither gives a value for, with no
+    default to fall back on, leaves the whole edit undone: no call is
+    left broken."""
 
     name: str
     type: str | None = None
     default: str | None = None
     value: str | None = None
     index: int | None = None
+    values: tuple[CallValue, ...] = ()
+
+    def value_at(self, file, line):
+        """The argument the call at ``line`` of ``file`` passes: the value
+        of the narrowest caller span holding it, else ``value``."""
+        held = [v for v in self.values if v.file == file and v.first <= line <= v.last]
+        if held:
+            return min(held, key=lambda v: v.last - v.first).value
+        return self.value
 
 
 @dataclass(frozen=True)

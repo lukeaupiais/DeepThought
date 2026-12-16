@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.analysis.tools.refactor.model import EditRequest, Parameter
+from deepthought.analysis.tools.refactor.model import CallValue, EditRequest, Parameter
 from deepthought.analysis.tools.refactor.run import run
 
 FILES = {
@@ -221,6 +221,52 @@ class GoEngineTest(unittest.TestCase):
         self.assertIn(
             "1 calls pass the limit they already hold", result.outcomes[0][1].notes
         )
+
+    def test_each_caller_passes_the_value_given_for_it(self):
+        (self.root / "api/more.go").write_text(
+            'package api\n\nimport "example.com/shop/store"\n\n'
+            "func held(limit int, n int) int {\n"
+            "\treturn store.Total(1, 2)\n"
+            "}\n\n"
+            "func other() int { return store.Total(3, 4) }\n"
+        )
+        limit = Parameter(
+            "limit",
+            type="int",
+            value="0",
+            values=(CallValue("api/more.go", 5, 7, "n * 2"),),
+        )
+        result = run(
+            self.root,
+            [
+                EditRequest(
+                    "add_parameter", "store/store.go", 13, "Total", parameter=limit
+                )
+            ],
+        )
+        self.done(result)
+        more = self.read("api/more.go")
+        # The value chosen for the caller wins over the variable it holds.
+        self.assertIn("store.Total(1, 2, n*2)", more.replace("n * 2", "n*2"))
+        self.assertIn("store.Total(3, 4, 0)", more)
+        self.assertIn("store.Total(1, 2, 0)", self.read("api/api.go"))
+
+    def test_a_call_with_no_value_given_leaves_the_edit_undone(self):
+        limit = Parameter(
+            "limit", type="int", values=(CallValue("api/other.go", 1, 9, "1"),)
+        )
+        result = run(
+            self.root,
+            [
+                EditRequest(
+                    "add_parameter", "store/store.go", 13, "Total", parameter=limit
+                )
+            ],
+        )
+        outcome = result.outcomes[0][1]
+        self.assertFalse(outcome.done)
+        self.assertIn("api/api.go:7", outcome.reason)
+        self.assertEqual(result.patch, "")
 
     def test_go_needs_a_value_for_existing_calls(self):
         result = run(

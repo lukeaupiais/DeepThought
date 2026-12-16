@@ -201,6 +201,10 @@ def _helper(root, request):
             "type": (p.type or "") if p else "",
             "value": p.value if p else None,
             "index": p.index if p else None,
+            "values": [
+                {"file": v.file, "first": v.first, "last": v.last, "value": v.value}
+                for v in (p.values if p else ())
+            ],
         },
     }
     if request.op == MOVE and request.name is None:
