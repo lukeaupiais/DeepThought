@@ -1,18 +1,23 @@
 """Python: the plugin manifest and what it registers.
 
-So far it registers its refactoring engine (rope) with the refactor tool;
+So far it registers its refactoring engine (rope) with the refactor tool,
+and the names its fields travel under in JSON with the service-contracts
+tool;
 its other parts still reach the tools directly while the language is
 brought into the plugin template.
 """
 
 from deepthought.analysis.tools.refactor.contributions import ENGINES
+from deepthought.analysis.tools.service_contracts.contributions import WIRE_NAMES
 from deepthought.core.plugins import Plugin
 
 from .refactor import ENGINE
+from .wire import WIRE_NAMES as FIELD_NAMES
 
 
 def register(registry):
     registry.contribute(ENGINES, ENGINE)
+    registry.contribute(WIRE_NAMES, FIELD_NAMES)
 
 
 PLUGIN = Plugin(
@@ -22,6 +27,7 @@ PLUGIN = Plugin(
     documentation=(
         "https://docs.python.org/3/reference/",
         "https://rope.readthedocs.io/en/latest/library.html",
+        "https://docs.python.org/3/library/dataclasses.html#dataclasses.asdict",
     ),
     register=register,
 )

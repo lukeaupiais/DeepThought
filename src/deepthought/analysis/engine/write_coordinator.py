@@ -21,6 +21,9 @@ from deepthought.analysis.tools.components.tool import (
     bind_table_owners,
     bind_shared_settings,
 )
+from deepthought.analysis.tools.service_contracts.payloads.wire_fields import (
+    bind_wire_fields,
+)
 from deepthought.analysis.engine.post_processing.saved_field_writes import (
     saved_field_writes,
 )
@@ -298,7 +301,9 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
     owns, ownership = bind_table_owners(nodes.values(), list(edges.values()), repo_url)
     # Tables held by the database a Compose service runs.
     hosts, hosting = bind_table_hosts(nodes.values(), repo_url)
-    for rel in part_of + consumes + owns + hosts:
+    # Fields the two sides of a contract write and read under one name.
+    wired, wiring = bind_wire_fields(nodes.values(), list(edges.values()), repo_url)
+    for rel in part_of + consumes + owns + hosts + wired:
         for match in (rel.source_match, rel.target_match):
             match["snapshot_id"] = revision
         edges.setdefault(
@@ -346,6 +351,7 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
             **({"component_contracts": consumers} if consumes else {}),
             **({"table_owners": ownership} if owns else {}),
             **({"table_hosts": hosting} if hosts else {}),
+            **({"wire_fields": wiring} if wiring["fields_unplaced"] or wired else {}),
             **({"saved_field_writes": saved_counts} if saved_counts else {}),
             # Tools that crashed: the snapshot holds the others' facts.
             **(

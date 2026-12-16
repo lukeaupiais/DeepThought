@@ -53,6 +53,7 @@ from .contributions import (
     message_readers,
     indexed_route_readers,
     project_route_readers,
+    wire_names,
 )
 from . import grpc as grpc_contracts
 from . import jsonrpc as jsonrpc_contracts
@@ -118,6 +119,7 @@ from deepthought.analysis.adapters.frameworks.temporal import queues as temporal
 from .redis_pubsub import REDIS_PACKAGES
 from . import nats as nats_subjects
 from . import python_payloads
+from .payloads import wire_fields
 from ..scip.calls import ScipReferences
 from .gateways import (
     caddy_routes,
@@ -5190,13 +5192,19 @@ def _carry_field_types(
     symbol_node,
     repo_url,
     relationships,
+    members_of=None,
 ):
     """Add a CARRIES edge from each route or destination to the types the
     fields of the types it carries hold, transitively (breadth first, so
     the shortest chain of fields is the one recorded, up to _FIELD_DEPTH
     fields deep); a type it already carries is not added again, which also
     cuts cycles. Library types have no declaration in the repository and
-    are not followed. Returns (edges added, field types not resolved)."""
+    are not followed. ``members_of(definition, sending)`` gives the fields
+    of a type that travel in a document and whether its reader folds case
+    (``WIRE_NAMES``), or None: each edge, the roots' too, is marked with
+    where in the document its type sits and the names its fields travel
+    under (wire_fields). Returns (edges added, field types not resolved,
+    edges marked)."""
     go_by_name = defaultdict(list)
     for struct in go_structs:
         go_by_name[(struct.file, struct.name)].append(struct)
@@ -5231,6 +5239,7 @@ def _carry_field_types(
                             field.line,
                             [i for i in ids if i is not None],
                             int(field.interface),
+                            field.embedded,
                         )
                     )
         elif definition.file.endswith((".py", ".pyi")):
@@ -5249,6 +5258,7 @@ def _carry_field_types(
                             line,
                             [c.id for c in classes],
                             unresolved,
+                            field is None,
                         )
                     )
         else:
@@ -5265,23 +5275,57 @@ def _carry_field_types(
                             at,
                             [i for i in ids if i is not None],
                             unresolved,
+                            field is None,
                         )
                     )
         memo[definition.id] = (found, language)
         return memo[definition.id]
 
+    marked = 0
+
+    def mark(properties, definition, direction, side, path):
+        """Mark a CARRIES edge with the fields its type sends under each
+        name; returns those fields, or None."""
+        nonlocal marked
+        if members_of is None or definition is None:
+            return None
+        sending = (direction == "response") == (side is None)
+        found = members_of(definition, sending)
+        if found is None:
+            return None
+        members, fold_case = found
+        properties.update(
+            wire_fields.edge_properties(definition.file, members, path, fold_case)
+        )
+        marked += 1
+        return members
+
+    def wire_hop(members, field, line, embedded):
+        """(name, flattened) the field followed travels under in its
+        holder; None when it is not sent or not known."""
+        if members is None:
+            return None
+        for member, at, name in members:
+            if at != line:
+                continue
+            if member == field or (member is None and embedded):
+                return name, member is None
+        # A base class or interface: its fields are the holder's own.
+        return (None, True) if field is None else None
+
     added, unresolved_total = 0, 0
     counted = set()
-    for labels, name, direction, root_id, key, side in roots:
-        queue = [(root_id, ())]
+    for labels, name, direction, root_id, key, side, properties in roots:
+        root_members = mark(properties, definitions.get(root_id), direction, side, ())
+        queue = [(root_id, (), (), root_members)]
         while queue:
-            current, via = queue.pop(0)
+            current, via, wire_via, holder = queue.pop(0)
             definition = definitions.get(current)
             if definition is None or len(via) >= _FIELD_DEPTH:
                 continue
             fields, language = fields_of(definition)
             owner = definition.symbol.rsplit(".", 1)[-1]
-            for field, file, line, ids, unresolved in fields:
+            for field, file, line, ids, unresolved, embedded in fields:
                 if unresolved and (current, field, line) not in counted:
                     counted.add((current, field, line))
                     unresolved_total += unresolved
@@ -5299,7 +5343,34 @@ def _carry_field_types(
                         continue
                     edges.add(edge)
                     path = (*via, hop)
-                    queue.append((target_id, path))
+                    travels = (
+                        None
+                        if wire_via is None
+                        else wire_hop(holder, field, line, embedded)
+                    )
+                    wire_path = (
+                        None
+                        if travels is None
+                        else wire_via
+                        if travels[1]
+                        else (*wire_via, travels[0])
+                    )
+                    properties = {
+                        "direction": direction,
+                        **({"body_key": key} if key else {}),
+                        "via_field": hop,
+                        "via": list(path),
+                        **({"side": side} if side else {}),
+                        "file_path": file,
+                        "line": line,
+                        **_evidence(FIELD_TYPE_RULES[language]),
+                    }
+                    members = (
+                        None
+                        if wire_path is None
+                        else mark(properties, target, direction, side, wire_path)
+                    )
+                    queue.append((target_id, path, wire_path, members))
                     target_labels, target_name = symbol_node(target_id)
                     added += 1
                     relationships.append(
@@ -5309,19 +5380,10 @@ def _carry_field_types(
                             {"qualified_name": name, "repo_url": repo_url},
                             target_labels,
                             {"qualified_name": target_name, "repo_url": repo_url},
-                            {
-                                "direction": direction,
-                                **({"body_key": key} if key else {}),
-                                "via_field": hop,
-                                "via": list(path),
-                                **({"side": side} if side else {}),
-                                "file_path": file,
-                                "line": line,
-                                **_evidence(FIELD_TYPE_RULES[language]),
-                            },
+                            properties,
                         )
                     )
-    return added, unresolved_total
+    return added, unresolved_total, marked
 
 
 _SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -8515,7 +8577,18 @@ class ServiceContractTool(AnalysisTool):
             if (name, definition_id, direction, key, side) in carried_edges:
                 return
             carried_edges.add((name, definition_id, direction, key, side))
-            carried_roots.append((labels, name, direction, definition_id, key, side))
+            properties = {
+                "direction": direction,
+                **({"body_key": key} if key else {}),
+                **({"via": list(via)} if via else {}),
+                **({"side": side} if side else {}),
+                "file_path": file,
+                "line": line,
+                **_evidence(rule),
+            }
+            carried_roots.append(
+                (labels, name, direction, definition_id, key, side, properties)
+            )
             target_labels, target = symbol_node(definition_id)
             carried += 1
             relationships.append(
@@ -8525,15 +8598,7 @@ class ServiceContractTool(AnalysisTool):
                     {"qualified_name": name, "repo_url": repo_url},
                     target_labels,
                     {"qualified_name": target, "repo_url": repo_url},
-                    {
-                        "direction": direction,
-                        **({"body_key": key} if key else {}),
-                        **({"via": list(via)} if via else {}),
-                        **({"side": side} if side else {}),
-                        "file_path": file,
-                        "line": line,
-                        **_evidence(rule),
-                    },
+                    properties,
                 )
             )
 
@@ -10007,7 +10072,19 @@ class ServiceContractTool(AnalysisTool):
                     )
                 )
         nodes.extend(stores[k] for k in sorted(stores))
-        field_carried, field_unresolved = _carry_field_types(
+        readers = wire_names()
+        parsed = {c.file: (c.language, content, tree) for c, content, tree in sources}
+
+        def members_of(definition, sending):
+            language, content, tree = parsed.get(definition.file, (None, None, None))
+            names = wire_fields.readers_for(readers, language)
+            if names is None:
+                return None
+            return names.members(
+                tree, content, definition.line, sending
+            ), names.fold_case
+
+        field_carried, field_unresolved, wire_marked = _carry_field_types(
             carried_roots,
             carried_edges,
             definitions,
@@ -10025,6 +10102,7 @@ class ServiceContractTool(AnalysisTool):
             symbol_node,
             repo_url,
             relationships,
+            members_of,
         )
         unread_counts = {}
         for item in unread:
@@ -10149,6 +10227,7 @@ class ServiceContractTool(AnalysisTool):
                 "payload_types": carried,
                 "payload_types_unresolved": payload_unresolved,
                 "payload_field_types": field_carried,
+                "payload_types_wire_marked": wire_marked,
                 "payload_field_types_unresolved": field_unresolved,
                 "message_endpoints": len(endpoints),
                 **(
