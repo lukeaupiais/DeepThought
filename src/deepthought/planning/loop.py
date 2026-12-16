@@ -1002,9 +1002,19 @@ async def _blind_spots(plan):
             suspect, more = await suspects.look_here(
                 s, ids, plan["repo_url"], plan["snapshot_id"]
             )
+            listed, listed_more = await suspects.belongs_in(
+                s, ids, plan["repo_url"], plan["snapshot_id"]
+            )
     except Exception:  # noqa: BLE001 - a note on the report, never a failure
         return None
     out = {}
+    if listed:
+        out["belongs_in"] = suspects.belongs_in_lines(listed, listed_more)
+        out["belongs_in_read"] = (
+            "Each of these lists routes or settings like the ones the plan "
+            "reaches, but not them: decide whether each belongs in the list "
+            "(editPlan add a step on it) or stays out on purpose."
+        )
     if suspect:
         out["look_here"] = suspects.lines(suspect, more)
         out["look_here_read"] = (

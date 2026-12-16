@@ -72,6 +72,8 @@ RELATIONSHIP_SENTENCES = {
     "DISPATCHES_TO": "can dispatch to",
     "HAS_UNRESOLVED_CALL": "makes",
     "HAS_SUSPECT_SITE": "writes an unlinked, link-shaped",
+    "HAS_LISTING": "holds the literal list",
+    "LISTS": "lists",
     "IMPORTS": "imports",
     "INHERITS_FROM": "inherits from",
     "IMPLEMENTS": "implements",

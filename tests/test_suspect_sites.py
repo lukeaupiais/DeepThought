@@ -1,7 +1,9 @@
 """Places that look like a link no reader made (SuspectSite): path-shaped
 strings handed to calls, names handed to method calls of several names in
 several files, the whole environment read at once; and the answers that
-list those naming what they reach."""
+list those naming what they reach; literal lists that name routes or
+settings (Listing), and the answers naming a list that leaves out a route or
+setting whose siblings it names."""
 
 import asyncio
 import importlib.util
@@ -9,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from deepthought.analysis.tools.service_contracts import listings as found
 from deepthought.analysis.tools.service_contracts import suspects as suspect_sites
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.query import suspects
@@ -305,6 +308,167 @@ class LookHereTest(unittest.TestCase):
         lines = suspects.lines(found, more)
         self.assertEqual(len(lines), 1)
         self.assertIn("number 3 also taken by 0003_tags.up.sql", lines[0])
+
+
+LISTING_FILES = {
+    "web/server.js": """const express = require("express");
+const app = express();
+app.get("/api/v1/client/:id", (req, res) => res.send("a"));
+app.post("/api/v1/client/:id/responses", (req, res) => res.send("b"));
+app.get("/api/v3/hooks/:token", (req, res) => res.send("c"));
+app.get("/health", (req, res) => res.send("ok"));
+const PUBLIC = {
+  API: [/^\\/api\\/v[12]\\/client\\//],
+  COMMON: [/^\\/health$/, "/static/"],
+};
+const COLORS = ["red", "green", "blue"];
+const key = process.env.APP_KEY;
+const url = process.env.APP_URL;
+const debug = process.env.APP_DEBUG;
+const PASSED = ["APP_KEY", "APP_URL"];
+module.exports = { PUBLIC, COLORS, PASSED };
+""",
+    "svc/main.py": """import os
+from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/items/{item_id}")
+def item(item_id: int):
+    return {}
+
+@app.get("/items")
+def items():
+    return []
+
+OPEN = ("/items", "/docs")
+WORDS = ["/not", "a", "list", "of", "paths"]
+""",
+    "cmd/main.go": """package main
+
+import (
+    "net/http"
+    "os"
+)
+
+func main() {
+    http.HandleFunc("/v1/users", nil)
+    http.HandleFunc("/v1/users/me", nil)
+    _ = os.Getenv("GO_HOST")
+    _ = os.Getenv("GO_PORT")
+    passed := map[string]bool{"GO_HOST": true, "GO_PORT": true}
+    skip := []string{"/v1/users/", "/metrics"}
+    _, _ = passed, skip
+}
+""",
+}
+
+
+def listing_rows(files):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8")
+        output = asyncio.run(ServiceContractTool(root).analyze("r"))
+    nodes = {
+        n.properties["qualified_name"]: n.properties
+        for n in output.nodes
+        if "Listing" in n.labels
+    }
+    targets = {
+        n.properties["qualified_name"]: n.properties.get("path")
+        or n.properties.get("name")
+        for n in output.nodes
+        if "HttpRoute" in n.labels or "EnvironmentVariable" in n.labels
+    }
+    listed = {}
+    for r in output.relationships:
+        if r.type == "LISTS":
+            p = nodes[r.source_match["qualified_name"]]
+            listed.setdefault((p["kind"], p["file_path"], p["line"]), set()).add(
+                targets[r.target_match["qualified_name"]]
+            )
+    holders = [r for r in output.relationships if r.type == "HAS_LISTING"]
+    return listed, holders, output.metadata.custom_metrics["listings"]
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class ListingTest(unittest.TestCase):
+    def test_lists_naming_routes_and_settings(self):
+        listed, holders, counts = listing_rows(LISTING_FILES)
+        # Nested lists of patterns read as one list; a pattern names the
+        # routes it matches.
+        self.assertEqual(
+            listed[("route", "web/server.js", 7)],
+            {"/api/v1/client/{var}", "/api/v1/client/{var}/responses", "/health"},
+        )
+        self.assertEqual(
+            listed[("environment", "web/server.js", 15)], {"APP_KEY", "APP_URL"}
+        )
+        self.assertEqual(listed[("route", "svc/main.py", 13)], {"/items"})
+        # A prefix names the routes under it; map keys name settings.
+        self.assertEqual(
+            listed[("route", "cmd/main.go", 14)], {"/v1/users", "/v1/users/me"}
+        )
+        self.assertEqual(
+            listed[("environment", "cmd/main.go", 13)], {"GO_HOST", "GO_PORT"}
+        )
+        # A list of other strings is no listing.
+        self.assertNotIn(("route", "svc/main.py", 14), listed)
+        self.assertEqual(len(holders), len(listed))
+        self.assertEqual(sum(counts.values()), len(listed))
+
+
+class EntryTest(unittest.TestCase):
+    def test_paths_prefixes_globs_and_patterns(self):
+        route = found._segments("/api/items/{id}")
+        self.assertTrue(found._matches_path("/api/items/{id}", route))
+        self.assertTrue(found._matches_path("/api/items/:x", route))
+        self.assertTrue(found._matches_path("/api/", route))
+        self.assertTrue(found._matches_path("/api/*", route))
+        self.assertTrue(found._matches_path("/api/**", route))
+        self.assertFalse(found._matches_path("/api", route))
+        self.assertFalse(found._matches_path("/users/", route))
+        test = found._route_entry(r"^\/api\/items\/[^/]+$", True)
+        self.assertTrue(test(route))
+        self.assertIsNone(found._route_entry("red", True))
+        self.assertIsNone(found._route_entry("(", True))
+
+
+class BelongsInTest(unittest.TestCase):
+    def test_names_lists_that_leave_out_what_is_reached(self):
+        async def rows(tx, query, **parameters):
+            if query == suspects._LIST_REACHED:
+                return [
+                    {"id": "r", "route": True, "name": "/api/v3/hooks/{t}"},
+                    {"id": "v", "route": False, "name": "APP_DEBUG"},
+                ]
+            if query == suspects._ROUTE_LISTS:
+                return [
+                    {
+                        "file": "web/server.js",
+                        "line": 7,
+                        "siblings": ["/api/v1/client/{id}", "/health"],
+                        "entries": [r"^\/api\/v[12]\/client\/"],
+                    }
+                ]
+            return [
+                {
+                    "file": "web/server.js",
+                    "line": 15,
+                    "siblings": ["APP_KEY", "APP_URL"],
+                    "entries": [],
+                }
+            ]
+
+        out, more = asyncio.run(suspects.belongs_in(None, ["1"], "r", "s", rows=rows))
+        self.assertEqual(more, 0)
+        # Only routes that share the first path segment are siblings.
+        self.assertEqual(out[0]["siblings"], ["/api/v1/client/{id}"])
+        self.assertEqual(out[1]["siblings"], ["APP_KEY", "APP_URL"])
+        text = suspects.belongs_in_lines(out, more)
+        self.assertIn("web/server.js:7 lists /api/v1/client/{id} but not", text[0])
+        self.assertIn("but not APP_DEBUG", text[1])
 
 
 if __name__ == "__main__":
