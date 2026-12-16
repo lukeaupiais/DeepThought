@@ -44,7 +44,7 @@ LOOSE_MODULE_LIMIT = 10
 CROWDED_FOLDERS = {
     "common": 12,
     "planning": 17,
-    "tests": 367,
+    "tests": 264,
 }
 UNCOUNTED = frozenset({"__init__", "__main__", "contributions", "plugin", "tool"})
 
@@ -629,7 +629,17 @@ class LayoutTest(unittest.TestCase):
             for name, count in counts.items()
             if count > CROWDED_FOLDERS.get(name, LOOSE_MODULE_LIMIT)
         }
-        self.assertEqual(too_many, {}, "group loose modules into sub-packages")
+        message = "group loose modules into sub-packages"
+        if "tests" in too_many:
+            message += (
+                "; tests/ takes no new top-level test: put a test in the tree"
+                " that mirrors src/deepthought, tests/<folder of the module it"
+                " tests>/test_<module>.py (src/deepthought/analysis/tools/scip/"
+                "ingest.py -> tests/analysis/tools/scip/test_ingest.py), with an"
+                " empty __init__.py in each new folder; unittest discovery finds"
+                " it there and keeps tests/ on sys.path for shared helpers"
+            )
+        self.assertEqual(too_many, {}, message)
         within = sorted(
             name
             for name in CROWDED_FOLDERS
