@@ -181,9 +181,6 @@ from deepthought.analysis.adapters.frameworks.sveltekit.routes import (
     sveltekit_projects,
 )
 from deepthought.analysis.adapters.frameworks.trpc import procedures as trpc_contracts
-from deepthought.analysis.adapters.frameworks.starlette import (
-    routes as starlette_routes,
-)
 from deepthought.analysis.adapters.frameworks.hapi import routes as hapi
 from .php import extract_php, php_wrapper_facts, symfony_argument_name
 from deepthought.analysis.adapters.frameworks.spring.web import (
@@ -6693,15 +6690,6 @@ class ServiceContractTool(AnalysisTool):
             )
             if read is not None:
                 project_readers.append((languages, read))
-        # Starlette: the Mounts and apps holding routes, across files.
-        starlette_found = {
-            coverage.file: starlette_routes.scan(tree, content, coverage.file)
-            for coverage, content, tree in sources
-            if coverage.language == "python" and b"starlette" in content
-        }
-        starlette_prefixes = (
-            starlette_routes.compose(starlette_found) if starlette_found else {}
-        )
         next_apps = next_projects(
             root,
             [
@@ -7364,18 +7352,6 @@ class ServiceContractTool(AnalysisTool):
                     )
                     found[0].extend(read)
                     found[2].extend(not_read)
-            if coverage.language == "python" and coverage.file in starlette_found:
-                read, not_read = starlette_routes.extract_starlette(
-                    tree,
-                    content,
-                    repo_url,
-                    coverage.file,
-                    result.definitions,
-                    starlette_found,
-                    starlette_prefixes,
-                )
-                found[0].extend(read)
-                found[2].extend(not_read)
             if coverage.language in ("javascript", "typescript") and next_apps:
                 next_route = route_of(coverage.file, next_apps)
                 if next_route is not None:
