@@ -1,9 +1,10 @@
 /*
- * Styles for the design documents in src/content/docs/design/. Import this
- * file from a design document's MDX page; it applies only to pages that do.
+ * Styles for pages with full-width figures: the design documents and the
+ * vision pages. Import this file from the page's MDX; it applies only to
+ * pages that do.
  */
 
-/* Design documents carry full-width drawings with small labels: give them a
+/* These pages carry full-width drawings with small labels: give them a
    wider content column. */
 :root {
 	--sl-content-width: 77.5rem;
