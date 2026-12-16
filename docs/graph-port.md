@@ -883,6 +883,27 @@ the chat model. The port answers from stored edges only:
   `GrpcMethod`, `GraphqlField`, `MessageDestination`, `DbTable`), each with
   its provider and client counts.
 
+- `get_flows()` (`deepthought-graph flows [--flow TEXT] [--format json]`)
+  reads the system as flows rather than functions
+  (`src/deepthought/query/shape/`). A flow starts at a declaration that
+  HANDLES or CONSUMES a contract, or at effect-holding code (it writes data
+  or sends to a contract) that nothing in the code calls. It runs what that
+  start reaches over CALLS and DISPATCHES_TO, test code left out, and stays
+  inside the start's process: a hop into a component the start's component
+  neither requires nor is required by (from the build manifests, PART_OF and
+  REQUIRES) is counted, not followed. Each flow's signature is what it
+  reads (READS, READS_COLUMN, READS_ENV, READS_CONFIG, READS_METADATA,
+  USES_DATASTORE), checks (CALLS with `decides`, and the handler's
+  `catch_handling`), writes (WRITES, WRITES_COLUMN, SETS_METADATA), sends
+  (REQUESTS, PUBLISHES) and answers or takes (the contract's CARRIES as the
+  handler's process builds it), plus the calls in it nothing resolved for
+  a reason other than a library (blind). Flows join across services: a send
+  continues in the flows serving its contract, and a write is shared with
+  the flows reading the same table or column. `signature(card)` gives a
+  flow's signature without places, for comparing two versions of it. Text
+  answers fold a table's columns into one line and count the failures a
+  flow only hands back to its caller.
+
 - `get_blast_radius(subject)` (`deepthought-graph blast-radius --subject`,
   MCP getBlastRadius) answers "what can this change reach, up to what runs
   it" compactly (`src/deepthought/query/blast_radius.py`). The subject is a

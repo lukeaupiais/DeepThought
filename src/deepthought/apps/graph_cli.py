@@ -412,6 +412,19 @@ def parser():
         action="store_true",
         help="Let the person at the viewer merge a graph plan's draft (writes plan nodes)",
     )
+    flows = commands.add_parser(
+        "flows",
+        help="Each flow (what a route, RPC or message starts) and what it "
+        "reads, checks, writes, sends and answers",
+    )
+    flows.add_argument("--repository-id", required=True)
+    flows.add_argument("--snapshot", required=True)
+    flows.add_argument(
+        "--flow",
+        help="Only flows whose contract, starting declaration or file "
+        "contains this text",
+    )
+    flows.add_argument("--format", choices=("text", "json"), default="text")
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -1062,6 +1075,15 @@ async def _execute(args, scip_report, scip_indexes):
                 workspace=args.workspace,
                 max_items=args.max_items,
             )
+        if args.command == "flows":
+            found = await service.get_flows(
+                args.repository_id, snapshot_id=args.snapshot, subject=args.flow
+            )
+            if args.format == "json":
+                return found
+            from ..query.shape.cards import cards_text
+
+            return {"flows": cards_text(found)}
         if args.command == "blast-radius":
             return await service.get_blast_radius(
                 args.subject,
