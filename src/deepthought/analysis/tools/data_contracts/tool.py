@@ -15,6 +15,7 @@ from dataclasses import replace
 import importlib.util
 import json
 import os
+import functools
 import posixpath
 from pathlib import Path
 import re
@@ -989,6 +990,36 @@ SQL_RULES["sql-text"] = register_rule(
         "declaration are not linked again.",
     )
 )
+
+# A SQL file of the repository whose path code writes: the file's SQL is
+# read where the path is written, as SQL text is (sql-text).
+SQL_RULES["sql-file"] = register_rule(
+    EvidenceRule(
+        "data-contracts.sql-file",
+        "pattern_matched",
+        "A Python, JavaScript, TypeScript or Go string held by this "
+        "declaration is the relative path of a .sql file of the repository "
+        "(from the file's own folder, as __dirname, Path(__file__).parent "
+        "and go:embed read it, or from the repository root), or a Go "
+        "//go:embed directive on this variable names one; the file is "
+        "whole SQL that names this table, read as sql-text reads a string. "
+        "What reads the file is not checked.",
+    )
+)
+SQL_RULES["sql-file-name"] = register_rule(
+    EvidenceRule(
+        "data-contracts.sql-file-name",
+        "name_matched",
+        "A Python, JavaScript, TypeScript or Go string held by this "
+        "declaration is the relative path of a .sql file that ends exactly "
+        "one .sql file path of the repository (read from a package or a "
+        "folder the code names elsewhere), and that file is whole SQL "
+        "naming this table, read as sql-text reads a string.",
+    )
+)
+# SQL read wherever it is written: its tables are linked only where no
+# rule that sees it run links them from the same declaration.
+_TEXT_HOWS = ("sql-text", "sql-file", "sql-file-name")
 
 GORM_TABLE_RULE = register_rule(
     EvidenceRule(
@@ -3670,6 +3701,39 @@ class DataContractTool(AnalysisTool):
                 )
             ]
         )
+        sql_paths = set(_sql_files(root, include, exclude))
+        sql_names = defaultdict(list)
+        for path in sql_paths:
+            sql_names[path.rsplit("/", 1)[-1]].append(path)
+
+        @functools.cache
+        def sql_file(file, path):
+            """(how, text) of the repository's SQL file a path written in
+            ``file`` names, or None."""
+            found = [
+                candidate
+                for candidate in (
+                    posixpath.normpath(posixpath.join(posixpath.dirname(file), path)),
+                    posixpath.normpath(path),
+                )
+                if candidate in sql_paths
+            ]
+            how = "sql-file"
+            if not found:
+                tail = posixpath.normpath(path)
+                found = [
+                    p
+                    for p in sql_names.get(tail.rsplit("/", 1)[-1], ())
+                    if p == tail or p.endswith("/" + tail)
+                ]
+                how = "sql-file-name"
+                if len(found) != 1:
+                    return None
+            try:
+                return how, (root / found[0]).read_text(errors="replace")
+            except OSError:
+                return None
+
         # SQL written as text anywhere, after the rules that see it run so
         # that a table they link from a declaration is not linked again.
         uses += [
@@ -3681,7 +3745,7 @@ class DataContractTool(AnalysisTool):
             )
             for file, content, tree in language_trees
             for item in extract_sql_text(
-                tree, content, file, result.definitions, language
+                tree, content, file, result.definitions, language, sql_file
             )
         ]
         sql_linked = set()
@@ -3904,7 +3968,7 @@ class DataContractTool(AnalysisTool):
                 )
 
         for item in uses:
-            if item.how == "sql-text":
+            if item.how in _TEXT_HOWS:
                 source = code(item.file, item.owner_id)
                 if all(
                     (kind, source[1], table(item.file, name)) in sql_linked
@@ -3925,7 +3989,7 @@ class DataContractTool(AnalysisTool):
             if item.statement is None:
                 sql_counts["not_fixed"] += 1
                 continue
-            if item.how != "sql-text":
+            if item.how not in _TEXT_HOWS:
                 sql_counts[item.statement.reader] += 1
             source = code(item.file, item.owner_id)
             place = {"line": item.line, "column": item.column}
@@ -3958,11 +4022,11 @@ class DataContractTool(AnalysisTool):
                         if name in complete:
                             extra["columns_resolved"] = True
                     if (
-                        item.how == "sql-text"
+                        item.how in _TEXT_HOWS
                         and (kind, source[1], target) in sql_linked
                     ):
                         continue
-                    if item.how != "sql-text":
+                    if item.how not in _TEXT_HOWS:
                         # Only other rules' links stand for a text: two
                         # statements of one declaration each keep theirs.
                         sql_linked.add((kind, source[1], target))
@@ -3970,11 +4034,11 @@ class DataContractTool(AnalysisTool):
             for name in () if item.jpql else item.statement.catalogs:
                 # Reads of database system catalogs (Statement.catalogs).
                 if (
-                    item.how == "sql-text"
+                    item.how in _TEXT_HOWS
                     and ("READS", source[1], catalog(name)) in sql_linked
                 ):
                     continue
-                if item.how != "sql-text":
+                if item.how not in _TEXT_HOWS:
                     sql_linked.add(("READS", source[1], catalog(name)))
                 sql_counts["catalog_reads"] = sql_counts.get("catalog_reads", 0) + 1
                 link("READS", source, catalog(name), SQL_RULES[item.how], place)
