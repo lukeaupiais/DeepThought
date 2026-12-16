@@ -5418,9 +5418,11 @@ def _carry_field_types(
 
     added, unresolved_total = 0, 0
     counted = set()
-    for labels, name, direction, root_id, key, side, properties in roots:
-        root_members = mark(properties, definitions.get(root_id), direction, side, ())
-        queue = [(root_id, (), (), root_members)]
+    for labels, name, direction, root_id, key, side, properties, path in roots:
+        root_members = mark(
+            properties, definitions.get(root_id), direction, side, tuple(path)
+        )
+        queue = [(root_id, (), tuple(path), root_members)]
         while queue:
             current, via, wire_via, holder = queue.pop(0)
             definition = definitions.get(current)
@@ -9081,14 +9083,17 @@ class ServiceContractTool(AnalysisTool):
             key=None,
             via=(),
             side=None,
+            path=(),
         ):
             nonlocal carried
-            if (name, definition_id, direction, key, side) in carried_edges:
+            edge = (name, definition_id, direction, key, side, *path)
+            if edge in carried_edges:
                 return
-            carried_edges.add((name, definition_id, direction, key, side))
+            carried_edges.add(edge)
             properties = {
                 "direction": direction,
                 **({"body_key": key} if key else {}),
+                **({"document_path": list(path)} if path else {}),
                 **({"via": list(via)} if via else {}),
                 **({"side": side} if side else {}),
                 "file_path": file,
@@ -9096,7 +9101,7 @@ class ServiceContractTool(AnalysisTool):
                 **_evidence(rule),
             }
             carried_roots.append(
-                (labels, name, direction, definition_id, key, side, properties)
+                (labels, name, direction, definition_id, key, side, properties, path)
             )
             target_labels, target = symbol_node(definition_id)
             carried += 1
@@ -9254,7 +9259,7 @@ class ServiceContractTool(AnalysisTool):
             bodies = [(function, content, inside, (), {})]
             bodies += go_helpers(file, function, _go_parameter_refs(function, file))
             for body, body_content, body_calls, via, bound in bodies:
-                for direction, sent, where in handler_payloads(
+                for direction, sent, where, path in handler_payloads(
                     body, body_content, body_calls, bound
                 ):
                     if sent is None:
@@ -9278,6 +9283,7 @@ class ServiceContractTool(AnalysisTool):
                             direction
                         ],
                         via=list(via),
+                        path=path,
                     )
 
         python_routes = [r for r in routes if r.payloads and r.framework == "fastapi"]

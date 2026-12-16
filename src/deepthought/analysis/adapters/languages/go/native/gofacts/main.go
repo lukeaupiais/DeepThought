@@ -605,6 +605,10 @@ type argument struct {
 	// The argument's static type is an interface: what it holds at run
 	// time is not known.
 	Interface bool `json:"interface,omitempty"`
+	// A map literal keyed by constant strings (gin.H{"data": item},
+	// map[string]any{...}): each entry's key and the named type of its
+	// value, as an encoder writes them.
+	Entries []mapEntry `json:"entries,omitempty"`
 	// "o:file:line:column" of the variable or field the argument names, or
 	// "c:file:line:column" of the call it is (see reference).
 	Ref string `json:"ref,omitempty"`
@@ -4324,6 +4328,75 @@ func netHTTP(t types.Type) bool {
 // not into struct fields or function types.
 // mapValue is the named type of a map's values (through pointers to the
 // map and to its values), or nil.
+// How many map literals deep mapEntries reads nested map literals.
+const maxMapDepth = 4
+
+// An entry of a map literal keyed by constant strings: its key, the named
+// type of its value (through pointers, slices and arrays), whether that
+// value's static type is an interface, and the entries of a value that is
+// itself such a map literal.
+type mapEntry struct {
+	Key       string     `json:"key"`
+	Type      *namedType `json:"type,omitempty"`
+	Interface bool       `json:"interface,omitempty"`
+	Entries   []mapEntry `json:"entries,omitempty"`
+}
+
+// The entries of a map literal keyed by constant strings that an
+// expression is (also through & and parentheses), up to depth maps deep;
+// nil for anything else, or when a key is not a constant string.
+func mapEntries(expr ast.Expr, info *types.Info, named func(types.Type) *namedType, depth int) []mapEntry {
+	for {
+		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			expr = e.X
+			continue
+		case *ast.UnaryExpr:
+			if e.Op == token.AND {
+				expr = e.X
+				continue
+			}
+		}
+		break
+	}
+	literal, ok := expr.(*ast.CompositeLit)
+	if !ok || depth <= 0 {
+		return nil
+	}
+	t := info.TypeOf(literal)
+	if t == nil {
+		return nil
+	}
+	m, ok := t.Underlying().(*types.Map)
+	if !ok {
+		return nil
+	}
+	if key, ok := m.Key().Underlying().(*types.Basic); !ok || key.Info()&types.IsString == 0 {
+		return nil
+	}
+	var found []mapEntry
+	for _, element := range literal.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		value := info.Types[pair.Key].Value
+		if value == nil || value.Kind() != constant.String {
+			return nil
+		}
+		entry := mapEntry{Key: constant.StringVal(value)}
+		entry.Entries = mapEntries(pair.Value, info, named, depth-1)
+		if entry.Entries == nil {
+			if vt := info.TypeOf(pair.Value); vt != nil {
+				entry.Type = named(vt)
+				entry.Interface = types.IsInterface(vt)
+			}
+		}
+		found = append(found, entry)
+	}
+	return found
+}
+
 func mapValue(t types.Type, named func(types.Type) *namedType) *namedType {
 	if t == nil {
 		return nil
@@ -5469,6 +5542,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 					a.Interface = true
 				}
 				a.TypeParameter = typeParameter(info.TypeOf(arg))
+				a.Entries = mapEntries(arg, info, named, maxMapDepth)
 			}
 			a.Ref = reference(arg)
 			a.Function = function(arg)

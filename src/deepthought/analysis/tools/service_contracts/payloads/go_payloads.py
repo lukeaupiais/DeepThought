@@ -202,14 +202,34 @@ def _json_stream(operand, function, content, made_by, parameter_type, field):
     )
 
 
+def _entry_payloads(direction, entries, path=()):
+    """[(direction, type, declaration, path)] of the entries of a map
+    literal keyed by constant strings (``GoCall.entries``): each value's
+    named type under its key path; a value whose static type is an
+    interface holds what is not known (type None)."""
+    found = []
+    for key, sent, declaration, interface, nested in entries:
+        at = (*path, key)
+        if nested:
+            found += _entry_payloads(direction, nested, at)
+        elif sent is not None:
+            found.append((direction, sent, declaration, at))
+        elif interface:
+            found.append((direction, None, None, at))
+    return found
+
+
 def handler_payloads(function, content, calls, bound=None):
     """[(direction, argument type (package, name), declaration (file, line)
-    or None)] of the go_facts ``calls`` in the handler ``function`` (a
-    tree-sitter function or method declaration, or a func literal) whose
-    argument carries the request body or the response. ``bound`` maps the
-    references of a helper's interface parameters to the (named type,
-    declaration) of what its caller passes them: an interface argument
-    that is such a parameter carries that type."""
+    or None, key path)] of the go_facts ``calls`` in the handler
+    ``function`` (a tree-sitter function or method declaration, or a func
+    literal) whose argument carries the request body or the response.
+    ``bound`` maps the references of a helper's interface parameters to the
+    (named type, declaration) of what its caller passes them: an interface
+    argument that is such a parameter carries that type. An argument that
+    is a map literal keyed by constant strings (``gin.H{"data": item}``)
+    carries each entry's type under its key path; any other argument's
+    path is empty."""
     starts = {}
     for node in _walk(function):
         if node.type == "call_expression":
@@ -280,22 +300,25 @@ def handler_payloads(function, content, calls, bound=None):
                 continue
         else:
             continue
+        if index < len(call.entries) and call.entries[index]:
+            found += _entry_payloads(direction, call.entries[index])
+            continue
         if index < len(call.interfaces) and call.interfaces[index]:
             given = (bound or {}).get(
                 call.refs[index] if index < len(call.refs) else None
             )
             if given is not None:
-                found.append((direction, given[0], given[1]))
+                found.append((direction, given[0], given[1], ()))
                 continue
             # An interface value (body any): what it holds is not known.
-            found.append((direction, None, None))
+            found.append((direction, None, None, ()))
             continue
         if index >= len(call.types) or call.types[index] is None:
             continue
         declaration = (
             call.declarations[index] if index < len(call.declarations) else None
         )
-        found.append((direction, call.types[index], declaration))
+        found.append((direction, call.types[index], declaration, ()))
     return found
 
 
