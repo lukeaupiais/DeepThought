@@ -12,7 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 from deepthought.analysis.tools.data_contracts.tool import DataContractTool
-from deepthought.analysis.tools.data_contracts.tables import sql_text_statement
+from deepthought.analysis.tools.data_contracts.tables import (
+    PLACEHOLDER,
+    sql_text_statement,
+)
 from deepthought.analysis.adapters.languages.go.facts import GoFacts
 
 
@@ -86,6 +89,20 @@ class StatementTests(unittest.TestCase):
             self.tables("WITH t AS (SELECT * FROM a) SELECT * FROM t JOIN b ON true"),
             (("b", "a"), ()),
         )
+
+    def test_lines_joined_in_by_the_code_are_fragments(self):
+        # A template whose joins and filters the code adds on lines of their
+        # own reads without them; a value the code fills in stays a value.
+        unfixed = PLACEHOLDER
+        text = (
+            "\n    select count(*) as views\n    from website_event\n"
+            f"    {unfixed}\n    {unfixed}\n"
+            f"    where website_id = $1 and event_type != {unfixed}\n"
+            f"    {unfixed}\n    group by 1\n"
+        )
+        self.assertEqual(self.tables(text), (("website_event",), ()))
+        # Without a FROM of its own, a fragment-built query names no table.
+        self.assertIsNone(self.tables(f"select count(*) as count {unfixed}"))
 
     def test_sentences_and_messages_are_not_sql(self):
         for text in (

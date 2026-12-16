@@ -14206,11 +14206,8 @@ def sql_text_statement(text):
     (SELECT or select, never the Select of a sentence), every dialect's
     parse is strict (no token reading), and each statement must have the
     clauses that make it SQL rather than prose (``_statement_shaped``)
-    and name a table."""
-    import sqlglot
-    from sqlglot import exp
-    from sqlglot.errors import SqlglotError
-
+    and name a table. A line holding only text the code does not fix is
+    read as a fragment joined in when the whole text does not parse."""
     masked = _COMMENT_OR_STRING.sub(_blank, text)
     first = re.search(r"[A-Za-z_]+", masked)
     if first is None or first.group().lower() not in SQL_VERBS:
@@ -14218,6 +14215,28 @@ def sql_text_statement(text):
     verb = first.group()
     if verb != verb.upper() and verb != verb.lower():
         return None
+    upper = verb == verb.upper()
+    statement = _strict_sql_text(text, upper)
+    if statement is _UNPARSED:
+        # A line holding only text the code does not fix is a fragment the
+        # code joins in (a join, a filter, a column list): SQL around it
+        # reads without it.
+        joined = re.sub(rf"(?m)^[ \t]*(?:{re.escape(PLACEHOLDER)}[ \t]*)+$", "", text)
+        statement = _strict_sql_text(joined, upper) if joined != text else None
+    return None if statement is _UNPARSED else statement
+
+
+_UNPARSED = object()
+
+
+def _strict_sql_text(text, upper):
+    """``sql_text_statement``'s strict read of text whose verb is checked:
+    the Statement, None when it is not SQL naming a table, or _UNPARSED
+    when no dialect parses it."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
     # Text the code does not fix inside a name (level${n}) leaves the name
     # unknown; elsewhere it is a value. Bind markers outside quoted SQL
     # text become parameters.
@@ -14240,7 +14259,7 @@ def sql_text_statement(text):
             continue
         if not trees or any(isinstance(t, exp.Command) for t in trees):
             continue
-        if not all(_statement_shaped(t, verb == verb.upper()) for t in trees):
+        if not all(_statement_shaped(t, upper) for t in trees):
             return None
         statement = statement_tables(normalized)
         if statement.reader != "sqlglot":
@@ -14253,7 +14272,7 @@ def sql_text_statement(text):
         if statement.reads or statement.writes or statement.catalogs:
             return statement
         return None
-    return None
+    return _UNPARSED
 
 
 def _text_of(node, content, language, imports, aliases):
