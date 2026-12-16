@@ -4279,6 +4279,53 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("mark_refunded", report["final_answer"])
 
+    async def test_adding_to_a_file_does_not_take_over_its_code(self):
+        # New code added to a file changes none of what is already there:
+        # the file's functions stay outside the step, so a function that is
+        # to use the new code needs a step of its own, whose users the
+        # graph reaches.
+        repo, snapshot, names = await self.write(
+            {
+                "service.py": "def list_items():\n    return [1, 2]\n",
+                "page.py": "from service import list_items\n"
+                "\n"
+                "def show():\n"
+                "    return len(list_items())\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Page through items",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "add", "name": "collect_pages", "target": "service.py"}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        held = {
+            p["name"]: p["verdict"]
+            for p in exported["places"]
+            if p["file"] == "service.py"
+        }
+        self.assertNotIn("list_items", held, exported["places"])
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["list_items"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        users = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertIn("show", users, exported["places"])
+
     async def test_the_graph_clears_code_that_ignores_the_answer(self):
         repo, snapshot, names = await self.write(
             {

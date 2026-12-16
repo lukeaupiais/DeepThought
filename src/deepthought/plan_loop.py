@@ -258,6 +258,8 @@ def _reached(plan):
     # the step's own work, not a place to re-test or to clear.
     inside = {}
     for ident, state in session["edits"].items():
+        if _adds_beside(state):
+            continue
         for node in state.get("seeds") or ():
             inside.setdefault(node, set()).add(ident)
     # What a step itself names: the declarations it narrows to (its seeds
@@ -298,6 +300,8 @@ def _reached(plan):
     # says which of it the change touches.
     seen = {row["node"] for row in out.values() if row["node"]}
     for ident, state in session["edits"].items():
+        if _adds_beside(state):
+            continue
         for node, held in (state.get("held") or {}).items():
             if node in seen:
                 continue
@@ -1565,6 +1569,17 @@ def _suggesting():
 
 # Steps that take their target's code away: all it holds goes with it.
 _TAKES_AWAY = ("remove", "move", "replace")
+
+
+def _adds_beside(state):
+    """Whether a step adds new code to a file without changing what the
+    file already holds: the file's declarations are not the step's own
+    work, so none of them counts as changed by it. Code that is to call
+    the new code changes by a step of its own, whose users the graph
+    reaches."""
+    return state["edit"]["op"] == "add" and bool(state["root"].get("file_node"))
+
+
 _RETEST_KEPT = "\0retest"
 
 
