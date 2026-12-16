@@ -228,7 +228,7 @@ def joined_modules(root, modules, go, scratch):
     module is checked against a published release of its sibling, which
     lacks what the sibling's code beside it declares. A vendored module
     builds from its vendor directory and is left as it is."""
-    from .components import is_go_vendor
+    from .common.walk import is_go_vendor
     from .go_facts import download, held_modules, module_files, module_path
 
     root = Path(root)
@@ -1146,7 +1146,7 @@ def workspace_packages(root, include=("*",), exclude=()):
     each go.mod's directory a module, each directory of .go files outside
     ``testdata`` a package of the innermost module above it."""
 
-    from .engine import kept_directories
+    from .common.walk import kept_directories
 
     root = Path(root)
     modules, directories = [], set()

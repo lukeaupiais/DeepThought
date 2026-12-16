@@ -31,7 +31,7 @@ import time
 
 from .common.path_patterns import matches_any
 from .common import scratch as scratch_directories
-from .components import is_go_vendor
+from .common.walk import is_go_vendor
 from .go_callgraph import early_call_graph_running, wait_early
 from .js_dependencies import pnpm_workspace
 from .core.models import Diagnostic, is_relative_file

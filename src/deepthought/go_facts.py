@@ -749,10 +749,10 @@ def _environment(go, goroot=None, modfile=None):
 
 def module_environment(environment, directory):
     """``environment`` for the go command run in the module at ``directory``:
-    a vendored module (see ``components.is_go_vendor``) builds from its
+    a vendored module (see ``common.walk.is_go_vendor``) builds from its
     vendor directory, which ``-mod=readonly`` would bypass for the module
     cache, where nothing is downloaded for it."""
-    from .components import is_go_vendor
+    from .common.walk import is_go_vendor
 
     if not is_go_vendor(Path(directory) / "vendor"):
         return environment
