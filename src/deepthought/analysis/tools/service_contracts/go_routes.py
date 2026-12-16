@@ -1,7 +1,7 @@
 """Go HTTP routes from the Go type checker's facts (``go_facts``).
 
 A route is a method call whose receiver go/types types as a router of gin,
-Echo, chi, Fiber or httprouter, so the router is known by its type, not by the name the
+Echo, chi, Fiber, httprouter or PocketBase, so the router is known by its type, not by the name the
 code gives it. The router's prefix is followed through the references
 gofacts gives: the variable or struct field it is assigned to, the call it
 is (``r.Group("/v1").GET(...)``), the parameter of a module function a call
@@ -141,6 +141,22 @@ _HTTPROUTER = _Framework(
     roots=frozenset({"Router"}),
 )
 
+# PocketBase's router (tools/router): GET(path, action) and the other
+# verbs, Any(path, action) and Route(method, path, action) on a
+# RouterGroup, which Router embeds; Group(prefix) is a group under the
+# prefix, and Bind/BindFunc/Unbind return the same group.
+_POCKETBASE = _Framework(
+    "pocketbase",
+    _UPPER,
+    {"Any": (0, 1)},
+    {"Route": (1, 2)},
+    0,
+    frozenset({"Group"}),
+    frozenset({"Bind", "BindFunc", "Unbind"}),
+    types=frozenset({"Router", "RouterGroup"}),
+    roots=frozenset({"Router"}),
+)
+
 # gorilla/mux: Handle/HandleFunc(path, handler) return a Route, whose
 # Methods(...) call names the methods (any method without one);
 # PathPrefix/Path(prefix).Subrouter() is a router under the prefix, and
@@ -253,6 +269,9 @@ ROUTER_PACKAGES = {
     "github.com/gofiber/fiber/v2": _FIBER_V2,
     "github.com/gofiber/fiber/v3": _FIBER_V3,
     "github.com/julienschmidt/httprouter": _HTTPROUTER,
+    # PocketBase, under both module paths it has been published at.
+    "github.com/pocketbase/pocketbase/tools/router": _POCKETBASE,
+    "ganigeorgiev.com/pocketbase/pocketbase/tools/router": _POCKETBASE,
 }
 
 

@@ -706,6 +706,41 @@ func (r *Router) HandlerFunc(method, path string, handler http.HandlerFunc) {}
 """
 }
 
+STUBS["github.com/pocketbase/pocketbase"] = {
+    "tools/router/router.go": """package router
+
+type Route[T any] struct{}
+
+func (r *Route[T]) BindFunc(fs ...func(e T) error) *Route[T] { return r }
+
+type RouterGroup[T any] struct{}
+
+func (g *RouterGroup[T]) Group(prefix string) *RouterGroup[T]                { return g }
+func (g *RouterGroup[T]) BindFunc(fs ...func(e T) error) *RouterGroup[T]     { return g }
+func (g *RouterGroup[T]) Route(method, path string, action func(e T) error) *Route[T] {
+\treturn nil
+}
+func (g *RouterGroup[T]) Any(path string, action func(e T) error) *Route[T]    { return nil }
+func (g *RouterGroup[T]) GET(path string, action func(e T) error) *Route[T]    { return nil }
+func (g *RouterGroup[T]) POST(path string, action func(e T) error) *Route[T]   { return nil }
+func (g *RouterGroup[T]) DELETE(path string, action func(e T) error) *Route[T] { return nil }
+
+type Router[T any] struct {
+\t*RouterGroup[T]
+}
+""",
+    "core/event.go": """package core
+
+import "github.com/pocketbase/pocketbase/tools/router"
+
+type RequestEvent struct{}
+
+type ServeEvent struct {
+\tRouter *router.Router[*RequestEvent]
+}
+""",
+}
+
 STUBS["github.com/redis/go-redis/v9"] = {
     "redis.go": """package redis
 

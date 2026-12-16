@@ -84,6 +84,27 @@ func main() {
 }
 """
 
+POCKETBASE = """package main
+
+import (
+	"github.com/pocketbase/pocketbase/core"
+)
+
+func list(e *core.RequestEvent) error { return nil }
+
+func create(e *core.RequestEvent) error { return nil }
+
+func register(se *core.ServeEvent) error {
+	api := se.Router.Group("/api/shop")
+	api.BindFunc(list)
+	api.GET("/items/{id}", list)
+	api.POST("/items", create).BindFunc(list)
+	api.Route("DELETE", "/items/{id}", list)
+	se.Router.GET("/{path...}", list)
+	return nil
+}
+"""
+
 ECHO = """package main
 
 import (
@@ -661,6 +682,28 @@ class FiberRouterTests(unittest.TestCase):
                 (18, "httprouter", ("POST",), "/v1/movies", False, "show"),
                 (19, "httprouter", ("DELETE",), "/v1/movies/{id}", False, "remove"),
                 (20, "httprouter", ("GET",), "/v1/health", False, "health"),
+            ],
+        )
+
+    def test_pocketbase(self):
+        found = self.routes(
+            {
+                "app/go.mod": go_mod(
+                    "example.com/app", "github.com/pocketbase/pocketbase"
+                ),
+                "app/main.go": POCKETBASE,
+            }
+        )
+        self.assertEqual(
+            found,
+            [
+                # The router a serve event holds is the root; Group adds a
+                # prefix and BindFunc returns the same group.
+                (14, "pocketbase", ("GET",), "/api/shop/items/{id}", False, "list"),
+                (15, "pocketbase", ("POST",), "/api/shop/items", False, "create"),
+                (16, "pocketbase", ("DELETE",), "/api/shop/items/{id}", False, "list"),
+                # A Go 1.22 ServeMux pattern, which PocketBase routes by.
+                (17, "pocketbase", ("GET",), "/{path...}", False, "list"),
             ],
         )
 

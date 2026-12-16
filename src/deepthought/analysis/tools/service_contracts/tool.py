@@ -921,6 +921,18 @@ ROUTE_RULES = {
             "router is known by its type, not its name." + _GO_FORWARDED_ROUTES,
         )
     ),
+    "pocketbase": register_rule(
+        EvidenceRule(
+            "service-contracts.pocketbase-route",
+            "pattern_matched",
+            "A GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS call (path, action), an "
+            "Any call (path, action) or a Route call (method, path, action) on "
+            "a PocketBase Router or RouterGroup (tools/router) declares this "
+            "path; Group joins its prefix and Bind/BindFunc/Unbind keep it. "
+            "The Go type checker types the receiver as the library's router, "
+            "so the router is known by its type, not its name." + _GO_FORWARDED_ROUTES,
+        )
+    ),
     "gin": register_rule(
         EvidenceRule(
             "service-contracts.gin-route",
