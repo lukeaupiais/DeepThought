@@ -283,3 +283,20 @@ def test_a_branch_on_a_field_is_a_check_on_a_value():
         "value",
         True,
     )
+
+
+def test_how_a_check_stops_is_part_of_the_signature():
+    step = {
+        "kind": "checks",
+        "target": "session.get",
+        "detail": "answer",
+        "stops": True,
+        "stops_with": 'raise HTTPException(status_code=404, detail="Item not found")',
+    }
+    assert signature_of(step) == (
+        'checks session.get (answer) stops with raise HTTPException(status_code=404, detail="Item not found")'
+    )
+    assert (
+        signature_of({**step, "stops_with": None})
+        == "checks session.get (answer) stops"
+    )

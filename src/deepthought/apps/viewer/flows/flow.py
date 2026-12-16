@@ -164,6 +164,9 @@ def signature_of(step):
         words.append(f"({step['detail']})")
     if step.get("stops"):
         words.append("stops")
+        # How it stops is behaviour too: a 404 and a 403 are different flows.
+        if step.get("stops_with"):
+            words.append(f"with {step['stops_with']}")
     return " ".join(words)
 
 
