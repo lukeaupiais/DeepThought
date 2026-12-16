@@ -15,6 +15,7 @@ import type {
   Repository,
   ServiceMap,
   SourceText,
+  SourceLinks,
 } from './view';
 
 /** How the core asks for views. Every shell hands the core one of these. */
@@ -45,6 +46,8 @@ export interface GraphClient {
   openAt(repo: string, snapshot: string, path: string, line: number, groupBy?: string): Promise<OpenAt>;
   /** A file's text, read where the viewer was told the source is (`--source`); never cached. */
   source(repo: string, snapshot: string, path: string, from?: number, to?: number): Promise<SourceText>;
+  /** What each line of a file links to, for chips beside the code. */
+  sourceLinks(repo: string, snapshot: string, path: string): Promise<SourceLinks>;
 }
 
 function opening(at: Opening): Record<string, string> {
@@ -118,6 +121,10 @@ export class HttpGraphClient implements GraphClient {
       ...(from ? { from: String(from) } : {}),
       ...(to ? { to: String(to) } : {}),
     });
+  }
+
+  sourceLinks(repo: string, snapshot: string, path: string) {
+    return this.get<SourceLinks>('/api/source/links', { repo, snapshot, path });
   }
 
   lens(repo: string, snapshot: string, path: string, line: number) {

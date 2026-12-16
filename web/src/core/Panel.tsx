@@ -77,6 +77,8 @@ export interface PanelProps {
   elk: ELK;
   repo: string;
   snapshot: string;
+  /** Told the code in view whenever the panel shows a line of code. */
+  onCode?(at: { path: string; line: number }): void;
   /** Where the editor's cursor is, if the host follows one. */
   cursor?: { path: string; line: number } | null;
   /** A place to start from instead of the cursor. */
@@ -325,7 +327,7 @@ function viewNames(view: ArchitectureView): [string, string][] {
 type Middle = { from: Spot; to: Spot | null; name: string; detail?: string; details?: Details };
 type OnMiddle = (to: Spot | null, name: string, extra?: { detail?: string; details?: Details }) => void;
 
-export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide }: PanelProps) {
+export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide, onCode }: PanelProps) {
   const [spot, setSpot] = useState<Spot | null>(start ?? null);
   // The grouping the areas come from, as the person picked it for this repository.
   const [groupBy, setGroupBy] = useState<string | undefined>(() => loadGroupBy(repo));
@@ -413,6 +415,13 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     watch.observe(el);
     return () => watch.disconnect();
   }, [wide]);
+
+  // Tell the host the code in view, so code beside the panel can show it.
+  const lensPath = spot?.level === 'code' ? spot.lens?.path : undefined;
+  const lensLine = spot?.level === 'code' ? spot.lens?.line : undefined;
+  useEffect(() => {
+    if (lensPath && lensLine) onCode?.({ path: lensPath, line: lensLine });
+  }, [lensPath, lensLine]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Follow the cursor unless held.
   useEffect(() => {

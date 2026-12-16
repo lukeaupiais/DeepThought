@@ -757,3 +757,23 @@ export interface SourceText {
   /** Why the text is not available. */
   reason?: string;
 }
+
+/** One link leaving a line of code (`GET /api/source/links`). */
+export interface SourceLink {
+  line: number;
+  /** The stored relationship: REQUESTS, HANDLES, READS, CALLS, ... */
+  relation: string;
+  id: string;
+  name: string;
+  kind: string | null;
+  /** A contract (a route, table, topic) rather than a declaration. */
+  contract: boolean;
+  /** Where a declaration it calls is. */
+  file?: string | null;
+  target_line?: number | null;
+}
+
+export interface SourceLinks {
+  path: string;
+  links: SourceLink[];
+}

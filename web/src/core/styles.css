@@ -393,3 +393,26 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-plankey i.is-decision { width: 11px; height: 11px; border: 0; background: #d97706; transform: rotate(45deg); border-radius: 1px; }
 /* On a plan picture a box outside this area keeps a plain outline: dashes mean "new". */
 .dt-focused.is-plan .dt-f-box.is-outside rect, .dt-focused.is-plan .dt-f-box.is-outside path, .dt-focused.is-plan .dt-f-box.is-outside ellipse { stroke-dasharray: none; }
+
+/* The code beside the picture (CodePane.tsx), for hosts with no editor. */
+.dt-home.has-code { max-width: none; }
+.dt-home.has-code .dt-home-body { display: grid; grid-template-columns: minmax(0, 1fr); }
+.dt-home.is-wide.has-code .dt-home-body { grid-template-columns: minmax(0, 1fr) minmax(360px, 42%); align-items: start; }
+.dt-code { display: flex; flex-direction: column; min-width: 0; border-top: 1px solid var(--dt-line); background: var(--dt-surface); max-height: 70vh; }
+.dt-home.is-wide .dt-code { position: sticky; top: 0; border-top: 0; border-left: 1px solid var(--dt-line); max-height: calc(100dvh - 47px); }
+.dt-code-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--dt-line); font-size: 12.5px; }
+.dt-code-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--dt-mono, ui-monospace, monospace); }
+.dt-code-close { flex: none; border: 0; background: none; color: var(--dt-muted); font: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.dt-code > p { padding: 0 12px; }
+.dt-code-note { margin: 0; padding: 6px 12px !important; background: var(--dt-move-soft); color: var(--dt-move); font-size: 12px; }
+.dt-code-lines { overflow: auto; padding: 4px 0 12px; font-family: var(--dt-mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; }
+.dt-code-lines > * { min-width: max-content; }
+.dt-code-line { display: grid; grid-template-columns: 44px auto; column-gap: 10px; padding: 0 12px 0 0; cursor: pointer; }
+.dt-code-chips { grid-column: 2; display: flex; gap: 6px; padding-top: 3px; }
+.dt-code-line:hover { background: var(--dt-trail); }
+.dt-code-line.is-here { background: var(--dt-move-soft); box-shadow: inset 3px 0 0 var(--dt-move); }
+.dt-code-n { grid-column: 1; text-align: right; color: var(--dt-muted); user-select: none; }
+.dt-code-text { grid-column: 2; white-space: pre; font: inherit; }
+.dt-chip { font: inherit; font-family: var(--dt-sans, system-ui, sans-serif); font-size: 11px; border: 1px solid var(--dt-line); border-radius: 999px; padding: 0 8px; background: var(--dt-surface); color: var(--dt-fg); cursor: pointer; white-space: nowrap; }
+.dt-chip.is-contract { border-color: var(--dt-move-line); background: var(--dt-move-soft); color: var(--dt-move); }
+.dt-chip:hover { text-decoration: underline; }
