@@ -289,6 +289,16 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
           if (p.file && p.line) goTo(p.file, p.line, p.name);
         }}
       />
+      {here.kind === 'Field' && onField && (
+        <button type="button" className="dt-rowbtn" onClick={() => onField(here.qualified_name, here.name ?? '?')}>
+          <span className="dt-rowbtn-i" aria-hidden="true">→</span>
+          <span className="dt-rowbtn-t">
+            <b>Follow {here.name}</b>
+            <span>where its value goes, stop by stop</span>
+          </span>
+          <span className="dt-rowbtn-c" aria-hidden="true">›</span>
+        </button>
+      )}
       {(lens.fields?.length ?? 0) > 0 && (
         <section className="dt-code-section">
           <h3>Fields whose value travels</h3>
