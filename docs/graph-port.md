@@ -892,14 +892,17 @@ the chat model. The port answers from stored edges only:
   value-flow analysis resolved a call site (`CALLS.dispatch`), the site's
   other links (to the interface method and its implementations by type)
   are not followed; through generic code the walk keeps the instantiation
-  it entered with (`CALLS.instances`). It stays inside the start's process: a hop into a component the start's component
-  neither requires nor is required by (from the build manifests, PART_OF and
-  REQUIRES) is counted, not followed. Each flow's signature is what it
+  it entered with (`CALLS.instances`). It stays inside the start's
+  process: a hop into a component the start's component neither requires
+  nor is required by (from the build manifests, PART_OF and REQUIRES) is
+  counted, not followed. The viewer's flows of one component are read with
+  the same walk (`shape/walk.py`, rows from `shape/steps.py`). Each flow's signature is what it
   reads (READS, READS_COLUMN, READS_ENV, READS_CONFIG, READS_METADATA,
   USES_DATASTORE), checks (CALLS with `decides`, and the handler's
   `catch_handling`), writes (WRITES, WRITES_COLUMN, SETS_METADATA), sends
-  (REQUESTS, PUBLISHES) and answers or takes (the contract's CARRIES as the
-  handler's process builds it), plus the calls in it nothing resolved for
+  (REQUESTS, PUBLISHES) and answers or takes (the contract's CARRIES in
+  the handler's process or a shared schema, never a copy in the code of a
+  client that requests or publishes the contract), plus the calls in it nothing resolved for
   a reason other than a library (blind). Flows join across services: a send
   continues in the flows serving its contract, and a write is shared with
   the flows reading the same table or column. `signature(card)` gives a

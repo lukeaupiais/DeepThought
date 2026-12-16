@@ -40,8 +40,9 @@ from __future__ import annotations
 from collections import defaultdict
 
 from ...analysis.engine.edge_coverage import EXTERNAL_REASONS
-from ...core.source_roles import source_roles
-from .. import checkout_cypher
+from .walk import Reader, hops, is_test, processes, reach, snapshot_reader
+
+__all__ = ["Reader", "flow_cards", "select", "snapshot_reader"]
 
 READ_LINKS = (
     "READS",
@@ -67,13 +68,6 @@ _ENTRIES = (
     "h.file_path AS file, h.start_line AS line, type(r) AS how, "
     "r.line AS at, r.evidence_type AS evidence, c.name AS contract, "
     "[l IN labels(c) WHERE NOT l IN ['GraphNode', 'Contract']] AS kinds"
-)
-
-_HOPS = (
-    "MATCH (a)-[r:CALLS|DISPATCHES_TO]->(b:Symbol) WHERE elementId(a) IN $ids "
-    "RETURN elementId(a) AS src, elementId(b) AS id, b.name AS name, "
-    "b.file_path AS file, b.start_line AS line, r.call_id AS call_id, "
-    "r.dispatch AS dispatch, r.instances AS instances"
 )
 
 _CALLERS = (
@@ -112,178 +106,14 @@ _CONTRACT_USERS = (
     "coalesce(d.file_path, d.path) AS file, r.line AS line, type(r) AS how"
 )
 
-_FILE_COMPONENTS = (
-    "MATCH (f:File)-[:PART_OF]->(c:Component) WHERE f.path IN $files "
-    "WITH f.path AS path, c ORDER BY size(coalesce(c.root, '')) DESC, c.name "
-    "RETURN path, collect(c.name)[0] AS component"
-)
-
-_REQUIRES = (
-    "MATCH (c:Component) OPTIONAL MATCH (c)-[:REQUIRES*1..12]->(d:Component) "
-    "RETURN c.name AS name, collect(DISTINCT d.name) AS required"
-)
-
 _FACT_LINKS = list(READ_LINKS + WRITE_LINKS + SEND_LINKS) + [
     "CALLS",
     "HAS_UNRESOLVED_CALL",
 ]
 
 
-def _is_test(path):
-    return bool(path) and "test" in source_roles(path)
-
-
 def _place(file, line):
     return f"{file}:{line}" if line is not None else (file or "?")
-
-
-class Reader:
-    """Runs one read query at a time on a snapshot or a checkout."""
-
-    def __init__(self, tx, params):
-        self.tx = tx
-        self.params = params
-
-    async def __call__(self, query, **parameters):
-        result = await self.tx.run(
-            checkout_cypher.rewrite(query), {**self.params, **parameters}
-        )
-        return [record.data() async for record in result]
-
-
-def snapshot_reader(tx, repo_url, snapshot_id):
-    """A ``Reader`` over one stored snapshot."""
-    return Reader(tx, checkout_cypher.checkout_params(repo_url, snapshot_id, [], []))
-
-
-async def _walk(read, starts, max_depth):
-    """({node: [Hop]}, {node: (name, file, line)}) for everything within
-    ``max_depth`` calls or dispatches of ``starts``, test code left out.
-
-    Where a value-flow analysis resolved a call site (``CALLS.dispatch``:
-    the implementations a value reaching that site can hold), the site's
-    other links (to the interface method, and from it every implementation
-    by type) are dropped: the analysis is the narrower answer."""
-    callees = {}
-    info = {}
-    frontier = set(starts)
-    for _ in range(max_depth):
-        ask = sorted(n for n in frontier if n not in callees)
-        if not ask:
-            break
-        rows = defaultdict(list)
-        for chunk in range(0, len(ask), 500):
-            for row in await read(_HOPS, ids=ask[chunk : chunk + 500]):
-                if not _is_test(row["file"]):
-                    rows[row["src"]].append(row)
-        found = set()
-        for n in ask:
-            resolved = {r["call_id"] for r in rows[n] if r["dispatch"] and r["call_id"]}
-            callees[n] = [
-                (r["id"], tuple(r["instances"] or ()))
-                for r in rows[n]
-                if r["dispatch"] or r["call_id"] is None or r["call_id"] not in resolved
-            ]
-            for r in rows[n]:
-                info[r["id"]] = (r["name"], r["file"], r["line"])
-            found.update(c for c, _ in callees[n])
-        frontier = found
-    return callees, info
-
-
-def _instances(pairs, context):
-    """The instantiations a hop leads to from ``context`` (the type
-    arguments the caller runs with; None when unknown), or None when the
-    hop does not happen in that instantiation.
-
-    ``pairs`` are the hop's "caller|callee" type arguments (none for a hop
-    between code that is not generic). A hop into code whose instantiation
-    is not known continues with an unknown one."""
-    if not pairs:
-        return {None}
-    out = set()
-    for pair in pairs:
-        caller, _, callee = pair.partition("|")
-        if context is None or not caller or caller == context:
-            out.add(callee or None)
-    return out or None
-
-
-class Processes:
-    """Which code can run in one process, from the build manifests.
-
-    A file belongs to the innermost component a manifest declares around it
-    (a Go module, a Python project, a Node package). Code of a component, or
-    of a component it requires (transitively), runs in that component's
-    process; so does code of a component that requires it, when it is a
-    library that component uses. A call or interface dispatch into any
-    other component is a compile-time possibility, not something the
-    process can do: the walk does not follow it. A file no manifest
-    declares bounds nothing."""
-
-    def __init__(self, component_of, allowed):
-        self.component_of = component_of
-        self.allowed = allowed
-
-    def runs_in(self, home, file):
-        if home is None or self.allowed.get(home) is None:
-            return True
-        component = self.component_of.get(file)
-        if component is None or component in self.allowed[home]:
-            return True
-        return home in (self.allowed.get(component) or ())
-
-
-async def _processes(read, files):
-    component_of = {}
-    files = sorted(f for f in files if f)
-    for chunk in range(0, len(files), 500):
-        for row in await read(_FILE_COMPONENTS, files=files[chunk : chunk + 500]):
-            component_of[row["path"]] = row["component"]
-    allowed = {
-        row["name"]: {row["name"], *row["required"]} for row in await read(_REQUIRES)
-    }
-    return Processes(component_of, allowed)
-
-
-def _reach(starts, callees, info, processes, max_depth, max_nodes):
-    """{start: {node: depth}} over ``callees``, kept inside the process of
-    the start's component and, through generic code, inside the
-    instantiation the walk entered it with (``_instances``); ``truncated``
-    names the starts whose walk hit ``max_nodes`` and ``left`` counts, per
-    start, the hops not followed because they leave its process."""
-    reach, truncated, left = {}, set(), {}
-    for start in starts:
-        home = processes.component_of.get((info.get(start) or (None, None))[1])
-        depth = {start: 0}
-        seen = {(start, None)}
-        crossed = set()
-        level = [(start, None)]
-        while level:
-            nxt = []
-            for node, context in level:
-                if depth[node] >= max_depth:
-                    continue
-                for callee, pairs in sorted(callees.get(node, ()), key=str):
-                    contexts = _instances(pairs, context)
-                    if contexts is None:
-                        continue
-                    if not processes.runs_in(home, info.get(callee, (None, None))[1]):
-                        crossed.add(callee)
-                        continue
-                    for inner in sorted(contexts, key=str):
-                        if (callee, inner) in seen:
-                            continue
-                        seen.add((callee, inner))
-                        depth.setdefault(callee, depth[node] + 1)
-                        nxt.append((callee, inner))
-            if len(depth) >= max_nodes:
-                truncated.add(start)
-                break
-            level = nxt
-        reach[start] = depth
-        left[start] = len(crossed - set(depth))
-    return reach, truncated, left
 
 
 async def _roots(read, holders, max_depth):
@@ -299,7 +129,7 @@ async def _roots(read, holders, max_depth):
         found = set()
         for chunk in range(0, len(frontier), 500):
             for row in await read(_CALLERS, ids=frontier[chunk : chunk + 500]):
-                if _is_test(row["file"]):
+                if is_test(row["file"]):
                     continue
                 callers[row["id"]].add(row["src"])
                 info[row["src"]] = (row["name"], row["file"], row["line"])
@@ -522,42 +352,42 @@ async def flow_cards(read, *, max_depth=12, max_nodes=5000, max_roots=500):
 
     Returns {"flows": [...], "uncalled_omitted": N}: flows that nothing
     calls past ``max_roots`` are counted, not built."""
-    entries = [e for e in await read(_ENTRIES) if not _is_test(e["file"])]
+    entries = [e for e in await read(_ENTRIES) if not is_test(e["file"])]
     starts = sorted({e["id"] for e in entries})
-    callees, info = await _walk(read, starts, max_depth)
+    callees, info = await hops(read, starts, max_depth)
     for e in entries:
         info.setdefault(e["id"], (e["name"], e["file"], e["line"]))
-    processes = await _processes(read, {i[1] for i in info.values()})
-    reach, truncated, left = _reach(
-        starts, callees, info, processes, max_depth, max_nodes
+    bounds = await processes(read, {i[1] for i in info.values()})
+    reached_by, truncated, left = reach(
+        starts, callees, info, bounds, max_depth, max_nodes
     )
     reached = set()
-    for depth in reach.values():
-        reached.update(depth)
+    for order in reached_by.values():
+        reached.update(order)
     holders = {
         row["id"]: (row["name"], row["file"], row["line"])
         for row in await read(_EFFECTS)
-        if not _is_test(row["file"]) and row["id"] not in reached
+        if not is_test(row["file"]) and row["id"] not in reached
     }
     roots, root_info = await _roots(read, holders, max_depth)
     roots = {n: root_info.get(n) or holders.get(n) for n in roots if n not in reached}
     ordered = sorted(roots, key=lambda n: (roots[n][1] or "", roots[n][2] or 0))
     omitted = max(0, len(ordered) - max_roots)
     roots = {n: roots[n] for n in ordered[:max_roots]}
-    more_callees, more_info = await _walk(read, sorted(roots), max_depth)
+    more_callees, more_info = await hops(read, sorted(roots), max_depth)
     callees.update(more_callees)
     info.update(more_info)
     info.update(roots)
-    processes = await _processes(read, {i[1] for i in info.values()})
-    more, more_truncated, more_left = _reach(
-        sorted(roots), callees, info, processes, max_depth, max_nodes
+    bounds = await processes(read, {i[1] for i in info.values()})
+    more, more_truncated, more_left = reach(
+        sorted(roots), callees, info, bounds, max_depth, max_nodes
     )
-    reach.update(more)
+    reached_by.update(more)
     truncated |= more_truncated
     left.update(more_left)
     nodes = set()
-    for depth in reach.values():
-        nodes.update(depth)
+    for order in reached_by.values():
+        nodes.update(order)
     facts = defaultdict(list)
     ids = sorted(nodes)
     for chunk in range(0, len(ids), 500):
@@ -565,22 +395,29 @@ async def flow_cards(read, *, max_depth=12, max_nodes=5000, max_roots=500):
             facts[row["id"]].append(row)
     contracts = sorted({e["contract_id"] for e in entries})
     carries, users = defaultdict(list), defaultdict(list)
+    for row in await read(_CONTRACT_USERS, ids=contracts):
+        if not is_test(row["file"]):
+            users[row["contract_id"]].append(row)
     carried = defaultdict(list)
     for row in await read(_CARRIES, ids=contracts):
         carried[row["contract_id"]].append(row)
-    # A contract's type as the handler's process builds it: a client's
-    # copy of the type (a generated SDK's response type) is the client's.
+    bounds = await processes(
+        read,
+        {i[1] for i in info.values()}
+        | {r["file"] for rows in carried.values() for r in rows}
+        | {r["file"] for rows in users.values() for r in rows},
+    )
     for e in entries:
-        home = processes.component_of.get(e["file"])
+        home = bounds.component_of.get(e["file"])
+        clients = [u["file"] for u in users[e["contract_id"]]]
         carries[(e["id"], e["contract_id"])] = [
             row
             for row in carried[e["contract_id"]]
-            if not row["file"] or processes.runs_in(home, row["file"])
+            if bounds.serves(home, row["file"], clients)
         ]
-    for row in await read(_CONTRACT_USERS, ids=contracts):
-        if not _is_test(row["file"]):
-            users[row["contract_id"]].append(row)
-    cards = build_cards(entries, roots, reach, facts, carries, users, truncated, left)
+    cards = build_cards(
+        entries, roots, reached_by, facts, carries, users, truncated, left
+    )
     return {"flows": cards, "uncalled_omitted": omitted}
 
 
