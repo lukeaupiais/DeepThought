@@ -26,33 +26,6 @@ FALLBACK_INSTRUCTIONS = (
     "getBlastRadius first."
 )
 
-# The layer-by-layer planning workflow, as an MCP prompt.
-PLAN_A_CHANGE = (
-    "Plan this change without editing any code: {change}\n\n"
-    "1. Open a plan with openPlan on the latest complete snapshot.\n"
-    "2. Contracts and services first: find the routes, RPCs, topics and "
-    "tables the change touches (searchContracts) and add an edit for each "
-    "with addPlanEdit. Read each answer: close every new gap at this layer "
-    "before going on.\n"
-    "3. Components and files next: add edits for the files and packages "
-    "that serve or call those contracts, again closing new gaps.\n"
-    "4. Declarations last: add an edit for every place still listed as "
-    "must change. Each answer's next is the call to make now. When an "
-    "answer's complete line says it is not complete, grep for the names it "
-    "lists and add edits for real users, or accept them as blind spots.\n"
-    "For a migration or a replacement, start from the top: add a replace "
-    "edit for the old contract, package or declaration with its "
-    "replacement, then close its gaps layer by layer as above. A target "
-    "the graph does not know answers did_you_mean: retry with one of "
-    "those.\n"
-    "5. Finish with reviewPlan. Report every place the plan changes: its "
-    "edits and every line of its paste block, as the tools give them, "
-    "grouped by component or step; never fold places into 'methods such "
-    "as' or keep only the ones you checked by hand. Add its risks and "
-    "waves (expand, migrate by component, contract). Name generated files "
-    "once, to regenerate."
-)
-
 
 # Planning in rounds, as an MCP prompt.
 PLAN_IN_ROUNDS = (
@@ -202,10 +175,6 @@ def create_server(instructions=None):
     # the service would vanish when a client reconnects mid-plan. Plans live
     # as long as the server process instead.
     plan_sessions = OrderedDict()
-    # The six earlier plan tools stay available for baseline runs
-    # (DEEPTHOUGHT_PLAN_TOOLS=legacy); by default plans are made with
-    # editPlan and checkPlan, refined in rounds and kept in the graph.
-    legacy = os.environ.get("DEEPTHOUGHT_PLAN_TOOLS") == "legacy"
 
     @asynccontextmanager
     async def lifespan(server):
@@ -227,9 +196,6 @@ def create_server(instructions=None):
         finally:
             warming.cancel()
             await manager.close()
-
-    def legacy_tool(fn):
-        return server.tool()(fn) if legacy else fn
 
     server = FastMCP(
         "DeepThought",
@@ -525,576 +491,342 @@ def create_server(instructions=None):
             guard=guard,
         )
 
-    @legacy_tool
-    async def checkPlan(
-        edits: list[dict],
-        repository_id: str,
-        snapshot_id: str,
-        ctx: Context,
-        title: str | None = None,
-        group: str | None = None,
-        max_items: Annotated[int, Field(ge=1, le=500)] = 50,
-    ) -> dict:
-        """Check a whole change plan before writing code: what it misses.
-
-        ``edits`` is a list of typed edits, each ``{"op", "target"}`` with an
-        optional ``id`` (default e1, e2, ...) and ``note``. ``op`` is
-        ``change_signature``, ``remove``, ``rename``, ``move`` or
-        ``replace`` (its users must change; ``replace`` also names its
-        ``replacement``, and its users move to it), ``change_behaviour``
-        (its users, and the clients or consumers of a route, RPC or
-        destination it serves, need re-testing), ``deprecate`` (its users
-        are listed to move later) or ``add`` (recorded, not checked; with
-        addPlanEdit, an ``add`` at a place inside an existing declaration
-        adds code to it and is read as that declaration's behaviour change).
-        ``target`` is a
-        place (``file:line``), a file path, a declaration (``Type.method``),
-        a package or a contract (``GET /api/x``, a gRPC method, a table).
-        The plan is never stored.
-
-        The answer reads like grep: ``says`` whether the plan misses
-        anything, ``edits`` gives each edit in one line (what it breaks, or
-        what to re-test), ``missed`` lists every place that must change and
-        no edit covers, one line each (``file:line Name: how it uses the
-        change``) grouped by component, ``complete`` says whether that is
-        everything, ``next`` is the edit to add and ``paste`` the places as
-        one block of ``file:line Name`` lines to paste into an answer. A long component ends with a count and the call that
-        lists it in full (``group``). ``verdict`` is ``gaps``,
-        ``not_fully_checked``, ``no_known_gaps`` or ``invalid_plan``.
-        """
-        return await ctx.request_context.lifespan_context.check_plan_answer(
-            {"title": title, "edits": edits},
-            repository_id,
-            snapshot_id=snapshot_id,
-            group=group,
-            max_items=max_items,
-        )
-
-    @legacy_tool
-    async def openPlan(
-        repository_id: str,
-        snapshot_id: str,
-        ctx: Context,
-        title: str | None = None,
-        edits: list[dict] | None = None,
-    ) -> dict:
-        """Start a plan you build one edit at a time, with an answer to each.
-
-        Returns a ``session_id``. Add edits with addPlanEdit: each answer
-        says at once what that edit forces, what it covers and what to do
-        next, so plan step by step instead of checking a finished plan.
-        Work top down when you can: first the contracts and services that
-        change (a route, RPC, topic or table as target), then the files or
-        components, then the declarations, closing each layer's gaps before
-        the next. Give the change as ``title`` ("Move X from A to B"): with
-        no edits, ``start`` lists the contracts and libraries it names,
-        where the plan starts. ``edits`` optionally starts the plan with
-        edits (as for checkPlan).
-        """
-        try:
-            return await ctx.request_context.lifespan_context.open_plan(
-                repository_id, snapshot_id=snapshot_id, title=title, edits=edits
-            )
-        except ValueError as error:
-            return {"status": "invalid_input", "error": str(error)[:500]}
-
-    @legacy_tool
-    async def addPlanEdit(
-        session_id: str,
-        ctx: Context,
-        op: (
-            Literal[
-                "change_signature",
-                "remove",
-                "rename",
-                "move",
-                "replace",
-                "change_behaviour",
-                "deprecate",
-                "add",
-            ]
-            | None
-        ) = None,
-        target: str | None = None,
-        targets: list[str] | None = None,
-        replacement: str | None = None,
-        id: str | None = None,
-        note: str | None = None,
-        parts: list[str] | None = None,
-        edits: list[dict] | None = None,
-    ) -> dict:
-        """Add one typed edit to an open plan and get its effect at once.
-
-        ``op`` and ``target`` are as for checkPlan. ``targets`` adds the same
-        op to several targets in one call (one edit each, read at once): the
-        answer lists each under ``added`` and every new place together. The
-        answer: ``says``
-        (what the edit is and what it breaks), ``plan_now`` (what the whole
-        plan must change and covers), ``must_change`` (the places this edit
-        adds that no edit covers, by component, one line each:
-        ``file:line Name: how it uses the change``; generated code apart, to
-        regenerate), ``now_covered`` and ``reopened``, ``retest`` (users of a
-        behaviour change), ``step`` (where the top-down walk stands),
-        ``complete`` (whether every use was seen), ``next`` (the one call to
-        make now) and ``paste`` (the places as ``file:line Name`` lines to
-        paste into an answer, every line). An unknown target
-        answers ``did_you_mean``. ``parts`` (with an op that breaks users)
-        names the members, fields or columns of the target that change:
-        only their users must change, and users of the other parts are
-        listed under ``retest``. ``edits`` adds several edits of any ops in
-        one call, each as for checkPlan (op, target, replacement, parts,
-        note, id), and answers with a short acknowledgement: the edit ids
-        added, ``new_places`` and ``open_places`` (getPlan lists them),
-        ``complete``, ``next`` and ``copied_from``.
-        ``copied_from`` (a retyped or changed field that holds a copy of
-        another field's value, as a converter makes it) lists the other
-        readers of that copied-from value: not in the plan, to check if the
-        datum itself changes.
-        """
-        service = ctx.request_context.lifespan_context
-        if edits:
-            if op or target or targets:
-                return {
-                    "status": "invalid_input",
-                    "error": "pass edits, or op with target or targets, not both",
-                }
-            try:
-                return await service.add_plan_edits(session_id, edits, brief=True)
-            except ValueError as error:
-                return {"status": "invalid_input", "error": str(error)[:500]}
-        if not op:
-            return {"status": "invalid_input", "error": "pass op, or edits"}
-        names = [t for t in ([target] if target else []) + list(targets or []) if t]
-        if not names:
-            return {"status": "invalid_input", "error": "pass target or targets"}
-        edits = []
-        for name in names:
-            edit = {"op": op, "target": name}
-            if replacement:
-                edit["replacement"] = replacement
-            if parts:
-                edit["parts"] = parts
-            if note:
-                edit["note"] = note
-            edits.append(edit)
-        if id and len(edits) == 1:
-            edits[0]["id"] = id
-        try:
-            if len(edits) == 1:
-                return await service.add_plan_edit(session_id, edits[0])
-            return await service.add_plan_edits(session_id, edits)
-        except ValueError as error:
-            return {"status": "invalid_input", "error": str(error)[:500]}
-
-    @legacy_tool
-    async def dropPlanEdit(session_id: str, edit_id: str, ctx: Context) -> dict:
-        """Drop one edit from an open plan; the answer lists what reopens."""
-        try:
-            return await ctx.request_context.lifespan_context.drop_plan_edit(
-                session_id, edit_id
-            )
-        except ValueError as error:
-            return {"status": "invalid_input", "error": str(error)[:500]}
-
-    @legacy_tool
-    async def getPlan(
-        session_id: str,
-        ctx: Context,
-        max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
-        group: str | None = None,
-    ) -> dict:
-        """The whole plan an open session holds: what it must change, what is
-        still open (by component, ``max_elements`` lines per component;
-        ``group`` lists one component in full), whether that is complete,
-        the next step, and ``plan`` (the edits as checkPlan and
-        checkPlanImplementation take them)."""
-        try:
-            return ctx.request_context.lifespan_context.plan_status(
-                session_id, max_items=max_elements, group=group
-            )
-        except ValueError as error:
-            return {"status": "invalid_input", "error": str(error)[:500]}
-
-    @legacy_tool
-    async def reviewPlan(
-        ctx: Context,
-        session_id: str | None = None,
-        edits: list[dict] | None = None,
-        repository_id: str | None = None,
-        snapshot_id: str | None = None,
-        title: str | None = None,
-        format: Literal["json", "markdown"] = "json",
-        max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
-    ) -> dict:
-        """Review a whole plan before it is carried out.
-
-        Pass an open plan's ``session_id``, or ``edits`` with
-        ``repository_id`` and ``snapshot_id``. The report: its scope in
-        words, the edits, every place they force (``places`` by component,
-        and ``paste``: every place in the plan, one line per file, to report
-        as is: what each edit changes, every place the edits force, open or
-        covered, and the places they leave to re-test),
-        coverage per layer (contracts and services, components,
-        declarations), blind spots, each edit's re-test scope, the plan by
-        component with owners from CODEOWNERS
-        (when a workspace is configured), and risks, each with the rule
-        that found it (a breaking change across a contract with no expand
-        step, gap places on weak evidence, blind spots, components with
-        forced places but no edit). ``format`` "markdown" returns the same
-        report as a design-doc section.
-        """
-        try:
-            return await ctx.request_context.lifespan_context.review_plan(
-                session_id=session_id,
-                plan=None if edits is None else {"title": title, "edits": edits},
-                repo_url=repository_id,
-                snapshot_id=snapshot_id,
-                format=format,
-                max_items=max_elements,
-            )
-        except ValueError as error:
-            return {"status": "invalid_input", "error": str(error)[:500]}
-
     @server.prompt(name="plan-a-change")
     def plan_a_change(change: str) -> str:
         """Plan a change in rounds: intent, impact, preparations, decisions."""
-        if legacy:
-            return PLAN_A_CHANGE.format(change=change)
         from ..planning import loop as plan_loop
 
         report = REPORT_BY_ENGINE if plan_loop._engine_answer() else REPORT_BY_AGENT
         return PLAN_IN_ROUNDS.format(change=change, report=report)
 
-    if not legacy:
+    @server.tool()
+    async def editPlan(
+        ctx: Context,
+        plan: str | None = None,
+        intent: str | None = None,
+        repository_id: str | None = None,
+        snapshot_id: str | None = None,
+        op: (
+            Literal[
+                "add",
+                "remove",
+                "modify",
+                "link",
+                "unlink",
+                "replace",
+                "rename",
+                "move",
+                "change_signature",
+                "change_behaviour",
+                "deprecate",
+            ]
+            | None
+        ) = None,
+        target: str | None = None,
+        targets: list[str] | None = None,
+        aspect: Literal["name", "location", "signature", "behaviour"] | None = None,
+        name: str | None = None,
+        to: str | None = None,
+        links: list[str] | None = None,
+        kind: str | None = None,
+        replacement: str | None = None,
+        parts: list[str] | None = None,
+        note: str | None = None,
+        reach: int | None = None,
+        signature: str | None = None,
+        signatures: dict[str, str] | None = None,
+        callers: str | dict[str, str] | None = None,
+        uses: list[str] | None = None,
+        exactly: list[str | dict] | None = None,
+        remove_step: str | list[str] | None = None,
+        decide: list[str | dict] | None = None,
+        steps: list[dict] | None = None,
+        verdict: Literal["change", "covered", "not_affected"] | None = None,
+        reason: str | None = None,
+        covered_by: str | None = None,
+        revert: str | None = None,
+        document: dict | None = None,
+    ) -> dict:
+        """Make one recorded change to a plan kept in the graph.
 
-        @server.tool()
-        async def editPlan(
-            ctx: Context,
-            plan: str | None = None,
-            intent: str | None = None,
-            repository_id: str | None = None,
-            snapshot_id: str | None = None,
-            op: (
-                Literal[
-                    "add",
-                    "remove",
-                    "modify",
-                    "link",
-                    "unlink",
-                    "replace",
-                    "rename",
-                    "move",
-                    "change_signature",
-                    "change_behaviour",
-                    "deprecate",
-                ]
-                | None
-            ) = None,
-            target: str | None = None,
-            targets: list[str] | None = None,
-            aspect: Literal["name", "location", "signature", "behaviour"] | None = None,
-            name: str | None = None,
-            to: str | None = None,
-            links: list[str] | None = None,
-            kind: str | None = None,
-            replacement: str | None = None,
-            parts: list[str] | None = None,
-            note: str | None = None,
-            reach: int | None = None,
-            signature: str | None = None,
-            signatures: dict[str, str] | None = None,
-            callers: str | dict[str, str] | None = None,
-            uses: list[str] | None = None,
-            exactly: list[str | dict] | None = None,
-            remove_step: str | list[str] | None = None,
-            decide: list[str | dict] | None = None,
-            steps: list[dict] | None = None,
-            verdict: Literal["change", "covered", "not_affected"] | None = None,
-            reason: str | None = None,
-            covered_by: str | None = None,
-            revert: str | None = None,
-            document: dict | None = None,
-        ) -> dict:
-            """Make one recorded change to a plan kept in the graph.
+        A plan is refined in rounds, never settled in one answer. Open it
+        with ``intent`` (the change, in your words, at any size),
+        ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
+        Give ``target`` (or ``targets``) with the intent and no ``op``,
+        and the graph drafts the first steps: a behaviour step on each,
+        with its current header. Change the design on top of the draft;
+        a drafted step is reworded (``replaces``) on the same code or
+        code inside or around it, never removed or withdrawn. Every
+        step also reaches the code on the same seam as what it changes:
+        other code writing the same data, the interface member it
+        implements and its other implementations, and the code serving
+        the same contract or the contract it calls. Something shared by
+        more than ten others is a hub, not a seam, and reaches nothing.
+        Then, per call:
 
-            A plan is refined in rounds, never settled in one answer. Open it
-            with ``intent`` (the change, in your words, at any size),
-            ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
-            Give ``target`` (or ``targets``) with the intent and no ``op``,
-            and the graph drafts the first steps: a behaviour step on each,
-            with its current header. Change the design on top of the draft;
-            a drafted step is reworded (``replaces``) on the same code or
-            code inside or around it, never removed or withdrawn. Every
-            step also reaches the code on the same seam as what it changes:
-            other code writing the same data, the interface member it
-            implements and its other implementations, and the code serving
-            the same contract or the contract it calls. Something shared by
-            more than ten others is a hub, not a seam, and reaches nothing.
-            Then, per call:
+        - a step: what the code should become, as general moves on any
+          node the graph holds (a declaration, file, component, route,
+          RPC, topic, table, configuration key) or any link between two:
+          ``op`` add (new code: ``name``, and ``target`` for where it
+          goes), remove, modify (``aspect`` name, location, signature or
+          behaviour; ``to`` for the new name or location; ``parts`` for
+          the members, fields or columns that change, or a file's
+          declarations and the RPCs or routes it declares: a step that
+          changes a file's code names the parts that change: one naming
+          none is refused with the file's declarations listed), link or unlink
+          (from ``target`` to ``to``, ``kind`` the link's type such as
+          CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
+          replace (``to`` replaces ``target``). rename, move,
+          change_signature, change_behaviour and deprecate are
+          shorthands for modify. Say what changes shape: when a name,
+          signature, field, location or the code itself goes, use
+          rename, change_signature, move, remove or replace (with
+          ``parts`` for the members that change). Every place such a
+          step provably breaks becomes a suggested edit, in the plan
+          unless you reject it with a reason, as a refactoring tool
+          updates every reference. change_behaviour keeps the shape:
+          its users are only re-tested and counted, not asked about. A
+          change_behaviour or modify step on code others use through its
+          signature gives the header it ends with: ``signature`` for one
+          declaration, ``signatures`` ({name: header}) for the parts it
+          names; give the current header when it stays. The engine
+          compares them with the graph's: a changed header (parameters,
+          result or name) makes the step a signature change and its
+          users suggested edits; an unchanged header, or one that only
+          adds parameters callers may leave out, keeps it a behaviour
+          change. Such a step also gives ``uses``: the code its new
+          behaviour uses that it does not use today (names, or names the
+          plan adds; [] when nothing new). Without the headers and
+          ``uses`` the step is refused, with the current headers listed.
+          A header change that breaks users says how it treats them:
+          ``callers`` change (all of them change; with a ``reason`` when
+          they span more than one file), optional or default (a header
+          whose new parameters callers may leave out: none change), or
+          beside (the new header under a new name is added beside the
+          old one, which stays); {name: choice} per part. Without it the
+          step is refused with the break counted. A declaration whose
+          shape stays but that does not reach what it now ``uses`` (an
+          instance of the type holding it: not its owner, not in its
+          signature, not a field it or its parameters hold, not used
+          there today) gets a suggested shape change: its owner's
+          constructor takes it, else its users hand it over. A
+          behaviour step on code other files use reaches every user of
+          it in other files, the clients of contracts it serves and the
+          readers of data it writes: the graph, not the step, says who
+          may see a difference. ``exactly`` [{"kind", "part", "why",
+          "of"}] adds places further away: range (what it returns or
+          answers covers more or less), failure (how it fails, what it
+          refuses or a check it makes changes), effects (what it writes,
+          sends or deletes changes), order (when it runs, or what runs
+          before it, changes), input (it needs more from what it is
+          given: callers through pass-through callers), every (the
+          change applies to every user of one shared declaration:
+          ``of``), or shape (give the header instead). Shape and
+          failure places are exact (each reads the changed part or
+          handles the failure, or not); the others come grouped by how
+          they use the changed thing. A step on a data
+          record other files use gives the record's members. Each place
+          reached this way is listed by group, each to decide (change
+          or not_affected with a reason); the report's final answer is
+          given once none is left undecided (``green``). A step that changes a check (code
+          whose callers act on its answer) lists, past the check's
+          direct users, the callers that hand it what it decides on,
+          nearest levels first; ``reach`` (a number of caller levels)
+          widens or narrows how many levels it lists. ``links`` lists the links new or changed
+          code makes ("CALLS Store.save", "IMPLEMENTS Reader"), to code or
+          to names the plan adds. ``targets`` applies one move to
+          several targets; ``steps`` adds several steps in one call,
+          each a dict of these fields (``op``, ``target``, ``parts``,
+          ``note`` ...). Start at the level the change is thought
+          about, then add the preparations and consumer work the impact
+          calls for.
+        - a decision: ``decide`` (places as ``file:line``, whole files,
+          impact group ids, areas or component names), ``verdict`` change (needs its own
+          work), covered (a step handles it; ``covered_by`` names the
+          step) or not_affected: a note with a ``reason`` (required) on
+          an area that uses changed code but does not change; its places
+          stay in the plan's impact. A place a step makes a must change
+          stays open instead, and the answer names the step to narrow.
+          Several decisions go in one call as ``{"places": [...],
+          "reason": ...}`` items (``verdict`` and ``covered_by`` too,
+          else the call's): write each reason once, with every place it
+          fits. Each place is still noted on its own, and a place
+          making library calls the planned code makes gets those calls
+          recorded after the reason. ``{"place", "reason"}`` gives one
+          place a reason of its own.
+        - a decision document: ``document`` with ``title``,
+          ``rationale``, ``context``, ``constraints`` and ``acceptance``
+          (lists), ``about`` (the code it concerns, named as for
+          ``target``), ``steps`` (the step ids it motivates) and
+          ``status`` (proposed, accepted, superseded, rejected). Pass
+          its ``id`` to revise one: only the fields given change. A
+          document goes stale when code it is about changes or goes.
+        - ``remove_step`` (a step id, or a list of them to remove at
+          once) or ``revert`` (a commit id). To reword a step, add the
+          new wording with ``replaces`` (the ids it replaces) instead
+          of removing and adding again. With the exact plan rules (the
+          default), the graph alone says what a change reaches: there
+          is no ``not_affected`` verdict and no reason is asked; places
+          leave the plan only when its design (its steps) no longer
+          reaches them, and places that use a changed result are always
+          listed to check.
 
-            - a step: what the code should become, as general moves on any
-              node the graph holds (a declaration, file, component, route,
-              RPC, topic, table, configuration key) or any link between two:
-              ``op`` add (new code: ``name``, and ``target`` for where it
-              goes), remove, modify (``aspect`` name, location, signature or
-              behaviour; ``to`` for the new name or location; ``parts`` for
-              the members, fields or columns that change, or a file's
-              declarations and the RPCs or routes it declares: a step that
-              changes a file's code names the parts that change: one naming
-              none is refused with the file's declarations listed), link or unlink
-              (from ``target`` to ``to``, ``kind`` the link's type such as
-              CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
-              replace (``to`` replaces ``target``). rename, move,
-              change_signature, change_behaviour and deprecate are
-              shorthands for modify. Say what changes shape: when a name,
-              signature, field, location or the code itself goes, use
-              rename, change_signature, move, remove or replace (with
-              ``parts`` for the members that change). Every place such a
-              step provably breaks becomes a suggested edit, in the plan
-              unless you reject it with a reason, as a refactoring tool
-              updates every reference. change_behaviour keeps the shape:
-              its users are only re-tested and counted, not asked about. A
-              change_behaviour or modify step on code others use through its
-              signature gives the header it ends with: ``signature`` for one
-              declaration, ``signatures`` ({name: header}) for the parts it
-              names; give the current header when it stays. The engine
-              compares them with the graph's: a changed header (parameters,
-              result or name) makes the step a signature change and its
-              users suggested edits; an unchanged header, or one that only
-              adds parameters callers may leave out, keeps it a behaviour
-              change. Such a step also gives ``uses``: the code its new
-              behaviour uses that it does not use today (names, or names the
-              plan adds; [] when nothing new). Without the headers and
-              ``uses`` the step is refused, with the current headers listed.
-              A header change that breaks users says how it treats them:
-              ``callers`` change (all of them change; with a ``reason`` when
-              they span more than one file), optional or default (a header
-              whose new parameters callers may leave out: none change), or
-              beside (the new header under a new name is added beside the
-              old one, which stays); {name: choice} per part. Without it the
-              step is refused with the break counted. A declaration whose
-              shape stays but that does not reach what it now ``uses`` (an
-              instance of the type holding it: not its owner, not in its
-              signature, not a field it or its parameters hold, not used
-              there today) gets a suggested shape change: its owner's
-              constructor takes it, else its users hand it over. A
-              behaviour step on code other files use reaches every user of
-              it in other files, the clients of contracts it serves and the
-              readers of data it writes: the graph, not the step, says who
-              may see a difference. ``exactly`` [{"kind", "part", "why",
-              "of"}] adds places further away: range (what it returns or
-              answers covers more or less), failure (how it fails, what it
-              refuses or a check it makes changes), effects (what it writes,
-              sends or deletes changes), order (when it runs, or what runs
-              before it, changes), input (it needs more from what it is
-              given: callers through pass-through callers), every (the
-              change applies to every user of one shared declaration:
-              ``of``), or shape (give the header instead). Shape and
-              failure places are exact (each reads the changed part or
-              handles the failure, or not); the others come grouped by how
-              they use the changed thing. A step on a data
-              record other files use gives the record's members. Each place
-              reached this way is listed by group, each to decide (change
-              or not_affected with a reason); the report's final answer is
-              given once none is left undecided (``green``). A step that changes a check (code
-              whose callers act on its answer) lists, past the check's
-              direct users, the callers that hand it what it decides on,
-              nearest levels first; ``reach`` (a number of caller levels)
-              widens or narrows how many levels it lists. ``links`` lists the links new or changed
-              code makes ("CALLS Store.save", "IMPLEMENTS Reader"), to code or
-              to names the plan adds. ``targets`` applies one move to
-              several targets; ``steps`` adds several steps in one call,
-              each a dict of these fields (``op``, ``target``, ``parts``,
-              ``note`` ...). Start at the level the change is thought
-              about, then add the preparations and consumer work the impact
-              calls for.
-            - a decision: ``decide`` (places as ``file:line``, whole files,
-              impact group ids, areas or component names), ``verdict`` change (needs its own
-              work), covered (a step handles it; ``covered_by`` names the
-              step) or not_affected: a note with a ``reason`` (required) on
-              an area that uses changed code but does not change; its places
-              stay in the plan's impact. A place a step makes a must change
-              stays open instead, and the answer names the step to narrow.
-              Several decisions go in one call as ``{"places": [...],
-              "reason": ...}`` items (``verdict`` and ``covered_by`` too,
-              else the call's): write each reason once, with every place it
-              fits. Each place is still noted on its own, and a place
-              making library calls the planned code makes gets those calls
-              recorded after the reason. ``{"place", "reason"}`` gives one
-              place a reason of its own.
-            - a decision document: ``document`` with ``title``,
-              ``rationale``, ``context``, ``constraints`` and ``acceptance``
-              (lists), ``about`` (the code it concerns, named as for
-              ``target``), ``steps`` (the step ids it motivates) and
-              ``status`` (proposed, accepted, superseded, rejected). Pass
-              its ``id`` to revise one: only the fields given change. A
-              document goes stale when code it is about changes or goes.
-            - ``remove_step`` (a step id, or a list of them to remove at
-              once) or ``revert`` (a commit id). To reword a step, add the
-              new wording with ``replaces`` (the ids it replaces) instead
-              of removing and adding again. With the exact plan rules (the
-              default), the graph alone says what a change reaches: there
-              is no ``not_affected`` verdict and no reason is asked; places
-              leave the plan only when its design (its steps) no longer
-              reaches them, and places that use a changed result are always
-              listed to check.
+        Every change is a commit: nothing is overwritten, and the code
+        graph is never edited; proposed code is kept beside it. The
+        answer says what changed, ``newly_reached`` (what the plan now
+        reaches with no step or decision: each must-change place with
+        the link that ties it to the change, then re-test places one
+        line per area, with the library calls each shares with the
+        planned code; such an area is noted with a reason of its own),
+        ``held`` (the declarations each new step holds, a file's or a
+        class's, with the outside packages and library names each uses:
+        the step's own code; say in the plan which of them change),
+        ``dropped_from_plan`` (when a removed or
+        reverted step takes places out of the plan), ``proposed_code``, ``overlay_conflicts``
+        (a new link to code the plan removes, a link to remove that the
+        code does not have, a name already taken), ``open_count``,
+        ``contradicted`` (decisions the graph disagrees with) and
+        ``next``.
+        """
+        draft = None
+        if intent and not plan and not op and not steps and (target or targets):
+            # Opening with the code the change is about: the graph drafts
+            # the plan's first steps from it.
+            draft = [t for t in [target, *(targets or [])] if t]
+            target, targets = None, None
+        try:
+            step = plan_steps(
+                op,
+                [target] if target else [],
+                targets,
+                steps,
+                aspect=aspect,
+                name=name,
+                to=to or replacement,
+                links=links,
+                kind=kind,
+                parts=parts,
+                note=note,
+                reach=reach,
+                signature=signature,
+                signatures=signatures,
+                callers=callers,
+                uses=uses,
+                exactly=exactly,
+                reason=reason if op else None,
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
+        from ..planning import loop as plan_loop
 
-            Every change is a commit: nothing is overwritten, and the code
-            graph is never edited; proposed code is kept beside it. The
-            answer says what changed, ``newly_reached`` (what the plan now
-            reaches with no step or decision: each must-change place with
-            the link that ties it to the change, then re-test places one
-            line per area, with the library calls each shares with the
-            planned code; such an area is noted with a reason of its own),
-            ``held`` (the declarations each new step holds, a file's or a
-            class's, with the outside packages and library names each uses:
-            the step's own code; say in the plan which of them change),
-            ``dropped_from_plan`` (when a removed or
-            reverted step takes places out of the plan), ``proposed_code``, ``overlay_conflicts``
-            (a new link to code the plan removes, a link to remove that the
-            code does not have, a name already taken), ``open_count``,
-            ``contradicted`` (decisions the graph disagrees with) and
-            ``next``.
-            """
-            draft = None
-            if intent and not plan and not op and not steps and (target or targets):
-                # Opening with the code the change is about: the graph drafts
-                # the plan's first steps from it.
-                draft = [t for t in [target, *(targets or [])] if t]
-                target, targets = None, None
-            try:
-                step = plan_steps(
-                    op,
-                    [target] if target else [],
-                    targets,
-                    steps,
-                    aspect=aspect,
-                    name=name,
-                    to=to or replacement,
-                    links=links,
-                    kind=kind,
-                    parts=parts,
-                    note=note,
-                    reach=reach,
-                    signature=signature,
-                    signatures=signatures,
-                    callers=callers,
-                    uses=uses,
-                    exactly=exactly,
-                    reason=reason if op else None,
-                )
-            except ValueError as error:
-                return {"status": "invalid_input", "error": str(error)[:500]}
-            from ..planning import loop as plan_loop
+        try:
+            return await plan_loop.edit_plan(
+                ctx.request_context.lifespan_context,
+                plan=plan,
+                repo_url=repository_id,
+                snapshot_id=snapshot_id,
+                intent=intent,
+                steps=step,
+                remove_step=remove_step,
+                decide=decide,
+                verdict=verdict,
+                reason=reason,
+                covered_by=covered_by,
+                revert=revert,
+                document=document,
+                draft=draft,
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
 
-            try:
-                return await plan_loop.edit_plan(
-                    ctx.request_context.lifespan_context,
-                    plan=plan,
-                    repo_url=repository_id,
-                    snapshot_id=snapshot_id,
-                    intent=intent,
-                    steps=step,
-                    remove_step=remove_step,
-                    decide=decide,
-                    verdict=verdict,
-                    reason=reason,
-                    covered_by=covered_by,
-                    revert=revert,
-                    document=document,
-                    draft=draft,
-                )
-            except ValueError as error:
-                return {"status": "invalid_input", "error": str(error)[:500]}
+    @server.tool()
+    async def checkPlan(
+        plan: str,
+        ctx: Context,
+        snapshot_id: str | None = None,
+        report: bool = False,
+        diff: str = "",
+        full: bool = False,
+        parts: list[str] | None = None,
+        answer: str = "",
+    ) -> dict:
+        """What changed in a plan since the last check: places newly
+        reached with no step or decision (``open``: each must-change
+        place with the link that ties it to the change, then re-test
+        places one line per area), decisions newly contradicted by the graph or stale (no
+        longer reached), and one line of counts. Earlier checks are not
+        repeated. ``report=true`` lists the whole plan once, for the
+        final report: every step, everything open, ``plan_places``
+        (every place the plan changes, one line per file, to report as
+        is), ``changes`` (the same places grouped by reason, each reason
+        once with the files and names it changes:
+        ``{why: ["path: A, B", ...]}``) and
+        ``noted_not_affected`` (areas noted as not affected,
+        with their reasons). A report gives ``plan_places`` and
+        every short part whole, and names the long parts
+        (``changes``, ``steps``, ``open``, ``open_groups`` (the open
+        re-test places by impact group, every group, to decide by id),
+        ``open_tests_and_generated``, ``overlay``,
+        ``noted_not_affected``, ``documents``) with their line counts
+        in ``more_parts``: ``parts=["open", ...]`` lists those,
+        ``full=true`` every part; ask for ``changes`` before writing
+        the answer. Unless the server runs with
+        ``DEEPTHOUGHT_PLAN_ANSWER=agent``, every report names
+        ``final_answer`` (the answer written from the plan, to hand in
+        as it is; ``parts=["final_answer"]`` gives it whole) and
+        ``plan_places`` in ``more_parts``:
+        a wrong or missing line is fixed in the plan, not the text. A
+        part an earlier report gave and that has not
+        changed since is named in ``same_as_last_report`` instead of
+        repeated, with ``full=true`` too; a part asked for again gives
+        only its lines new since it was last given, with how many are
+        gone. A
+        newer
+        ``snapshot_id`` re-reads the plan on that snapshot
+        first. ``stale_documents`` lists decision documents whose code
+        changed or went since they were written. ``diff`` (a unified
+        diff of proposed .proto or OpenAPI files, against the snapshot's
+        source) is checked with buf breaking and oasdiff breaking:
+        ``contract_breaks`` lists each break with the RPC, field or
+        operation it is about and the step that covers it, if any. The
+        plan is
+        kept in the graph as a layer of proposed code beside the
+        snapshot: a ``Layer`` (``layer_id`` = the plan id) with changed
+        copies of the code it changes, ``CLEARS`` for places decided not
+        affected and ``Decision`` nodes ``ABOUT`` code. ``answer`` (your
+        draft final answer): ``answer_not_in_plan`` lists, per file, the
+        declarations it names that the plan does not change (no step
+        targets or reaches them); add a step for each that really
+        changes, or leave it out. ``answer_omits`` lists the places the
+        plan decided change or covered that the answer leaves out, and
+        ``answer_undecided`` the places still open in files the answer
+        names: name or decide each. With ``report`` and
+        ``parts=["final_answer"]`` too, ``final_answer`` is the answer
+        to hand in (a report names it, given when asked), written from the plan
+        alone: each place your draft names is first recorded in the plan
+        as changing, with the draft's line as its reason
+        (``answer_recorded``); then every place a step names or a
+        decision says changes, and the places the change forces or
+        reaches in files the plan changes with no decision yet (they
+        count as changing until decided not affected). The plan keeps the checked draft: to
+        check again, send only the lines of the files you changed (they
+        replace those files' lines; write a file as not affected to drop
+        it), or answer="same" to check the kept draft as it is."""
+        from ..planning import loop as plan_loop
 
-        @server.tool()
-        async def checkPlan(
-            plan: str,
-            ctx: Context,
-            snapshot_id: str | None = None,
-            report: bool = False,
-            diff: str = "",
-            full: bool = False,
-            parts: list[str] | None = None,
-            answer: str = "",
-        ) -> dict:
-            """What changed in a plan since the last check: places newly
-            reached with no step or decision (``open``: each must-change
-            place with the link that ties it to the change, then re-test
-            places one line per area), decisions newly contradicted by the graph or stale (no
-            longer reached), and one line of counts. Earlier checks are not
-            repeated. ``report=true`` lists the whole plan once, for the
-            final report: every step, everything open, ``plan_places``
-            (every place the plan changes, one line per file, to report as
-            is), ``changes`` (the same places grouped by reason, each reason
-            once with the files and names it changes:
-            ``{why: ["path: A, B", ...]}``) and
-            ``noted_not_affected`` (areas noted as not affected,
-            with their reasons). A report gives ``plan_places`` and
-            every short part whole, and names the long parts
-            (``changes``, ``steps``, ``open``, ``open_groups`` (the open
-            re-test places by impact group, every group, to decide by id),
-            ``open_tests_and_generated``, ``overlay``,
-            ``noted_not_affected``, ``documents``) with their line counts
-            in ``more_parts``: ``parts=["open", ...]`` lists those,
-            ``full=true`` every part; ask for ``changes`` before writing
-            the answer. Unless the server runs with
-            ``DEEPTHOUGHT_PLAN_ANSWER=agent``, every report names
-            ``final_answer`` (the answer written from the plan, to hand in
-            as it is; ``parts=["final_answer"]`` gives it whole) and
-            ``plan_places`` in ``more_parts``:
-            a wrong or missing line is fixed in the plan, not the text. A
-            part an earlier report gave and that has not
-            changed since is named in ``same_as_last_report`` instead of
-            repeated, with ``full=true`` too; a part asked for again gives
-            only its lines new since it was last given, with how many are
-            gone. A
-            newer
-            ``snapshot_id`` re-reads the plan on that snapshot
-            first. ``stale_documents`` lists decision documents whose code
-            changed or went since they were written. ``diff`` (a unified
-            diff of proposed .proto or OpenAPI files, against the snapshot's
-            source) is checked with buf breaking and oasdiff breaking:
-            ``contract_breaks`` lists each break with the RPC, field or
-            operation it is about and the step that covers it, if any. The
-            plan is
-            kept in the graph as a layer of proposed code beside the
-            snapshot: a ``Layer`` (``layer_id`` = the plan id) with changed
-            copies of the code it changes, ``CLEARS`` for places decided not
-            affected and ``Decision`` nodes ``ABOUT`` code. ``answer`` (your
-            draft final answer): ``answer_not_in_plan`` lists, per file, the
-            declarations it names that the plan does not change (no step
-            targets or reaches them); add a step for each that really
-            changes, or leave it out. ``answer_omits`` lists the places the
-            plan decided change or covered that the answer leaves out, and
-            ``answer_undecided`` the places still open in files the answer
-            names: name or decide each. With ``report`` and
-            ``parts=["final_answer"]`` too, ``final_answer`` is the answer
-            to hand in (a report names it, given when asked), written from the plan
-            alone: each place your draft names is first recorded in the plan
-            as changing, with the draft's line as its reason
-            (``answer_recorded``); then every place a step names or a
-            decision says changes, and the places the change forces or
-            reaches in files the plan changes with no decision yet (they
-            count as changing until decided not affected). The plan keeps the checked draft: to
-            check again, send only the lines of the files you changed (they
-            replace those files' lines; write a file as not affected to drop
-            it), or answer="same" to check the kept draft as it is."""
-            from ..planning import loop as plan_loop
-
-            try:
-                return await plan_loop.check_plan(
-                    ctx.request_context.lifespan_context,
-                    plan,
-                    snapshot_id=snapshot_id,
-                    report=report,
-                    diff=diff or None,
-                    full=full,
-                    parts=parts,
-                    answer=answer or None,
-                )
-            except ValueError as error:
-                return {"status": "invalid_input", "error": str(error)[:500]}
+        try:
+            return await plan_loop.check_plan(
+                ctx.request_context.lifespan_context,
+                plan,
+                snapshot_id=snapshot_id,
+                report=report,
+                diff=diff or None,
+                full=full,
+                parts=parts,
+                answer=answer or None,
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
 
     @server.tool()
     async def checkPlanImplementation(
