@@ -154,7 +154,11 @@ def _changes(project, root, request, text, resource, offset):
         else:
             if parameter.name in names:
                 return Outcome(False, f"{request.name} already has {parameter.name}")
-            if parameter.default is None and parameter.value is None:
+            if (
+                parameter.default is None
+                and parameter.value is None
+                and not parameter.values
+            ):
                 return Outcome(
                     False,
                     f"existing calls of {request.name} need a value for "
@@ -177,9 +181,20 @@ def _changes(project, root, request, text, resource, offset):
         changer.ordinary = len(ordinary)
         # Calls that pass nothing new keep their text: only a value to pass
         # or an argument to drop touches them.
-        if request.op == ADD_PARAMETER and parameter.value is None:
+        if (
+            request.op == ADD_PARAMETER
+            and parameter.value is None
+            and not parameter.values
+        ):
             changer.calls = False
-        return signature._change_calls(changer)
+        changes = _change_calls(signature, changer)
+        if changer.missing:
+            return Outcome(
+                False,
+                f"no value for {parameter.name} at the call(s) at "
+                + ", ".join(changer.missing),
+            )
+        return changes
     if request.op == MOVE:
         destination = root / request.destination
         if request.name is None:
@@ -240,6 +255,45 @@ def _own_lines(text, starts):
     return indents.pop() if len(indents) == 1 else None
 
 
+def _change_calls(signature, changer):
+    """rope's ``ChangeSignature._change_calls`` with each call's place
+    (file and line) handed to the changer before it reads the call, so a
+    value given for one caller goes into that caller's calls only."""
+    from rope.base.change import ChangeContents, ChangeSet
+    from rope.refactor import change_signature, occurrences
+
+    class _Placed(change_signature._ChangeCallsInModule):
+        def get_changed_module(self):
+            source = self.source
+            finder = self.occurrence_finder
+
+            class _Telling:
+                def find_occurrences(self, resource=None, pymodule=None):
+                    for occurrence in finder.find_occurrences(resource, pymodule):
+                        start = occurrence.get_primary_range()[0]
+                        changer.at = (resource.path, source.count("\n", 0, start) + 1)
+                        yield occurrence
+
+            self.occurrence_finder = _Telling()
+            return super().get_changed_module()
+
+    project = signature.project
+    finder = occurrences.create_finder(
+        project, signature.name, signature.pyname, instance=signature.primary
+    )
+    if signature.others:
+        name, pyname = signature.others
+        finder = change_signature._MultipleFinders(
+            [finder, occurrences.create_finder(project, name, pyname, only_calls=True)]
+        )
+    changes = ChangeSet(f"Changing signature of <{signature.name}>")
+    for file in project.get_python_files():
+        changed = _Placed(project, finder, file, changer).get_changed_module()
+        if changed is not None:
+            changes.add_change(ChangeContents(file, changed))
+    return changes
+
+
 class _Calls:
     """A rope call changer that edits only what the request changes: the
     parameter in the declaration, and in each call the one argument added
@@ -255,6 +309,10 @@ class _Calls:
         self.names = names
         self.ordinary = len(names)
         self.calls = True
+        # The place of the call being read (set by ``_change_calls``) and
+        # the calls no value was given for.
+        self.at = None
+        self.missing = []
 
     def change_definition(self, code):
         tree = ast.parse(f"def {code}: pass").body[0]
@@ -380,7 +438,15 @@ class _Calls:
             slot = self.index - shift
         spans = [_span(text, starts, a) for a in [*args, *call.keywords]]
         if self.op == ADD_PARAMETER:
-            value = self.parameter.value
+            p = self.parameter
+            value = p.value_at(*self.at) if self.at else p.value
+            if value is None:
+                # Neither a value for this caller nor one for every call:
+                # with a default the call stays as it is, else it is noted
+                # and the edit is not made.
+                if p.default is None and self.at:
+                    self.missing.append(f"{self.at[0]}:{self.at[1]}")
+                return None
             if slot is not None and 0 <= slot <= len(args):
                 written = value
             else:

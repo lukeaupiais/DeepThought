@@ -312,7 +312,7 @@ function parameters(ls, source, file, pos, request, edits, notes) {
   let index;
   if (request.op === "add_parameter") {
     if (names.includes(p.name)) throw new Error(`${request.name} already has ${p.name}`);
-    if (p.default == null && p.value == null) {
+    if (p.default == null && p.value == null && !(p.values || []).length) {
       throw new Error(`existing calls of ${request.name} need a value for ${p.name}: give a default or the value they pass`);
     }
     const limit = rest >= 0 ? rest : params.length;
@@ -364,6 +364,7 @@ function parameters(ls, source, file, pos, request, edits, notes) {
   // Every call of a family member.
   const seen = new Set();
   const held = new Set();
+  const missing = [];
   for (const f of family) {
     const s = f.getSourceFile();
     let at = f.name ? f.name.getStart(s) : undefined;
@@ -394,9 +395,13 @@ function parameters(ls, source, file, pos, request, edits, notes) {
         const key = `${rs.fileName}:${call.getStart(rs)}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        callArgument(rs, call, index, request, edits, notes, checker, held);
+        callArgument(rs, call, index, request, edits, notes, checker, held, missing);
       }
     }
+  }
+  if (missing.length) {
+    // A call left without a value would not compile: nothing is written.
+    throw new Error(`no value for ${p.name} at the call(s) at ${missing.sort().join(", ")}`);
   }
   if (held.size) notes.push(`${held.size} calls pass the ${p.name} they already hold`);
 }
@@ -433,7 +438,19 @@ function holds(checker, call, p) {
   return squeeze(type) === squeeze(p.type);
 }
 
-function callArgument(s, call, index, request, edits, notes, checker, held) {
+// The argument the call at line (from 1) of file (relative to the root)
+// passes: the value of the narrowest caller span holding it, else the
+// value for every call. given tells whether a caller span chose it.
+function valueAt(p, file, line) {
+  let found = null;
+  for (const v of p.values || []) {
+    if (v.file === file && v.first <= line && line <= v.last &&
+        (!found || v.last - v.first < found.last - found.first)) found = v;
+  }
+  return found ? { value: found.value, given: true } : { value: p.value, given: false };
+}
+
+function callArgument(s, call, index, request, edits, notes, checker, held, missing) {
   const args = call.arguments || [];
   const where = () => {
     const { line } = s.getLineAndCharacterOfPosition(call.getStart(s));
@@ -446,13 +463,21 @@ function callArgument(s, call, index, request, edits, notes, checker, held) {
   }
   const p = request.parameter;
   if (request.op === "add_parameter") {
-    if (p.value == null) return;
-    if (args.length < index) {
-      notes.push(`${where()}: the call leaves out earlier optional arguments; pass ${p.value} by hand`);
+    const { line } = s.getLineAndCharacterOfPosition(call.getStart(s));
+    const chosen = valueAt(p, path.relative(request.root, s.fileName).split(path.sep).join("/"), line + 1);
+    if (chosen.value == null) {
+      // With a default the call may leave the argument out.
+      if (p.default == null) missing.push(where());
       return;
     }
-    let value = p.value;
-    if (holds(checker, call, p)) {
+    if (args.length < index) {
+      notes.push(`${where()}: the call leaves out earlier optional arguments; pass ${chosen.value} by hand`);
+      return;
+    }
+    let value = chosen.value;
+    // A value chosen for this caller is the plan's; the variable a caller
+    // already holds stands in only for the value given for every call.
+    if (!chosen.given && holds(checker, call, p)) {
       value = p.name;
       held.add(`${s.fileName}:${call.getStart(s)}`);
     }

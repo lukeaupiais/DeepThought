@@ -29,10 +29,36 @@ import (
 )
 
 type parameter struct {
-	Name  string  `json:"name"`
-	Type  string  `json:"type"`
-	Value *string `json:"value"`
-	Index *int    `json:"index"`
+	Name   string      `json:"name"`
+	Type   string      `json:"type"`
+	Value  *string     `json:"value"`
+	Index  *int        `json:"index"`
+	Values []callValue `json:"values"`
+}
+
+// callValue is the argument the calls inside lines First..Last of File
+// (relative to the root) pass: a caller's own span.
+type callValue struct {
+	File  string `json:"file"`
+	First int    `json:"first"`
+	Last  int    `json:"last"`
+	Value string `json:"value"`
+}
+
+// valueAt is the argument the call at line of file passes: the value of
+// the narrowest caller span holding it, else the value for every call
+// (nil for neither). given reports whether it came from a caller span.
+func (p parameter) valueAt(file string, line int) (value *string, given bool) {
+	width := -1
+	for _, v := range p.Values {
+		if v.File == file && v.First <= line && line <= v.Last && (width < 0 || v.Last-v.First < width) {
+			value, width = &v.Value, v.Last-v.First
+		}
+	}
+	if value != nil {
+		return value, true
+	}
+	return p.Value, false
 }
 
 type request struct {
@@ -304,11 +330,12 @@ func addParameter(pkgs []*packages.Package, file string, req request, c changes)
 			return nil, fmt.Errorf("%s already has %s", req.Name, req.Parameter.Name)
 		}
 	}
-	if req.Parameter.Value == nil {
+	if req.Parameter.Value == nil && len(req.Parameter.Values) == 0 {
 		return nil, fmt.Errorf("Go has no default parameters: existing calls of %s need the value to pass", req.Name)
 	}
 	members := family(pkgs, fn)
 	passed := map[string]bool{}
+	var missing []string
 	var notes []string
 	noted := map[string]bool{}
 	for _, pkg := range pkgs {
@@ -342,10 +369,19 @@ func addParameter(pkgs []*packages.Package, file string, req request, c changes)
 					if sel, ok := pkg.TypesInfo.Selections[selector(n.Fun)]; ok && sel.Kind() == types.MethodExpr {
 						at++ // T.M(recv, ...)
 					}
-					value := *req.Parameter.Value
-					if inScope(pkg, n, req.Parameter) {
+					pos := fset.Position(n.Pos())
+					given, chosen := req.Parameter.valueAt(rel(req.Root, pos.Filename), pos.Line)
+					if given == nil {
+						missing = append(missing, fmt.Sprintf("%s:%d", rel(req.Root, pos.Filename), pos.Line))
+						return true
+					}
+					value := *given
+					// A value chosen for this caller is the plan's; the
+					// variable a caller already holds stands in only for
+					// the value given for every call.
+					if !chosen && inScope(pkg, n, req.Parameter) {
 						value = req.Parameter.Name
-						passed[fset.Position(n.Pos()).String()] = true
+						passed[pos.String()] = true
 					}
 					if note := pass(fset, name, n, at, value, c); note != "" && !noted[note] {
 						noted[note] = true
@@ -370,6 +406,10 @@ func addParameter(pkgs []*packages.Package, file string, req request, c changes)
 				}
 			}
 		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, fmt.Errorf("no value for %s at the call(s) at %s", req.Parameter.Name, strings.Join(missing, ", "))
 	}
 	sort.Strings(notes)
 	if len(passed) > 0 {

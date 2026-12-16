@@ -59,6 +59,10 @@ def edit(root, request):
             "default": p.default,
             "value": p.value,
             "index": p.index,
+            "values": [
+                {"file": v.file, "first": v.first, "last": v.last, "value": v.value}
+                for v in p.values
+            ],
         },
     }
     try:
