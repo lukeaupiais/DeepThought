@@ -17,6 +17,12 @@ that says none of them is asked "what exactly?" instead of being added.
   of the contracts it serves, else its callers.
 - ``input``: it needs more from what it is given. Reaches its callers, and
   theirs through callers that only pass the value on, three calls deep.
+
+With ``part`` naming a parameter or request field (``limit``), the callers
+and clients ``range`` and ``input`` reach are told apart by whether their
+call gives it (``gives``: a keyword argument or a key of a literal the call
+passes), so the ones that leave it out are decided as a group of their
+own.
 - ``every``: the same change applies to every user of one shared
   declaration (``of``). Reaches every other user of it.
 
@@ -102,7 +108,12 @@ _CLIENTS = (
     "AND c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id RETURN c } "
     "MATCH (c)<-[r:REQUESTS|CONSUMES]-(d) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
-    "RETURN DISTINCT c.name AS via, r.line AS line, " + _NODE
+    # What the call that sends it gives (``passes``), from the call at the
+    # same line.
+    "OPTIONAL MATCH (d)-[s:CALLS|HAS_UNRESOLVED_CALL]->() "
+    "WHERE s.line = r.line AND s.passes IS NOT NULL "
+    "WITH c, r, d, head(collect(s.passes)) AS passes "
+    "RETURN DISTINCT c.name AS via, r.line AS line, passes, " + _NODE
 )
 
 _CALLERS = (
@@ -110,7 +121,8 @@ _CALLERS = (
     "MATCH (d)-[k:CALLS|REFERENCES_FUNCTION]->(x) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN DISTINCT x.name AS via, k.line AS line, k.value_from AS value_from, "
-    "type(k) AS link, "
+    "k.passes AS passes, x.signature AS callee_signature, "
+    "x.kind AS callee_kind, type(k) AS link, "
     "elementId(x) AS callee, " + _NODE
 )
 
@@ -245,6 +257,49 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id):
     if not rows:
         rows = await _rows(tx, _CALLERS, ids=ids, **scope)
     return rows
+
+
+def _parameter_position(signature, kind, name):
+    """The position callers give the parameter ``name`` of the header
+    ``signature`` at (a Python method's first parameter is its instance,
+    which callers do not pass), or None when it has no such parameter."""
+    from .plan_shape import _header, _split_top
+
+    header = _header(signature)
+    if header is None:
+        return None
+    params = _split_top(header[1])
+    if kind == "Method" and re.search(r"(^|\s)def\s", " " + header[0]):
+        params = params[1:]
+    for i, p in enumerate(params):
+        found = re.match(r"[*.\s]*([A-Za-z_$][\w$]*)", p)
+        if found and found.group(1) == name:
+            return i
+    return None
+
+
+def gives(passes, part, signature=None, kind=None):
+    """Whether a call that gives ``passes`` (``CallSite.passes``) gives
+    ``part``: a parameter of the callee's header ``signature`` (by its
+    position or as a keyword), a keyword argument, or a key of a literal it
+    passes (its last name, ``limit`` of ``query.limit``). ``"passes"``,
+    ``"omits"``, or None when that is not known (no facts, or a spread or
+    splat that may give it)."""
+    if not passes or not part:
+        return None
+    name = str(part).rsplit(".", 1)[-1]
+    position = _parameter_position(signature, kind, name) if signature else None
+    for token in passes:
+        token = str(token)
+        if (
+            token == name + "="
+            or token.rsplit(".", 1)[-1] == name
+            or (position is not None and token == str(position))
+        ):
+            return "passes"
+    if any(str(t) == "*" or str(t).endswith(".*") for t in passes):
+        return None
+    return "omits"
 
 
 # What the graph cannot see for a plan: calls it could not link that may

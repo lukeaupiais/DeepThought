@@ -209,14 +209,18 @@ def _reached(plan):
             name=r.get("name") or r["file"],
             mechanism=f"step {r['step']} {_statement_words(r['statement'])}"
             + (f" (via {r['via']})" if r.get("via") else "")
-            + (f"; {r['use']} at line {r['line']}" if r.get("use") else ""),
+            + (f"; {r['use']} at line {r['line']}" if r.get("use") else "")
+            + (f"; the call {r['gives']}" if r.get("gives") else ""),
             test=ps._is_test(r["file"]),
         )
         put(r["id"], place, "stated", [r["step"]])
         row = out.get(_anchor(place))
         if row is not None and row["kind"] == "stated":
             gkey = json.dumps(
-                [r["step"], r["statement"]["kind"], r.get("via") or "", _area(place)],
+                [r["step"], r["statement"]["kind"], r.get("via") or "", _area(place)]
+                # Calls that give the part and calls that leave it out are
+                # decided apart.
+                + ([r["gives"]] if r.get("gives") else []),
                 default=str,
             )
             row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
@@ -224,6 +228,7 @@ def _reached(plan):
                 f"step {r['step']} {_statement_words(r['statement'])}"
                 + (f", via {r['via']}" if r.get("via") else "")
                 + f", in {_area(place)}"
+                + (f", calls that {r['gives']}" if r.get("gives") else "")
             )
     for h in plan.get("holds", {}).get("rows") or ():
         put(
@@ -420,6 +425,23 @@ async def _refresh_stated(plan):
         for r in found:
             if not r.get("file") or r["id"] in ids:
                 continue
+            given = (
+                st.gives(
+                    r.get("passes"),
+                    x.get("part"),
+                    r.get("callee_signature"),
+                    r.get("callee_kind"),
+                )
+                if x["kind"] in ("range", "input")
+                else None
+            )
+            r = {
+                k: v
+                for k, v in r.items()
+                if k not in ("passes", "callee_signature", "callee_kind")
+            }
+            if given:
+                r["gives"] = f"{given} {str(x['part']).rsplit('.', 1)[-1]}"
             rows.append({**r, "step": ident, "statement": x})
     plan["stated"] = {"key": key, "rows": rows}
 

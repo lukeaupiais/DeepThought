@@ -1372,6 +1372,7 @@ FLOW_KEYS = (
     "value_from",
     "receiver_from",
     "catch_handling",
+    "passes",
 )
 
 
@@ -1398,6 +1399,8 @@ def _flow(site):
         found["receiver_from"] = list(site.receiver_from)
     if site.catch_handling:
         found["catch_handling"] = site.catch_handling
+    if site.passes:
+        found["passes"] = list(site.passes)
     return found
 
 

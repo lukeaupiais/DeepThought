@@ -4514,6 +4514,238 @@ def _value_from(node, content, caller_line, cache):
     return tuple(found)
 
 
+# How deep ``CallSite.passes`` lists the keys of nested literals, and how
+# many entries it keeps at most.
+_PASSES_DEPTH = 3
+_PASSES_LIMIT = 64
+# Literals whose keys name what they give: object, dict and struct literals.
+_KEYED_LITERALS = {"object", "dictionary", "literal_value"}
+
+
+def _keyed_literal(node):
+    """The keyed literal ``node`` is, through parentheses, ``&``, type
+    assertions and a Go composite literal's type; None otherwise."""
+    while node is not None:
+        if node.type in _KEYED_LITERALS:
+            return node
+        if node.type == "composite_literal":
+            node = node.child_by_field_name("body")
+        elif node.type in {
+            "literal_element",
+            "parenthesized_expression",
+            "unary_expression",
+            "as_expression",
+            "satisfies_expression",
+            "non_null_expression",
+            "type_assertion",
+        }:
+            node = next(
+                (
+                    c
+                    for c in node.named_children
+                    if c.type in _KEYED_LITERALS
+                    or c.type
+                    in {
+                        "composite_literal",
+                        "literal_element",
+                        "parenthesized_expression",
+                        "unary_expression",
+                        "object",
+                        "dictionary",
+                    }
+                ),
+                None,
+            )
+        else:
+            return None
+    return None
+
+
+def _literal_keys(literal, content, prefix, out, depth):
+    """``prefix.key`` for each key ``literal`` gives, nested literals'
+    keys too (``prefix.key.inner``); ``prefix.*`` for a spread, whose keys
+    are not known."""
+    for item in literal.named_children:
+        key = value = None
+        if item.type == "pair":
+            key, value = (
+                item.child_by_field_name("key"),
+                item.child_by_field_name("value"),
+            )
+        elif item.type == "keyed_element":
+            parts = [c for c in item.named_children if c.type != "comment"]
+            if len(parts) == 2:
+                key, value = parts
+        elif item.type in {"shorthand_property_identifier"}:
+            key = item
+        elif item.type in {"spread_element", "dictionary_splat"}:
+            out.append(prefix + ".*")
+            continue
+        if key is None:
+            continue
+        while key.type == "literal_element" and key.named_children:
+            key = key.named_children[0]
+        name = _text(key, content)
+        if key.type in {"string", "string_literal", "interpreted_string_literal"}:
+            name = name.strip("\"'`")
+            if not name.isidentifier():
+                continue
+        elif key.type not in {
+            "identifier",
+            "property_identifier",
+            "field_identifier",
+            "shorthand_property_identifier",
+        }:
+            continue
+        out.append(f"{prefix}.{name}")
+        inner = _keyed_literal(value) if value is not None else None
+        if inner is not None and depth < _PASSES_DEPTH:
+            _literal_keys(inner, content, f"{prefix}.{name}", out, depth + 1)
+
+
+def _assigned_keys(function, name, before, content, prefix, out):
+    """Keys a local ``name`` holds before byte ``before`` of ``function``:
+    those of the keyed literal it is bound to, and the fields assigned on it
+    (``name.f = v``, ``name["f"] = v``). False when it is bound more than
+    once or to something else, so its keys are not known."""
+    bound, fields = [], []
+    stack = [function]
+    while stack:
+        current = stack.pop()
+        if current.start_byte >= before:
+            continue
+        stack.extend(current.named_children)
+        left = right = None
+        if current.type in {
+            "variable_declarator",
+            "assignment",
+            "assignment_expression",
+        }:
+            left = current.child_by_field_name("name") or current.child_by_field_name(
+                "left"
+            )
+            right = current.child_by_field_name("value") or current.child_by_field_name(
+                "right"
+            )
+        elif current.type in {
+            "short_var_declaration",
+            "assignment_statement",
+            "var_spec",
+        }:
+            lefts = current.child_by_field_name("left") or current.child_by_field_name(
+                "name"
+            )
+            rights = current.child_by_field_name(
+                "right"
+            ) or current.child_by_field_name("value")
+            if lefts is not None and rights is not None:
+                ls = (
+                    [c for c in lefts.named_children]
+                    if lefts.type == "expression_list"
+                    else [lefts]
+                )
+                rs = (
+                    [c for c in rights.named_children]
+                    if rights.type == "expression_list"
+                    else [rights]
+                )
+                if len(ls) == len(rs):
+                    for left_item, right_item in zip(ls, rs):
+                        _assigned_one(
+                            left_item, right_item, name, content, bound, fields
+                        )
+            continue
+        if left is not None:
+            _assigned_one(left, right, name, content, bound, fields)
+    if len(bound) != 1:
+        return False
+    literal = _keyed_literal(bound[0]) if bound[0] is not None else None
+    if literal is None:
+        return False
+    _literal_keys(literal, content, prefix, out, 1)
+    out.extend(f"{prefix}.{f}" for f in fields)
+    return True
+
+
+def _assigned_one(left, right, name, content, bound, fields):
+    if left.type == "identifier" and _text(left, content) == name:
+        bound.append(right)
+        return
+    if left.type in {"member_expression", "attribute", "selector_expression"}:
+        owner = left.child_by_field_name("object") or left.child_by_field_name(
+            "operand"
+        )
+        field = (
+            left.child_by_field_name("property")
+            or left.child_by_field_name("attribute")
+            or left.child_by_field_name("field")
+        )
+        if (
+            owner is not None
+            and field is not None
+            and owner.type == "identifier"
+            and _text(owner, content) == name
+        ):
+            fields.append(_text(field, content))
+    elif left.type in {"subscript", "subscript_expression"}:
+        owner = left.child_by_field_name("value") or left.child_by_field_name("object")
+        key = left.child_by_field_name("subscript") or left.child_by_field_name("index")
+        if (
+            owner is not None
+            and key is not None
+            and owner.type == "identifier"
+            and _text(owner, content) == name
+            and key.type == "string"
+        ):
+            field = _text(key, content).strip("\"'`")
+            if field.isidentifier():
+                fields.append(field)
+
+
+def _passes(node, content, caller_line):
+    """``CallSite.passes`` of the call ``node``."""
+    arguments = node.child_by_field_name("arguments")
+    if arguments is None:
+        return None
+    items = [
+        a
+        for a in arguments.named_children
+        if a.type not in {"comment", "type_arguments"}
+    ]
+    function = (
+        _declaration_around(node, caller_line) if caller_line is not None else None
+    )
+    found, position = [], 0
+    for item in items:
+        if item.type in {
+            "spread_element",
+            "list_splat",
+            "dictionary_splat",
+            "variadic_argument",
+        }:
+            found.append("*")
+            continue
+        if item.type == "keyword_argument":
+            name = _text(item.child_by_field_name("name"), content)
+            found.append(name + "=")
+            prefix, value = name + "=", item.child_by_field_name("value")
+        else:
+            prefix, value = str(position), item
+            found.append(prefix)
+            position += 1
+        literal = _keyed_literal(value) if value is not None else None
+        if literal is not None:
+            _literal_keys(literal, content, prefix, found, 1)
+        elif value is not None and value.type == "identifier" and function is not None:
+            _assigned_keys(
+                function, _text(value, content), node.start_byte, content, prefix, found
+            )
+    if not found:
+        return None
+    unique = list(dict.fromkeys(found))
+    return tuple(unique[:_PASSES_LIMIT])
+
+
 def _receiver_from(node, content, caller_line, cache):
     """``CallSite.receiver_from`` of the call ``node``: the parameters of
     the caller's declaration that what the call is made on takes its value
@@ -8128,6 +8360,9 @@ def extract_call_sites(
                         receiver_from=_receiver_from(
                             node, content, lines.get(caller), value_sources
                         )
+                        if script or python or go
+                        else None,
+                        passes=_passes(node, content, lines.get(caller))
                         if script or python or go
                         else None,
                         catch_handling=_catch_handling(node)
