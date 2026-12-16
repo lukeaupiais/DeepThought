@@ -298,6 +298,11 @@ func addParameter(pkgs []*packages.Package, file string, req request, c changes)
 	if req.Parameter.Type == "" {
 		return nil, fmt.Errorf("a Go parameter needs a type")
 	}
+	for i := 0; i < count; i++ {
+		if sig.Params().At(i).Name() == req.Parameter.Name {
+			return nil, fmt.Errorf("%s already has %s", req.Name, req.Parameter.Name)
+		}
+	}
 	if req.Parameter.Value == nil {
 		return nil, fmt.Errorf("Go has no default parameters: existing calls of %s need the value to pass", req.Name)
 	}

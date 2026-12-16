@@ -160,6 +160,22 @@ class GoEngineTest(unittest.TestCase):
         self.assertIn("func (m *Memory) Get(id, label string) string", text)
         self.assertIn("store.Total(1, 2, 0)", self.read("api/api.go"))
 
+    def test_a_parameter_the_function_already_has_is_declined(self):
+        result = run(
+            self.root,
+            [
+                EditRequest(
+                    "add_parameter",
+                    "store/store.go",
+                    13,
+                    "Total",
+                    parameter=Parameter("b", type="int", value="0"),
+                )
+            ],
+        )
+        self.assertFalse(result.outcomes[0][1].done)
+        self.assertIn("already has b", result.outcomes[0][1].reason)
+
     def test_go_needs_a_value_for_existing_calls(self):
         result = run(
             self.root,
