@@ -112,6 +112,7 @@ from ..data_contracts import (
     extract_prisma_client,
     extract_python_sql,
     extract_script_sql,
+    extract_sql_text,
     extract_ruby_models,
     extract_php_eloquent,
     resolve_eloquent,
@@ -933,6 +934,25 @@ SQL_RULES["typeorm-sql"] = register_rule(
         "QueryRunner), and the SQL it is passed (string literals, template "
         "strings and + concatenation, the parts the code does not fix "
         "dropped) names this table.",
+    )
+)
+
+SQL_RULES["sql-text"] = register_rule(
+    EvidenceRule(
+        "data-contracts.sql-text",
+        "pattern_matched",
+        "A Python, JavaScript, TypeScript or Go string expression (literals, "
+        "templates, + joins, f-strings, %/format templates; the parts the "
+        "code does not fix read as bind parameters) held by this "
+        "declaration is whole SQL that sqlglot parses strictly and names "
+        "this table: it starts with a statement verb written in one case, "
+        "and each statement has the clauses prose lacks (a query's FROM, "
+        "with more than one bare column in lower case; inserted rows; an "
+        "update's SET; a delete's condition unless in capitals; a merge's "
+        "source; a truncate only in capitals). Where the text runs (a "
+        "driver here, a helper in another file, another service) is not "
+        "checked; tables other SQL rules already link from the same "
+        "declaration are not linked again.",
     )
 )
 
@@ -3406,6 +3426,10 @@ class DataContractTool(AnalysisTool):
             # Tables a Go query builder call names (go-query-builder).
             "builder": 0,
         }
+        # SQL written as text anywhere (sql-text): statements that link a
+        # table other rules do not link from their declaration, and those
+        # that add nothing.
+        text_counts = {"linked": 0, "linked_already": 0}
         # Go: the type checker's facts. The tree-sitter rules read SQL calls
         # only in files it did not check and at calls it could not type, and
         # TableName literals in files importing a SQL package everywhere.
@@ -3560,6 +3584,21 @@ class DataContractTool(AnalysisTool):
                 )
             ]
         )
+        # SQL written as text anywhere, after the rules that see it run so
+        # that a table they link from a declaration is not linked again.
+        uses += [
+            item
+            for language, language_trees in (
+                ("python", python_trees),
+                ("script", script_trees),
+                ("go", go_trees),
+            )
+            for file, content, tree in language_trees
+            for item in extract_sql_text(
+                tree, content, file, result.definitions, language
+            )
+        ]
+        sql_linked = set()
         column_counts = Counter()
 
         def statement_column_links(file, statement, source, rule, place):
@@ -3593,11 +3632,29 @@ class DataContractTool(AnalysisTool):
             return complete
 
         for item in uses:
-            sql_counts["statements"] += 1
+            if item.how == "sql-text":
+                source = code(item.file, item.owner_id)
+                if all(
+                    (kind, source[1], table(item.file, name)) in sql_linked
+                    for kind, names in (
+                        ("READS", item.statement.reads),
+                        ("WRITES", item.statement.writes),
+                    )
+                    for name in names
+                ) and all(
+                    ("READS", source[1], catalog(name)) in sql_linked
+                    for name in item.statement.catalogs
+                ):
+                    text_counts["linked_already"] += 1
+                    continue
+                text_counts["linked"] += 1
+            else:
+                sql_counts["statements"] += 1
             if item.statement is None:
                 sql_counts["not_fixed"] += 1
                 continue
-            sql_counts[item.statement.reader] += 1
+            if item.how != "sql-text":
+                sql_counts[item.statement.reader] += 1
             source = code(item.file, item.owner_id)
             place = {"line": item.line, "column": item.column}
             complete = (
@@ -3622,9 +3679,21 @@ class DataContractTool(AnalysisTool):
                         target, extra = table(item.file, name), {}
                         if name in complete:
                             extra["columns_resolved"] = True
+                    if (
+                        item.how == "sql-text"
+                        and (kind, source[1], target) in sql_linked
+                    ):
+                        continue
+                    sql_linked.add((kind, source[1], target))
                     link(kind, source, target, SQL_RULES[item.how], {**extra, **place})
             for name in () if item.jpql else item.statement.catalogs:
                 # Reads of database system catalogs (Statement.catalogs).
+                if (
+                    item.how == "sql-text"
+                    and ("READS", source[1], catalog(name)) in sql_linked
+                ):
+                    continue
+                sql_linked.add(("READS", source[1], catalog(name)))
                 sql_counts["catalog_reads"] = sql_counts.get("catalog_reads", 0) + 1
                 link("READS", source, catalog(name), SQL_RULES[item.how], place)
         # MyBatis mapper XML: the namespace names the mapper interface.
@@ -6661,6 +6730,7 @@ class DataContractTool(AnalysisTool):
                     "sqlalchemy_columns": dict(sa_columns_counts),
                     "gorm_columns": dict(gorm_columns_counts),
                     "sql_text": sql_counts,
+                    "sql_text_anywhere": text_counts,
                     "sql_columns": dict(column_counts),
                     "mybatis_mapper_statements": mybatis_counts,
                     "entity_manager_resolution": entity_counts,
