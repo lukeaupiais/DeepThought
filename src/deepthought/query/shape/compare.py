@@ -9,8 +9,9 @@ A flow gets the strongest mark that applies:
   or answers changes; the elements added and removed are listed;
 - ``blind``: its signature is the same, but it runs changed code and holds
   calls nothing linked, so the graph cannot show all the changed code does;
-- ``look here``: its signature is the same and it runs changed code, or a
-  flow whose signature changed writes data it reads;
+- ``look here``: its signature is the same and it runs changed code, a
+  flow whose signature changed writes data it reads, or such a flow starts
+  or stops sending to the contract it serves;
 - ``added`` / ``removed``: the flow exists in one checkout only.
 
 Flows that run no changed code and share no changed data are left out and
@@ -49,6 +50,10 @@ def _written(card):
     return {e["what"] for e in card["writes"]}
 
 
+def _sent(card):
+    return {e["what"] for e in card["sends"]}
+
+
 def _read(card):
     return {e["what"] for e in card["reads"]} | {e["what"] for e in card["checks"]}
 
@@ -63,7 +68,7 @@ def compare(base, plan, base_changed, plan_changed):
     before = {c["id"]: c for c in base["flows"]}
     after = {c["id"]: c for c in plan["flows"]}
     out = []
-    changed_writes = set()
+    changed_writes, changed_sends = set(), set()
     for key in sorted(set(before) | set(after)):
         old, new = before.get(key), after.get(key)
         card = new or old
@@ -85,6 +90,7 @@ def compare(base, plan, base_changed, plan_changed):
             entry["signature"] = sorted(signature(card))
             out.append(entry)
             changed_writes |= _written(card)
+            changed_sends |= _sent(card)
             continue
         was, now = signature(old), signature(new)
         if was != now:
@@ -92,6 +98,7 @@ def compare(base, plan, base_changed, plan_changed):
             entry["added"] = sorted(now - was)
             entry["removed"] = sorted(was - now)
             changed_writes |= _written(old) | _written(new)
+            changed_sends |= _sent(old) ^ _sent(new)
         elif runs:
             entry["mark"] = "blind" if new["blind"] else "look here"
         else:
@@ -108,6 +115,11 @@ def compare(base, plan, base_changed, plan_changed):
             if shared:
                 entry["mark"] = "look here"
                 entry["reads_changed_data"] = shared
+            # It serves a contract a changed flow starts or stops sending
+            # to: what triggers it changes.
+            if card["start"].get("contract") in changed_sends:
+                entry["mark"] = "look here"
+                entry["trigger_changed"] = card["start"]["contract"]
     marked = [e for e in out if e["mark"]]
     marked.sort(key=lambda e: (MARKS.index(e["mark"]), e["flow"] or "", e["id"]))
     return {

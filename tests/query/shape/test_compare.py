@@ -81,6 +81,17 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(marks, {"new": "added", "old": "removed"})
         self.assertEqual(found["counts"]["added"], 1)
 
+    def test_a_consumer_whose_sender_changes_is_look_here(self):
+        sends = effect("MessageDestination", "kafka prices")
+        listen = card("kafka prices", ["l"])
+        listen["start"]["contract"] = "kafka prices"
+        base = {"flows": [card("reprice", ["r"], sends=[sends]), listen]}
+        plan = {"flows": [card("reprice", ["r2"]), listen]}
+        found = compare(base, plan, {"r": ("r", "announce")}, {"r2": ("r", "announce")})
+        consumer = next(e for e in found["flows"] if e["flow"] == "kafka prices")
+        self.assertEqual(consumer["mark"], "look here")
+        self.assertEqual(consumer["trigger_changed"], "kafka prices")
+
 
 if __name__ == "__main__":
     unittest.main()

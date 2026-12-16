@@ -230,6 +230,10 @@ def changes_text(result):
         if e.get("signature") and e["mark"] in ("added", "removed"):
             for item in e["signature"]:
                 lines.append(f"  {'+' if e['mark'] == 'added' else '-'} {item}")
+        if e.get("trigger_changed"):
+            lines.append(
+                f"  a changed flow starts or stops sending to {e['trigger_changed']}"
+            )
         if e.get("reads_changed_data"):
             lines.append(
                 "  reads data a changed flow writes: "
