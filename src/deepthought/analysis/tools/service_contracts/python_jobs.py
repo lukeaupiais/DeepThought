@@ -86,6 +86,7 @@ job of the same name are different destinations.
 import functools
 import re
 
+from deepthought.analysis.engine.reuse.file_facts import nodes_of
 from .folding import PLACEHOLDER, Folder
 
 # The decorators declaring a job: (library, symbol pattern, name keyword or
@@ -310,7 +311,7 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
     workspace's Python import roots (``indexers.python_source_roots``)."""
     folder = Folder("python", tree.root_node, content)
     found = {}
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("decorated_definition",)):
         if node.type != "decorated_definition":
             continue
         definition = node.child_by_field_name("definition")
@@ -369,7 +370,7 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
     _taskiq_registered(file, tree, content, indexed, folder, found)
     _django_q_jobs(file, tree, content, indexed, found)
     # A function RQ is given to enqueue is a job, whatever declares it.
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("call",)):
         if node.type != "call":
             continue
         callee = node.child_by_field_name("function")
@@ -422,7 +423,9 @@ def _arq_jobs(file, tree, content, indexed, folder, found):
             if item.type in ("identifier", "attribute"):
                 job(item)
 
-    for node in _walk(tree.root_node):
+    for node in nodes_of(
+        tree.root_node, content, ("call", "keyword_argument", "class_definition")
+    ):
         if node.type == "call":
             callee = node.child_by_field_name("function")
             named = None if callee is None else _named(callee)
@@ -464,7 +467,10 @@ def _arq_jobs(file, tree, content, indexed, folder, found):
             if assigned is None:
                 continue
             # A worker settings class: its body references arq.
-            if any(n.type == "identifier" and resolves(n, _ARQ) for n in _walk(body)):
+            if any(
+                n.type == "identifier" and resolves(n, _ARQ)
+                for n in nodes_of(body, content, ("identifier",))
+            ):
                 listed(assigned)
 
 
@@ -494,7 +500,7 @@ def _saq_jobs(file, tree, content, indexed, folder, found):
                     found[symbol] = ("saq", name if name is not None else parts[1])
 
     references_saq = None
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("call", "pair")):
         if node.type == "call":
             callee = node.child_by_field_name("function")
             named = None if callee is None else _named(callee)
@@ -509,7 +515,7 @@ def _saq_jobs(file, tree, content, indexed, folder, found):
             if references_saq is None:
                 references_saq = any(
                     n.type == "identifier" and any(_SAQ.match(s) for s in symbols(n))
-                    for n in _walk(tree.root_node)
+                    for n in nodes_of(tree.root_node, content, ("identifier",))
                 )
             if references_saq:
                 listed(node.child_by_field_name("value"))
@@ -518,7 +524,7 @@ def _saq_jobs(file, tree, content, indexed, folder, found):
 def _taskiq_registered(file, tree, content, indexed, folder, found):
     """Add to ``found`` each function ``broker.register_task(f, task_name)``
     registers: named by ``task_name``, else ``<module>:<function>``."""
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("call",)):
         if node.type != "call":
             continue
         callee = node.child_by_field_name("function")
@@ -589,7 +595,7 @@ def endpoints(
     sites.calls_of = calls_of
     folder = Folder("python", tree.root_node, content)
     beat_endpoints(file, tree, content, indexed, beat, sites, folder)
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("function_definition", "call")):
         if node.type == "function_definition":
             name = node.child_by_field_name("name")
             for symbol in _at(indexed.defined, file, name):
@@ -769,7 +775,7 @@ def beat_settings(file, tree, content, indexed):
     (and lower case) for each literal ``namespace`` given to
     ``config_from_object``/``config_from_envvar``."""
     names = set()
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("call",)):
         if node.type != "call":
             continue
         callee = node.child_by_field_name("function")
@@ -790,7 +796,7 @@ def beat_settings(file, tree, content, indexed):
 def _beat_schedules(file, tree, content, indexed, settings):
     """(node, value) of each beat schedule (a whole schedule, or one entry
     when ``entry``) the file sets: (value node, whether it is one entry)."""
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("assignment", "call")):
         if node.type == "assignment":
             left = node.child_by_field_name("left")
             right = node.child_by_field_name("right")
@@ -932,7 +938,7 @@ def _django_q_given(file, call, content, indexed):
 def _django_q_jobs(file, tree, content, indexed, found):
     """Mark each function a Django-Q call is given (a reference the index
     resolves) a job named by its dotted path."""
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("call",)):
         if node.type != "call":
             continue
         for given in _django_q_given(file, node, content, indexed) or ():
@@ -948,7 +954,7 @@ def dotted_names(file, tree, content, indexed):
     for libraries naming a job by its function's dotted path."""
     folder = Folder("python", tree.root_node, content)
     names = set()
-    for node in _walk(tree.root_node):
+    for node in nodes_of(tree.root_node, content, ("call",)):
         if node.type != "call":
             continue
         given = _django_q_given(file, node, content, indexed)
