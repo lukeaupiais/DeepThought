@@ -76,10 +76,12 @@ class TsFacts:
     # the type argument a typed call's function returns, when its written
     # return type is one of its own type parameters.
     typed_replies: dict = field(default_factory=dict)
-    # {file: {(start byte, end byte) of a call: (((start byte, end byte) of
-    # a function or class, index) or None, ...)}}: by position, the type
-    # arguments of a call that are type parameters of a function or class
-    # around it (``axios.get<T>(url)`` inside ``get<T>(url)``).
+    # {file: {(start byte, end byte) of a call: ((wrapped, (((start byte,
+    # end byte) of a function or class, index), ...)) or None, ...)}}: by
+    # position, the type parameters of a function or class around a call
+    # that its type arguments are (``axios.get<T>(url)`` inside
+    # ``get<T>(url)``) or are written with (``get<Page<T>>(url)``,
+    # wrapped: the types ``typed_args`` names there are carried too).
     type_parameter_args: dict = field(default_factory=dict)
     # {file: {(start byte, end byte) of a class: ((base file, start byte,
     # end byte), (("types", ((file, name, line, column), ...)) or
@@ -252,7 +254,13 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
             ] = tuple(
                 None
                 if p is None
-                else ((p["holder"]["start"], p["holder"]["end"]), p["index"])
+                else (
+                    p["wrapped"],
+                    tuple(
+                        ((h["holder"]["start"], h["holder"]["end"]), h["index"])
+                        for h in p["held"]
+                    ),
+                )
                 for p in item["parameters"]
             )
         elif "takes_parameters" in item:

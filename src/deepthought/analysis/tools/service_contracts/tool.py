@@ -5568,14 +5568,16 @@ def _class_argument(compiler, file, cls, holder, index, depth=0):
     return found
 
 
-def _substituted(compiler, trees, holder, index, chain):
+def _substituted(compiler, trees, holder, index, chain, depth=0):
     """The declarations the type parameter ``index`` of ``holder`` (file,
     span of a function or class) stands for, followed out through
     ``chain``, the calls ("file:line") from the site outward: a call
     typed at that position gives its type argument, or passes on a type
-    parameter of its own function or class; a subclass declaration gives
-    what it extends the class with. None when the chain gives no type."""
-    for call in chain:
+    parameter of its own function or class, also wrapped in a type of its
+    own (``get<Page<T>>``: Page and what T stands for); a subclass
+    declaration gives what it extends the class with. None when the chain
+    gives no type."""
+    for position, call in enumerate(chain):
         file, _, line = call.rpartition(":")
         _, content = trees.get(file, (None, None))
         span = (
@@ -5603,13 +5605,34 @@ def _substituted(compiler, trees, holder, index, chain):
         if len(calls) != 1:
             return None
         (call_span,) = calls
-        passed = parameters.get(call_span, ())
-        if index < len(passed) and passed[index] is not None:
-            holder, index = (file, passed[index][0]), passed[index][1]
-            continue
         given = typed.get(call_span, ())
-        return (given[index] or None) if index < len(given) else None
+        written = given[index] if index < len(given) else ()
+        passed = parameters.get(call_span, ())
+        held = passed[index] if index < len(passed) else None
+        if held is None:
+            return written or None
+        wrapped, inner = held
+        if not wrapped:
+            holder, index = (file, inner[0][0]), inner[0][1]
+            continue
+        return _held_types(
+            compiler, trees, file, written, inner, chain[position + 1 :], depth + 1
+        )
     return None
+
+
+def _held_types(compiler, trees, file, written, held, chain, depth=0):
+    """The declarations a type argument written with type parameters
+    (``Page<T>``) names: those it is written with, and what each type
+    parameter (``held``: (span of its function or class, index)) stands
+    for through ``chain``; None when there are none."""
+    found = list(written)
+    if depth <= _TYPE_PARAMETER_DEPTH:
+        for span, index in held:
+            found += (
+                _substituted(compiler, trees, (file, span), index, chain, depth) or ()
+            )
+    return tuple(found) or None
 
 
 def _argument_reply(compiler, file, at):
@@ -5637,7 +5660,7 @@ def _caller_replies(request, tree, at, trees, scripts):
     type."""
     compiler = scripts.compiler
     start = _typed_call_start(tree, request, at)
-    parameter = next(
+    held = next(
         (
             given[0]
             for span, given in compiler.type_parameter_args.get(
@@ -5647,6 +5670,21 @@ def _caller_replies(request, tree, at, trees, scripts):
         ),
         None,
     )
+    parameter, wrapped = None, None
+    if held is not None and not held[0]:
+        parameter = held[1][0]
+    elif held is not None:
+        # Written with type parameters (``get<Page<T>>``): the type it is
+        # written with, and what each parameter stands for.
+        written = next(
+            (
+                given[0]
+                for span, given in compiler.typed_args.get(request.file, {}).items()
+                if span[0] == start and given
+            ),
+            (),
+        )
+        wrapped = (written, held[1])
     helper = _innermost(tree, request.line, request.column, _FUNCTION_NODES["script"])
     if parameter is None and helper is not None:
         # The helper returns its own type parameter (``Promise<T>``).
@@ -5667,12 +5705,17 @@ def _caller_replies(request, tree, at, trees, scripts):
         file, _, line = site.rpartition(":")
         if not line.isdigit() or not file.endswith(_SCRIPT_SUFFIXES):
             continue
+        chain = (*reversed(getattr(site, "through", ())), site)
         if parameter is not None:
-            chain = (*reversed(getattr(site, "through", ())), site)
             types = _substituted(
                 compiler, trees, (request.file, parameter[0]), parameter[1], chain
             )
             if types:
+                replies.append((types, "script-type-argument"))
+                continue
+        if wrapped is not None:
+            types = _held_types(compiler, trees, request.file, *wrapped, chain)
+            if types and len(types) > len(wrapped[0]):
                 replies.append((types, "script-type-argument"))
                 continue
         line = int(line)

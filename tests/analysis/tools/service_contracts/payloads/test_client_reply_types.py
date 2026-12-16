@@ -338,6 +338,51 @@ class GenericBaseReplyTests(unittest.TestCase):
         )
 
 
+WRAPPED_BASE_FILES = {
+    **GENERIC_BASE_FILES,
+    "src/base.ts": (
+        'import { get } from "./http";\n'
+        "export interface Page<T> { items: T[]; total: number; }\n"
+        "export abstract class ReadOnlyApi<Read> {\n"
+        "  abstract baseRoute: string;\n"
+        "  getAll() {\n"
+        "    return get<Page<Read>>(this.baseRoute);\n"
+        "  }\n"
+        "}\n"
+        "export abstract class CrudApi<Create, Read> extends ReadOnlyApi<Read> {}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class WrappedTypeParameterReplyTests(unittest.TestCase):
+    def test_the_wrapper_and_the_subclass_type_argument(self):
+        # The base class requests a page of its own type parameter: the
+        # reply is the page, and what each subclass gives the parameter.
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, WRAPPED_BASE_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertEqual(
+            sorted({(f, t, r) for f, t, _, _, r in client_side(output)}),
+            [
+                (
+                    "src/base.ts",
+                    "Page",
+                    "service-contracts.client-reply-type-argument",
+                ),
+                (
+                    "src/items.ts",
+                    "Item",
+                    "service-contracts.client-reply-type-argument",
+                ),
+            ],
+        )
+
+
 RETURNING_HELPER_FILES = {
     **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
     "src/fetcher.ts": (
