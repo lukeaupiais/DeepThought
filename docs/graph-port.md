@@ -942,6 +942,15 @@ the chat model. The port answers from stored edges only:
   it or reading or writing it, and look here where a flow reads data a
   changed flow writes. The answer reads top down: system, areas, parts,
   contracts, data, changed code, then each flow.
+  `deepthought-graph roll-down --subject S --kind K` (`shape/down.py`)
+  goes the other way: a change stated on an area, a part, a contract, a
+  table or column, or one flow lists the flows the subject holds and the
+  functions that take the statement, as editPlan steps. Range, input,
+  failure and order land where each held flow starts (on data, failure and
+  order land on its writers, named by `data`); effects land on the code in
+  those flows that writes or sends (on data, its writers); shape lands on
+  the types a contract carries and asks for their new header. Data refuses
+  range, input and shape, which are about what code answers or takes.
 
 - `get_blast_radius(subject)` (`deepthought-graph blast-radius --subject`,
   MCP getBlastRadius) answers "what can this change reach, up to what runs
