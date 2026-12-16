@@ -102,6 +102,14 @@ class FlowSettledTests(unittest.TestCase):
         }
         self.assertEqual(self.settled(rows), {"a": 2, "b": 2})
 
+    def test_code_doing_the_same_thing_stays(self):
+        same = _row("stated", "n1")
+        same["statements"] = {"users", "seam"}
+        used = _row("stated", "n1")
+        used["statements"] = {"users", "range"}
+        rows = {"same": same, "used": used}
+        self.assertEqual(self.settled(rows), {"used": 2})
+
     def test_nothing_when_unsure(self):
         rows = {"a": _row("stated", "n1")}
         self.assertEqual(self.settled(rows, whole=False), {})
