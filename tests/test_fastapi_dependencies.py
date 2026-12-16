@@ -248,7 +248,9 @@ class FactTests(unittest.TestCase):
     def test_only_calls_that_may_be_depends_or_security_are_kept(self):
         import ast
 
-        from deepthought.fastapi_dependencies import dependency_facts
+        from deepthought.analysis.adapters.frameworks.fastapi.dependencies import (
+            dependency_facts,
+        )
 
         tree = ast.parse(
             "from fastapi import Depends as Inject, Query as Q\n"

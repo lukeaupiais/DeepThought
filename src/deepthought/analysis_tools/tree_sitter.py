@@ -40,7 +40,7 @@ from .. import scip_bases
 from .. import scip_implements
 from .. import go_types_implements
 from ..edge_coverage import edge_coverage
-from ..fastapi_dependencies import dependency_uses
+from ..analysis.adapters.frameworks.fastapi.dependencies import dependency_uses
 from ..pytest_fixtures import FixtureUse
 from ..python_ast_facts import ast_facts
 from ..python_runtime import read_ast_facts
@@ -323,7 +323,7 @@ DEPENDENCY_RULE = register_rule(
         "resolved",
         "The SCIP index resolves a call to FastAPI's own Depends or Security, "
         "and the dependency written in it to one parsed declaration "
-        "(deepthought.fastapi_dependencies); FastAPI calls it for the "
+        "(deepthought.analysis.adapters.frameworks.fastapi.dependencies); FastAPI calls it for the "
         "endpoint, router or dependency the call belongs to.",
     )
 )

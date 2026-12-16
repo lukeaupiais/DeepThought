@@ -19,20 +19,20 @@ LEGACY_ROOT = frozenset(
     component_dependencies components consistency contract_checks
     data_contracts data_view declared_areas deploy_facts deployments
     document_stores edge_coverage edit_check engine environment
-    fastapi_dependencies field_store_facts field_view fixture_probes
-    generated_files go_callgraph go_dependencies go_facts go_generated
-    go_interfaces go_types_implements grammar_gaps graph graph_cli graph_map
-    graph_mcp graph_queries impact_groups imports indexers inheritance
-    js_callgraph js_dependencies layer_checks layers lens_view library_env
-    name_texts navigation observability plan_apply plan_check plan_docs
-    plan_gate plan_layer plan_loop plan_overlay plan_review plan_session
-    plan_shape plan_statements plan_verify plan_view pyright_calls
-    pytest_fixtures python_ast_facts python_dependencies
-    python_parameter_calls python_protocols python_runtime python_value_calls
-    query query_guide result_text result_use scip scip_bases scip_calls
-    scip_implements scip_imports scip_indexing scip_uses scope_view
-    signature_types svelte_sfc syntax system_view text_check ts_facts
-    ts_implements ts_modules ts_receivers view_server vue_sfc wire_values
+    field_store_facts field_view fixture_probes generated_files go_callgraph
+    go_dependencies go_facts go_generated go_interfaces go_types_implements
+    grammar_gaps graph graph_cli graph_map graph_mcp graph_queries
+    impact_groups imports indexers inheritance js_callgraph js_dependencies
+    layer_checks layers lens_view library_env name_texts navigation
+    observability plan_apply plan_check plan_docs plan_gate plan_layer
+    plan_loop plan_overlay plan_review plan_session plan_shape plan_statements
+    plan_verify plan_view pyright_calls pytest_fixtures python_ast_facts
+    python_dependencies python_parameter_calls python_protocols python_runtime
+    python_value_calls query query_guide result_text result_use scip
+    scip_bases scip_calls scip_implements scip_imports scip_indexing scip_uses
+    scope_view signature_types svelte_sfc syntax system_view text_check
+    ts_facts ts_implements ts_modules ts_receivers view_server vue_sfc
+    wire_values
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
