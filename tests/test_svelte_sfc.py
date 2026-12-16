@@ -1,4 +1,4 @@
-"""Svelte components read as their script blocks (deepthought.svelte_sfc)."""
+"""Svelte components read as their script blocks (deepthought.analysis.adapters.frameworks.svelte.sfc)."""
 
 import asyncio
 import json
@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import unittest
 
-from deepthought import svelte_sfc
+from deepthought.analysis.adapters.frameworks.svelte import sfc as svelte_sfc
 from deepthought.analysis_tools.service_contracts import ServiceContractTool
 from deepthought.engine import analyze_repository
 from deepthought.ts_modules import with_compiler_modules

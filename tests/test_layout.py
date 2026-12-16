@@ -29,9 +29,9 @@ LEGACY_ROOT = frozenset(
     python_ast_facts python_dependencies python_parameter_calls
     python_protocols python_runtime python_value_calls query query_guide
     result_text result_use scip scip_bases scip_calls scip_implements
-    scip_imports scip_indexing scip_uses scope_view signature_types svelte_sfc
-    syntax system_view text_check ts_facts ts_implements ts_modules
-    ts_receivers view_server wire_values
+    scip_imports scip_indexing scip_uses scope_view signature_types syntax
+    system_view text_check ts_facts ts_implements ts_modules ts_receivers
+    view_server wire_values
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
@@ -41,7 +41,7 @@ ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 LEGACY_ROOT_FOLDERS = frozenset(
     """
     _scip analysis_tools bufcheck deployfacts genfiles gocallgraph gocheck
-    gofacts oasdiffcheck scipgo service_contracts sveltesfc tsfacts tsmodules
+    gofacts oasdiffcheck scipgo service_contracts tsfacts tsmodules
     """.split()
 )
 LAYERS = frozenset(

@@ -3512,7 +3512,7 @@ file no index covers.
 A Svelte component (`.svelte`) is read the same way, through Svelte's own
 parser, the `svelte` 5.58.0 compiler (`DEEPTHOUGHT_SVELTE` naming its
 package directory, else the global package beside node at that version, else
-the engine installs it; `src/deepthought/svelte_sfc.py`,
+the engine installs it; `src/deepthought/analysis/adapters/frameworks/svelte/sfc.py`,
 `sveltesfc/blocks.js`). It finds the module script (`<script module>` or
 `context="module"`) and the instance `<script>` with their `lang`; every
 other byte is blanked, lines kept, and the source is read as TypeScript. The

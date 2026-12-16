@@ -7,7 +7,7 @@
 //         {"text", "jsx"}}}.
 // A Vue or Svelte component is read as its script (``text``, every byte
 // outside its script blocks blanked; deepthought.analysis.adapters.frameworks.vue.sfc,
-// deepthought.svelte_sfc): the program holds it as the TypeScript (or, with
+// deepthought.analysis.adapters.frameworks.svelte.sfc): the program holds it as the TypeScript (or, with
 // ``jsx``, TSX) file ``X.vue.ts`` beside it, so the compiler's own resolver
 // resolves ``./X.vue`` and aliases to it, as the frameworks' language tools
 // do. Every path written out names the component.

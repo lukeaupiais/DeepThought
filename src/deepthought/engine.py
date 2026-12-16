@@ -55,7 +55,7 @@ from .syntax import (
     sources_of_declarations,
     RustExpander,
 )
-from . import svelte_sfc
+from .analysis.adapters.frameworks.svelte import sfc as svelte_sfc
 from .analysis.adapters.frameworks.vue import sfc as vue_sfc
 from ._version import __version__
 

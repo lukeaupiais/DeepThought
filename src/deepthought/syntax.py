@@ -26,7 +26,7 @@ LANGUAGES = {
     "python": ((".py",), "tree_sitter_python", "language"),
     "typescript": (
         # A Vue or Svelte component is read as its script blocks
-        # (deepthought.analysis.adapters.frameworks.vue.sfc, deepthought.svelte_sfc).
+        # (deepthought.analysis.adapters.frameworks.vue.sfc, deepthought.analysis.adapters.frameworks.svelte.sfc).
         (".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"),
         "tree_sitter_typescript",
         "language_typescript",
@@ -932,7 +932,7 @@ def component_reader(file):
 
         return vue_sfc
     if file.endswith(".svelte"):
-        from . import svelte_sfc
+        from .analysis.adapters.frameworks.svelte import sfc as svelte_sfc
 
         return svelte_sfc
     return None
