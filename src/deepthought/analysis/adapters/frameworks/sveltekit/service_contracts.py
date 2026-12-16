@@ -149,3 +149,24 @@ def extract_sveltekit(tree, content, repository_id, file, definitions, paths):
                 )
             )
     return routes
+
+
+def prepare(root, sources):
+    """The SvelteKit endpoint reader for a repository, or None when no
+    ``+server`` file is in a SvelteKit project."""
+    projects = sveltekit_projects(
+        root,
+        [coverage.file for coverage, _, _ in sources if "+server." in coverage.file],
+    )
+    if not projects:
+        return None
+
+    def read(tree, content, repository_id, file, definitions):
+        paths = endpoint_paths(file, projects)
+        if not paths:
+            return [], []
+        return extract_sveltekit(
+            tree, content, repository_id, file, definitions, paths
+        ), []
+
+    return read

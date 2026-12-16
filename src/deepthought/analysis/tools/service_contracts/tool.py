@@ -169,11 +169,6 @@ from deepthought.analysis.adapters.frameworks.laravel.routes import (
     extract_laravel,
     route_loaders,
 )
-from deepthought.analysis.adapters.frameworks.sveltekit.routes import (
-    endpoint_paths,
-    extract_sveltekit,
-    sveltekit_projects,
-)
 from deepthought.analysis.adapters.frameworks.trpc import procedures as trpc_contracts
 from deepthought.analysis.adapters.frameworks.hapi import routes as hapi
 from .php import extract_php, php_wrapper_facts, symfony_argument_name
@@ -6685,14 +6680,6 @@ class ServiceContractTool(AnalysisTool):
             )
             if read is not None:
                 project_readers.append((languages, read))
-        svelte_apps = sveltekit_projects(
-            root,
-            [
-                c.file
-                for c, _, _ in sources
-                if c.language in ("javascript", "typescript") and "+server." in c.file
-            ],
-        )
         trpc = None
         if any(
             b"@trpc/" in content
@@ -7330,19 +7317,6 @@ class ServiceContractTool(AnalysisTool):
                     )
                     found[0].extend(read)
                     found[2].extend(not_read)
-            if coverage.language in ("javascript", "typescript") and svelte_apps:
-                svelte_paths = endpoint_paths(coverage.file, svelte_apps)
-                if svelte_paths:
-                    found[0].extend(
-                        extract_sveltekit(
-                            tree,
-                            content,
-                            repo_url,
-                            coverage.file,
-                            result.definitions,
-                            svelte_paths,
-                        )
-                    )
             if trpc is not None and trpc.covers(coverage.file):
                 found[1].extend(
                     trpc_contracts.trpc_requests(
