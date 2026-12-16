@@ -46,7 +46,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 from ..common.walk import kept_directories
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .folding import Folder, text
 from .http import PLACEHOLDER
 from .messaging import MessageEndpoint, MessageUnread, _walk

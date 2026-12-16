@@ -12,9 +12,9 @@ import unittest
 
 import deepthought
 from deepthought.core.models import Diagnostic
-import deepthought.calls
+import deepthought.analysis.tools.tree_sitter.calls
 import deepthought.analysis.tools.scip.indexers
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.engine import analyze_repository as _analyze_repository
 from deepthought.analysis.tools.scip import calls as scip_calls
 from deepthought.analysis.adapters.languages.typescript.modules import (
@@ -491,7 +491,12 @@ class ScipCallTests(unittest.TestCase):
             result = analyze_repository(
                 root, repository_id="r", languages=("typescript", "python")
             )
-            parsed = {r.call_id: r for r in deepthought.calls.resolve_calls(result)}
+            parsed = {
+                r.call_id: r
+                for r in deepthought.analysis.tools.tree_sitter.calls.resolve_calls(
+                    result
+                )
+            }
             chained = sorted(
                 (s.file, s.callee, s.callee_at, parsed[s.id].status)
                 for s in result.call_sites
@@ -808,25 +813,25 @@ class ScipCallTests(unittest.TestCase):
                 # stands where the index calls the symbol external.
                 ("main.ts", "run"): (
                     "run",
-                    deepthought.calls.CALL_IMPORTED_NAME,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_IMPORTED_NAME,
                     None,
                     "typescript",
                 ),
                 ("main.ts", "m.other"): (
                     "other",
-                    deepthought.calls.CALL_MODULE_ATTRIBUTE,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_MODULE_ATTRIBUTE,
                     None,
                     "typescript",
                 ),
                 ("main.ts", "again"): (
                     "other",
-                    deepthought.calls.CALL_TS_COMPILER_EXPORT,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_TS_COMPILER_EXPORT,
                     None,
                     "typescript",
                 ),
                 ("main.ts", "typed"): (
                     "typed",
-                    deepthought.calls.CALL_TS_DECLARATION_FILE,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_TS_DECLARATION_FILE,
                     None,
                     "typescript",
                 ),
@@ -834,7 +839,7 @@ class ScipCallTests(unittest.TestCase):
                 # which it does not follow: the compiler's binding stands.
                 ("main.ts", "go"): (
                     "run",
-                    deepthought.calls.CALL_IMPORTED_NAME,
+                    deepthought.analysis.tools.tree_sitter.calls.CALL_IMPORTED_NAME,
                     None,
                     "typescript",
                 ),
@@ -932,7 +937,8 @@ class ScipCallTests(unittest.TestCase):
         )
         binding = scip_calls.bind_calls(result, (), self.root)
         self.assertEqual(
-            binding.resolutions, tuple(deepthought.calls.resolve_calls(result))
+            binding.resolutions,
+            tuple(deepthought.analysis.tools.tree_sitter.calls.resolve_calls(result)),
         )
         self.assertEqual((binding.producers, binding.disagreements), ({}, ()))
 

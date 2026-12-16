@@ -87,7 +87,7 @@ def definition_sites(file, line, column):
 @unittest.skipUnless(READY, "tree-sitter Go is not installed")
 class GoCollectionTests(unittest.TestCase):
     def test_reads_and_writes_reach_the_collection_they_start_from(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("go", ".go").parse(SOURCE.encode())
         calls = [
@@ -120,7 +120,7 @@ class GoCollectionTests(unittest.TestCase):
         )
 
     def test_a_variable_reassigned_from_itself(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         # The coll on the right of coll = traced(coll) is the value before
         # that assignment, not the assignment itself.
@@ -231,7 +231,7 @@ READY_PYTHON = importlib.util.find_spec("tree_sitter_python")
 @unittest.skipUnless(READY and READY_PYTHON, "tree-sitter is not installed")
 class PythonCollectionTests(unittest.TestCase):
     def test_python_drivers_reach_the_collection_they_start_from(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         index = FakePythonIndex()
         trees, calls = {}, []

@@ -101,7 +101,7 @@ class _Index:
 class TornadoRouteTests(unittest.TestCase):
     def test_rules_name_their_handler_methods(self):
         from deepthought.service_contracts.tornado_routes import tornado_routes
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         sources = {"handlers.py": HANDLERS, "urls.py": URLS}
         parser = make_parser("python", ".py")

@@ -123,7 +123,11 @@ def scip_index(directory):
 class AppBuilderRouteTest(unittest.TestCase):
     def test_routes(self):
         self.maxDiff = None
-        from deepthought.syntax import extract, make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            extract,
+            make_parser,
+            parse_source,
+        )
 
         with (
             tempfile.TemporaryDirectory() as directory,

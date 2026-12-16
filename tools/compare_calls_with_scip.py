@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 
 import deepthought
-from deepthought.calls import resolve_calls
+from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
 
 
 def main():

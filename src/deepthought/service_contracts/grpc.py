@@ -18,7 +18,7 @@ import re
 
 from ..core.definition_files import in_directory, in_file
 from ..common.path_patterns import matches_any
-from ..syntax import identifier, make_parser
+from ..analysis.tools.tree_sitter.syntax import identifier, make_parser
 from .web import _js_modules
 
 # Generated code declares every service's stub and base class; it is not a

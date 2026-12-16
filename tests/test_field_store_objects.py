@@ -8,7 +8,8 @@ import asyncio
 import unittest
 from unittest import mock
 
-from deepthought import blast_radius, syntax
+from deepthought import blast_radius
+from deepthought.analysis.tools.tree_sitter import syntax
 from deepthought.blast_radius import FILLS_VALUE, _same_owner, _store_kinds
 
 

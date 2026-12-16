@@ -24,7 +24,7 @@ A ``<converter:name>`` is a path variable.
 
 import re
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .flask_views import _Reader, _arguments, _name_node, _walk
 from .folding import text
 from .http import join_paths

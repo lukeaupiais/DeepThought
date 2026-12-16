@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from deepthought.analysis.adapters.languages.typescript import callgraph as js_callgraph
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.engine import analyze_repository
 
 

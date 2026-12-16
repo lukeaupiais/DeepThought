@@ -18,7 +18,7 @@ puts it. ``{name:type}`` is a path variable.
 
 import re
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .folding import Folder, text
 from .http import HTTP_METHODS, PLACEHOLDER, join_paths
 from .model import HttpRoute, Unread

@@ -7,7 +7,7 @@ import json
 from typing import Iterable
 
 from .core.models import AnalysisResult, Definition, Reference
-from .syntax import identifier
+from .analysis.tools.tree_sitter.syntax import identifier
 
 # Changes to graph semantics require a new explicit contract, not a package bump.
 COMPOSER_VERSION = "1"

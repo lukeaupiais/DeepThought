@@ -62,7 +62,7 @@ class _Index:
 class ScriptReturnTests(unittest.TestCase):
     def test_a_helper_call_folds_to_what_the_helper_returns(self):
         from deepthought.service_contracts.script_returns import ScriptReturns
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         sources = {}
         for file, written in (("helper.ts", HELPER), ("caller.ts", CALLER)):

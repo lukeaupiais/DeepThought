@@ -104,7 +104,7 @@ client.subscribe(["a/b", "c/d"]);
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ClientTests(unittest.TestCase):
     def test_python(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         references = {
             ("m.py", "on_connect = self", 0, 0): PAHO + "on_connect().",
@@ -142,7 +142,7 @@ class ClientTests(unittest.TestCase):
         )
 
     def test_script(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         references = {
             ("c.ts", "subscribe({", 0, 0): MQTT_JS + "subscribe().",

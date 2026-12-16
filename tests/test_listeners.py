@@ -72,7 +72,7 @@ export const login = () => axios.post("http://localhost:4100/login", {});
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class ListenSiteTests(unittest.TestCase):
     def parse(self, language, suffix, text):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         content = text.encode()
         return make_parser(language, suffix).parse(content), content

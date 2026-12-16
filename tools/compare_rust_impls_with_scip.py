@@ -24,7 +24,7 @@ from pathlib import Path
 import re
 
 import deepthought
-from deepthought.inheritance import resolve_rust_impls
+from deepthought.analysis.tools.tree_sitter.inheritance import resolve_rust_impls
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

@@ -20,7 +20,7 @@ go-redis is read from the Go type checker's facts (``messaging.extract_go``).
 from pathlib import Path
 import re
 
-from ..syntax import make_parser
+from ..analysis.tools.tree_sitter.syntax import make_parser
 from . import nats, redis_lists, redis_streams
 from .http import PLACEHOLDER
 from .messaging import MessageUnread, _Sites, _walk

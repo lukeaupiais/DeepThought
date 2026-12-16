@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
-from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.engine import analyze_repository
 
 FILES = {

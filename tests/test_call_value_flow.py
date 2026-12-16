@@ -5,7 +5,11 @@ them."""
 import unittest
 
 from deepthought.result_text import _flow
-from deepthought.syntax import extract, extract_call_sites, make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    extract,
+    extract_call_sites,
+    make_parser,
+)
 
 
 def sites(language, suffix, source):

@@ -24,14 +24,14 @@ is retained in NOTICE and licenses/deepthought-original-MIT.txt.
 | libs/analysis/.../engine/data_access/graph_repository.py calls/imports (not exposed to agents in the original) | deepthought.graph_mcp + graph_cli | getFunctionCallers, getFunctionCalls, getFileImports, getFileImporters and explainEdge (see below) |
 | applications/unified-server/src/main.py `/api/v1/analysis/impact` (a chat prompt to the model) | GraphQueryService.get_impact/get_file_impact + graph_cli/graph_mcp | Bounded traversal of stored edges with each dependent's path and evidence; no model is asked (see below) |
 | applications/unified-server/src/main.py /api/v1/graph/query | deepthought.graph_queries + graph_cli/graph_mcp | Cypher execution, adapted to CLI and optional queryGraph MCP transport |
-| Original analyzer repository/file projection | deepthought.analysis_tools.tree_sitter | Repository -> CONTAINS -> File -> DEFINES -> declaration |
+| Original analyzer repository/file projection | deepthought.analysis.tools.tree_sitter.tool | Repository -> CONTAINS -> File -> DEFINES -> declaration |
 | libs/analysis/.../parsers/builders/relationship_builder.py edge `confidence` and `resolution_status` | deepthought.core.tools.evidence | Replaced by evidence type plus rule ID on every relationship (see below) |
-| libs/analysis/.../parsers/builders/import_processor.py import tracking | deepthought.syntax.extract_imports + deepthought.imports | Static import facts, then File -> IMPORTS -> File by declared rules (see below) |
-| libs/analysis/.../parsers/builders/relationship_builder.py CALLS | deepthought.syntax.extract_call_sites + deepthought.calls | Named call sites, then CALLS by name-binding rules, all `name_matched` (see below) |
-| libs/analysis/.../parsers/utils/base/core.py `create_containment_relationships` (parent `CONTAINS` child by `parent_qname`) | deepthought.analysis_tools.tree_sitter + GraphQueryService.get_members/get_owner | Declaration -> CONTAINS -> nested declaration from parse-tree spans under a registered `resolved` rule (see below) |
-| libs/analysis/.../parsers/utils/base/core.py `extract_inheritance_relationships` (INHERITS via `file_context.resolve_symbol`) | deepthought.syntax.extract_supertypes + deepthought.analysis.tools.scip.bases + deepthought.inheritance + GraphQueryService.get_base_types/get_subtypes | Declared bases, then INHERITS_FROM from the SCIP reference at each base (`resolved`), else by the call name-binding rules (`name_matched`); `get_class_hierarchy` follows classes and interfaces (see below) |
-| libs/analysis/.../parsers/core/language_detector.py and import_processor.py JavaScript/JSX handling | deepthought.syntax `LANGUAGES["javascript"]` + deepthought.imports JavaScript rules | Opt-in JavaScript/JSX declarations, ES module imports and calls; relative specifiers resolve only to analyzed files (see below) |
-| libs/analysis/.../parsers/utils/base/config.py `LanguageConfig["go"]` | deepthought.syntax `LANGUAGES["go"]` | Opt-in Go functions, receiver-named methods, named types and import facts; imports are not resolved to files (see below) |
+| libs/analysis/.../parsers/builders/import_processor.py import tracking | deepthought.analysis.tools.tree_sitter.syntax.extract_imports + deepthought.analysis.tools.tree_sitter.imports | Static import facts, then File -> IMPORTS -> File by declared rules (see below) |
+| libs/analysis/.../parsers/builders/relationship_builder.py CALLS | deepthought.analysis.tools.tree_sitter.syntax.extract_call_sites + deepthought.analysis.tools.tree_sitter.calls | Named call sites, then CALLS by name-binding rules, all `name_matched` (see below) |
+| libs/analysis/.../parsers/utils/base/core.py `create_containment_relationships` (parent `CONTAINS` child by `parent_qname`) | deepthought.analysis.tools.tree_sitter.tool + GraphQueryService.get_members/get_owner | Declaration -> CONTAINS -> nested declaration from parse-tree spans under a registered `resolved` rule (see below) |
+| libs/analysis/.../parsers/utils/base/core.py `extract_inheritance_relationships` (INHERITS via `file_context.resolve_symbol`) | deepthought.analysis.tools.tree_sitter.syntax.extract_supertypes + deepthought.analysis.tools.scip.bases + deepthought.analysis.tools.tree_sitter.inheritance + GraphQueryService.get_base_types/get_subtypes | Declared bases, then INHERITS_FROM from the SCIP reference at each base (`resolved`), else by the call name-binding rules (`name_matched`); `get_class_hierarchy` follows classes and interfaces (see below) |
+| libs/analysis/.../parsers/core/language_detector.py and import_processor.py JavaScript/JSX handling | deepthought.analysis.tools.tree_sitter.syntax `LANGUAGES["javascript"]` + deepthought.analysis.tools.tree_sitter.imports JavaScript rules | Opt-in JavaScript/JSX declarations, ES module imports and calls; relative specifiers resolve only to analyzed files (see below) |
+| libs/analysis/.../parsers/utils/base/config.py `LanguageConfig["go"]` | deepthought.analysis.tools.tree_sitter.syntax `LANGUAGES["go"]` | Opt-in Go functions, receiver-named methods, named types and import facts; imports are not resolved to files (see below) |
 | libs/analysis/.../tools/scip (indexing/indexer_runner.py, parsing/occurrence_processor.py) | deepthought.analysis.tools.scip.indexing + deepthought.analysis.tools.scip.tool + GraphQueryService.get_references/get_file_dependencies | Source-bound TypeScript index, Reference nodes, REFERENCES and file DEPENDS_ON edges with registered `resolved` rules instead of `confidence: 1.0` (see below) |
 | libs/analysis/.../tools/scip/transformation/enhanced_relationship_mapper.py `is_implementation` | deepthought.analysis.tools.scip.tool + GraphQueryService.get_implementations/get_supertypes | Symbol -> IMPLEMENTS -> Symbol under a registered `resolved` rule; the original's doc-keyword EXTENDS guess and TYPE_OF mapping are not ported (see below) |
 | libs/analysis/.../tools/api_contract (string-pattern endpoint detector with confidence tiers; client matching never implemented) | deepthought.service_contracts + deepthought.analysis_tools.service_contracts | HttpRoute nodes with HANDLES and REQUESTS edges from parsed Spring, Flask, FastAPI, Express and Go routes and client calls, linked by declared path-template rules instead of confidence scores (see below) |
@@ -164,7 +164,7 @@ exports). A nested pattern, default value, rest element or computed key binds
 none. It records `require()` in JavaScript files only, so the
 parser does too. Other dynamic loads, such as `importlib`, are not facts here. Calls are numbered
 apart from statements in their IDs, so each statement keeps the ID it had
-before calls were recorded. `deepthought.imports.resolve_imports`
+before calls were recorded. `deepthought.analysis.tools.tree_sitter.imports.resolve_imports`
 then matches specifiers against the analyzed files of the same result, without
 reading files, and TreeSitterTool writes File -> IMPORTS -> File for each link
 with the specifier, names, line, import ID and rule:
@@ -348,7 +348,7 @@ and indexes dropped (`f().g`, `new T().m`, `xs[].m`, `super.m`, `a?.b`,
 `f?.().m`), and a parenthesized receiver no name describes as `(…)`
 (`(a ? b : c).m()` is `(…).m`, `(a as T).m()` is `(…).m`); no name-binding
 rule reads these, so they stay unlinked unless a SCIP index links them. Other
-calls (`f()()`, `x[0]()`, `` `x`.trim() ``) are not recorded. `deepthought.calls.resolve_calls` matches names only,
+calls (`f()()`, `x[0]()`, `` `x`.trim() ``) are not recorded. `deepthought.analysis.tools.tree_sitter.calls.resolve_calls` matches names only,
 so every CALLS edge it yields is `name_matched`; shadowing at runtime, rebinding,
 inheritance and dynamic dispatch are not checked. Calls in files a SCIP index
 covers take their targets from the index instead (below); the original's SCIP
@@ -3299,7 +3299,7 @@ another name is taken only where an import of the file binds the written name
 to it, since scip-python follows `from m import *` re-exports to wrong
 symbols. Where the index records no reference at the base, or names a
 repository declaration these rules do not take, and in files no index covers,
-`deepthought.inheritance.resolve_supertypes` applies the call name-binding
+`deepthought.analysis.tools.tree_sitter.inheritance.resolve_supertypes` applies the call name-binding
 rules, whose INHERITS_FROM edges are `name_matched`:
 
 | Rule | Links |
@@ -11256,7 +11256,7 @@ file again.
 
 With a working copy (`DEEPTHOUGHT_WORKSPACE`), a raw Cypher answer also says
 whether a text search would find more than it does (`text_check` in JSON, a
-`Text check of 'name'` line in text, `deepthought.text_check`). Its subject is
+`Text check of 'name'` line in text, `deepthought.analysis.tools.tree_sitter.text_check`). Its subject is
 the declaration the result's links and chains end at (one or two names), else
 the declaration the query anchors on by file and line, else declarations its
 strings name. Every line of the analyzed files that names it as a whole

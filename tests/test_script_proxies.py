@@ -73,7 +73,7 @@ class _Index:
 
 
 def _sources(files):
-    from deepthought.syntax import make_parser
+    from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
     found = {}
     for file, text in files.items():

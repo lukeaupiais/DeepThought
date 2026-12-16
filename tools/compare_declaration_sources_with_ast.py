@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 from deepthought import analyze_repository
-from deepthought.analysis_tools.tree_sitter import _declaration_sources
+from deepthought.analysis.tools.tree_sitter.tool import _declaration_sources
 
 _DECLARATIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _HEADER = re.compile(rb"(?:async\s+)?(?:def|class)\s+")

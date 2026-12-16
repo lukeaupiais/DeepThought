@@ -4,7 +4,11 @@ parameter or request field a plan statement names (``plan_statements.gives``).""
 import unittest
 
 from deepthought.plan_statements import gives
-from deepthought.syntax import extract, extract_call_sites, make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    extract,
+    extract_call_sites,
+    make_parser,
+)
 
 
 def passes(language, suffix, source):

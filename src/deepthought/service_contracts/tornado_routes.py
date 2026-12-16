@@ -20,7 +20,7 @@ also answers the methods those answer (GET, and HEAD for static files). Tornado 
 
 import re
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .django_urls import _regex_path
 from .folding import Folder, text
 from .http import PLACEHOLDER, join_paths

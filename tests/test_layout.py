@@ -14,16 +14,15 @@ PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deepthought"
 # Modules at the package root that have not moved into their layer yet.
 LEGACY_ROOT = frozenset(
     """
-    answer_format arch_rules architecture_view blast_radius call_facts calls
+    answer_format arch_rules architecture_view blast_radius call_facts
     channel_sends checkout_cypher cli code_trace consistency contract_checks
     data_contracts data_view document_stores edge_coverage edit_check engine
     field_store_facts field_view generated_files grammar_gaps graph graph_cli
-    graph_map graph_mcp graph_queries impact_groups imports inheritance
-    layer_checks layers lens_view name_texts navigation plan_apply plan_check
-    plan_docs plan_gate plan_layer plan_loop plan_overlay plan_review
-    plan_session plan_shape plan_statements plan_verify plan_view query
-    query_guide result_text result_use scope_view syntax system_view
-    text_check view_server wire_values
+    graph_map graph_mcp graph_queries impact_groups layer_checks layers
+    lens_view name_texts navigation plan_apply plan_check plan_docs plan_gate
+    plan_layer plan_loop plan_overlay plan_review plan_session plan_shape
+    plan_statements plan_verify plan_view query query_guide result_text
+    scope_view system_view view_server wire_values
     """.split()
 )
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
@@ -116,6 +115,66 @@ KNOWN_EXCEPTIONS = {
         "deepthought.storage.graph.write_coordinator",
         "deepthought.analysis.tools.components.tool",
     ): "the write coordinator belongs to the analysis engine and moves there",
+    (
+        "deepthought.analysis.tools.tree_sitter.calls",
+        "deepthought.analysis.adapters.languages.typescript.modules",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.syntax",
+        "deepthought.analysis.adapters.frameworks.svelte.sfc",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.syntax",
+        "deepthought.analysis.adapters.frameworks.vue.sfc",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.frameworks.fastapi.dependencies",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.frameworks.pytest.fixtures",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.go.callgraph",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.go.interfaces",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.go.types_implements",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.python.ast_facts",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.python.pyright_calls",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.python.runtime",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.python.value_calls",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.typescript.callgraph",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.typescript.implements",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
+    (
+        "deepthought.analysis.tools.tree_sitter.tool",
+        "deepthought.analysis.adapters.languages.typescript.modules",
+    ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
 }
 
 

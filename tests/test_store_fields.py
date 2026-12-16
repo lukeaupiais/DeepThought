@@ -47,7 +47,7 @@ IF = b"""function ui(state, action) {
 
 
 def _parse(content):
-    from deepthought.syntax import make_parser
+    from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
     return make_parser("typescript", ".ts").parse(content)
 

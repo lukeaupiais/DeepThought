@@ -29,7 +29,7 @@ from .core.models import (
     Supertype,
     is_relative_file,
 )
-from .syntax import (
+from .analysis.tools.tree_sitter.syntax import (
     DEFAULT_LANGUAGES,
     LANGUAGES,
     extract,

@@ -32,7 +32,7 @@ export function f(id: string, err: any) {
 class ErrorCodeSitesTests(unittest.TestCase):
     def test_sites(self):
         from deepthought.service_contracts import error_codes
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         tree = make_parser("typescript", ".ts").parse(SOURCE)
         found = error_codes.sites(tree, SOURCE, "a.ts")

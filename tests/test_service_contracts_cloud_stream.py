@@ -625,7 +625,7 @@ public class Integration {
 class HelperBindingTests(unittest.TestCase):
     def test_bindings_through_private_helpers(self):
         from deepthought.service_contracts.cloud_stream import extract_stream
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         content = HELPERS.encode()
         tree = make_parser("java", ".java").parse(content)

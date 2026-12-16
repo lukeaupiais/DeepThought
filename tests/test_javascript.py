@@ -10,7 +10,7 @@ import unittest
 import deepthought
 from deepthought import analyze_repository
 from deepthought.core.models import AnalysisResult
-from deepthought.calls import (
+from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_IMPORTED_NAME,
     CALL_TS_COMPILER_EXPORT,
     CALL_TS_EXPORT_CONFLICT,
@@ -18,10 +18,8 @@ from deepthought.calls import (
     CALL_SELF_METHOD,
     resolve_calls,
 )
-from deepthought.imports import (
-    resolve_imports,
-)
-from deepthought.syntax import identifier
+from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
 from deepthought.analysis.adapters.languages.typescript.modules import (
     TYPESCRIPT_COMPILER_MODULE,
     with_compiler_modules,

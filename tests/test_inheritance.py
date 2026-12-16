@@ -10,7 +10,7 @@ import unittest
 from deepthought import analyze_repository
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.core.tools.evidence import registered_rules
-from deepthought.inheritance import (
+from deepthought.analysis.tools.tree_sitter.inheritance import (
     BASE_IMPORTED_NAME,
     BASE_LEXICAL_NAME,
     BASE_MODULE_ATTRIBUTE,

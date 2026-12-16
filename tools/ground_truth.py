@@ -632,7 +632,10 @@ DISAGREEMENT_COLUMNS = (
 def score(result, truth, examples=10, resolutions=None):
     """Judge every engine call resolution (``resolutions``, by default the
     parser's) against expected calls."""
-    from deepthought.calls import CALL_TS_DECLARATION_FILE, resolve_calls
+    from deepthought.analysis.tools.tree_sitter.calls import (
+        CALL_TS_DECLARATION_FILE,
+        resolve_calls,
+    )
 
     positions, indexed = truth
     expected = {
@@ -1480,7 +1483,7 @@ def missing_requirements(manifest, names=(), scip=False):
     """
     import importlib.util
 
-    from deepthought.syntax import LANGUAGES
+    from deepthought.analysis.tools.tree_sitter.syntax import LANGUAGES
 
     def selected(corpus):
         return not names or corpus["name"] in names
@@ -1569,7 +1572,7 @@ def score_scip_calls(corpus, workspace, cache, result, expected, examples=10):
     py_check_truth.py) judge the indexer."""
     # As TreeSitterTool binds them: pyright answers the Python calls the
     # index gets wrong.
-    from deepthought.analysis_tools.tree_sitter import _bind
+    from deepthought.analysis.tools.tree_sitter.tool import _bind
 
     indexes = engine_indexes(corpus, workspace, cache, scip_languages(corpus))
     binding = _bind(result, indexes, workspace)
@@ -1984,7 +1987,7 @@ def score_imports(result, truth, workspace, directory=False, examples=10):
     outside the repository. Recall is over truth lines with a repository
     target: found when an import spanning the line links to one of them.
     """
-    from deepthought.imports import resolve_imports
+    from deepthought.analysis.tools.tree_sitter.imports import resolve_imports
 
     expected, indexed = truth
     # JavaScript and TypeScript imports as the engine resolves them: by the
@@ -2056,7 +2059,7 @@ def score_inherits(result, truth, examples=10):
     otherwise. Recall is the share of in-repository truth edges the links
     reach.
     """
-    from deepthought.inheritance import resolve_supertypes
+    from deepthought.analysis.tools.tree_sitter.inheritance import resolve_supertypes
 
     positions, _ = truth
     by_id = {d.id: d for d in result.definitions}
@@ -2148,7 +2151,7 @@ def score_inherits(result, truth, examples=10):
 
 def call_rules():
     """The evidence rules call resolution can name."""
-    from deepthought import calls
+    from deepthought.analysis.tools.tree_sitter import calls
     from deepthought.core.tools.evidence import registered_rules
 
     rules = registered_rules()
@@ -2383,7 +2386,7 @@ def main(argv=None):
             # Calls bound from SCIP indexes of the workspace. Truth derived
             # from the same indexer checks the binding, not the indexer.
             import deepthought
-            from deepthought.analysis_tools.tree_sitter import _bind
+            from deepthought.analysis.tools.tree_sitter.tool import _bind
 
             binding = _bind(
                 result,

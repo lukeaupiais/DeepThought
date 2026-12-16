@@ -204,7 +204,7 @@ from ..service_contracts.web import (
     typed_python_routers,
     python_router_parameters,
 )
-from ..syntax import identifier, make_parser, script_source
+from ..analysis.tools.tree_sitter.syntax import identifier, make_parser, script_source
 from ..core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
 from ..core.tools.contracts import (
     NodeData,

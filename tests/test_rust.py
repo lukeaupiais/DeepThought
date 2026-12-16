@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from deepthought import analyze_repository
-from deepthought.imports import (
+from deepthought.analysis.tools.tree_sitter.imports import (
     RUST_CRATE_ROOT,
     RUST_EXTERN_CRATE,
     RUST_MODULE_FILE,
@@ -19,7 +19,7 @@ from deepthought.imports import (
     resolve_imports,
 )
 from deepthought.analysis_tools import TreeSitterTool
-from deepthought.calls import (
+from deepthought.analysis.tools.tree_sitter.calls import (
     RUST_CALL_ASSOCIATED,
     RUST_CALL_ENUM_VARIANT,
     RUST_CALL_LOCAL_ITEM,
@@ -29,7 +29,7 @@ from deepthought.calls import (
     RUST_CALL_TYPED_RECEIVER,
     resolve_calls,
 )
-from deepthought.inheritance import (
+from deepthought.analysis.tools.tree_sitter.inheritance import (
     RUST_IMPL_TRAIT,
     RUST_IMPL_TYPE,
     RUST_SUPERTRAIT,

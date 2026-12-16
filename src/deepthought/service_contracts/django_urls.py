@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover
     import sre_constants as _sre_constants
     import sre_parse as _sre_parse
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .drf_routers import DrfRouters
 from .folding import Folder, name_at, text
 from .http import ANY_METHOD, PLACEHOLDER, join_paths

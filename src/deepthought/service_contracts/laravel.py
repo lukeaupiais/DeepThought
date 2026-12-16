@@ -29,7 +29,7 @@ the file's ``use`` imports, else by its unique short name.
 import posixpath
 import re
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .http import ANY_METHOD, PLACEHOLDER
 from .model import HttpRoute, Unread
 

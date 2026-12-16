@@ -38,7 +38,7 @@ class ThisMethodTests(unittest.TestCase):
     def test_methods_returning_one_expression_fold(self):
         from deepthought.service_contracts.folding import Folder, _returned
         from deepthought.service_contracts.http import PLACEHOLDER
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         content = CLIENT.encode()
         tree = make_parser("typescript", ".ts").parse(content)

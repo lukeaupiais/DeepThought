@@ -21,7 +21,7 @@ import posixpath
 import re
 from pathlib import PurePosixPath
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .folding import Folder, text
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER
 from .model import HttpRoute, Unread

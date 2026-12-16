@@ -24,7 +24,7 @@ from pathlib import Path
 import re
 
 import deepthought
-from deepthought.calls import resolve_calls
+from deepthought.analysis.tools.tree_sitter.calls import resolve_calls
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

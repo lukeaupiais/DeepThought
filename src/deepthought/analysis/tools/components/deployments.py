@@ -491,7 +491,7 @@ def _holds_code(root, source, package_roots, limit=_CODE_SCAN_LIMIT):
     package roots of their own. A folder too large to look through holds
     code."""
     from deepthought.common.walk import SKIPPED_DIRECTORIES
-    from deepthought.syntax import LANGUAGES
+    from deepthought.analysis.tools.tree_sitter.syntax import LANGUAGES
 
     path = Path(root) / source
     if not path.is_dir():

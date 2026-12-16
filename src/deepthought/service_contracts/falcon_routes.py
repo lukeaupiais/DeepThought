@@ -15,7 +15,7 @@ parameters. Falcon has no mounting, so the template is the path.
 
 import re
 
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .folding import Folder, text
 from .http import PLACEHOLDER, join_paths
 from .model import HttpRoute, Unread

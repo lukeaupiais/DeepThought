@@ -26,7 +26,7 @@ Guzzle does (RFC 3986); and ``Http::...->get($url)`` chains on Laravel's
 import re
 
 from ..core.definition_files import in_file
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .http import ANY_METHOD, PLACEHOLDER, join_paths
 from .laravel import _array, _chain, _uses
 from .model import HttpRequest, HttpRoute, Unread

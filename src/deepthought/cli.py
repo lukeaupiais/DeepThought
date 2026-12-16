@@ -10,7 +10,7 @@ from threading import Event
 
 from .consistency import check_source_consistency
 from .engine import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, analyze_repository
-from .syntax import DEFAULT_LANGUAGES
+from .analysis.tools.tree_sitter.syntax import DEFAULT_LANGUAGES
 from .analysis.tools.scip.ingest import ingest_scip
 from .graph import GraphSnapshot, compose_graph
 from .query import QueryRequest, query_graph

@@ -25,18 +25,18 @@ module symbol is a file's namespace (``src/`a.ts`/``), or an ambient module
 a declaration file declares (`` `buffer.d.ts`/`"node:buffer"`/ ``); external
 modules name their npm package and version (``@types/node 22.10.1``).
 
-Files no index covers keep the path rules (``deepthought.imports``), and so
-do Python relative imports everywhere: scip-python 0.6.8 names the module of
-``from .models import X`` by the written remainder alone (`` `models`/__init__: ``),
-which matches another project's top-level ``models`` or nothing, while the
-relative path rule is the language's own definition. A Python from-import of
-an in-repository package also keeps the path rule's links to the submodules
-it names (``from flask import json``), which the index records as attributes
-of the package. An import in a covered file with no module reference keeps a
-path rule's links if it has them (a side-effect import of a stylesheet has no
-symbol to reference); otherwise it is unresolved (``scip_no_occurrence``):
-the tooling found no module for it, for example a dependency that is not
-installed.
+Files no index covers keep the path rules
+(``deepthought.analysis.tools.tree_sitter.imports``), and so do Python relative
+imports everywhere: scip-python 0.6.8 names the module of ``from .models import
+X`` by the written remainder alone (`` `models`/__init__: ``), which matches
+another project's top-level ``models`` or nothing, while the relative path rule
+is the language's own definition. A Python from-import of an in-repository
+package also keeps the path rule's links to the submodules it names (``from
+flask import json``), which the index records as attributes of the package. An
+import in a covered file with no module reference keeps a path rule's links if
+it has them (a side-effect import of a stylesheet has no symbol to reference);
+otherwise it is unresolved (``scip_no_occurrence``): the tooling found no
+module for it, for example a dependency that is not installed.
 """
 
 import json
@@ -46,7 +46,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from deepthought.imports import (
+from deepthought.analysis.tools.tree_sitter.imports import (
     PYTHON_FROM_IMPORT_SUBMODULE,
     ImportLink,
     ImportResolution,

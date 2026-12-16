@@ -44,7 +44,7 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import re
 
-from .syntax import make_parser, parse_source
+from .analysis.tools.tree_sitter.syntax import make_parser, parse_source
 
 PROTOCOL = "wire-value"
 RULE_ID = "wire_values.same-key-and-text"

@@ -77,7 +77,7 @@ class FakeIndex:
 @unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
 class ScriptAddressTests(unittest.TestCase):
     def test_addresses_of_clients_built_directly_and_through_a_factory(self):
-        from deepthought.syntax import make_parser
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
         files = {
             "db/client.ts": CLIENT,

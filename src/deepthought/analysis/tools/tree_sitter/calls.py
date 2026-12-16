@@ -22,8 +22,10 @@ from .imports import (
     c_include_target,
     resolve_imports,
 )
-from .core.models import AnalysisResult, Definition
-from .analysis.adapters.languages.typescript.modules import is_declaration_file
+from deepthought.core.models import AnalysisResult, Definition
+from deepthought.analysis.adapters.languages.typescript.modules import (
+    is_declaration_file,
+)
 
 CALL_LEXICAL_NAME = "tree-sitter.call-lexical-name"
 CALL_IMPORTED_NAME = "tree-sitter.call-imported-name"
@@ -421,8 +423,8 @@ def _java_platform():
     the Java plugin's ``platform_types.json`` (see
     tools/JavaPlatformTypes.java)."""
     data = json.loads(
-        resources.files(__package__)
-        .joinpath("analysis/adapters/languages/java/platform_types.json")
+        resources.files("deepthought.analysis.adapters.languages.java")
+        .joinpath("platform_types.json")
         .read_text("utf-8")
     )
     return frozenset(data["packages"]), {

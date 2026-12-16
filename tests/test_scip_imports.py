@@ -25,7 +25,7 @@ def write(root, files):
 class PythonImportTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         # The FastAPI template's layout: the project is backend/, so its
         # package `app` imports as `app`, not `backend.app`.
@@ -156,7 +156,7 @@ class ShadowedPackageTest(unittest.TestCase):
         import os
         import subprocess
 
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
         from deepthought.analysis.tools.scip.ingest import ingest_scip
 
         with tempfile.TemporaryDirectory() as scratch:
@@ -239,7 +239,7 @@ def _imports(output, source):
 )
 class ScriptImportTest(unittest.TestCase):
     def test_packages_files_and_ambient_modules(self):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         def package(name, version, declaration):
             return {
@@ -335,7 +335,7 @@ class ScriptImportTest(unittest.TestCase):
         )
 
     def test_files_the_analysis_left_out_are_not_link_targets(self):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         # The index's project covers the whole tsconfig; the analysis skips
         # one file (as a scenario excluding a path does).
@@ -389,7 +389,7 @@ class ScriptImportTest(unittest.TestCase):
 )
 class GoImportTest(unittest.TestCase):
     def test_module_packages_link_and_others_name_their_module(self):
-        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+        from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
             write(

@@ -208,7 +208,10 @@ class SubjectTests(unittest.TestCase):
 @unittest.skipUnless(PYTHON, "tree-sitter Python grammar is not installed")
 class PythonNatsTests(unittest.TestCase):
     def test_python_endpoints(self):
-        from deepthought.syntax import make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            make_parser,
+            parse_source,
+        )
 
         tree = parse_source(make_parser("python", ".py"), "python", ".py", PY_SOURCE)
         lines = {

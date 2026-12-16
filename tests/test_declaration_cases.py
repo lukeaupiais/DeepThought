@@ -187,7 +187,11 @@ class DeclarationTests(unittest.TestCase):
         )
 
     def test_signature_recovery_reads_only_blanks_before_errors(self):
-        from deepthought.syntax import _error_rows, make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            _error_rows,
+            make_parser,
+            parse_source,
+        )
 
         parser = make_parser("typescript", ".ts")
         for text, errors in (
@@ -235,7 +239,11 @@ class DeclarationTests(unittest.TestCase):
                     )
 
     def test_tagged_template_type_arguments_are_read_as_blanks(self):
-        from deepthought.syntax import _error_rows, make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            _error_rows,
+            make_parser,
+            parse_source,
+        )
 
         for suffix in (".ts", ".tsx"):
             parser = make_parser("typescript", suffix)

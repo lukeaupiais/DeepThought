@@ -132,7 +132,11 @@ def analyze(indexed, files=FILES, occurrences=OCCURRENCES):
             for r in output.relationships
             if r.type == "HANDLES"
         )
-        from deepthought.syntax import extract, make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            extract,
+            make_parser,
+            parse_source,
+        )
 
         names = {}
         for path, text in files.items():

@@ -11,7 +11,7 @@ import unittest
 from deepthought import AnalysisResult, analyze_repository
 from deepthought.core.models import CallSite, Definition
 from deepthought.analysis_tools import TreeSitterTool
-from deepthought.calls import (
+from deepthought.analysis.tools.tree_sitter.calls import (
     CALL_SELF_METHOD,
     JAVA_ENCLOSING_METHOD,
     JAVA_FIELD_ARGUMENT,
@@ -30,8 +30,11 @@ from deepthought.calls import (
     name_bindings,
     resolve_calls,
 )
-from deepthought.inheritance import JAVA_BASE_TYPE, resolve_supertypes
-from deepthought.imports import (
+from deepthought.analysis.tools.tree_sitter.inheritance import (
+    JAVA_BASE_TYPE,
+    resolve_supertypes,
+)
+from deepthought.analysis.tools.tree_sitter.imports import (
     JAVA_PACKAGE_MEMBER,
     JAVA_SAME_SOURCE_ROOT,
     resolve_imports,

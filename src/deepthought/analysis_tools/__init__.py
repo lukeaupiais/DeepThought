@@ -8,7 +8,7 @@ from ..core.tools.contracts import (
     ToolExecutionMetadata,
 )
 from ..core.tools.registry import ToolRegistry, register_tool, tool_registry
-from .tree_sitter import TreeSitterTool
+from ..analysis.tools.tree_sitter.tool import TreeSitterTool
 from ..analysis.tools.scip.tool import ScipAnalysisTool
 from ..analysis.tools.components.tool import ComponentsTool
 from .data_contracts import DataContractTool

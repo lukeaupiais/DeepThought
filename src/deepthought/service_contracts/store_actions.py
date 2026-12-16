@@ -452,7 +452,7 @@ def _returned_lines(function, content):
     """The lines whose values reach what ``function`` returns (its return
     statements' own lines and the assignments they read, element by
     element); () for anything but a function."""
-    from ..syntax import _return_sources, _value_sources
+    from ..analysis.tools.tree_sitter.syntax import _return_sources, _value_sources
 
     if function.type not in _FUNCTIONS:
         return ()

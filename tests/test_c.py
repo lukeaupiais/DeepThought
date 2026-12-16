@@ -7,10 +7,20 @@ import tempfile
 import unittest
 
 from deepthought import analyze_repository
-from deepthought.calls import C_CALL_EXTERNAL, C_CALL_STATIC, resolve_calls
-from deepthought.imports import C_INCLUDE_RELATIVE, resolve_imports
+from deepthought.analysis.tools.tree_sitter.calls import (
+    C_CALL_EXTERNAL,
+    C_CALL_STATIC,
+    resolve_calls,
+)
+from deepthought.analysis.tools.tree_sitter.imports import (
+    C_INCLUDE_RELATIVE,
+    resolve_imports,
+)
 from deepthought.core.models import AnalysisResult
-from deepthought.syntax import declaration_sources, make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    declaration_sources,
+    make_parser,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_c"

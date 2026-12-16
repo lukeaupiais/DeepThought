@@ -37,7 +37,7 @@ import re
 from ..core.definition_files import in_file
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
-from ..syntax import decorated_members, identifier
+from ..analysis.tools.tree_sitter.syntax import decorated_members, identifier
 from .folding import ALTERNATIVES, ITEMS, Folder, config_reader, lists_fold, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls

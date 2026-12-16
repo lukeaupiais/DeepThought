@@ -123,7 +123,11 @@ def scip_index(directory):
 @unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
 class FlaskViewTest(unittest.TestCase):
     def test_views_registered_in_code(self):
-        from deepthought.syntax import extract, make_parser, parse_source
+        from deepthought.analysis.tools.tree_sitter.syntax import (
+            extract,
+            make_parser,
+            parse_source,
+        )
 
         with (
             tempfile.TemporaryDirectory() as directory,

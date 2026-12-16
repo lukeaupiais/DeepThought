@@ -12,7 +12,7 @@ import unittest
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis.adapters.languages.typescript import facts as ts_facts
 from deepthought.service_contracts.script_constants import angular_defines
-from deepthought.syntax import make_parser
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 from typescript_ready import needs_typescript
 
 READY = (

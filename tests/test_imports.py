@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import deepthought
 from deepthought import analyze_repository
-from deepthought.imports import (
+from deepthought.analysis.tools.tree_sitter.imports import (
     PYTHON_ABSOLUTE_MODULE,
     PYTHON_FROM_IMPORT_SUBMODULE,
     PYTHON_RELATIVE_MODULE,

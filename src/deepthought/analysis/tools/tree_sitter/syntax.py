@@ -12,8 +12,8 @@ from pathlib import PurePosixPath
 import re
 import threading
 
-from .analysis.tools.tree_sitter import embedded_scripts
-from .core.models import (
+from . import embedded_scripts
+from deepthought.core.models import (
     CallSite,
     Definition,
     ImplBlock,
@@ -26,7 +26,7 @@ LANGUAGES = {
     "python": ((".py",), "tree_sitter_python", "language"),
     "typescript": (
         # A Vue or Svelte component is read as its script blocks
-        # (deepthought.analysis.adapters.frameworks.vue.sfc, deepthought.analysis.adapters.frameworks.svelte.sfc).
+        # (the Vue and Svelte framework plugins' sfc modules).
         (".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"),
         "tree_sitter_typescript",
         "language_typescript",
@@ -928,11 +928,11 @@ def component_reader(file):
     ``.vue``, ``svelte_sfc`` for ``.svelte``), or None for any other file."""
     file = str(file)
     if file.endswith(".vue"):
-        from .analysis.adapters.frameworks.vue import sfc as vue_sfc
+        from deepthought.analysis.adapters.frameworks.vue import sfc as vue_sfc
 
         return vue_sfc
     if file.endswith(".svelte"):
-        from .analysis.adapters.frameworks.svelte import sfc as svelte_sfc
+        from deepthought.analysis.adapters.frameworks.svelte import sfc as svelte_sfc
 
         return svelte_sfc
     return None

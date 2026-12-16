@@ -2108,7 +2108,7 @@ _UNRESOLVED_CONFIG = re.compile(r"error TS6053: File '([^']+)' not found")
 
 
 def _extends_of(config):
-    from deepthought.syntax import _strip_jsonc
+    from deepthought.analysis.tools.tree_sitter.syntax import _strip_jsonc
 
     try:
         data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
@@ -2411,7 +2411,7 @@ def _selects_everything(config):
     """Whether a tsconfig.json compiles every file below its directory: it
     names no ``files``, ``include`` or ``references``, and extends no other
     configuration that could."""
-    from deepthought.syntax import _strip_jsonc
+    from deepthought.analysis.tools.tree_sitter.syntax import _strip_jsonc
 
     try:
         data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
@@ -2426,7 +2426,7 @@ def _selects_nothing(config):
     """Whether a tsconfig.json names no file to compile: an empty ``files``
     list and neither ``include`` nor ``references`` (nor an ``extends`` that
     could give them)."""
-    from deepthought.syntax import _strip_jsonc
+    from deepthought.analysis.tools.tree_sitter.syntax import _strip_jsonc
 
     try:
         data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))

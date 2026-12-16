@@ -51,8 +51,8 @@ from . import plan_overlay as ov
 from . import plan_shape as shape
 from . import plan_statements as st
 from . import plan_session as ps
-from . import result_use as result_use_mod
-from .result_use import result_use, value_flow
+from .analysis.tools.tree_sitter import result_use as result_use_mod
+from .analysis.tools.tree_sitter.result_use import result_use, value_flow
 
 VERDICTS = ("change", "covered", "not_affected")
 BRANCHES = ("draft", "main")

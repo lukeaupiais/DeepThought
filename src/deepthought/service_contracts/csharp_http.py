@@ -27,7 +27,7 @@ as ``http://``); with no base it is a path under an unknown base.
 import re
 
 from ..core.definition_files import in_file
-from ..syntax import identifier
+from ..analysis.tools.tree_sitter.syntax import identifier
 from .http import PLACEHOLDER
 from .model import HttpRequest
 

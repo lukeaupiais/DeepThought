@@ -42,7 +42,12 @@ from pathlib import PurePosixPath
 
 from deepthought.core.models import AnalysisResult
 from .calls import _declaration, _IndexView, _key, _Lines, _to_index, _to_utf8
-from deepthought.syntax import LANGUAGES, make_parser, parse_source, script_source
+from deepthought.analysis.tools.tree_sitter.syntax import (
+    LANGUAGES,
+    make_parser,
+    parse_source,
+    script_source,
+)
 
 USES_TYPE = "USES_TYPE"
 REFERENCES_FUNCTION = "REFERENCES_FUNCTION"
@@ -850,7 +855,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
     them) give the declarations of ``result``; ``root`` holds the sources."""
     from pathlib import Path
 
-    from deepthought.syntax import identifier
+    from deepthought.analysis.tools.tree_sitter.syntax import identifier
 
     root = Path(root)
     lines = _Lines(root)
