@@ -431,6 +431,10 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.tools.service_contracts.tool",
         "deepthought.analysis.adapters.frameworks.ts_rest.contracts",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
+    (
+        "deepthought.analysis.tools.service_contracts.tool",
+        "deepthought.analysis.adapters.frameworks.temporal.queues",
+    ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
 
 

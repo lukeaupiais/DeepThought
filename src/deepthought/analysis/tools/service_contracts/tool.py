@@ -113,8 +113,8 @@ from . import (
     store_slices,
     python_signals,
     python_sockets,
-    temporal_queues,
 )
+from deepthought.analysis.adapters.frameworks.temporal import queues as temporal_queues
 from deepthought.analysis.adapters.frameworks.faust import streams as faust_streams
 from deepthought.analysis.adapters.frameworks.faststream import (
     brokers as faststream_brokers,
