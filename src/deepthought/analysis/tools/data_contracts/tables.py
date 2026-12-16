@@ -1483,11 +1483,12 @@ def statement_columns(statement, schema):
     return tuple(dict.fromkeys(state.uses)), complete
 
 
-def statement_outputs(statement, schema):
-    """The columns of the row a statement returns, in order: for each
-    output of its outermost SELECT (or RETURNING list), the (table key,
-    column) it passes on unchanged, through aliases and derived tables,
-    or None for a computed value. ``schema`` is as statement_columns', so
+def statement_row(statement, schema):
+    """The row a statement returns, in order: for each output of its
+    outermost SELECT (or RETURNING list), (name, column), the name the row
+    gives it (its alias, else the column's name) and the (table key,
+    column) it passes on unchanged, through aliases and derived tables, or
+    None for a computed value. ``schema`` is as statement_columns', so
     a ``*`` expands to the known columns. None for a statement sqlglot did
     not read, that returns no row, or whose paths (``alternatives``)
     return different rows."""
@@ -1499,7 +1500,7 @@ def statement_outputs(statement, schema):
     from sqlglot.schema import MappingSchema
 
     if statement is not None and statement.alternatives:
-        found = {statement_outputs(s, schema) for s in statement.alternatives}
+        found = {statement_row(s, schema) for s in statement.alternatives}
         return found.pop() if len(found) == 1 else None
     if statement is None or statement.reader != "sqlglot" or not statement.text:
         return None
@@ -1538,16 +1539,19 @@ def statement_outputs(statement, schema):
         names = {target.name, target.alias_or_name}
         outputs = []
         for item in returning.expressions:
+            name = item.alias_or_name
             item = item.unalias()
             if isinstance(item, exp.Star):
-                outputs += [(key(target), c) for c in schema.get(key(target), ())]
+                outputs += [(c, (key(target), c)) for c in schema.get(key(target), ())]
             elif isinstance(item, exp.Column) and (
                 not item.table or item.table in names
             ):
-                outputs.append((key(target), column_key(item)))
+                outputs.append((name, (key(target), column_key(item))))
             else:
-                outputs.append(None)
-        return tuple(outputs) if all(o is None or o[1] for o in outputs) else None
+                outputs.append((name, None))
+        if any(column is not None and not column[1] for _, column in outputs):
+            return None
+        return tuple(outputs)
     if not isinstance(tree, exp.Select):
         return None
     try:
@@ -1573,7 +1577,15 @@ def statement_outputs(statement, schema):
 
     if any(isinstance(p.unalias(), exp.Star) for p in tree.expressions):
         return None  # a * qualify could not expand: a table's columns unknown
-    return tuple(output(scope, p) for p in tree.expressions)
+    return tuple((p.alias_or_name, output(scope, p)) for p in tree.expressions)
+
+
+def statement_outputs(statement, schema):
+    """The columns of the row a statement returns, in order (statement_row
+    without the names): None where an output is a computed value; None
+    for a statement whose row is not known."""
+    row = statement_row(statement, schema)
+    return None if row is None else tuple(column for _, column in row)
 
 
 class _Columns:
@@ -14208,6 +14220,87 @@ TYPEORM_QUERY_SYMBOL = re.compile(
 )
 
 
+def script_row_types(tree):
+    """{(line, column) of a JavaScript or TypeScript call (as
+    extract_script_sql places it): ((line, UTF-8 byte column), ...) of
+    each type named in its first type argument}: the row type a driver's
+    generic query method types its rows with (node-postgres'
+    query<Row>, mysql2's query<Row[]>, postgres.js' sql<Row[]>`...`).
+    Arrays (Row[], Array<Row>, ReadonlyArray<Row>), parentheses and
+    intersections (Row & RowDataPacket) are looked through."""
+    found = {}
+    for call in _descendants(tree.root_node, "call_expression"):
+        typed = call.child_by_field_name("type_arguments")
+        first = next(
+            (c for c in (typed.named_children if typed else ()) if c.type != "comment"),
+            None,
+        )
+        names = []
+        stack = [first] if first is not None else []
+        while stack:
+            node = stack.pop()
+            if node.type == "type_identifier":
+                names.append(node)
+            elif node.type == "generic_type":
+                inner = node.child_by_field_name("type_arguments")
+                stack.extend(reversed(inner.named_children) if inner else ())
+            elif node.type in (
+                "array_type",
+                "parenthesized_type",
+                "intersection_type",
+                "readonly_type",
+            ):
+                stack.extend(reversed(node.named_children))
+        if names:
+            found[(call.start_point.row + 1, call.start_point.column)] = tuple(
+                (n.start_point.row + 1, n.start_point.column) for n in names
+            )
+    return found
+
+
+def script_type_fields(tree, line, column):
+    """[(property name, line)] of the TypeScript interface, object type
+    alias or class whose name is at ``line`` and UTF-8 byte ``column``;
+    None when no such declaration is there. Computed, quoted-with-escapes
+    and method members are left out."""
+    point = (line - 1, column)
+    node = tree.root_node.named_descendant_for_point_range(point, point)
+    declaration = node.parent if node is not None else None
+    if declaration is None or declaration.child_by_field_name("name") != node:
+        return None
+    body = declaration.child_by_field_name(
+        "value" if declaration.type == "type_alias_declaration" else "body"
+    )
+    if (
+        declaration.type
+        not in (
+            "interface_declaration",
+            "type_alias_declaration",
+            "class_declaration",
+        )
+        or body is None
+        or body.type not in ("object_type", "interface_body", "class_body")
+    ):
+        return None
+    fields = []
+    for member in body.named_children:
+        if member.type not in ("property_signature", "public_field_definition"):
+            continue
+        name = member.child_by_field_name("name")
+        if name is None or name.type not in (
+            "property_identifier",
+            "string",
+        ):
+            continue
+        text = name.text.decode("utf-8", "replace")
+        if name.type == "string":
+            text = text[1:-1]
+            if "\\" in text:
+                continue
+        fields.append((text, member.start_point.row + 1))
+    return fields
+
+
 def extract_script_sql(tree, content, file, definitions, references=None):
     """SQL that one JavaScript or TypeScript file passes to a Node driver's
     query method, in a file importing a SQL driver or knex
@@ -14247,6 +14340,14 @@ def extract_script_sql(tree, content, file, definitions, references=None):
                 )
             )
             continue
+        if (
+            function is not None
+            and function.type == "await_expression"
+            and function.named_children
+        ):
+            # The TypeScript grammar reads `await db.query<Row>(...)` as a
+            # call of `await db.query`: the awaited member is the method.
+            function = function.named_children[0]
         if function is None or function.type != "member_expression":
             continue
         name = function.child_by_field_name("property")

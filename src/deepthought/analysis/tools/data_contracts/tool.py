@@ -82,6 +82,9 @@ from .tables import (
     drizzle_spread_columns,
     statement_columns,
     statement_outputs,
+    statement_row,
+    script_row_types,
+    script_type_fields,
     statement_tables,
     app_config_label,
     alembic_order,
@@ -1038,6 +1041,22 @@ GO_ROW_SCAN_RULE = register_rule(
         "(SELECT list or RETURNING, aliases and derived tables followed, * "
         "expanded from the table's known columns); a computed value maps no "
         "column, and a Scan whose argument count differs maps nothing.",
+    )
+)
+SCRIPT_ROW_TYPE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.script-row-type",
+        "resolved",
+        "A JavaScript or TypeScript call linked by script-sql or typeorm-sql "
+        "names its row type in its first type argument (node-postgres' "
+        "query<Row>, mysql2's query<Row[]>, a tagged sql<Row[]>`...`; "
+        "arrays, parentheses and intersections looked through), a SCIP index "
+        "resolves that name to an interface, object type alias or class of "
+        "the repository, and one of its properties is named as an output of "
+        "the statement: the driver gives each row a property per output, "
+        "named as the database names it (the alias, else the column). "
+        "sqlglot's optimizer gives the outputs and the column each passes on "
+        "unchanged; a computed value maps no column.",
     )
 )
 GORM_COLUMN_RULE = register_rule(
@@ -3750,6 +3769,74 @@ class DataContractTool(AnalysisTool):
                         labels=("DbColumn", "Contract"),
                     )
 
+        script_tree_of = {file: tree for file, _, tree in script_trees}
+        row_types = {}
+
+        def typed_rows(item):
+            """MAPS_COLUMN edges from the type a JavaScript or TypeScript
+            driver call types its rows with (script_row_types, resolved by
+            a SCIP index) to the columns the statement returns, by name: a
+            driver gives each row a property per output, named as the
+            database names it (statement_row)."""
+            tree = script_tree_of.get(item.file)
+            if tree is None:
+                return
+            if item.file not in row_types:
+                row_types[item.file] = script_row_types(tree)
+            named = row_types[item.file].get((item.line, item.column))
+            if not named:
+                return
+            schema = {
+                name: table_columns[table(item.file, name)]
+                for name in item.statement.reads + item.statement.writes
+                if table(item.file, name) in table_columns
+            }
+            row = statement_row(item.statement, schema) if schema else None
+            scan_counts["script_calls"] += 1
+            if row is None:
+                scan_counts["script_row_unknown"] += 1
+                return
+            for line, column in named:
+                for site_file, site_line, site_column in (
+                    references.definition_sites(item.file, line, column) or ()
+                ):
+                    site_tree = script_tree_of.get(site_file)
+                    fields = (
+                        script_type_fields(site_tree, site_line, site_column)
+                        if site_tree is not None
+                        else None
+                    )
+                    holder = next(
+                        (
+                            d.id
+                            for d in result.definitions
+                            if d.file == site_file
+                            and d.line == site_line
+                            and "." not in d.symbol
+                        ),
+                        None,
+                    )
+                    if not fields or holder is None:
+                        continue
+                    by_name = dict(fields)
+                    for name, column_at in row:
+                        if column_at is None or name not in by_name:
+                            continue
+                        scan_counts["script_fields"] += 1
+                        link(
+                            "MAPS_COLUMN",
+                            symbol(holder),
+                            f"{table(item.file, column_at[0])}::column::{column_at[1]}",
+                            SCRIPT_ROW_TYPE_RULE,
+                            {
+                                "line": by_name[name],
+                                "field": name,
+                                "scan_file": item.file,
+                                "scan_line": item.line,
+                            },
+                            labels=("DbColumn", "Contract"),
+                        )
+
         for item in uses:
             if item.how == "sql-text":
                 source = code(item.file, item.owner_id)
@@ -3785,6 +3872,8 @@ class DataContractTool(AnalysisTool):
             )
             if item.how == "go-sql-types":
                 scanned_fields(item)
+            elif item.how in ("script-sql", "typeorm-sql"):
+                typed_rows(item)
             for kind, names in (
                 ("READS", item.statement.reads),
                 ("WRITES", item.statement.writes),
@@ -6855,7 +6944,7 @@ class DataContractTool(AnalysisTool):
                     "sqlalchemy_columns": dict(sa_columns_counts),
                     "gorm_columns": dict(gorm_columns_counts),
                     "sql_text": sql_counts,
-                    "go_row_scans": dict(scan_counts),
+                    "row_mappings": dict(scan_counts),
                     "sql_text_anywhere": text_counts,
                     "sql_columns": dict(column_counts),
                     "mybatis_mapper_statements": mybatis_counts,
