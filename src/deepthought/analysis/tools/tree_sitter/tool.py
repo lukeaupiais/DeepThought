@@ -47,7 +47,7 @@ from ..scip.signature_types import signature_types
 from ..scip.calls import ScipReferences, bind_calls
 from ..scip import bases as scip_bases
 from ..scip import implements as scip_implements
-from deepthought.analysis.adapters.languages.go import (
+from deepthought.analysis.adapters.languages.go.toolchain import (
     types_implements as go_types_implements,
 )
 from deepthought.analysis.engine.edge_coverage import edge_coverage
