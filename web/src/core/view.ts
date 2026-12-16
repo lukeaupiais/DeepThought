@@ -797,3 +797,86 @@ export interface SearchView {
   text: string;
   results: SearchResult[];
 }
+
+/** A plan colour (docs/plan-vocabulary.md): needs you, the plan changes it, settled. */
+export type PlanTone = 'red' | 'indigo' | 'grey';
+
+/** One step of a flow (`GET /api/view/flows`). */
+export interface FlowStep {
+  kind: 'reads' | 'writes' | 'checks' | 'requests' | 'sends' | 'setting' | 'takes' | 'answers' | 'planned';
+  target: string | null;
+  /** Columns read or written; for a check, what it tests (`fails`, `answer`). */
+  detail?: string | null;
+  /** A check that stops the flow when it holds. */
+  stops?: boolean;
+  file: string | null;
+  line: number | null;
+  /** The declaration the step is in. */
+  within: string | null;
+  /** The code that handles what a request or message step sends, and its part. */
+  to?: { id: string; name: string | null; file: string | null; line: number | null; component: { id: string; name: string; kind: string | null } | null };
+  plan?: PlanTone;
+}
+
+/** What one entry of a component does, step by step. */
+export interface Flow {
+  id: string;
+  name: string;
+  file: string;
+  line: number;
+  /** The routes, methods and messages it handles; none: no known trigger. */
+  triggers: { relation: 'HANDLES' | 'CONSUMES'; id: string; name: string; line: number | null }[];
+  steps: FlowStep[];
+  left_out: number;
+  signature: string[];
+  /** Calls the graph could not follow (libraries, dynamic calls). */
+  unresolved: number;
+  code: number;
+  plan?: PlanTone;
+  plan_counts?: Record<PlanTone, number>;
+}
+
+export interface FlowsView {
+  format: string;
+  repo_url: string;
+  snapshot_id: string;
+  component: { id: string; name: string | null };
+  flows: Flow[];
+  left_out: number;
+  /** With a plan: how many flows take each colour. */
+  plan?: Record<PlanTone, number>;
+}
+
+/** One stop of a journey: a place in the code and the hop that brought the value there. */
+export interface JourneyStop {
+  number: number;
+  /** writes, holds, reads, answers, receives, uses, ... */
+  verb: string;
+  /** The drawn part the place is in, if any. */
+  part: { id: string; name: string; kind: string | null } | null;
+  code: { id: string; name: string | null; kind: string | null } | null;
+  file: string | null;
+  line: number | null;
+  /** The relationship that reached the place. */
+  how: string | null;
+  evidence_type: string | null;
+  /** The contract the value crossed to get here (a route, a topic). */
+  across: { id: string; name: string | null; kind: string | null } | null;
+}
+
+/** The journey of one field, column or contract (`GET /api/view/journey`). */
+export interface JourneyView {
+  format: string;
+  level: 'journey';
+  repo_url: string;
+  snapshot_id: string;
+  subject: { id: string; name: string | null; kind: string | null; file: string | null; line: number | null };
+  /** The main line, in order. */
+  stops: JourneyStop[];
+  /** Other branches of the walk, each beside the stop it leaves from (`before`: it leads into that stop). */
+  branches: { at: number; before: boolean; stops: JourneyStop[] }[];
+  /** The parts the main line passes through, in order. */
+  parts: { id: string; name: string; kind: string | null }[];
+  left_out: number;
+  complete: boolean;
+}

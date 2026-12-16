@@ -263,6 +263,8 @@ class SystemViews:
         # Inside views of a stored snapshot never change: the last few are
         # kept, since a large component can take a minute to read.
         self._inside_views = OrderedDict()
+        # What changed between two snapshots, for the last few pairs.
+        self._changes = OrderedDict()
         # The same for Lens impact walks, which take up to a minute there.
         self._impacts = OrderedDict()
 
@@ -873,6 +875,75 @@ class SystemViews:
             view["plan"] = summary
         _mark_tests(view, files)
         return view
+
+    async def flows(self, repo_url, snapshot_id, component, plan=None):
+        """The flows of one component, step by step (``flow_view``); with
+        ``plan``, each step and flow in the plan's colour."""
+        from .flow_view import ANSWERED_BY, FLOWS_QUERY, assemble_flows
+
+        _text(component, "component")
+        found = await self._rows(
+            "MATCH (c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$component}) "
+            "OPTIONAL MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[:PART_OF]->(c) "
+            "RETURN properties(c) AS component, collect(f.file_path) AS files",
+            repo_url,
+            snapshot_id,
+            component=component,
+        )
+        if not found:
+            raise ValueError("no such component in this snapshot")
+        properties = decode_properties(found[0]["component"])
+        files = sorted(f for f in found[0]["files"] if f)
+        rows = await self._rows(
+            FLOWS_QUERY, repo_url, snapshot_id, files=files, answered=ANSWERED_BY
+        )
+        places = None
+        if plan is not None:
+            _, places, _ = await self._plan_marks(repo_url, snapshot_id, plan)
+        view = assemble_flows(
+            repo_url,
+            snapshot_id,
+            {
+                "id": component,
+                "name": properties.get("display_name") or properties.get("name"),
+            },
+            rows,
+            places,
+        )
+        # Name the part that answers each request or message, so a flow
+        # leads on into the flow on the other side.
+        answers = [
+            step["to"]
+            for flow in view["flows"]
+            for step in flow["steps"]
+            if isinstance(step.get("to"), dict)
+        ]
+        homes = await self._homes(
+            repo_url, snapshot_id, {a["file"] for a in answers if a.get("file")}
+        )
+        from .lens_view import _component
+
+        for answer in answers:
+            answer["component"] = _component(homes, answer.get("file"))
+        return view
+
+    async def changes(self, repo_url, snapshot_id, base_snapshot_id):
+        """What changed from ``base_snapshot_id`` to ``snapshot_id``
+        (``change_view``), as marks keyed by the ids views give boxes.
+        Kept: two snapshots never change."""
+        from .change_view import read_changes
+
+        _text(base_snapshot_id, "base_snapshot_id")
+        key = (repo_url, snapshot_id, base_snapshot_id)
+        if key not in self._changes:
+            self._changes[key] = await read_changes(
+                self._rows, repo_url, snapshot_id, base_snapshot_id
+            )
+            while len(self._changes) > 8:
+                self._changes.popitem(last=False)
+        return self._changes[key]
 
     async def source(self, repo_url, snapshot_id, path, first=None, last=None):
         """The text of a file of the snapshot (``source_view.read_source``)."""
@@ -1541,7 +1612,6 @@ class SystemViews:
             path_box,
             path_legs,
         )
-        from .architecture_view import runnable, short_name
         from .scope_view import home_component
 
         here = await self._lens_here(repo_url, snapshot_id, path, line)
@@ -1641,8 +1711,20 @@ class SystemViews:
 
         start = path_box(homes, here["file"])
         await follow(here, start, 0)
-        # Name each end as the drawn views do: the box a component is drawn
-        # as (a deploy unit folded into the package it runs) and its name.
+        drawn = await self._drawn_boxes(repo_url, snapshot_id)
+        for leg in legs:
+            leg["from"] = drawn(leg["from"])
+            leg["to"] = drawn(leg["to"])
+        return assemble_request_path(
+            repo_url, snapshot_id, here, drawn(start), legs, left_out
+        )
+
+    async def _drawn_boxes(self, repo_url, snapshot_id):
+        """A function naming a component box as the drawn views do: the box
+        a component is drawn as (a deploy unit folded into the package it
+        runs) and its short name. Contract boxes are kept as they are."""
+        from .architecture_view import runnable, short_name
+
         service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
         boxes, fold, _ = runnable(service_map, role_rows)
 
@@ -1655,11 +1737,84 @@ class SystemViews:
                 return box
             return {"id": box_id, "name": short_name(found), "kind": found.get("kind")}
 
-        for leg in legs:
-            leg["from"] = drawn(leg["from"])
-            leg["to"] = drawn(leg["to"])
-        return assemble_request_path(
-            repo_url, snapshot_id, here, drawn(start), legs, left_out
+        return drawn
+
+    async def journey(self, repo_url, snapshot_id, subject):
+        """The journey of one datum (see ``journey_view``): the code that
+        writes it, where it is kept, and each hop its value takes from
+        there, from the graph's walk of what depends on it."""
+        from deepthought.query.blast_radius import blast_radius
+        from .journey_view import WRITES, assemble_journey
+        from .lens_view import path_box
+
+        _text(subject, "subject")
+        found = await self._rows(
+            "MATCH (d {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$id}) "
+            "OPTIONAL MATCH (f:File)-[r:DECLARES]->(d) "
+            "WITH d, collect({file: f.file_path, line: r.line})[0] AS declared "
+            "RETURN {id: d.qualified_name, "
+            "name: coalesce(d.display_name, d.name), "
+            "kind: [l IN labels(d) WHERE NOT l IN "
+            "['GraphNode', 'Symbol', 'Contract', $internal]][0], "
+            "file: coalesce(declared.file, d.file_path), "
+            "line: coalesce(declared.line, d.start_line, d.line)} AS subject",
+            repo_url,
+            snapshot_id,
+            id=subject,
+            internal=_internal_label(),
+        )
+        if not found:
+            raise ValueError("no such field, column or contract in this snapshot")
+        datum = found[0]["subject"]
+        writers = await self._rows(
+            "MATCH (d {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$id}) "
+            "MATCH (c)-[r]->(d) WHERE type(r) IN $writes "
+            "AND c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+            "AND c.file_path IS NOT NULL "
+            "RETURN type(r) AS type, r.line AS at, r.evidence_type AS evidence_type, "
+            "{id: c.qualified_name, name: coalesce(c.display_name, c.name), "
+            "kind: c.kind, file: c.file_path, line: c.start_line} AS code",
+            repo_url,
+            snapshot_id,
+            id=subject,
+            writes=list(WRITES),
+        )
+        trace = {}
+        answer = await blast_radius(
+            GraphQueryService(self.driver, self.database),
+            subject,
+            repo_url,
+            snapshot_id=snapshot_id,
+            view="entry_points",
+            max_entries=0,
+            failure=False,
+            timeout=self.timeout,
+            trace=trace,
+        )
+        nodes = trace.get("nodes") or {}
+        files = {n.get("file") for n in nodes.values() if n.get("file")}
+        files |= {w["code"]["file"] for w in writers} | {datum.get("file")} - {None}
+        homes = await self._homes(repo_url, snapshot_id, files)
+        drawn = await self._drawn_boxes(repo_url, snapshot_id)
+
+        def part_of(file):
+            if not file:
+                return None
+            box = path_box(homes, file)
+            return None if box.get("kind") == "file" else drawn(box)
+
+        walk = (answer.get("completeness") or {}).get("walk")
+        return assemble_journey(
+            repo_url,
+            snapshot_id,
+            datum,
+            writers,
+            nodes,
+            trace.get("parent") or {},
+            part_of,
+            complete=walk is None or walk.startswith("complete"),
         )
 
     async def data_map(self, repo_url, snapshot_id, line=None):

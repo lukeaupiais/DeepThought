@@ -1,5 +1,6 @@
 import type {
   SearchView,
+  FlowsView,
   ArchitectureView,
   DataView,
   OpenAt,
@@ -8,6 +9,7 @@ import type {
   RequestPathView,
   LensView,
   InsideEvidence,
+  JourneyView,
   InsideView,
   LineEvidence,
   Opening,
@@ -35,9 +37,12 @@ export interface GraphClient {
   lens(repo: string, snapshot: string, path: string, line: number): Promise<LensView>;
   lensImpact(repo: string, snapshot: string, path: string, line: number): Promise<LensImpactView>;
   requestPath(repo: string, snapshot: string, path: string, line: number): Promise<RequestPathView>;
+  flows(repo: string, snapshot: string, component: string, plan?: string): Promise<FlowsView>;
   dataEvidence(repo: string, snapshot: string, line: string): Promise<InsideEvidence>;
   fieldPath(repo: string, snapshot: string, field: string, plan?: string): Promise<FieldView>;
   fieldEvidence(repo: string, snapshot: string, field: string, line: string): Promise<InsideEvidence>;
+  /** Where one field, column or contract's value goes, stop by stop. */
+  journey(repo: string, snapshot: string, subject: string): Promise<JourneyView>;
   /** With ``repo``, also the plans kept in the graph for it. */
   plans(repo?: string): Promise<PlanFile[]>;
   plan(repo: string, snapshot: string, name: string): Promise<PlanView>;
@@ -146,6 +151,10 @@ export class HttpGraphClient implements GraphClient {
     return this.get<RequestPathView>('/api/lens/path', { repo, snapshot, path, line: String(line) });
   }
 
+  flows(repo: string, snapshot: string, component: string, plan?: string) {
+    return this.get<FlowsView>('/api/view/flows', { repo, snapshot, component, ...(plan ? { plan } : {}) });
+  }
+
   dataMap(repo: string, snapshot: string) {
     return this.get<DataView>('/api/view/data', { repo, snapshot });
   }
@@ -156,6 +165,10 @@ export class HttpGraphClient implements GraphClient {
 
   fieldPath(repo: string, snapshot: string, field: string, plan?: string) {
     return this.get<FieldView>('/api/view/field', { repo, snapshot, field, ...(plan ? { plan } : {}) });
+  }
+
+  journey(repo: string, snapshot: string, subject: string) {
+    return this.get<JourneyView>('/api/view/journey', { repo, snapshot, subject });
   }
 
   fieldEvidence(repo: string, snapshot: string, field: string, line: string) {

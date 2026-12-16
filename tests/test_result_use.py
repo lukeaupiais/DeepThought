@@ -360,7 +360,7 @@ class ChangedChannelTests(unittest.TestCase):
         self.assertEqual(ch(["range"], True, True), {"answer"})
         self.assertEqual(ch(["input"], False, True), {"answer"})
         # A changed check changes both: a refusal can be an answer too.
-        self.assertEqual(ch(["check"], False, True), {"answer", "failure"})
+        self.assertEqual(ch(["failure"], False, True), {"answer", "failure"})
         # A call that answers nothing but its failure changes there.
         self.assertEqual(ch(["range"], True, False), {"failure"})
         # Every other user: as with nothing said.

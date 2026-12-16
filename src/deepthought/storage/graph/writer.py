@@ -406,6 +406,38 @@ class GraphWriter:
         stats.total_time_seconds = time.monotonic() - started
         return stats
 
+    async def drop(self, repo_url, snapshot_id):
+        """Delete one complete snapshot: its marker stops being complete in
+        the transaction that claims it, so no reader sees it half deleted,
+        and its records go in bounded transactions. Returns whether a
+        complete snapshot was found; a snapshot being written is left to its
+        writer."""
+        scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+        token = uuid4().hex
+
+        async def take(tx):
+            result = await tx.run(
+                "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,"
+                "snapshot_id:$snapshot_id,status:'complete'}) "
+                "SET s.status='writing',s.writer=$token,s.heartbeat=timestamp() "
+                "RETURN count(s) AS taken",
+                **scope,
+                token=token,
+            )
+            return (await result.single(strict=True))["taken"]
+
+        async with self.driver.session(database=self.database) as session:
+            if not await self._transaction(session, take):
+                return False
+            await self._clear(session, scope, token)
+
+            async def release(tx):
+                result = await tx.run(_CLAIM + "DELETE s", **scope, token=token)
+                await result.consume()
+
+            await self._transaction(session, release)
+        return True
+
     async def _database_empty(self):
         """Bulk loading replaces the whole database, so it is used only for
         one that holds nothing at all (no other snapshot, no writer's

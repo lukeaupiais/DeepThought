@@ -10,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
+from deepthought.apps.viewer.journey_view import assemble_journey
 from deepthought.apps.viewer.server import ViewServer
 from deepthought.apps.viewer.source_view import read_source, source_roots
 from deepthought.apps.viewer.system_view import (
@@ -255,6 +256,9 @@ class FakeViews:
     async def data_map(self, repo, snapshot, line=None):
         return {"data": [repo, snapshot, line]}
 
+    async def journey(self, repo, snapshot, subject):
+        return {"journey": [repo, snapshot, subject]}
+
     async def plan_history(self, repo, plan):
         return {"history": [repo, plan]}
 
@@ -336,6 +340,13 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["search"], ["r", "s", "item"])
         self.assertEqual(
             self.request("GET /api/search?repo=r&snapshot=s HTTP/1.1")[0], 400
+        )
+        status, _, body = self.request(
+            "GET /api/view/journey?repo=r&snapshot=s&subject=t.c HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["journey"], ["r", "s", "t.c"])
+        self.assertEqual(
+            self.request("GET /api/view/journey?repo=r&snapshot=s HTTP/1.1")[0], 400
         )
         status, _, body = self.request(
             "GET /api/lens?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
@@ -459,6 +470,125 @@ class ServerTests(unittest.TestCase):
             status, _, body = self.request("GET / HTTP/1.1", directory)
         self.assertEqual(status, 200)
         self.assertIn(b"npm run build", body)
+
+
+JOURNEY_PARTS = {
+    "worker/w.py": {"id": "worker", "name": "worker", "kind": "python_project"},
+    "api/a.go": {"id": "api", "name": "api", "kind": "go_module"},
+    "web/c.ts": {"id": "web", "name": "web", "kind": "node_package"},
+}
+
+
+def journey_node(name, file=None, line=None, contract=False, kind=None):
+    return {
+        "qualified_name": name,
+        "name": name,
+        "kind": kind,
+        "file": file,
+        "start_line": line,
+        "contract": contract,
+        "contract_kind": kind if contract else None,
+    }
+
+
+class JourneyTests(unittest.TestCase):
+    def journey(self):
+        # col <-READS_COLUMN- load <-CALLS- handler -HANDLES-> route
+        # <-REQUESTS- client <-CALLS- page; load <-DISPATCHES_TO- iface.
+        nodes = {
+            "n0": journey_node("col", contract=True, kind="DbColumn"),
+            "n1": journey_node("load", "api/a.go", 20, kind="Method"),
+            "n2": journey_node("iface", "api/a.go", 10, kind="Method"),
+            "n3": journey_node("handler", "api/a.go", 30, kind="Method"),
+            "n4": journey_node("GET /x", "api/a.go", contract=True, kind="HttpRoute"),
+            "n5": journey_node("client", "web/c.ts", 5, kind="Function"),
+            "n6": journey_node("page", "web/c.ts", 12, kind="Function"),
+        }
+        parent = {
+            "n1": ("n0", "READS_COLUMN", 22, "pattern_matched"),
+            "n2": ("n1", "DISPATCHES_TO", None, "resolved"),
+            "n3": ("n1", "CALLS", 31, "resolved"),
+            "n4": ("n3", "HANDLES", 50, "pattern_matched"),
+            "n5": ("n4", "REQUESTS", 6, "pattern_matched"),
+            "n6": ("n5", "CALLS", 13, "resolved"),
+        }
+        writers = [
+            {
+                "code": {"id": "w2", "name": "fix", "file": "worker/w.py", "line": 40},
+                "type": "WRITES_COLUMN",
+                "at": 41,
+            },
+            {
+                "code": {"id": "w1", "name": "set", "file": "worker/w.py", "line": 3},
+                "type": "WRITES_COLUMN",
+                "at": 4,
+            },
+        ]
+        subject = {
+            "id": "col",
+            "name": "t.col",
+            "kind": "DbColumn",
+            "file": "db.sql",
+            "line": 2,
+        }
+        return assemble_journey(
+            "r", "s", subject, writers, nodes, parent, JOURNEY_PARTS.get
+        )
+
+    def test_main_line_follows_the_value_across_parts(self):
+        view = self.journey()
+        self.assertEqual(
+            [
+                (
+                    s["number"],
+                    (s["part"] or {}).get("name"),
+                    s["verb"],
+                    s["file"],
+                    s["line"],
+                )
+                for s in view["stops"]
+            ],
+            [
+                (1, "worker", "writes", "worker/w.py", 4),
+                (2, None, "holds", "db.sql", 2),
+                (3, "api", "reads", "api/a.go", 22),
+                (4, "api", "answers", "api/a.go", 31),
+                (5, "web", "receives", "web/c.ts", 6),
+                (6, "web", "uses", "web/c.ts", 13),
+            ],
+        )
+        # The route is named on the stop that gets the value across it.
+        self.assertEqual(view["stops"][4]["across"]["name"], "GET /x")
+        self.assertIsNone(view["stops"][2]["across"])
+        self.assertEqual([p["name"] for p in view["parts"]], ["worker", "api", "web"])
+
+    def test_other_branches_and_writers_fold_beside_their_stop(self):
+        view = self.journey()
+        self.assertEqual(
+            [
+                (b["at"], b["before"], [s["code"]["name"] for s in b["stops"]])
+                for b in view["branches"]
+            ],
+            [(2, True, ["fix"]), (3, False, ["iface"])],
+        )
+        self.assertEqual(view["branches"][1]["stops"][0]["verb"], "implements")
+        self.assertEqual(view["left_out"], 0)
+        self.assertTrue(view["complete"])
+
+    def test_a_datum_nothing_reads_is_its_writers_and_itself(self):
+        view = assemble_journey(
+            "r",
+            "s",
+            {"id": "f", "name": "T.f", "kind": "Field", "file": "api/a.go", "line": 3},
+            [],
+            {"n0": journey_node("f", "api/a.go", 3, kind="Field")},
+            {},
+            JOURNEY_PARTS.get,
+        )
+        self.assertEqual(
+            [(s["verb"], s["part"]["name"]) for s in view["stops"]], [("holds", "api")]
+        )
+        self.assertEqual(view["branches"], [])
 
 
 @unittest.skipUnless(

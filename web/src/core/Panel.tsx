@@ -9,6 +9,8 @@ import { MARKS } from './marks';
 import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
 import type { Jump } from './Search';
+import { Flows } from './Flows';
+import { JourneyOf } from './Journey';
 import type { OverlayEntry } from './view';
 import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView } from './view';
 
@@ -551,7 +553,10 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       {(spot.level === 'service' || spot.level === 'folder') && (
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan, openPlace }} onMiddle={onMiddle} />
       )}
-      {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
+      {spot.level === 'service' && spot.component && (
+        <Flows client={client} repo={repo} snapshot={snapshot} component={spot.component} plan={plan} goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)} />
+      )}
+      {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth, openPlace }} />}
       {spot.level === 'field' && <FieldLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth, plan, openPlace }} />}
       {spot.level === 'code' && spot.lens && (
         <CodeLevel
@@ -994,7 +999,8 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
 }
 
 /** Who writes and who reads the table, column or topic on the cursor's line. */
-function DataLevel({ client, elk, repo, snapshot, spot, opening, width }: Omit<LevelProps, 'go'>) {
+function DataLevel({ client, elk, repo, snapshot, spot, opening, width, openPlace }: Omit<LevelProps, 'go'>) {
+  const [follow, setFollow] = useState(false);
   const lensAt = spot.lens!;
   const { value: lens, error } = useLoad<LensView>(
     () => client.lens(repo, snapshot, lensAt.path, lensAt.line),
@@ -1009,14 +1015,19 @@ function DataLevel({ client, elk, repo, snapshot, spot, opening, width }: Omit<L
       <p className="dt-muted dt-small">
         {picture.kind} · used in {picture.boxes.length - 1} component{picture.boxes.length === 2 ? '' : 's'} · yours is marked
       </p>
-      <Drawn
-        elk={elk}
-        boxes={picture.boxes}
-        lines={picture.lines}
-        focus={picture.contract}
-        toward={picture.here}
-        label={`Who uses ${picture.name}`}
-      />
+      <PictureOrJourney follow={follow} onFollow={setFollow} />
+      {follow ? (
+        <JourneyOf client={client} repo={repo} snapshot={snapshot} subject={picture.contract} onOpen={(p) => openPlace?.(p)} />
+      ) : (
+        <Drawn
+          elk={elk}
+          boxes={picture.boxes}
+          lines={picture.lines}
+          focus={picture.contract}
+          toward={picture.here}
+          label={`Who uses ${picture.name}`}
+        />
+      )}
     </>
   );
 }
@@ -1026,9 +1037,12 @@ const WRITE_WORDS = new Set(['writes', 'publishes to', 'defines', 'declares', 'm
 /** The contract in the data layer, the components touching it above, arrows the way the data goes. */
 /** Where one field's value travels: copied into other fields, mapped to columns, the same field on the wire. */
 function FieldLevel({ client, repo, snapshot, spot, opening, width, plan, openPlace }: Omit<LevelProps, 'go'>) {
+  const [chosen, setFollow] = useState<boolean | null>(null);
   const { value: view, error } = useLoad<FieldView>(() => client.fieldPath(repo, snapshot, spot.field ?? '', plan), [client, repo, snapshot, spot.field, plan]);
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
+  // A field copied nowhere has a picture of one box: its journey says more.
+  const follow = chosen ?? view.summary.places <= 1;
   const start = view.boxes.find((b) => b.id === view.start);
   return (
     <>
@@ -1038,18 +1052,37 @@ function FieldLevel({ client, repo, snapshot, spot, opening, width, plan, openPl
         {view.summary.components === 1 ? '' : 's'}
         {view.complete ? '' : ' · the walk stopped early'}
       </p>
-      <Focused
-        boxes={view.boxes}
-        lines={view.lines}
-        here={view.start}
-        width={width}
-        label={`Where ${start?.name ?? 'the field'} travels`}
-        marks={view.marks}
-        planTitle={view.plan?.title}
-        {...splitNotes(view.plan_notes)}
-        onNote={openPlace}
-      />
+      <PictureOrJourney follow={follow} onFollow={setFollow} />
+      {follow ? (
+        <JourneyOf client={client} repo={repo} snapshot={snapshot} subject={view.start} onOpen={(p) => openPlace?.(p)} />
+      ) : (
+        <Focused
+          boxes={view.boxes}
+          lines={view.lines}
+          here={view.start}
+          width={width}
+          label={`Where ${start?.name ?? 'the field'} travels`}
+          marks={view.marks}
+          planTitle={view.plan?.title}
+          {...splitNotes(view.plan_notes)}
+          onNote={openPlace}
+        />
+      )}
     </>
+  );
+}
+
+/** The two ways to see one datum: the picture of who touches it, or its journey stop by stop. */
+function PictureOrJourney({ follow, onFollow }: { follow: boolean; onFollow(follow: boolean): void }) {
+  return (
+    <div className="dt-switch dt-j-switch" role="group" aria-label="How to show it">
+      <button type="button" aria-pressed={!follow} onClick={() => onFollow(false)}>
+        Picture
+      </button>
+      <button type="button" aria-pressed={follow} onClick={() => onFollow(true)}>
+        Follow it
+      </button>
+    </div>
   );
 }
 
