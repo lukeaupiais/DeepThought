@@ -166,9 +166,9 @@ def plan_steps(op, target, targets, steps, **fields):
 async def startup_instructions(timeout=30):
     """The map of what the database's graph holds (``graph_map``), which the
     server sends to the client as its instructions before the first call."""
-    from .query.graph_map import graph_map
-    from .query.service import GraphQueryService
-    from .storage.graph.connection import Neo4jConnectionManager
+    from ..query.graph_map import graph_map
+    from ..query.service import GraphQueryService
+    from ..storage.graph.connection import Neo4jConnectionManager
 
     settings = connection_settings()
     manager = Neo4jConnectionManager(**settings)
@@ -195,8 +195,8 @@ def create_server(instructions=None):
     from mcp.types import CallToolResult, TextContent
     import pydantic_core
     from pydantic import Field
-    from .query.service import GraphQueryService
-    from .storage.graph.connection import Neo4jConnectionManager
+    from ..query.service import GraphQueryService
+    from ..storage.graph.connection import Neo4jConnectionManager
 
     # The lifespan below runs once per client connection, so a plan kept on
     # the service would vanish when a client reconnects mid-plan. Plans live
@@ -760,7 +760,7 @@ def create_server(instructions=None):
         """Plan a change in rounds: intent, impact, preparations, decisions."""
         if legacy:
             return PLAN_A_CHANGE.format(change=change)
-        from .planning import loop as plan_loop
+        from ..planning import loop as plan_loop
 
         report = REPORT_BY_ENGINE if plan_loop._engine_answer() else REPORT_BY_AGENT
         return PLAN_IN_ROUNDS.format(change=change, report=report)
@@ -980,7 +980,7 @@ def create_server(instructions=None):
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
-            from .planning import loop as plan_loop
+            from ..planning import loop as plan_loop
 
             try:
                 return await plan_loop.edit_plan(
@@ -1075,7 +1075,7 @@ def create_server(instructions=None):
             check again, send only the lines of the files you changed (they
             replace those files' lines; write a file as not affected to drop
             it), or answer="same" to check the kept draft as it is."""
-            from .planning import loop as plan_loop
+            from ..planning import loop as plan_loop
 
             try:
                 return await plan_loop.check_plan(
@@ -1612,7 +1612,7 @@ def create_server(instructions=None):
 
             format "text" writes the report as short lines, verdict first.
             """
-            from .planning.edit_check import check_edit, check_working_copy
+            from ..planning.edit_check import check_edit, check_working_copy
 
             try:
                 if diff.strip():
@@ -1647,7 +1647,7 @@ def create_server(instructions=None):
                         "tests": [],
                     }
             if service is not None and hasattr(service, "sibling_calls"):
-                from .query.service import sibling_sentences
+                from ..query.service import sibling_sentences
 
                 try:
                     report["same_calls"] = await service.sibling_calls(
@@ -1663,7 +1663,7 @@ def create_server(instructions=None):
             # Line texts were for matching calls, not for the reader.
             report.pop("changed_text", None)
             if (format or check_format) == "text":
-                from .planning.edit_check import report_text
+                from ..planning.edit_check import report_text
 
                 return report_text(report)
             report.pop("sibling_lines", None)
@@ -1676,7 +1676,7 @@ def create_server(instructions=None):
         if default_format not in ("json", "text"):
             raise ValueError("DEEPTHOUGHT_QUERY_FORMAT must be json or text")
 
-        from .query.query_guide import GUIDE
+        from ..query.query_guide import GUIDE
 
         @server.tool(description=GUIDE)
         async def queryGraph(
@@ -1723,7 +1723,7 @@ def create_server(instructions=None):
             """
             service = ctx.request_context.lifespan_context
             if outline or uses:
-                from .query import navigation
+                from ..query import navigation
 
                 parts = []
                 if outline:

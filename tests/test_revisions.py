@@ -179,7 +179,7 @@ class CommitLinkedSnapshotTests(unittest.TestCase):
 
     def command(self, *arguments):
         result = subprocess.run(
-            [sys.executable, "-m", "deepthought.graph_cli", *arguments],
+            [sys.executable, "-m", "deepthought.apps.graph_cli", *arguments],
             env=self.env,
             cwd=self.root,
             capture_output=True,

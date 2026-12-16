@@ -162,7 +162,7 @@ def prepare_neo4j(
     above, only the records written are read back, with the counts. If the
     change fails, the database is emptied and the graph written in full.
     """
-    from ..graph_cli import connection_settings
+    from ..apps.graph_cli import connection_settings
 
     if (
         type(verification_timeout) not in (int, float)

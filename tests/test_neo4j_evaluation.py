@@ -66,7 +66,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
         self.response = asyncio.run(self.query())
 
     async def query(self):
-        from deepthought.graph_cli import connection_settings
+        from deepthought.apps.graph_cli import connection_settings
         from deepthought.query.service import GraphQueryService
         from deepthought.storage.graph import Neo4jConnectionManager
 
@@ -86,7 +86,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
         asyncio.run(self.clean())
 
     async def clean(self):
-        from deepthought.graph_cli import connection_settings
+        from deepthought.apps.graph_cli import connection_settings
         from deepthought.storage.graph import Neo4jConnectionManager
 
         manager = Neo4jConnectionManager(**connection_settings())
@@ -259,7 +259,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-m",
-                    "deepthought.graph_cli",
+                    "deepthought.apps.graph_cli",
                     "search",
                     "--repository-id",
                     self.graph["repo_url"],
@@ -284,7 +284,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
 
                     parameters = StdioServerParameters(
                         command=sys.executable,
-                        args=["-m", "deepthought.graph_mcp"],
+                        args=["-m", "deepthought.apps.mcp_server"],
                         env=env,
                     )
                     async with stdio_client(parameters) as streams:
@@ -331,7 +331,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
 
     def test_foreign_graph_is_rejected_before_import(self):
         async def foreign(create):
-            from deepthought.graph_cli import connection_settings
+            from deepthought.apps.graph_cli import connection_settings
             from deepthought.storage.graph import Neo4jConnectionManager
 
             async with Neo4jConnectionManager(**connection_settings()) as manager:
@@ -352,7 +352,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
             asyncio.run(foreign(False))
 
     async def _run(self, query):
-        from deepthought.graph_cli import connection_settings
+        from deepthought.apps.graph_cli import connection_settings
         from deepthought.storage.graph import Neo4jConnectionManager
 
         async with Neo4jConnectionManager(**connection_settings()) as manager:
@@ -399,7 +399,7 @@ class Neo4jEvaluationTests(unittest.TestCase):
 
     def test_readback_rejects_actual_database_corruption(self):
         async def corrupt():
-            from deepthought.graph_cli import connection_settings
+            from deepthought.apps.graph_cli import connection_settings
             from deepthought.storage.graph import Neo4jConnectionManager
 
             async with Neo4jConnectionManager(**connection_settings()) as manager:

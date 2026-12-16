@@ -65,7 +65,7 @@ class IndexToolFailureTests(unittest.TestCase):
     def test_a_crashing_tool_does_not_abort_the_index(self):
         from uuid import uuid4
 
-        from deepthought import graph_cli
+        from deepthought.apps import graph_cli
         from deepthought.analysis_tools import tool_registry
 
         repo = "https://github.com/deepthought-tool-failure/" + uuid4().hex

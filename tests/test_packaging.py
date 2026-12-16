@@ -19,7 +19,7 @@ class PackagingTests(unittest.TestCase):
             for e in package.entry_points
             if e.group == "console_scripts"
         ]
-        self.assertIn(("deepthought", "deepthought.cli:main"), entrypoints)
+        self.assertIn(("deepthought", "deepthought.apps.cli:main"), entrypoints)
 
     def test_wheel_contains_schema_and_required_notices(self):
         package = distribution("deepthought-analysis-engine")

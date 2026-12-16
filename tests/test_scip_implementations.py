@@ -180,7 +180,7 @@ class ScipImplementationCommandTests(unittest.TestCase):
             shutil.copytree(FIXTURE, root)
 
             def command(*arguments, ok=True):
-                result = run_module("deepthought.graph_cli", *arguments)
+                result = run_module("deepthought.apps.graph_cli", *arguments)
                 if not ok:
                     self.assertNotEqual(result.returncode, 0)
                     return result.stderr

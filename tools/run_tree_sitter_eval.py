@@ -189,7 +189,7 @@ def namespace(args, prepared, output, context):
 
 
 def serve(args):
-    from deepthought.graph_mcp import create_server
+    from deepthought.apps.mcp_server import create_server
 
     environment(args.env)
     prepared = read(args.prepared)

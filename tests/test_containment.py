@@ -100,7 +100,7 @@ class ContainmentCommandTests(unittest.TestCase):
             write(directory)
 
             def command(*arguments):
-                result = run_module("deepthought.graph_cli", *arguments)
+                result = run_module("deepthought.apps.graph_cli", *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout)
 

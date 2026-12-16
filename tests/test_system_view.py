@@ -8,14 +8,14 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from deepthought.system_view import (
+from deepthought.apps.viewer.system_view import (
     VIEW_FORMAT,
     SystemViews,
     assemble_service_map,
     line_id,
     strongest,
 )
-from deepthought.view_server import ViewServer
+from deepthought.apps.viewer.server import ViewServer
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec("neo4j")
 JAVA = importlib.util.find_spec("tree_sitter_java")
@@ -432,7 +432,7 @@ class StoredViewTests(unittest.IsolatedAsyncioTestCase):
         from deepthought.analysis_tools import ComponentsTool
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
-        from deepthought.system_view import SystemViews
+        from deepthought.apps.viewer.system_view import SystemViews
         from test_components import DEPENDENCIES, contract_outputs, write
 
         self.manager = Neo4jConnectionManager(

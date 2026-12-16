@@ -255,7 +255,9 @@ class IncrementalIndexTests(unittest.TestCase):
             scope = [str(root), "--repository-id", repo, "--language", "python"]
 
             def index(*extra):
-                result = run_module("deepthought.graph_cli", "index", *scope, *extra)
+                result = run_module(
+                    "deepthought.apps.graph_cli", "index", *scope, *extra
+                )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout)
 

@@ -17,7 +17,7 @@ engine stored.
 ```bash
 cd web
 npm ci
-npm run build          # writes ../src/deepthought/view_app
+npm run build          # writes ../src/deepthought/apps/viewer/app
 cd ..
 deepthought-graph view --open
 ```

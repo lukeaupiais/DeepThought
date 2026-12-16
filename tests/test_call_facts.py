@@ -85,7 +85,7 @@ class AddCallFactsTests(unittest.TestCase):
                 (root / name).write_text(text)
             scope = ["--repository-id", repo]
             indexed = run_module(
-                "deepthought.graph_cli",
+                "deepthought.apps.graph_cli",
                 "index",
                 str(root),
                 *scope,
@@ -104,7 +104,7 @@ class AddCallFactsTests(unittest.TestCase):
             self.assertNotEqual(stripped, before)
 
             added = run_module(
-                "deepthought.graph_cli",
+                "deepthought.apps.graph_cli",
                 "add-call-facts",
                 str(root),
                 *scope,
@@ -124,7 +124,7 @@ class AddCallFactsTests(unittest.TestCase):
             asyncio.run(_run(_STRIP, repo))
             again = json.loads(
                 run_module(
-                    "deepthought.graph_cli",
+                    "deepthought.apps.graph_cli",
                     "add-call-facts",
                     str(root),
                     *scope,

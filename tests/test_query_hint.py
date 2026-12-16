@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepthought.graph_mcp import _empty_text, _walks
+from deepthought.apps.mcp_server import _empty_text, _walks
 from deepthought.query.query_guide import GUIDE
 
 

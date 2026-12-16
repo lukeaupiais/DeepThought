@@ -26,8 +26,8 @@ import hashlib
 import re
 from collections import OrderedDict
 
-from .query.service import GraphQueryService, _text
-from .storage.graph.encoding import decode_properties
+from deepthought.query.service import GraphQueryService, _text
+from deepthought.storage.graph.encoding import decode_properties
 
 VIEW_FORMAT = "deepthought.view/1"
 
@@ -251,7 +251,7 @@ class SystemViews:
         from .plan_view import graph_plan_entry
 
         _text(repo_url, "repo_url")
-        from .planning import layer as plan_layer
+        from deepthought.planning import layer as plan_layer
 
         rows = await plan_layer.plans(self._plans_service(), repo_url)
         return [graph_plan_entry(row) for row in rows]
@@ -277,7 +277,7 @@ class SystemViews:
         """A graph plan's commits on its draft, and what the draft changes
         from what a person last merged (``main``): steps added or removed and
         decisions changed. Read only."""
-        from .planning import loop as plan_loop
+        from deepthought.planning import loop as plan_loop
 
         plan_id = await self._graph_plan_in(repo_url, name)
         service = self._plans_service()
@@ -292,7 +292,7 @@ class SystemViews:
         """A person accepts the draft: the plan's ``main`` moves to the
         draft's head, recorded with their name. Only when the viewer was
         started with merging allowed; agents never reach this."""
-        from .planning import loop as plan_loop
+        from deepthought.planning import loop as plan_loop
 
         if not self.merging:
             raise PermissionError(
@@ -309,7 +309,7 @@ class SystemViews:
         """A graph plan's places with the decision in force for each. The
         plan's steps are replayed in memory once per head commit; nothing is
         written."""
-        from .planning import loop as plan_loop
+        from deepthought.planning import loop as plan_loop
         from .plan_view import (
             PLANNED_ROLES,
             graph_plan_places,
@@ -1312,7 +1312,7 @@ class SystemViews:
     async def lens_impact(self, repo_url, snapshot_id, path, line):
         """What depends on the declaration at ``path:line``, up to the entry
         points that run it: ``blast_radius`` cut to what the Lens shows."""
-        from .query.blast_radius import blast_radius
+        from deepthought.query.blast_radius import blast_radius
         from .lens_view import lens_impact
 
         here = await self._lens_here(repo_url, snapshot_id, path, line)
@@ -1780,7 +1780,7 @@ class SystemViews:
 def _mark_tests(view, files):
     """Mark the boxes inside a component that hold only test files, so a
     picture of how the code runs can leave them out (``test``)."""
-    from .core.source_roles import source_roles
+    from deepthought.core.source_roles import source_roles
 
     for box in view.get("boxes", ()):
         target = (box.get("open") or {}).get("path")
@@ -1791,7 +1791,7 @@ def _mark_tests(view, files):
 
 
 def _internal_label():
-    from .query.service import INTERNAL_LABEL
+    from deepthought.query.service import INTERNAL_LABEL
 
     return INTERNAL_LABEL
 

@@ -197,7 +197,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
     # The asking mode: every reached place is a decision to make.
     @ASKING
     async def test_the_viewer_reads_a_graph_plan_without_writing(self):
-        from deepthought.system_view import SystemViews
+        from deepthought.apps.viewer.system_view import SystemViews
 
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -1641,7 +1641,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app.py", text, text)
 
     async def test_a_person_merges_a_plan_from_the_viewer(self):
-        from deepthought.system_view import SystemViews
+        from deepthought.apps.viewer.system_view import SystemViews
 
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -3483,7 +3483,7 @@ class OneCallTests(unittest.TestCase):
         self.assertEqual(set(second), {"since_last_given", "reason 0"})
 
     def test_several_steps_go_in_one_call(self):
-        from deepthought.graph_mcp import plan_steps
+        from deepthought.apps.mcp_server import plan_steps
 
         steps = plan_steps(
             "modify",
@@ -3526,7 +3526,7 @@ class OneCallTests(unittest.TestCase):
     def test_step_headers_reach_the_planner(self):
         # The headers a step gives are what the engine decides its shape
         # from: they pass through as given, on a call and in steps.
-        from deepthought.graph_mcp import plan_steps
+        from deepthought.apps.mcp_server import plan_steps
 
         steps = plan_steps(
             "change_behaviour",

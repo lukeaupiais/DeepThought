@@ -95,7 +95,7 @@ class GraphTransportIntegrationTests(unittest.TestCase):
 
     def command(self, *arguments, expected_exit=0):
         result = subprocess.run(
-            [sys.executable, "-m", "deepthought.graph_cli", *arguments],
+            [sys.executable, "-m", "deepthought.apps.graph_cli", *arguments],
             env=self.env,
             cwd=SOURCE,
             capture_output=True,
@@ -261,7 +261,7 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                 env["DEEPTHOUGHT_ALLOW_DATABASE_SCOPE_CYPHER"] = "1"
             parameters = StdioServerParameters(
                 command=sys.executable,
-                args=["-m", "deepthought.graph_mcp"],
+                args=["-m", "deepthought.apps.mcp_server"],
                 env=env,
                 cwd=SOURCE,
             )

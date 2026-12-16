@@ -530,7 +530,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         # client that reconnects mid-plan must still find its plan.
         from unittest.mock import AsyncMock, patch
 
-        from deepthought.graph_mcp import create_server
+        from deepthought.apps.mcp_server import create_server
 
         manager = AsyncMock()
         with (

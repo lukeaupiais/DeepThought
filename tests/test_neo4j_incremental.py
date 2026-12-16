@@ -63,7 +63,7 @@ class IncrementalWriteTests(unittest.TestCase):
         return path, source
 
     async def query(self, text, **parameters):
-        from deepthought.graph_cli import connection_settings
+        from deepthought.apps.graph_cli import connection_settings
         from deepthought.storage.graph import Neo4jConnectionManager
 
         async with Neo4jConnectionManager(**connection_settings()) as manager:
