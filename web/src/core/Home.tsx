@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { CodePane, type CodeSpot } from './CodePane';
+import { LiveBar, LiveContext, useLive } from './Live';
 import { Panel, repoName } from './Panel';
 import type { Repository } from './view';
 
@@ -47,6 +48,9 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
     window.addEventListener('resize', on);
     return () => window.removeEventListener('resize', on);
   }, []);
+  const chosenRepo = repos?.length ? (repos.find((r) => r.repo_url === chosen) ?? repos[0]).repo_url : null;
+  // With a watched workspace the picture follows each save, in place.
+  const live = useLive(client, chosenRepo);
   useEffect(() => {
     client
       .repositories()
@@ -58,6 +62,7 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
   if (!repos.length)
     return <p className="dt-muted dt-center">No system has been indexed yet. Run deepthought-graph index on a repository first.</p>;
   const repo = repos.find((r) => r.repo_url === chosen) ?? repos[0];
+  const snapshot = live.snapshot ?? repo.snapshot_id;
   const pick = (url: string) => {
     setChosen(url);
     setCode(null);
@@ -82,14 +87,16 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
           <span className="dt-home-repo">{repoName(repo.repo_url)}</span>
         )}
       </header>
+      <LiveBar live={live} />
+      <LiveContext.Provider value={{ snapshot: live.snapshot, marks: live.changes?.marks ?? null }}>
       <div className="dt-home-body">
         <Panel
-          key={`${repo.repo_url}\n${repo.snapshot_id}`}
+          key={live.snapshot ? repo.repo_url : `${repo.repo_url}\n${snapshot}`}
           client={client}
           bridge={shown}
           elk={elk}
           repo={repo.repo_url}
-          snapshot={repo.snapshot_id}
+          snapshot={snapshot}
           start={{ level: 'system' }}
           cursor={bridge.canOpenFiles ? cursor : (follow ?? undefined)}
           onCode={bridge.canOpenFiles ? undefined : setCode}
@@ -99,7 +106,7 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
           <CodePane
             client={client}
             repo={repo.repo_url}
-            snapshot={repo.snapshot_id}
+            snapshot={snapshot}
             spot={code}
             onLine={(line) => {
               setCode({ path: code.path, line });
@@ -116,6 +123,7 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
           />
         )}
       </div>
+      </LiveContext.Provider>
     </div>
   );
 }

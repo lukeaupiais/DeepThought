@@ -1,6 +1,8 @@
 import type {
   FlowsView,
   ArchitectureView,
+  ChangesView,
+  LiveStatus,
   DataView,
   OpenAt,
   FieldView,
@@ -46,6 +48,12 @@ export interface GraphClient {
   /** ``groupBy``: the grouping the areas come from (owner, namespace, compose_profile, folder, links). */
   architecture(repo: string, snapshot: string, area?: string, plan?: string, groupBy?: string): Promise<ArchitectureView>;
   openAt(repo: string, snapshot: string, path: string, line: number, groupBy?: string): Promise<OpenAt>;
+  /** What changed from snapshot ``base`` to ``snapshot``, as marks by box id. */
+  changes?(repo: string, snapshot: string, base: string): Promise<ChangesView>;
+  /** The watched workspace, or null when the viewer does not watch one. */
+  live?(): Promise<LiveStatus | null>;
+  /** Compare the live picture with ``ref`` (HEAD, a branch, a tag or a commit). */
+  compareWith?(ref: string): Promise<LiveStatus | null>;
   /** A file's text, read where the viewer was told the source is (`--source`); never cached. */
   source(repo: string, snapshot: string, path: string, from?: number, to?: number): Promise<SourceText>;
   /** What each line of a file links to, for chips beside the code. */
@@ -99,7 +107,7 @@ export class HttpGraphClient implements GraphClient {
       return body as T;
     })();
     // Repositories, plans and source files change on disk; a failed answer may work next time.
-    if (!/^\/api\/(repositories|plans?|source)$/.test(path) && !('plan' in query)) {
+    if (!/^\/api\/(repositories|plans?|source|live|live\/compare)$/.test(path) && !('plan' in query)) {
       this.answers.set(url, asked);
       asked.catch(() => this.answers.delete(url));
       while (this.answers.size > 96) this.answers.delete(this.answers.keys().next().value as string);
@@ -204,5 +212,17 @@ export class HttpGraphClient implements GraphClient {
       line: String(line),
       ...(groupBy ? { group_by: groupBy } : {}),
     });
+  }
+
+  changes(repo: string, snapshot: string, base: string) {
+    return this.get<ChangesView>('/api/view/changes', { repo, snapshot, base });
+  }
+
+  async live() {
+    return (await this.get<{ live: LiveStatus | null }>('/api/live')).live;
+  }
+
+  async compareWith(ref: string) {
+    return (await this.get<{ live: LiveStatus | null }>('/api/live/compare', { ref })).live;
   }
 }

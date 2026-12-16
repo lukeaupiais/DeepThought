@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { FOCUS_WIDTH, framePath, layoutFocus, type FocusBox } from './focus';
 import { NO_PINS, PINS_LOADED, applyPins, exportLayouts, importLayouts, keep, loadPins, savePins, unkeep, type Pins } from './pins';
 import { drawnMeta } from './drawn';
+import { ChangeRing } from './Live';
 import { markOf, type Mark } from './marks';
 import { textWidth, wrap } from './text';
 import { DECISIONS, PLANNED, type Line, type Marks, type PlannedLine } from './view';
@@ -698,6 +699,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
             >
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
+              <ChangeRing box={b} width={at.width} height={at.height} />
               <BoxText words={words} width={at.width} height={at.height} store={store} />
               {marks && !notes && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
             </g>

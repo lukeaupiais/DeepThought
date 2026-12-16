@@ -826,3 +826,43 @@ export interface FlowsView {
   /** With a plan: how many flows take each colour. */
   plan?: Record<PlanTone, number>;
 }
+
+/** One box's change since the base a picture is compared with (`/api/view/changes`). */
+export interface ChangeMark {
+  /** `changed`, `added`, `removed`, or `inside`: the box holds changed code. */
+  change: string;
+  /** A few words: the changed names, or "new file". */
+  words: string;
+  files: number;
+  declarations: number;
+}
+
+/** What changed from a base snapshot to the one in view, keyed by box id. */
+export interface ChangesView {
+  repo_url: string;
+  snapshot_id: string;
+  base_snapshot_id: string;
+  summary: { files: number; declarations: number };
+  files: { path: string; change: string }[];
+  marks: Record<string, ChangeMark>;
+}
+
+/** A watched workspace (`deepthought-graph view --live`), as `/api/live` reports it. */
+export interface LiveStatus {
+  repo_url: string;
+  workspace: string;
+  /** starting | indexing | ready | failed */
+  state: string;
+  error: string | null;
+  /** The snapshot the last save was indexed into. */
+  snapshot_id: string | null;
+  version: number;
+  indexed_at: string | null;
+  seconds: number | null;
+  /** The files the last re-index was for. */
+  saved: string[];
+  /** What the picture is compared with: HEAD, a branch or a commit. */
+  base: { ref: string; commit: string | null; snapshot_id: string | null; state: string; error: string | null };
+  changed_files: string[];
+  changed_count: number;
+}
