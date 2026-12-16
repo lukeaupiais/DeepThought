@@ -9,6 +9,7 @@ contracts it reaches, so a link the graph does not hold is a line to read,
 not a silent miss.
 """
 
+from fnmatch import fnmatchcase
 import re
 
 LIMIT = 20
@@ -35,36 +36,55 @@ _FILES = (
     "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
     "RETURN DISTINCT coalesce(d.file_path, d.path) AS file"
 )
+_ROUTES = (
+    "MATCH (r:HttpRoute {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "RETURN DISTINCT coalesce(r.path, r.display_name) AS path"
+)
 _VARIABLE = re.compile(r"^(?:\{.*\}|:.+|\$\{.*\}|\*)$")
 
 
 def segments(path):
-    """A path's segments, each part the code fills in as ``*``: the same
-    for a route template (``{id}``, ``:id``) and the text a client writes
-    (``${id}``, a part no fold could fix)."""
+    """A path's segments: ``*`` for a part the code fills in (a route
+    template's ``{id}`` or ``:id``, a client's ``${id}`` or a part no fold
+    could fix), a pattern (``funnels*``) for a segment only partly written
+    out, else the segment."""
     path = re.sub(r"^[a-z]+://[^/]+", "", path or "")
     path = path.split("?", 1)[0].split("#", 1)[0]
     found = []
     for part in path.strip("/").split("/"):
         if not part:
             continue
-        found.append("*" if _VARIABLE.match(part) or "{}" in part else part)
+        if _VARIABLE.match(part):
+            found.append("*")
+        else:
+            found.append(re.sub(r"(?:\{\})+", "*", part))
     return tuple(found)
 
 
-def path_matches(route, written):
-    """Whether text written in code names the route's path: the same
-    segments, or (a base address joined in front elsewhere) the route's
-    last two or more segments, one of them written out."""
+def path_score(route, written):
+    """How closely text written in code names the route's path: the count
+    of segments written out the same, over the same segments or (a base
+    address joined in front elsewhere) the route's last two or more; None
+    when a written-out part differs or no segment is written out the
+    same."""
     if not route or not written:
-        return False
-    if route == written:
-        return True
-    if len(written) < 2 or len(written) > len(route):
-        return False
-    tail = route[-len(written) :]
-    same = all(a == b or "*" in (a, b) for a, b in zip(tail, written))
-    return same and any(w != "*" for w in written)
+        return None
+    if len(written) > len(route) or (len(written) < 2 and route != written):
+        return None
+    score = 0
+    for a, b in zip(route[-len(written) :], written):
+        if a == b and a != "*":
+            score += 1
+        elif a == "*" or b == "*" or ("*" in b and fnmatchcase(a, b)):
+            continue
+        else:
+            return None
+    return score or None
+
+
+def path_matches(route, written):
+    """Whether text written in code may name the route's path."""
+    return path_score(route, written) is not None
 
 
 async def look_here(tx, ids, repo_url, snapshot_id, rows=None, limit=LIMIT):
@@ -88,6 +108,7 @@ async def look_here(tx, ids, repo_url, snapshot_id, rows=None, limit=LIMIT):
         return [], 0
     files = [r["file"] for r in await run(tx, _FILES, ids=sorted(ids)) if r["file"]]
     found = []
+    every = None
     for row in await run(
         tx,
         _MATCHING,
@@ -98,11 +119,22 @@ async def look_here(tx, ids, repo_url, snapshot_id, rows=None, limit=LIMIT):
         files=files,
     ):
         if row["kind"] == "path":
+            # Text names the routes it matches best: one that writes out
+            # more of another route's path names that route, not these.
             written = segments(row["text"])
-            hit = [r for r in routes if path_matches(r, written)]
+            if every is None:
+                every = {
+                    segments((r["path"] or "").split(" ")[-1])
+                    for r in await run(
+                        tx, _ROUTES, repo_url=repo_url, snapshot_id=snapshot_id
+                    )
+                } | routes
+            scores = {r: path_score(r, written) for r in every}
+            best = max((v for v in scores.values() if v is not None), default=None)
+            hit = sorted(r for r in routes if best and scores.get(r) == best)
             if not hit:
                 continue
-            row = {**row, "names": "/" + "/".join(sorted(hit)[0])}
+            row = {**row, "names": "/" + "/".join(hit[0])}
         elif row["kind"] == "shared_key":
             row = {**row, "names": row["text"]}
         else:

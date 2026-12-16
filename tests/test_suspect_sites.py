@@ -130,6 +130,25 @@ class PathMatchTest(unittest.TestCase):
         self.assertFalse(suspects.path_matches(route, suspects.segments("/{}")))
         self.assertFalse(suspects.path_matches(route, suspects.segments("/users/{}")))
 
+    def test_partly_written_segments_and_closer_routes(self):
+        values = suspects.segments("/api/sites/{siteId}/data/values")
+        self.assertEqual(
+            suspects.segments("/sites/{}/goals{}"), ("sites", "*", "goals*")
+        )
+        self.assertFalse(
+            suspects.path_matches(values, suspects.segments("/sites/{}/goals{}"))
+        )
+        # Only a route's variable segments take any written text: a
+        # written-out name in a variable's place is no match on its own.
+        self.assertFalse(
+            suspects.path_matches(values, suspects.segments("/sites/{}/{}"))
+        )
+        other = suspects.segments("/api/sites/{siteId}/values")
+        written = suspects.segments("/sites/{}/values")
+        self.assertGreater(
+            suspects.path_score(other, written), suspects.path_score(values, written)
+        )
+
 
 class LookHereTest(unittest.TestCase):
     def test_lists_suspects_naming_what_is_reached(self):
@@ -149,9 +168,13 @@ class LookHereTest(unittest.TestCase):
                 ]
             if query == suspects._FILES:
                 return [{"file": "web/client.js"}]
+            if query == suspects._ROUTES:
+                return [{"path": "GET /api/items/{id}"}, {"path": "GET /api/items/new"}]
             return [
                 {"kind": "path", "text": "/api/items/{}", "file": "a.js", "line": 3},
                 {"kind": "path", "text": "/users", "file": "b.js", "line": 4},
+                # Names another route more closely.
+                {"kind": "path", "text": "/api/items/new", "file": "d.js", "line": 5},
                 {"kind": "shared_key", "text": "item-added", "file": "c.js", "line": 2},
             ]
 
