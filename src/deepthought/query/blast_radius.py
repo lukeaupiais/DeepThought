@@ -42,6 +42,7 @@ from . import answer_format as fmt
 from ..common import call_budget
 from ..analysis.engine.edge_coverage import EXTERNAL_REASONS
 from . import impact_groups
+from . import suspects
 from ..analysis.adapters.frameworks.observability import libraries as observability
 from ..core.source_roles import source_roles
 from ..analysis.tools.components.manifests import PACKAGE_KINDS
@@ -4638,7 +4639,11 @@ async def _completeness(
         snapshot_id=snapshot_id,
     )
     unresolved = sum(row["n"] for row in named)
+    suspect, more = await suspects.look_here(
+        tx, list(depth), repo_url, snapshot_id, rows=_rows
+    )
     return {
+        **({"look_here": suspects.lines(suspect, more)} if suspect else {}),
         "walk": (
             f"cut: more than {len(depth)} declarations"
             if capped
@@ -5203,6 +5208,12 @@ def _places(
         blind.append(
             f"{language} calls were not all linked by a compiler "
             f"({status.replace('_', ' ')})"
+        )
+    if completeness.get("look_here"):
+        answer["look_here"] = completeness["look_here"]
+        blind.append(
+            "places name what this reaches the way a link would, but the graph "
+            "holds no link from them: read each line in look_here"
         )
     answer["completeness"] = fmt.completeness(
         unlinked=completeness["unresolved_by_name"],
