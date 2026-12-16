@@ -142,6 +142,74 @@ class _Reader:
                 stack.extend(current.named_children)
         return found, metadata
 
+    def owned_names(self, file, node):
+        """[(name node, owner)] of the type names written in the annotation
+        ``node``, as ``names`` reads them; ``owner`` is (class Definition,
+        position) of the repository's generic class whose type argument
+        the name is written as (``Page[Order]``: Order's is Page's at 0),
+        else the owner around it, else None."""
+        found = []
+        stack = [(node, None)]
+        while stack:
+            current, owner = stack.pop()
+            if current.type in ("identifier", "attribute"):
+                found.append((current, owner))
+            elif (generic := self._generic(current)) is not None:
+                value, inner = generic
+                if self._annotated(file, value):
+                    stack.extend((i, owner) for i in inner[:1])
+                    continue
+                stack.append((value, owner))
+                classes = self.classes(file, value) or ()
+                for position, argument in enumerate(inner):
+                    stack.append(
+                        (
+                            argument,
+                            (classes[0], position) if len(classes) == 1 else owner,
+                        )
+                    )
+            elif current.type == "string":
+                continue
+            else:
+                stack.extend((c, owner) for c in current.named_children)
+        return found
+
+    def type_parameters(self, definition):
+        """The names of a class's own type parameters, in order: PEP 695
+        (``class Page[T](BaseModel)``), else the arguments of a
+        ``typing.Generic`` or ``typing.Protocol`` base; () when none."""
+        node = self._class_node(definition)
+        if node is None:
+            return ()
+        content = self.trees[definition.file][0]
+        written = node.child_by_field_name("type_parameters")
+        if written is not None:
+            names = []
+            for parameter in written.named_children:
+                stack = [parameter]
+                while stack:
+                    current = stack.pop(0)
+                    if current.type == "identifier":
+                        names.append(text(current, content))
+                        break
+                    stack[:0] = current.named_children
+            return tuple(names)
+        bases = node.child_by_field_name("superclasses")
+        for base in [] if bases is None else bases.named_children:
+            generic = self._generic(base)
+            if generic is None:
+                continue
+            symbols = _symbols_at(self.references, definition.file, generic[0]) or ()
+            if any(
+                name in ("Generic", "Protocol")
+                and module in ("typing", "typing_extensions")
+                for module, name in symbols
+            ):
+                return tuple(
+                    text(a, content) for a in generic[1] if a.type == "identifier"
+                )
+        return ()
+
     def classes(self, file, name):
         """The repository's classes the type name ``name`` resolves to;
         None when the index records no reference there."""
@@ -223,8 +291,11 @@ class _Reader:
 
 
 def route_payloads(references, trees, file, payloads, path_parameters):
-    """([(direction, class Definition, body key or None)], unresolved) of a
-    FastAPI route's ``payloads`` (``HttpRoute.payloads`` spans in ``file``).
+    """([(direction, class Definition, body key or None, of)], unresolved)
+    of a FastAPI route's ``payloads`` (``HttpRoute.payloads`` spans in
+    ``file``); ``of`` is (id of the repository's generic class, position)
+    whose type argument a response class is written as
+    (``Page[Order]``), else None.
     ``trees`` maps a file to its (content, tree); ``path_parameters`` are
     the names in the route's path."""
     reader = _Reader(references, trees)
@@ -235,13 +306,20 @@ def route_payloads(references, trees, file, payloads, path_parameters):
         if node is None:
             continue
         if direction == "response":
-            names, _ = reader.names(file, node)
-            for name in names:
+            for name, owner in reader.owned_names(file, node):
                 classes = reader.classes(file, name)
                 if classes is None:
                     unresolved += 1
                     continue
-                found.extend(("response", c, None) for c in classes)
+                found.extend(
+                    (
+                        "response",
+                        c,
+                        None,
+                        None if owner is None else (owner[0].id, owner[1]),
+                    )
+                    for c in classes
+                )
             continue
         if node.type not in ("typed_parameter", "typed_default_parameter"):
             continue
@@ -296,23 +374,26 @@ def route_payloads(references, trees, file, payloads, path_parameters):
         bodies.append((key, embed, classes))
     for key, embed, classes in bodies:
         key = key if embed or len(bodies) > 1 else None
-        found.extend(("request", c, key) for c in classes)
+        found.extend(("request", c, key, None) for c in classes)
     return found, unresolved
 
 
 def class_fields(references, trees, definition):
-    """[(field name or None, line, classes, unresolved)] of a class: for
-    each attribute its body annotates (``data: list[ItemPublic]``, not a
-    ClassVar), the repository's classes the annotation names, read as
-    route annotations are; and the repository's classes it derives from
-    (name None), whose fields are its own. ``unresolved`` counts the names
-    the index records no reference for."""
+    """[(field name or None, line, classes, unresolved, parameters)] of a
+    class: for each attribute its body annotates (``data:
+    list[ItemPublic]``, not a ClassVar), the repository's classes the
+    annotation names, read as route annotations are, and the positions of
+    the class's own type parameters it names (``items: list[T]``); and the
+    repository's classes it derives from (name None), whose fields are its
+    own. ``unresolved`` counts the names the index records no reference
+    for."""
     reader = _Reader(references, trees)
     node = reader._class_node(definition)
     if node is None:
         return []
     file = definition.file
     content = trees[file][0]
+    own = reader.type_parameters(definition)
     found = []
     bases = node.child_by_field_name("superclasses")
     for base in [] if bases is None else bases.named_children:
@@ -320,7 +401,7 @@ def class_fields(references, trees, definition):
             continue
         classes = reader.classes(file, base)
         if classes:
-            found.append((None, base.start_point.row + 1, classes, 0))
+            found.append((None, base.start_point.row + 1, classes, 0, ()))
     body = node.child_by_field_name("body")
     for statement in [] if body is None else body.named_children:
         if statement.type != "expression_statement" or not statement.named_children:
@@ -345,20 +426,24 @@ def class_fields(references, trees, definition):
             ):
                 continue
         names, _ = reader.names(file, annotation)
-        classes, unresolved = [], 0
+        classes, unresolved, parameters = [], 0, []
         for name in names:
+            if name.type == "identifier" and text(name, content) in own:
+                parameters.append(own.index(text(name, content)))
+                continue
             resolved = reader.classes(file, name)
             if resolved is None:
                 unresolved += 1
                 continue
             classes.extend(resolved)
-        if classes or unresolved:
+        if classes or unresolved or parameters:
             found.append(
                 (
                     text(left, content),
                     left.start_point.row + 1,
                     tuple(classes),
                     unresolved,
+                    tuple(parameters),
                 )
             )
     return found

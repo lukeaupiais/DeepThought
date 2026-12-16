@@ -5273,6 +5273,23 @@ def _fiber_endpoint(candidates, fiber_next, declarations, definitions):
 _FIELD_DEPTH = 6
 
 
+def _placed_arguments(entries):
+    """(root type ids, arguments) of the types one written type names:
+    ``entries`` are (type id, of), ``of`` being (id of the generic type
+    whose type argument it is written as, position) or None. A type written
+    as an argument of another type among them is placed by that type's
+    field (``arguments``: {generic type id: {position: [type ids]}}); the
+    others are the roots."""
+    present = {i for i, _ in entries}
+    roots, arguments = [], {}
+    for found, of in entries:
+        if of is not None and of[0] in present and of[0] != found:
+            arguments.setdefault(of[0], {}).setdefault(of[1], []).append(found)
+        else:
+            roots.append(found)
+    return list(dict.fromkeys(roots)), arguments
+
+
 def _carry_field_types(
     roots,
     edges,
@@ -5285,6 +5302,7 @@ def _carry_field_types(
     repo_url,
     relationships,
     members_of=None,
+    ts_field_parameters=None,
 ):
     """Add a CARRIES edge from each route or destination to the types the
     fields of the types it carries hold, transitively (breadth first, so
@@ -5295,8 +5313,11 @@ def _carry_field_types(
     of a type that travel in a document and whether its reader folds case
     (``WIRE_NAMES``), or None: each edge, the roots' too, is marked with
     where in the document its type sits and the names its fields travel
-    under (wire_fields). Returns (edges added, field types not resolved,
-    edges marked)."""
+    under (wire_fields). A field written with its holder's own type
+    parameter (``items: T[]``) holds what the root's written type gives it
+    (each root's ``arguments``: {generic type id: {position: [type ids]}},
+    ``ApiResponse<Page<Item>>``), placed under that field. Returns (edges
+    added, field types not resolved, edges marked)."""
     go_by_name = defaultdict(list)
     for struct in go_structs:
         go_by_name[(struct.file, struct.name)].append(struct)
@@ -5307,8 +5328,9 @@ def _carry_field_types(
     memo = {}
 
     def fields_of(definition):
-        """[(field or None, file, line, declaration ids, unresolved)], and
-        the language, of a type declaration."""
+        """[(field or None, file, line, declaration ids, unresolved,
+        embedded, own type parameter positions)], and the language, of a
+        type declaration."""
         if definition.id in memo:
             return memo[definition.id]
         name = definition.symbol.rsplit(".", 1)[-1]
@@ -5332,6 +5354,7 @@ def _carry_field_types(
                             [i for i in ids if i is not None],
                             int(field.interface),
                             field.embedded,
+                            (),
                         )
                     )
         elif definition.file.endswith((".py", ".pyi")):
@@ -5340,9 +5363,13 @@ def _carry_field_types(
                 python.append(python_index())
             references, trees = python[0]
             if definition.file in trees:
-                for field, line, classes, unresolved in python_payloads.class_fields(
-                    references, trees, definition
-                ):
+                for (
+                    field,
+                    line,
+                    classes,
+                    unresolved,
+                    parameters,
+                ) in python_payloads.class_fields(references, trees, definition):
                     found.append(
                         (
                             field,
@@ -5351,6 +5378,7 @@ def _carry_field_types(
                             [c.id for c in classes],
                             unresolved,
                             field is None,
+                            parameters,
                         )
                     )
         else:
@@ -5358,6 +5386,9 @@ def _carry_field_types(
             for line, fields in ts_by_name.get((definition.file, name), ()):
                 if not within(line):
                     continue
+                held = (ts_field_parameters or {}).get(
+                    (definition.file, name, line), {}
+                )
                 for field, at, types, unresolved in fields:
                     ids = [declaration(f, n, at_line) for f, n, at_line, _ in types]
                     found.append(
@@ -5368,6 +5399,7 @@ def _carry_field_types(
                             [i for i in ids if i is not None],
                             unresolved,
                             field is None,
+                            held.get((field, at), ()),
                         )
                     )
         memo[definition.id] = (found, language)
@@ -5397,7 +5429,7 @@ def _carry_field_types(
         them (members named None)."""
         return [
             definitions[i]
-            for field, _, _, ids, _, _ in fields_of(definition)[0]
+            for field, _, _, ids, _, _, _ in fields_of(definition)[0]
             if field is None
             for i in ids
             if i in definitions
@@ -5418,7 +5450,17 @@ def _carry_field_types(
 
     added, unresolved_total = 0, 0
     counted = set()
-    for labels, name, direction, root_id, key, side, properties, path in roots:
+    for (
+        labels,
+        name,
+        direction,
+        root_id,
+        key,
+        side,
+        properties,
+        path,
+        arguments,
+    ) in roots:
         root_members = mark(
             properties, definitions.get(root_id), direction, side, tuple(path)
         )
@@ -5430,11 +5472,15 @@ def _carry_field_types(
                 continue
             fields, language = fields_of(definition)
             owner = definition.symbol.rsplit(".", 1)[-1]
-            for field, file, line, ids, unresolved, embedded in fields:
+            given = (arguments or {}).get(current, {})
+            for field, file, line, ids, unresolved, embedded, held in fields:
                 if unresolved and (current, field, line) not in counted:
                     counted.add((current, field, line))
                     unresolved_total += unresolved
-                for target_id in ids:
+                # What the root's written type gives the holder's own type
+                # parameters the field is written with.
+                placed = [t for position in held for t in given.get(position, ())]
+                for target_id in dict.fromkeys([*ids, *placed]):
                     target = definitions.get(target_id)
                     if target is None:
                         continue
@@ -5630,9 +5676,13 @@ def _held_types(compiler, trees, file, written, held, chain, depth=0):
     for through ``chain``; None when there are none."""
     found = list(written)
     if depth <= _TYPE_PARAMETER_DEPTH:
-        for span, index in held:
+        for span, index, of in held:
             found += (
-                _substituted(compiler, trees, (file, span), index, chain, depth) or ()
+                t if of is None or getattr(t, "of", None) else ts_facts.TypeRef(t, of)
+                for t in _substituted(
+                    compiler, trees, (file, span), index, chain, depth
+                )
+                or ()
             )
     return tuple(found) or None
 
@@ -5740,12 +5790,20 @@ def _caller_replies(request, tree, at, trees, scripts):
 
 def _client_reply_types(linked, trees, scripts, go_calls, python_index, declaration):
     """What each linked request's code takes the reply as: {"links":
-    [(route name, request, declaration id, rule)], "unresolved": count}.
+    [(route name, request, declaration id, rule, of)], "unresolved":
+    count}; ``of`` is (declaration id, position) of the generic type whose
+    type argument the type is written as, else None.
     ``linked`` holds (request, route name) pairs; ``python_index`` makes
     the scip-python references on first use; ``declaration(file, name,
     line)`` gives a type's declaration id. A request whose function names
     no repository type gives nothing."""
     links, unresolved, index = [], 0, None
+
+    def owner(written):
+        of = getattr(written, "of", None)
+        found = None if of is None else declaration(of[0], of[1], of[2])
+        return None if found is None else (found, of[3])
+
     for request, route_name in linked:
         tree, content = trees.get(request.file, (None, None))
         if tree is None:
@@ -5760,19 +5818,25 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                 # A shared helper's callers give the URL, so they give the
                 # reply too; the helper's own types are its envelope.
                 for types, rule in _caller_replies(request, tree, at, trees, scripts):
-                    for type_file, type_name, type_line, _ in types:
-                        found = declaration(type_file, type_name, type_line)
+                    for written in types:
+                        found = declaration(*written[:3])
                         if found is not None:
                             links.append(
-                                (route_name, request, found, CLIENT_REPLY_RULES[rule])
+                                (
+                                    route_name,
+                                    request,
+                                    found,
+                                    CLIENT_REPLY_RULES[rule],
+                                    owner(written),
+                                )
                             )
                 continue
             given = _argument_reply(scripts.compiler, request.file, at)
             if given:
                 # Made inside the arguments of a call whose function
                 # returns the type argument (a generated fetcher).
-                for type_file, type_name, type_line, _ in given:
-                    found = declaration(type_file, type_name, type_line)
+                for written in given:
+                    found = declaration(*written[:3])
                     if found is not None:
                         links.append(
                             (
@@ -5780,6 +5844,7 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                                 request,
                                 found,
                                 CLIENT_REPLY_RULES["script-type-argument"],
+                                owner(written),
                             )
                         )
                 continue
@@ -5814,11 +5879,17 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                     continue
                 span = min(holding, key=lambda s: s[1] - s[0])
                 types = facts[request.file][span]
-                for type_file, type_name, type_line, _ in types:
-                    found = declaration(type_file, type_name, type_line)
+                for written in types:
+                    found = declaration(*written[:3])
                     if found is not None:
                         links.append(
-                            (route_name, request, found, CLIENT_REPLY_RULES[rule])
+                            (
+                                route_name,
+                                request,
+                                found,
+                                CLIENT_REPLY_RULES[rule],
+                                owner(written),
+                            )
                         )
                 break
         elif request.file.endswith(".py"):
@@ -5837,7 +5908,7 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
             )
             unresolved += missing
             links.extend(
-                (route_name, request, c.id, CLIENT_REPLY_RULES["python-return"])
+                (route_name, request, c.id, CLIENT_REPLY_RULES["python-return"], None)
                 for c in classes
             )
         elif request.file.endswith(".go"):
@@ -5861,7 +5932,7 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                     unresolved += 1
                     continue
                 links.append(
-                    (route_name, request, found, CLIENT_REPLY_RULES["go-decode"])
+                    (route_name, request, found, CLIENT_REPLY_RULES["go-decode"], None)
                 )
     return {"links": links, "unresolved": unresolved}
 
@@ -9084,6 +9155,7 @@ class ServiceContractTool(AnalysisTool):
             via=(),
             side=None,
             path=(),
+            arguments=None,
         ):
             nonlocal carried
             edge = (name, definition_id, direction, key, side, *path)
@@ -9101,7 +9173,17 @@ class ServiceContractTool(AnalysisTool):
                 **_evidence(rule),
             }
             carried_roots.append(
-                (labels, name, direction, definition_id, key, side, properties, path)
+                (
+                    labels,
+                    name,
+                    direction,
+                    definition_id,
+                    key,
+                    side,
+                    properties,
+                    path,
+                    arguments,
+                )
             )
             target_labels, target = symbol_node(definition_id)
             carried += 1
@@ -9303,17 +9385,23 @@ class ServiceContractTool(AnalysisTool):
                     set(re.findall(r"\{(\w+)(?::\w+)?\}", route.path)),
                 )
                 payload_unresolved += unresolved
-                for direction, definition, key in found:
-                    carry(
-                        ["HttpRoute", "Contract"],
-                        f"{repo_url}::{route.file}::http-route::{route.id}",
-                        route.file,
-                        route.line,
-                        direction,
-                        definition.id,
-                        PYTHON_PAYLOAD_RULES[direction],
-                        key,
-                    )
+                grouped = defaultdict(list)
+                for direction, definition, key, of in found:
+                    grouped[(direction, key)].append((definition.id, of))
+                for (direction, key), entries in grouped.items():
+                    ids, arguments = _placed_arguments(entries)
+                    for found_id in ids:
+                        carry(
+                            ["HttpRoute", "Contract"],
+                            f"{repo_url}::{route.file}::http-route::{route.id}",
+                            route.file,
+                            route.line,
+                            direction,
+                            found_id,
+                            PYTHON_PAYLOAD_RULES[direction],
+                            key,
+                            arguments=arguments or None,
+                        )
 
         for route in routes:
             if route.payloads and route.framework != "fastapi":
@@ -9338,17 +9426,24 @@ class ServiceContractTool(AnalysisTool):
             lambda: ScipReferences(result, scip_indexes, root),
             declaration,
         )
-        for route_name, request, found, rule in client_replies_found["links"]:
-            carry(
-                ["HttpRoute", "Contract"],
-                route_name,
-                request.file,
-                request.line,
-                "response",
-                found,
-                rule,
-                side="client",
-            )
+        replies_of = defaultdict(list)
+        for route_name, request, found, rule, of in client_replies_found["links"]:
+            replies_of[(route_name, request.id)].append((request, found, rule, of))
+        for (route_name, _), replies in replies_of.items():
+            roots, arguments = _placed_arguments([(f, of) for _, f, _, of in replies])
+            for request, found, rule, _ in replies:
+                if found in roots:
+                    carry(
+                        ["HttpRoute", "Contract"],
+                        route_name,
+                        request.file,
+                        request.line,
+                        "response",
+                        found,
+                        rule,
+                        side="client",
+                        arguments=arguments or None,
+                    )
         payload_unresolved += client_replies_found["unresolved"]
         for route_name, request, found, rule in _client_body_types(
             [
@@ -10669,6 +10764,7 @@ class ServiceContractTool(AnalysisTool):
             repo_url,
             relationships,
             members_of,
+            None if scripts is None else scripts.compiler.field_parameters,
         )
         unread_counts = {}
         for item in unread:
