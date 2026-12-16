@@ -4,7 +4,7 @@ combineReducers calls and reducers maps, and the selectors reading it."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts import store_slices
+from deepthought.analysis.adapters.frameworks.redux import slices as store_slices
 from test_python_jobs import READY, _Index
 
 ROOT = b"""import { combineReducers } from 'redux';

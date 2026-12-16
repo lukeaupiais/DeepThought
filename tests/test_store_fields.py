@@ -5,7 +5,7 @@ import importlib.util
 import unittest
 
 from deepthought.analysis.adapters.frameworks.redux import actions as store_actions
-from deepthought.analysis.tools.service_contracts import store_slices
+from deepthought.analysis.adapters.frameworks.redux import slices as store_slices
 from deepthought.analysis.tools.service_contracts.messaging import MessageEndpoint
 from test_python_jobs import READY
 
