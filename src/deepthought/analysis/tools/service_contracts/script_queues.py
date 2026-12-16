@@ -68,6 +68,25 @@ _SYMBOL = re.compile(
     r"socket\.io-client|@socket\.io/component-emitter) \S+ "
     r"\S*?(?:(\w+)#)?(\w+)(?:\(\))?\.$"
 )
+# Any symbol a queue library's package declares; group 1 is the package.
+_PACKAGE = re.compile(
+    r"^scip-typescript npm (pg-boss|graphile-worker|agenda|@hokify/agenda|"
+    r"@whisthub/agenda|eventemitter2|@nestjs/event-emitter|socket\.io|"
+    r"socket\.io-client|@socket\.io/component-emitter) "
+)
+# The packages above, as their names appear in a script that uses them.
+PACKAGES = frozenset(
+    name.encode()
+    for name in (
+        "pg-boss",
+        "graphile-worker",
+        "agenda",
+        "eventemitter2",
+        "@nestjs/event-emitter",
+        "socket.io",
+        "@socket.io/component-emitter",
+    )
+)
 _BROKERS = {
     "pg-boss": "pg-boss",
     "graphile-worker": "graphile-worker",
@@ -180,6 +199,32 @@ def _library(file, node, indexed):
     return None
 
 
+def _broker(file, node, indexed):
+    """The broker of the library package a symbol the index gives ``node``
+    is declared in, else None."""
+    for symbol in _at(indexed.symbols, file, node):
+        match = _PACKAGE.match(symbol)
+        if match:
+            return _BROKERS[match.group(1)]
+    return None
+
+
+def _held(file, receiver, member, content, indexed, origins):
+    """(broker, None, member) for a call of a broker's API member on a
+    receiver the index leaves untyped (a parameter of untyped JavaScript,
+    an object a getter returns) that holds only objects of that broker's
+    library, followed to where they were made or handed over
+    (``ValueOrigins.libraries``); else None."""
+    name = _text(member, content)
+    if not any(m == name for _, m in _CALLS):
+        return None
+    brokers = origins.libraries(file, receiver, lambda f, n: _broker(f, n, indexed))
+    if len(brokers) != 1:
+        return None
+    broker = next(iter(brokers))
+    return (broker, None, name) if (broker, name) in _CALLS else None
+
+
 def _arguments(call):
     arguments = call.child_by_field_name("arguments")
     if arguments is None:
@@ -197,9 +242,12 @@ def endpoints(
     language,
     externals,
     calls_of=None,
+    origins=None,
 ):
     """(MessageEndpoints, MessageUnreads) of one JavaScript or TypeScript
-    file's pg-boss, graphile-worker and Agenda sites."""
+    file's pg-boss, graphile-worker and Agenda sites. ``origins`` (a
+    ``ValueOrigins`` over every script) gives a receiver the index leaves
+    untyped the library whose object it holds (``_held``)."""
     from .messaging import MessageUnread, _Sites
 
     sites = _Sites(tree, content, repository_id, file, definitions)
@@ -268,7 +316,9 @@ def endpoints(
                 # tree-sitter reads ``await a.b<T>(x)`` as a call of the
                 # awaited ``a.b``.
                 function = next(iter(function.named_children), None)
+            receiver = None
             if function is not None and function.type == "member_expression":
+                receiver = function.child_by_field_name("object")
                 function = function.child_by_field_name("property")
             if function is None or function.type not in (
                 "identifier",
@@ -276,7 +326,11 @@ def endpoints(
             ):
                 continue
             found = _library(file, function, indexed)
-            if found is None or found[1] not in _TYPES[found[0]]:
+            if found is None and receiver is not None and origins is not None:
+                found = _held(file, receiver, function, content, indexed, origins)
+            elif found is not None and found[1] not in _TYPES[found[0]]:
+                continue
+            if found is None:
                 continue
             broker, _, member = found
             entry = _CALLS.get((broker, member))
