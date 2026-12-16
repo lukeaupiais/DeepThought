@@ -34,11 +34,18 @@ one stack exports to another) are not followed.
 from pathlib import Path, PurePosixPath
 import re
 
-from .aws_messaging import Function, Template, _normal
-from .folding import Folder, text
-from .http import PLACEHOLDER
-from .messaging import _walk
-from .web import _js_modules, _python_imports
+from deepthought.analysis.tools.service_contracts.aws_messaging import (
+    Function,
+    Template,
+    _normal,
+)
+from deepthought.analysis.tools.service_contracts.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.messaging import _walk
+from deepthought.analysis.tools.service_contracts.web import (
+    _js_modules,
+    _python_imports,
+)
 
 _CLASS = re.compile(
     r"(?:aws-cdk-lib[./]|@aws-cdk[./]|aws_cdk\.)(?:aws[-_])?([a-z0-9_-]+?)"

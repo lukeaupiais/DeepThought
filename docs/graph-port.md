@@ -9682,7 +9682,7 @@ content (`prefix`, `anything-but`) or names neither field is unread. Event
 buses are not told apart.
 
 AWS CDK apps in TypeScript, JavaScript and Python are read the same way
-(`deepthought.analysis.tools.service_contracts.aws_cdk`): each stack file is one
+(`deepthought.analysis.adapters.frameworks.aws_cdk.constructs`): each stack file is one
 template. `aws_sqs.Queue` and `aws_sns.Topic` are named by `queueName`/
 `topicName`, else the construct id. Functions are `aws_lambda.Function`
 (`Code.fromAsset(path)`, `handler`, `runtime`), `NodejsFunction` (`entry`,
