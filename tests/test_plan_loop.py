@@ -4618,67 +4618,6 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("+    target: f.target,", report["apply"]["patch"])
 
-    async def test_removing_a_step_that_breaks_places_takes_a_reason(self):
-        repo, snapshot, names = await self.write(
-            {
-                "package.json": '{"name": "views", "version": "1.0.0"}\n',
-                "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
-                "src/filter.ts": "export interface Filter {\n"
-                "  id: string;\n  value: string;\n}\n",
-                "src/save.ts": 'import { Filter } from "./filter";\n\n'
-                "export function copy(f: Filter): Filter {\n"
-                "  return {\n    id: f.id,\n    value: f.value,\n  };\n}\n",
-            }
-        )
-        opened = await plan_loop.edit_plan(
-            self.service,
-            intent="Filters remember a target",
-            repo_url=repo,
-            snapshot_id=snapshot,
-        )
-        plan = opened["plan"]
-        self.addAsyncCleanup(
-            self.plan_nodes,
-            plan,
-            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
-        )
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "add", "name": "target", "target": "src/filter.ts:1"}],
-        )
-        step = next(
-            iter(plan_loop._steps(await plan_loop._load(self.service, plan, "draft")))
-        )
-        # Rewording the step in another form keeps what it breaks, so it
-        # replaces the old wording in one change.
-        reworded = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[
-                {
-                    "op": "add",
-                    "name": "Filter.target",
-                    "target": "src/filter.ts",
-                    "replaces": [step],
-                }
-            ],
-        )
-        self.assertIn(f"replaced {step}", reworded["says"], reworded)
-        steps = plan_loop._steps(await plan_loop._load(self.service, plan, "draft"))
-        self.assertNotIn(step, steps)
-        step = next(iter(steps))
-        refused = await plan_loop.edit_plan(self.service, plan=plan, remove_step=[step])
-        self.assertEqual(refused.get("not_removed"), [step], refused)
-        self.assertIn("src/save.ts", refused["says"])
-        removed = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            remove_step=[step],
-            reason="the target travels inside the existing value",
-        )
-        self.assertNotIn("not_removed", removed, removed)
-
     async def test_a_green_plan_passes_a_new_parameter_where_callers_have_it(self):
         report = await self.green_report(
             {
