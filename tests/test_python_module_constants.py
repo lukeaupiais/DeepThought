@@ -3,17 +3,17 @@
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts.environment_reads import (
+from deepthought.analysis.tools.service_contracts.environment.environment_reads import (
     EnvironmentValues,
     environment_value,
 )
-from deepthought.analysis.tools.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
     Folder,
     environment_values,
     module_constants,
 )
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
-from deepthought.analysis.tools.service_contracts.python_constants import (
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.values.python_constants import (
     ModuleConstants,
 )
 

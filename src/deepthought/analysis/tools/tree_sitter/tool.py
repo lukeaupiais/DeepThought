@@ -64,7 +64,7 @@ from deepthought.analysis.adapters.frameworks.pytest.fixtures import (
     _is_test_module as is_test_module,
 )
 from ..scip import uses as scip_uses
-from deepthought.analysis.tools.service_contracts import environment_reads
+from deepthought.analysis.tools.service_contracts.environment import environment_reads
 from ..components.tool import environment_name
 from ..scip import imports as scip_imports
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph

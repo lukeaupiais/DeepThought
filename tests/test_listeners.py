@@ -9,7 +9,7 @@ import unittest
 from go_stubs import needs_go
 from typescript_ready import needs_typescript
 
-from deepthought.analysis.tools.service_contracts import listeners
+from deepthought.analysis.tools.service_contracts.environment import listeners
 
 READY = all(
     importlib.util.find_spec(name)

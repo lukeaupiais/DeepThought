@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.deployed import (
+from deepthought.analysis.tools.service_contracts.environment.deployed import (
     Deployed,
     Deployments,
     aspire_units,

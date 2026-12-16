@@ -8,7 +8,7 @@ import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.analysis.tools.service_contracts.graphql import schema_fields
+from deepthought.analysis.tools.service_contracts.rpc.graphql import schema_fields
 from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

@@ -6,7 +6,9 @@ read as a pattern written in place."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts.messaging import extract_messaging
+from deepthought.analysis.tools.service_contracts.brokers.messaging import (
+    extract_messaging,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"

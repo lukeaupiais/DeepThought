@@ -5,7 +5,7 @@ import dataclasses
 import itertools
 import unittest
 
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from deepthought.analysis.tools.service_contracts.model import HttpRequest, HttpRoute
 from deepthought.analysis.tools.service_contracts.resolve import (
     HTTP_PATH,

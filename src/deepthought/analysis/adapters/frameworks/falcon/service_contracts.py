@@ -16,8 +16,11 @@ parameters. Falcon has no mounting, so the template is the path.
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.folding import Folder, text
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER, join_paths
+from deepthought.analysis.tools.service_contracts.values.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.routes.http import (
+    PLACEHOLDER,
+    join_paths,
+)
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 from deepthought.analysis.adapters.frameworks.tornado.service_contracts import (
     _Classes,

@@ -35,9 +35,9 @@ import re
 import xml.etree.ElementTree as ElementTree
 
 from deepthought.core.definition_files import in_file
-from deepthought.analysis.tools.service_contracts.folding import text
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
-from deepthought.analysis.tools.service_contracts.messaging import (
+from deepthought.analysis.tools.service_contracts.values.folding import text
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.brokers.messaging import (
     MessageUnread,
     _typed_names,
     _walk,

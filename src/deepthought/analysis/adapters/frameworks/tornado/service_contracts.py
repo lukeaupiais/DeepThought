@@ -23,8 +23,8 @@ so the pattern is the path.
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.folding import Folder, text
-from deepthought.analysis.tools.service_contracts.http import (
+from deepthought.analysis.tools.service_contracts.values.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.routes.http import (
     PLACEHOLDER,
     join_paths,
     regex_path,

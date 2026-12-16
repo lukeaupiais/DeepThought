@@ -19,14 +19,14 @@ puts it. ``{name:type}`` is a path variable.
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.folding import Folder, text
-from deepthought.analysis.tools.service_contracts.http import (
+from deepthought.analysis.tools.service_contracts.values.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.routes.http import (
     HTTP_METHODS,
     PLACEHOLDER,
     join_paths,
 )
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
-from deepthought.analysis.tools.service_contracts.web import (
+from deepthought.analysis.tools.service_contracts.routes.web import (
     _keyword_arguments,
     _python_imports,
     _python_module_file,

@@ -10,8 +10,13 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts import redis_lists, redis_streams
-from deepthought.analysis.tools.service_contracts.redis_pubsub import _stream_keys
+from deepthought.analysis.tools.service_contracts.brokers import (
+    redis_lists,
+    redis_streams,
+)
+from deepthought.analysis.tools.service_contracts.brokers.redis_pubsub import (
+    _stream_keys,
+)
 from go_stubs import go_mod, go_stub_files, needs_go
 
 PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -82,7 +87,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(redis_streams.go_arguments("Get"), ())
 
     def test_node_redis_4_command_map_symbols_name_the_method(self):
-        from deepthought.analysis.tools.service_contracts.redis_pubsub import (
+        from deepthought.analysis.tools.service_contracts.brokers.redis_pubsub import (
             _REDIS_METHOD,
         )
 

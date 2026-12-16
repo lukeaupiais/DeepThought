@@ -8,7 +8,9 @@ import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.analysis.tools.service_contracts.compose import compose_units
+from deepthought.analysis.tools.service_contracts.environment.compose import (
+    compose_units,
+)
 from deepthought.analysis.adapters.frameworks.spring.web import SpringConfig
 from deploy_tools_ready import needs_deploy_tools
 

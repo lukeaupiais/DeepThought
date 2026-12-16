@@ -31,8 +31,8 @@ from deepthought.analysis.adapters.frameworks.flask.service_contracts import (
     _name_node,
     _walk,
 )
-from deepthought.analysis.tools.service_contracts.folding import text
-from deepthought.analysis.tools.service_contracts.http import join_paths
+from deepthought.analysis.tools.service_contracts.values.folding import text
+from deepthought.analysis.tools.service_contracts.routes.http import join_paths
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 _LIBRARY = (

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.grpc import (
+from deepthought.analysis.tools.service_contracts.rpc.grpc import (
     GO_GENERATED_REGISTRATION,
     GO_WIRE_CLIENT_RULE,
 )

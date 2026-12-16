@@ -22,8 +22,8 @@ import re
 from pathlib import PurePosixPath
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.folding import Folder, text
-from deepthought.analysis.tools.service_contracts.http import (
+from deepthought.analysis.tools.service_contracts.values.folding import Folder, text
+from deepthought.analysis.tools.service_contracts.routes.http import (
     ANY_METHOD,
     HTTP_METHODS,
     PLACEHOLDER,

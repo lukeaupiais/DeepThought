@@ -61,7 +61,7 @@ from deepthought.analysis.adapters.frameworks.typeorm.naming import (
 )
 from ..components.manifests import PACKAGE_KINDS, scan_components
 from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from .tables import (
     GoType,
     _owner_at,
@@ -3645,7 +3645,7 @@ class DataContractTool(AnalysisTool):
         python_files = {file for file, _, _ in python_trees}
         query_loaders = {}
         if any(q.name for q in sql_queries):
-            from deepthought.analysis.tools.service_contracts.web import (
+            from deepthought.analysis.tools.service_contracts.routes.web import (
                 _python_module_file,
             )
 

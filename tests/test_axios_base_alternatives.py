@@ -10,8 +10,8 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.web import axios_url
-from deepthought.analysis.tools.service_contracts.folding import ALTERNATIVES
+from deepthought.analysis.tools.service_contracts.routes.web import axios_url
+from deepthought.analysis.tools.service_contracts.values.folding import ALTERNATIVES
 from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(

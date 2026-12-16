@@ -9,7 +9,7 @@ import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
-from deepthought.analysis.tools.service_contracts.openapi import generated_apis
+from deepthought.analysis.tools.service_contracts.routes.openapi import generated_apis
 
 READY = (
     importlib.util.find_spec("yaml")

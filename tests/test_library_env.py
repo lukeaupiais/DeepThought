@@ -16,7 +16,7 @@ from deepthought.analysis.tools.components.library_env import (
     symbol_package,
 )
 from deepthought.core.models import Reference
-from deepthought.analysis.tools.service_contracts.environment_reads import (
+from deepthought.analysis.tools.service_contracts.environment.environment_reads import (
     indexed_library_reads,
 )
 

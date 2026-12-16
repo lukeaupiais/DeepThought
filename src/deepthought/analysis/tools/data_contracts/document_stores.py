@@ -218,7 +218,10 @@ def python_calls(file, tree, content, symbols):
     a class of a store driver's module (in any file: a collection reaches
     files that never import the driver). The name is the first positional
     argument when it folds to a constant string."""
-    from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
+    from deepthought.analysis.tools.service_contracts.values.folding import (
+        PLACEHOLDER,
+        Folder,
+    )
 
     folder = Folder("python", tree.root_node, content)
     found = []

@@ -13,7 +13,10 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.protoc import available, indexed_type
+from deepthought.analysis.tools.service_contracts.rpc.protoc import (
+    available,
+    indexed_type,
+)
 from typescript_ready import needs_typescript
 
 FIXTURES = Path(__file__).parent / "fixtures" / "proto_generated"

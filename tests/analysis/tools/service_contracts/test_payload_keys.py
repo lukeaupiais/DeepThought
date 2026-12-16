@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepthought.analysis.tools.service_contracts.messaging import PayloadKeys
+from deepthought.analysis.tools.service_contracts.brokers.messaging import PayloadKeys
 
 FILES = {
     "a.py": (

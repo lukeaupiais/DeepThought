@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.protoc import (
+from deepthought.analysis.tools.service_contracts.rpc.protoc import (
     ProtoEnum,
     ProtoMessage,
     available,

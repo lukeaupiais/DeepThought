@@ -36,7 +36,7 @@ from pathlib import PurePosixPath
 import re
 import shlex
 
-from deepthought.analysis.tools.service_contracts.openapi import (
+from deepthought.analysis.tools.service_contracts.routes.openapi import (
     HTTP_METHODS,
     _operation_line,
     _route_line,
