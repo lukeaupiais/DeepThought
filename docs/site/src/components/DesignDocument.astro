@@ -1,0 +1,35 @@
+---
+/**
+ * Frame for a design document written as custom HTML.
+ *
+ * The page keeps the site's header, sidebar and search, while its body sits
+ * outside Starlight's content styles (`not-content`), so a document can bring
+ * its own layout, figures and CSS unchanged. Scope that CSS under a class on
+ * the document's root element so it cannot leak into the rest of the site.
+ *
+ * Design documents are drawn for a wide page: their figures are full-width
+ * SVG with small labels. The content column is widened on these pages only,
+ * and the documents' typeface, Archivo, is served from the site itself.
+ */
+import '@fontsource-variable/archivo/wdth.css';
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+interface Props {
+	title: string;
+	description: string;
+}
+
+const { title, description } = Astro.props;
+---
+
+<StarlightPage frontmatter={{ title, description, tableOfContents: false }}>
+	<div class="not-content design-document">
+		<slot />
+	</div>
+</StarlightPage>
+
+<style is:global>
+	:root {
+		--sl-content-width: 77.5rem;
+	}
+</style>
