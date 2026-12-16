@@ -320,6 +320,20 @@ def name_at(content, line, column):
     return found.group(0).decode("utf-8", "replace") if found else None
 
 
+def null_literals(arguments):
+    """{index: "null" or "undefined"} of the arguments of a call's argument
+    list (``arguments``) written as that literal."""
+    found = {}
+    for index, argument in enumerate(
+        c
+        for c in (arguments.named_children if arguments else ())
+        if c.type != "comment"
+    ):
+        if argument.type in ("null", "undefined"):
+            found[index] = argument.type
+    return found
+
+
 class Arguments(dict):
     """{parameter index: value} of one call, and whether it spreads a list
     into its arguments (``f(...args)``), which may then set any parameter
@@ -329,6 +343,8 @@ class Arguments(dict):
     # Indexes given a value that is undefined: a property the object
     # literal its own caller passes lacks (``f(options.url)``).
     undefined = frozenset()
+    # {index: "null" or "undefined"} of arguments written as that literal.
+    nulls = {}
     # {index: {function id: parameter indexes}} of the parameters of
     # functions around the call each argument reads.
     reads = {}
@@ -1511,6 +1527,8 @@ class Folder:
         if node is None:
             return None
         content = self.content
+        if node.type == "identifier":
+            return self._truthy(node)
         if node.type in ("unary_expression", "not_operator"):
             operator = node.child_by_field_name("operator")
             argument = node.child_by_field_name("argument") or (
@@ -1567,10 +1585,88 @@ class Folder:
                 return found if operator == "in" else not found
             if operator not in ("===", "!==", "==", "!="):
                 return None
+            nullish = self._nullish_test(values, operator)
+            if nullish is not None:
+                return nullish
             left, right = (self.evaluate(v, depth + 1) for v in values)
             if not all(_settled(v) and PLACEHOLDER not in v for v in (left, right)):
                 return None
             return (left == right) == (operator in ("===", "=="))
+        return None
+
+    def _nullish_test(self, values, operator):
+        """True or False where a JavaScript/TypeScript comparison tests a
+        parameter against ``null`` or ``undefined`` and the call settles
+        it (see ``_parameter_holds``). None otherwise."""
+        if self.language not in ("javascript", "typescript"):
+            return None
+        content = self.content
+        for this, other in (values, values[::-1]):
+            literal = text(other, content)
+            if this.type != "identifier" or literal not in ("null", "undefined"):
+                continue
+            held = self._parameter_holds(this)
+            if held is None:
+                return None
+            if operator in ("==", "!="):
+                equal = held in ("null", "undefined")
+            else:
+                equal = held == literal
+            return equal if operator in ("===", "==") else not equal
+        return None
+
+    def _truthy(self, node):
+        """True or False where a JavaScript/TypeScript condition is a bare
+        parameter the call settles: an omitted argument whose default is
+        ``null``, ``undefined``, ``''``, ``0`` or ``false`` (or that has no
+        default) is falsy, an argument with written text is truthy. None
+        otherwise."""
+        if self.language not in ("javascript", "typescript"):
+            return None
+        held = self._parameter_holds(node)
+        if held is None:
+            return None
+        return held not in ("null", "undefined", "falsy")
+
+    def _parameter_holds(self, identifier):
+        """What a JavaScript/TypeScript parameter named by ``identifier``
+        holds in the call being folded: ``"null"`` or ``"undefined"`` (an
+        argument written as that literal, an omitted one without a default
+        or with that default), ``"falsy"`` for a default of ``''``/``0``/
+        ``false``, ``"value"`` for any other literal default or a passed
+        argument with written text (a string, a template with fixed parts);
+        None where the call does not settle it."""
+        content = self.content
+        parameter = self.parameter(identifier)
+        if parameter is None or parameter[2] is not None:
+            return None
+        function, index, _ = parameter
+        if function.id not in self.substitutions:
+            return None
+        passed = self.substitutions[function.id]
+        written = getattr(passed, "nulls", {}).get(index)
+        if written is not None:
+            return written
+        if index in passed and index not in passed.undefined:
+            value = passed.get(index)
+            if isinstance(value, Fields) or (
+                # Text with a written part is neither empty nor null.
+                isinstance(value, str) and value.replace(PLACEHOLDER, "")
+            ):
+                return "value"
+            return None
+        if getattr(passed, "spread", False):
+            return None
+        default = self._default(function, index)
+        if default is None:
+            return "undefined"
+        written = text(default, content)
+        if written in ("null", "undefined"):
+            return written
+        if written in ("''", '""', "``", "0", "false"):
+            return "falsy"
+        if default.type in ("string", "number", "true", "template_string"):
+            return "value"
         return None
 
     def _regex_finds(self, regex, subject, depth):
@@ -1764,6 +1860,24 @@ class Folder:
                         found.extend(alternatives(held))
                     values = found
                     continue
+                if (
+                    statement.type == "if_statement"
+                    and statement.child_by_field_name("alternative") is None
+                    and not any(
+                        c.type in ("elif_clause", "else_clause")
+                        for c in statement.named_children
+                    )
+                ):
+                    # An ``if`` without ``else`` whose condition the
+                    # folded values decide either never writes or always
+                    # runs its writes; the last one is what is held.
+                    taken = self._decided(
+                        statement.child_by_field_name("condition"), depth + 1
+                    )
+                    if taken is False:
+                        continue
+                    if taken:
+                        writes, values = writes[-1:], []
                 for binding, value in writes:
                     written = self._written(
                         name, scope, bindings, binding, value, depth
@@ -2390,6 +2504,7 @@ class Folder:
             if self._omitted(argument):
                 undefined.add(index)
         values.undefined = frozenset(undefined)
+        values.nulls = null_literals(arguments)
         return self.with_arguments(method, values), returned
 
     def _object_keys(self, call, depth):
@@ -2503,7 +2618,11 @@ class Folder:
         if (
             cls is not None
             and cls.id not in self.substitutions
-            and (value is None or value == PLACEHOLDER)
+            and (
+                value is None
+                or value == PLACEHOLDER
+                or (inner is not None and cls.id in inner.parameters_seen)
+            )
             and self.language in ("javascript", "typescript")
             and (
                 inner is None
@@ -2535,6 +2654,7 @@ class Folder:
             if self._omitted(argument):
                 undefined.add(index)
         values.undefined = frozenset(undefined)
+        values.nulls = null_literals(arguments)
         return values
 
     def function_value(self, node, depth=0):
@@ -3273,8 +3393,10 @@ class Folder:
                 return cls, name
             above = self._base_class(current)
             if above is None and _heritage(current) is not None:
-                # A base of another module may give it a value.
-                return None
+                # A base of another module may give it a value: what the
+                # class's own instances hold (``ScriptCalls.calls`` of the
+                # class) or what each subclass gives.
+                return cls, name
             current = above
         return cls, name
 

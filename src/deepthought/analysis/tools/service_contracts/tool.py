@@ -7695,6 +7695,7 @@ class ServiceContractTool(AnalysisTool):
         )
         if calls is not None:
             calls.indexed = script_indexed_calls
+            script_indexed_calls.bases = calls.bases
 
         def script_calls_of(file):
             """calls_of for fold_through_calls in a script ``file``: the
@@ -7878,6 +7879,12 @@ class ServiceContractTool(AnalysisTool):
                         fastify_route_of=fastify.route_of,
                         ts_rest_routes=ts_rest.routes,
                         client_of=client_of,
+                        script_base_of=(
+                            calls.base_of
+                            if calls is not None
+                            and coverage.language in ("javascript", "typescript")
+                            else None
+                        ),
                         go_routes=go_routes.get(coverage.file, {}),
                         externals=(
                             scripts.externals(coverage.file)

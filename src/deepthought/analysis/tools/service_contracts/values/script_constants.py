@@ -19,10 +19,12 @@ from .folding import (
     Folder,
     _heritage,
     _returned,
+    several_returned,
     ALTERNATIVES,
     ITEMS,
     lists_fold,
     lists_folding,
+    null_literals,
     text,
 )
 from ..routes.http import PLACEHOLDER
@@ -558,7 +560,7 @@ class _SubclassFields:
     (``this.baseRoute = baseRoute``) holds what the class below hands that
     parameter in its ``super(...)`` call (``_handed``)."""
 
-    def __init__(self, folder_of, node, file, above, files, top=None):
+    def __init__(self, folder_of, node, file, above, files, top=None, beyond=()):
         self.folder_of = folder_of
         self.node = node
         self.file = file
@@ -566,6 +568,10 @@ class _SubclassFields:
         self.files = files
         # (file, node) of the class whose members are read.
         self.top = top
+        # [(file, node)] of the bases above that class, nearest first, in
+        # its own module or others: a member none of the classes below
+        # gives holds what they give.
+        self.beyond = list(beyond)
         self._values = {}
 
     def _chain(self):
@@ -680,7 +686,25 @@ class _SubclassFields:
             if node is not None and file is None:
                 break  # the class whose members are read
         handed = self._handed(name)
-        return _known_start(handed[0].argument(handed[1])) if handed else None
+        if handed:
+            return _known_start(handed[0].argument(handed[1]))
+        for file, node in self.beyond:
+            folder = self.folder_of(file)
+            content = folder.content
+            fields, parameter = folder._fields(node, name)
+            if parameter is not None or len(fields) > 1:
+                return None
+            assigned = _constructor_value(node, name, content)
+            if assigned is not None and not (
+                fields and fields[0].child_by_field_name("value") is not None
+            ):
+                return folder.argument(assigned)
+            if fields:
+                value = fields[0].child_by_field_name("value")
+                if value is None or _assigns_this(node, name, content):
+                    return None
+                return folder.argument(value)
+        return None
 
     def called(self, name, arguments, depth=0):
         """What ``this.NAME(...)`` returns for this subclass's instances when
@@ -720,6 +744,53 @@ class _SubclassFields:
         return id(self)
 
 
+class _InheritedMembers(_SubclassFields):
+    """What a concrete class's bases, one of them in another module, give
+    its instances, for code of the class itself: a member read follows the
+    class and its bases up (``_SubclassFields`` with no class above it),
+    and ``this.NAME(...)`` of a method a base declares is that method's
+    returned value folded in the base's module for this class's instances,
+    its parameters taking the call's arguments."""
+
+    def called(self, name, arguments, depth=0):
+        value = super().called(name, arguments, depth)
+        if value is not None:
+            return value
+        chain = self._chain()
+        for level, (folder, node) in enumerate(chain):
+            fields, parameter = folder._fields(node, name)
+            methods = folder._methods(node, name)
+            if parameter is not None or fields or len(methods) > 1:
+                return None
+            if not methods:
+                continue
+            if level == 0:
+                return None  # its own method: folded where it is
+            method = methods[0]
+            returned = _returned(method.child_by_field_name("body"))
+            if returned is None:
+                returned = several_returned(method)
+            if returned is None:
+                return None
+            below = {n.id: self.files[n.id] for _, n in chain[:level]}
+            given = _SubclassFields(
+                self.folder_of,
+                self.node,
+                self.file,
+                self.above,
+                below,
+                top=(self.files[node.id], node),
+            )
+            inner = folder.with_arguments(method, arguments)
+            inner.substitutions[node.id] = given
+            if isinstance(returned, list):
+                found = inner.returned_value(returned, depth + 1)
+            else:
+                found = inner.evaluate(returned, depth + 1)
+            return found if isinstance(found, str) else None
+        return None
+
+
 class ScriptCalls:
     """The values that calls of a module-level function pass to its
     parameters: calls in the function's own module, and in modules that
@@ -729,6 +800,7 @@ class ScriptCalls:
     def __init__(self, constants):
         self.constants = constants
         self._importers = None
+        self._imported = None
         self._extending = None
         # ``indexed_calls.IndexedCalls`` of the scripts, when there is an
         # index: it finds a class's subclasses.
@@ -863,7 +935,11 @@ class ScriptCalls:
                 found = (
                     self.indexed.calls(file, method) if self.indexed is not None else []
                 )
-                self._found[key] = found or self._subclass_values(file, name, method)
+                self._found[key] = (
+                    found
+                    or self._subclass_values(file, name, method)
+                    or self._inherited_values(file, method)
+                )
             elif method is not None and _local_function(method):
                 self._found[key] = self._local_calls(
                     file, name, method, depth
@@ -1068,6 +1144,80 @@ class ScriptCalls:
                 passed.append((given[0], CallSite(outer_site, through)))
         return passed or [call]
 
+    def base_of(self, file, cls):
+        """(file, class node, folder) of the class in another module that
+        ``cls`` (a class of ``file``) extends, through an import of it by
+        name or as a namespace (``extends ns.Base``); None otherwise."""
+        base = _heritage(cls)
+        if file not in self.constants.sources or base is None:
+            return None
+        content = self.constants.sources[file][1]
+        written = text(base, content)
+        if self._imported is None:
+            self._imported = {}
+            for key, importers in self._imports().items():
+                for importer in importers:
+                    self._imported.setdefault(importer, set()).add(key)
+        if base.type == "identifier":
+            keys = self._imported.get((file, written), set())
+        elif base.type == "member_expression" and written.count(".") == 1:
+            space, name = written.split(".")
+            keys = {
+                (target, name)
+                for target, star in self._imported.get((file, space), set())
+                if star == "*"
+            }
+        else:
+            return None
+        found = []
+        for target, name in keys:
+            if target not in self.constants.sources or target == file:
+                continue
+            tree, target_content, _ = self.constants.sources[target]
+            for node in tree.root_node.named_children:
+                declared = node.child_by_field_name("declaration") or node
+                if declared.type in _JS_CLASSES:
+                    named = declared.child_by_field_name("name")
+                    if named is not None and text(named, target_content) == name:
+                        found.append((target, declared))
+        if len(found) != 1:
+            return None
+        target, node = found[0]
+        return target, node, self._folder(target)
+
+    def bases(self, file, cls):
+        """[(file, class node)] of the classes ``cls`` (a class of ``file``)
+        extends, nearest first: in its own module, then through imports in
+        others (``base_of``)."""
+        found, seen = [], {cls.id}
+        node, at = cls, file
+        while True:
+            base = self._folder(at)._base_class(node)
+            above = (at, base) if base is not None else self.base_of(at, node)
+            if above is None or above[1].id in seen:
+                return found
+            seen.add(above[1].id)
+            found.append(above[:2])
+            at, node = above[0], above[1]
+
+    def _inherited_values(self, file, cls):
+        """[(members, "file:line")] for a concrete class ``cls`` of ``file``
+        whose bases, one of them in another module, give members its own
+        code reads (``_InheritedMembers``); [] otherwise."""
+        if cls.type == "abstract_class_declaration":
+            return []
+        bases = self.bases(file, cls)
+        if all(at == file for at, _ in bases):
+            return []
+        above, files = {}, {cls.id: file}
+        below = cls
+        for at, node in bases:
+            above[below.id] = (files[below.id], node)
+            files[node.id] = at
+            below = node
+        members = _InheritedMembers(self._folder, cls, file, above, files)
+        return [(members, f"{file}:{cls.start_point.row + 1}")]
+
     def _folder(self, file):
         tree, content, language = self.constants.sources[file]
         return Folder(language, tree.root_node, content, self.constants.externals(file))
@@ -1138,12 +1288,19 @@ class ScriptCalls:
         found = self._subclasses(file, name, cls)
         above = {node.id: (f, base) for f, node, base in found}
         files = {node.id: f for f, node, _ in found}
+        beyond = self.bases(file, cls)
         values = []
         for subclass_file, node, _ in found:
             if node.type == "abstract_class_declaration":
                 continue
             given = _SubclassFields(
-                self._folder, node, subclass_file, above, files, top=(file, cls)
+                self._folder,
+                node,
+                subclass_file,
+                above,
+                files,
+                top=(file, cls),
+                beyond=beyond,
             )
             values.append((given, f"{subclass_file}:{node.start_point.row + 1}"))
         return values
@@ -1514,6 +1671,7 @@ def _call(folder, node, caller, chosen=None):
         if argument.type == "array":
             lists.add(index)
     values.undefined = frozenset(undefined)
+    values.nulls = null_literals(arguments)
     values.lists = frozenset(lists)
     # {argument index: {function id: parameter indexes}} each argument read.
     values.reads = reads
@@ -1580,6 +1738,28 @@ def _declared_by(reexports, target, name):
     return keys
 
 
+def _found_calls(folder, function, calls_of):
+    """``calls_of`` for the function or class whose parameters (or
+    instance members) ``folder`` saw."""
+    # Python and Go: ``calls_of(function node)``
+    # (``indexed_calls.IndexedCalls``).
+    outer = (
+        (function,)
+        if folder.language in ("python", "go")
+        else _callable_name(function, folder.content)
+    )
+    needed = folder.indexes_seen.get(function.id)
+    token = _NEEDED.set(frozenset(needed) if needed else None)
+    try:
+        if outer is None:
+            return None
+        if len(outer) == 1 or outer[1] is None:
+            return calls_of(outer[0])
+        return calls_of(*outer)
+    finally:
+        _NEEDED.reset(token)
+
+
 def fold_through_calls(folder, compute, calls_of, unknown=None):
     """[(value, calls)] for the text ``compute(folder)`` gives. When it has
     unknown text from parameters of exactly one module-level function or
@@ -1598,27 +1778,23 @@ def fold_through_calls(folder, compute, calls_of, unknown=None):
     value = compute(folder)
     if not unknown(value) or calls_of is None:
         return [(value, ())]
-    if len(folder.parameters_seen) != 1:
+    seen = list(folder.parameters_seen.values())
+    classes = [f for f in seen if f.type in _JS_CLASSES]
+    others = [f for f in seen if f not in classes]
+    if len(seen) == 1:
+        choices = seen
+    elif len(classes) == 1:
+        # Instance members the class's instances give and parameters of
+        # functions: what the instances give is folded (the parameters
+        # stay unknown), else what the calls of the one function pass.
+        choices = classes + (others if len(others) == 1 else [])
+    else:
         return [(value, ())]
-    function = next(iter(folder.parameters_seen.values()))
-    # Python and Go: ``calls_of(function node)``
-    # (``indexed_calls.IndexedCalls``).
-    outer = (
-        (function,)
-        if folder.language in ("python", "go")
-        else _callable_name(function, folder.content)
-    )
-    needed = folder.indexes_seen.get(function.id)
-    token = _NEEDED.set(frozenset(needed) if needed else None)
-    try:
-        if outer is None:
-            found = None
-        elif len(outer) == 1 or outer[1] is None:
-            found = calls_of(outer[0])
-        else:
-            found = calls_of(*outer)
-    finally:
-        _NEEDED.reset(token)
+    found, function = None, None
+    for function in choices:
+        found = _found_calls(folder, function, calls_of)
+        if found:
+            break
     if not found:
         return [(value, ())]
     values = {}
