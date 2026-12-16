@@ -19,8 +19,11 @@ global symbol is left as it is.
 """
 
 import re
+import subprocess
 
-from .facts import literal_members
+from deepthought.analysis.tools.scip.contributions import IndexPass
+
+from .facts import TypeScriptMissing, literal_members
 
 # SCIP descriptor names outside this set are written in backticks.
 _SIMPLE = re.compile(r"[A-Za-z0-9_+$-]+")
@@ -130,3 +133,19 @@ def name_members(index, directory, prefix, *, timeout=1800):
                         added[symbol] = True
                 break
     return {"members": declared, "occurrences": renamed}
+
+
+def _run(index, directory, prefix, timeout):
+    """``name_members``, or the reason the checker could not run."""
+    try:
+        return name_members(index, directory, prefix, timeout=timeout)
+    except TypeScriptMissing:
+        return {"status": "failed", "reason": "typescript_missing"}
+    except subprocess.TimeoutExpired:
+        return {"status": "failed", "reason": "timeout"}
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return {"status": "failed", "reason": "checker_failed"}
+
+
+# Raise the version when the pass names more or other members.
+INDEX_PASS = IndexPass("typescript.literal_members", "scip-typescript", _run, 1)

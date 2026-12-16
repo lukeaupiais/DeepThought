@@ -43,6 +43,8 @@ from deepthought.analysis.adapters.languages.typescript.dependencies import (
 )
 from deepthought.core.models import Diagnostic, is_relative_file
 
+from .contributions import index_passes
+
 PROFILE_VERSION = 2
 
 # Directories never read as sources: VCS data, caches and dependency trees
@@ -900,9 +902,10 @@ class IndexRun:
     # names that put their argument into the object they are called on
     # (``scip_uses.put_methods``). Kept in the receipt, not the report.
     put_methods: list | None = None
-    # scip-typescript: the counts of literal members given global symbols
-    # (``typescript.literal_members``). Kept in the receipt.
-    literal_members: dict | None = None
+    # {pass name: counts} of the passes language plugins contribute to
+    # correct this indexer's index (``contributions.INDEX_PASSES``). Kept in
+    # the receipt.
+    index_passes: dict | None = None
     # Files left out of the index because the indexer crashed on them.
     crashed: tuple = ()
     # Node's heap limit stopped it, with no room for a larger one: the
@@ -1509,14 +1512,17 @@ def run_indexer(
             run.protocols = _link_protocols(
                 parsed, cwd, env, environ, Path(scratch), timeout
             )
+        passes = index_passes(spec.name)
+        if passes:
+            run.index_passes = {
+                p.name: p.run(parsed, cwd, module or "", timeout) for p in passes
+            }
         if spec.name in LIBRARY_ENV_INDEXERS:
             run.library_env = _library_env(
                 spec, parsed, dependencies, [base, indexed_root]
             )
         if spec.name == "scip-typescript":
             from .uses import put_methods
-
-            run.literal_members = _name_literal_members(parsed, cwd, module, timeout)
 
             # Read now: the copy the packages were installed in is gone
             # when the uses are bound.
@@ -1594,10 +1600,12 @@ def run_indexer(
                 ),
                 **(
                     {
-                        "literal_members": run.literal_members,
-                        "literal_members_version": LITERAL_MEMBERS_VERSION,
+                        "index_passes": run.index_passes,
+                        "index_pass_versions": {
+                            p.name: p.version for p in index_passes(spec.name)
+                        },
                     }
-                    if run.literal_members is not None
+                    if run.index_passes is not None
                     else {}
                 ),
                 **({"crashed": list(crashed)} if crashed else {}),
@@ -1785,31 +1793,6 @@ LIBRARY_ENV_INDEXERS = {"scip-python": "python", "scip-typescript": "npm"}
 LIBRARY_ENV_VERSION = 5
 # Raised when what ``scip_uses.put_methods`` reads changes.
 PUT_METHODS_VERSION = 1
-# Raised when ``typescript.literal_members`` names more or other members.
-LITERAL_MEMBERS_VERSION = 1
-
-
-def _name_literal_members(parsed, cwd, module, timeout):
-    """Give the members of type literals inside an alias's intersection or
-    union global symbols in the scip-typescript index ``parsed``
-    (``deepthought.analysis.adapters.languages.typescript.literal_members``).
-    The receipt's counts, or the reason the checker could not run: the
-    index is kept as the indexer wrote it then."""
-    from deepthought.analysis.adapters.languages.typescript.facts import (
-        TypeScriptMissing,
-    )
-    from deepthought.analysis.adapters.languages.typescript.literal_members import (
-        name_members,
-    )
-
-    try:
-        return name_members(parsed, cwd, module or "", timeout=timeout)
-    except TypeScriptMissing:
-        return {"status": "failed", "reason": "typescript_missing"}
-    except subprocess.TimeoutExpired:
-        return {"status": "failed", "reason": "timeout"}
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        return {"status": "failed", "reason": "checker_failed"}
 
 
 def _library_env(spec, parsed, dependencies, directories):
@@ -2093,10 +2076,9 @@ def _kept(slot, spec, executable, toolchain, installed=None):
                 spec.name == "scip-typescript"
                 and producer.get("put_methods_version") != PUT_METHODS_VERSION
             )
-            or (
-                spec.name == "scip-typescript"
-                and producer.get("literal_members_version") != LITERAL_MEMBERS_VERSION
-            )
+            # Kept before a pass changed what it corrects (or existed).
+            or producer.get("index_pass_versions", {})
+            != {p.name: p.version for p in index_passes(spec.name)}
         ):
             return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

@@ -2,15 +2,18 @@
 
 So far it registers its refactoring engine (the TypeScript language
 service) with the refactor tool,
-and the names its fields travel under in JSON with the service-contracts
-tool; its other parts still reach the tools
+the names its fields travel under in JSON with the service-contracts
+tool, and the pass naming type literal members in scip-typescript's
+indexes with the SCIP tool; its other parts still reach the tools
 directly while the language is brought into the plugin template.
 """
 
 from deepthought.analysis.tools.refactor.contributions import ENGINES
+from deepthought.analysis.tools.scip.contributions import INDEX_PASSES
 from deepthought.analysis.tools.service_contracts.contributions import WIRE_NAMES
 from deepthought.core.plugins import Plugin
 
+from .literal_members import INDEX_PASS
 from .refactor import ENGINE
 from .wire import WIRE_NAMES as FIELD_NAMES
 
@@ -18,6 +21,7 @@ from .wire import WIRE_NAMES as FIELD_NAMES
 def register(registry):
     registry.contribute(ENGINES, ENGINE)
     registry.contribute(WIRE_NAMES, FIELD_NAMES)
+    registry.contribute(INDEX_PASSES, INDEX_PASS)
 
 
 PLUGIN = Plugin(
