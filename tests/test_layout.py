@@ -130,7 +130,7 @@ KNOWN_EXCEPTIONS = {
     ): "language parts of indexing; move into plugins with registration",
     (
         "deepthought.analysis.tools.scip.indexers",
-        "deepthought.analysis.adapters.languages.python.pyright_calls",
+        "deepthought.analysis.adapters.languages.python.toolchain.pyright_calls",
     ): "language parts of indexing; move into plugins with registration",
     (
         "deepthought.analysis.tools.scip.indexers",
@@ -182,7 +182,7 @@ KNOWN_EXCEPTIONS = {
     ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
     (
         "deepthought.analysis.tools.tree_sitter.tool",
-        "deepthought.analysis.adapters.languages.python.pyright_calls",
+        "deepthought.analysis.adapters.languages.python.toolchain.pyright_calls",
     ): "language and framework parts of the tree-sitter tool; move into plugins with registration",
     (
         "deepthought.analysis.tools.tree_sitter.tool",
