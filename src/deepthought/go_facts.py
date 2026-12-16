@@ -1048,7 +1048,7 @@ class _MemoryGate:
         self.running = 0
 
     def __enter__(self):
-        from .go_callgraph import available_memory
+        from .common.memory import available_memory
 
         with self.condition:
             while self.running:
