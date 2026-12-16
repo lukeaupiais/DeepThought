@@ -418,9 +418,12 @@ _JAVA_LANG = {
 def _java_platform():
     """(JDK packages whose every public type is listed, canonical name ->
     simple names of the type and of all its supertypes), from
-    ``java_platform.json`` (see tools/JavaPlatformTypes.java)."""
+    the Java plugin's ``platform_types.json`` (see
+    tools/JavaPlatformTypes.java)."""
     data = json.loads(
-        resources.files(__package__).joinpath("java_platform.json").read_text("utf-8")
+        resources.files(__package__)
+        .joinpath("analysis/adapters/languages/java/platform_types.json")
+        .read_text("utf-8")
     )
     return frozenset(data["packages"]), {
         name: frozenset(names) for name, names in data["supertypes"].items()
@@ -471,7 +474,7 @@ class _JavaScope:
         self._fields = False
         self._supertypes = {}
         # Whether subtype checks may use the supertypes of JDK types listed
-        # in ``java_platform.json`` (see ``methods``).
+        # in the Java plugin's ``platform_types.json`` (see ``methods``).
         self._jdk = False
         # Whether an argument ``e.getClass()`` has the type java.lang.Class
         # (see ``call_result``).

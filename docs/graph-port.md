@@ -4195,11 +4195,11 @@ candidate outside the top-level class that declares it. Otherwise the call
 stays ambiguous among the arity candidates.
 
 When the overloads are still not told apart, the JDK's own supertypes are
-used: `src/deepthought/java_platform.json` lists every public type of 21 JDK
+used: `src/deepthought/analysis/adapters/languages/java/platform_types.json` lists every public type of 21 JDK
 packages (`java.lang`, `java.io`, `java.util` and its subpackages,
 `java.time`, `java.nio.file`, `java.sql` and others) with the simple names of
 all its supertypes, taken from the JDK 21 classes themselves by
-`java tools/JavaPlatformTypes.java > src/deepthought/java_platform.json`. A
+`java tools/JavaPlatformTypes.java > src/deepthought/analysis/adapters/languages/java/platform_types.json`. A
 type name that no repository type in scope denotes is looked up there when a
 single-type import names it, when it is a canonical `java.` name, or when
 `java.lang` and the file's on-demand imports, all in listed packages, give it
