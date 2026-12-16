@@ -25,7 +25,7 @@ A ``<converter:name>`` is a path variable.
 import re
 
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.adapters.frameworks.flask.views import (
+from deepthought.analysis.adapters.frameworks.flask.service_contracts import (
     _Reader,
     _arguments,
     _name_node,
@@ -255,7 +255,9 @@ def _url_methods(reader, file, call):
     return url, tuple(sorted(m.upper() for m in methods))
 
 
-def appbuilder_routes(python_sources, references, definitions, repository_id):
+def appbuilder_routes(
+    python_sources, references, definitions, repository_id, router_of=None
+):
     """(routes, unread) of the Flask-AppBuilder views and APIs among
     ``python_sources`` ((coverage, content, tree) of each file)."""
     reader = _Reader(python_sources, references, definitions, None)

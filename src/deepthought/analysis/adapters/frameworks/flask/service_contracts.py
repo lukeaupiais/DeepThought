@@ -228,7 +228,7 @@ def _methods(reader, file, node):
 
 
 def flask_view_routes(
-    python_sources, references, definitions, repository_id, router_of
+    python_sources, references, definitions, repository_id, router_of=None
 ):
     """(routes, unread) of the Flask view registrations among
     ``python_sources`` ((coverage, content, tree) of each file), through the

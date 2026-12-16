@@ -2,9 +2,11 @@
 tool.
 
 ``INDEXED_ROUTE_READERS``: a function ``read(sources, indexed, definitions,
-repository_id)`` that finds the routes a framework declares in code, using
-the SCIP index to tell what each name is. ``sources`` holds only the files
-in the plugin's languages. It returns ``(routes, unread)``: the ``Route``
+repository_id, router_of=None)`` that finds the routes a framework declares
+in code, using the SCIP index to tell what each name is. ``sources`` holds
+only the files in the plugin's languages. ``router_of(file, name)`` gives
+the (framework, prefixes) of the router object a name refers to, among the
+routers the tool has read, else None. It returns ``(routes, unread)``: the ``Route``
 facts found and an ``Unread`` for each declaration it could not read.
 
 ``FILE_ROUTE_READERS``: a function ``read(tree, content, repository_id,
