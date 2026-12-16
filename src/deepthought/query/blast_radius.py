@@ -4703,8 +4703,12 @@ async def _completeness(
     suspect, more = await suspects.look_here(
         tx, list(depth), repo_url, snapshot_id, rows=_rows
     )
+    listed, listed_more = await suspects.belongs_in(
+        tx, list(depth), repo_url, snapshot_id, rows=_rows
+    )
     return {
         **({"look_here": suspects.lines(suspect, more)} if suspect else {}),
+        **({"belongs_in": suspects.belongs_in_lines(listed, listed_more)} if listed else {}),
         "walk": (
             f"cut: more than {len(depth)} declarations"
             if capped
@@ -5275,6 +5279,12 @@ def _places(
         blind.append(
             "places name what this reaches the way a link would, but the graph "
             "holds no link from them: read each line in look_here"
+        )
+    if completeness.get("belongs_in"):
+        answer["belongs_in"] = completeness["belongs_in"]
+        blind.append(
+            "lists name routes or settings like these but not them: decide "
+            "for each line in belongs_in whether they belong there"
         )
     answer["completeness"] = fmt.completeness(
         unlinked=completeness["unresolved_by_name"],

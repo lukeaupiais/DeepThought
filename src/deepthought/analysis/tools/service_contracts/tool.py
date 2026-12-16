@@ -97,6 +97,7 @@ from .values.python_constants import ModuleConstants
 from .values.script_returns import ScriptReturns
 from .payloads.go_payloads import client_replies, handler_payloads
 from .environment import environment_reads
+from . import listings as literal_listings
 from . import suspects as suspect_sites
 from .environment.dotenv_files import dotenv_units, with_dotenv
 
@@ -10732,6 +10733,87 @@ class ServiceContractTool(AnalysisTool):
                     },
                 )
             )
+        # Literal collections (and deployment files) that list routes or
+        # settings by name: a new route or setting of the same kind is
+        # usually meant to join them.
+        deployment_names = defaultdict(set)
+        for unit in [*deployments.units, *dotenv.units]:
+            if unit.from_files:
+                for key, file, *_ in unit.from_files:
+                    deployment_names[file].add(key)
+            elif unit.label:
+                file = unit.label.split(":", 1)[0]
+                deployment_names[file].update(key for key, _ in unit.environment)
+        listing_found = literal_listings.listings(
+            literal_listings.collections(
+                (
+                    (coverage.language, coverage.file, content, tree)
+                    for coverage, content, tree in sources
+                )
+            ),
+            [(route_names[route.id], route.path) for route in routes],
+            {node.properties["name"]: name for name, node in environment_nodes.items()},
+            sorted((file, sorted(names)) for file, names in deployment_names.items()),
+        )
+        for listing in listing_found:
+            point = (listing.line, listing.column)
+            around = [
+                d
+                for d in enclosing[listing.file]
+                if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+            ]
+            if around:
+                source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
+            elif listing.file in languages_by_file:
+                source = file_node(listing.file)
+            else:
+                # A deployment file no language tool reads: the listing
+                # names its file, with no node to hold it.
+                source = None
+            name = (
+                f"{repo_url}::listing::{listing.file}::{listing.line}::"
+                f"{listing.column}::{listing.kind}"
+            )
+            nodes.append(
+                NodeData(
+                    ["Listing"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "kind": listing.kind,
+                        "source": listing.source,
+                        "entries": list(listing.entries),
+                        "file_path": listing.file,
+                        "line": listing.line,
+                        "end_line": listing.end_line,
+                    },
+                )
+            )
+            if source is not None:
+                relationships.append(
+                    RelationshipData(
+                        "HAS_LISTING",
+                        source[0],
+                        {"qualified_name": source[1], "repo_url": repo_url},
+                        ["Listing"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        _evidence(literal_listings.RULE),
+                    )
+                )
+            target = (
+                ["HttpRoute"] if listing.kind == "route" else ["EnvironmentVariable"]
+            )
+            for target_name, entry in listing.listed:
+                relationships.append(
+                    RelationshipData(
+                        "LISTS",
+                        ["Listing"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        target,
+                        {"qualified_name": target_name, "repo_url": repo_url},
+                        {"entry": entry, **_evidence(literal_listings.RULE)},
+                    )
+                )
         coverage_nodes = contract_coverage(
             repo_url,
             source_languages(
@@ -10797,6 +10879,9 @@ class ServiceContractTool(AnalysisTool):
                 "coverage": artifact["coverage"],
                 "diagnostics": diagnostics,
                 "http_routes": len(routes),
+                "listings": dict(
+                    sorted(Counter(x.kind for x in listing_found).items())
+                ),
                 "suspect_sites": dict(
                     sorted(Counter(x.kind for x in suspect_found).items())
                 ),
