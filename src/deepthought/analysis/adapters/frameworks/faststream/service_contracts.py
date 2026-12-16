@@ -407,3 +407,28 @@ def endpoints(file, tree, content, indexed, declared, repository_id, definitions
                 ),
             )
     return sites.endpoints, sites.unread
+
+
+def prepare(root, sources, indexed, scope):
+    """The FastStream endpoint reader for a project, or None when no source
+    mentions FastStream: every file's schema objects, router prefixes and
+    publisher objects are read first, as the declaring file runs them, then
+    each file's subscribers, publishers and sends."""
+    declaring = [
+        (coverage, content, tree)
+        for coverage, content, tree in sources
+        if b"faststream" in content
+    ]
+    if not declaring:
+        return None
+    declared = Declarations()
+    for coverage, content, tree in declaring:
+        with scope(coverage.file, coverage.language, tree, content):
+            declared.read(coverage.file, tree, content, indexed)
+
+    def read(file, tree, content, indexed, repository_id, definitions):
+        return endpoints(
+            file, tree, content, indexed, declared, repository_id, definitions
+        )
+
+    return read
