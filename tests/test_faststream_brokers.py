@@ -6,7 +6,7 @@ import importlib.util
 import unittest
 
 from deepthought.analysis.adapters.frameworks.faststream import (
-    brokers as faststream_brokers,
+    service_contracts as faststream_brokers,
 )
 from test_python_jobs import _Index
 

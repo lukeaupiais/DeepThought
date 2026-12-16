@@ -115,9 +115,6 @@ from . import (
 from deepthought.analysis.adapters.frameworks.redux import slices as store_slices
 from deepthought.analysis.adapters.frameworks.redux import actions as store_actions
 from deepthought.analysis.adapters.frameworks.temporal import queues as temporal_queues
-from deepthought.analysis.adapters.frameworks.faststream import (
-    brokers as faststream_brokers,
-)
 from .redis_pubsub import REDIS_PACKAGES
 from . import nats as nats_subjects
 from . import python_payloads
@@ -7978,37 +7975,6 @@ class ServiceContractTool(AnalysisTool):
                 )
             endpoints.extend(found[0])
             messaging_unread.extend(found[1])
-        # FastStream services (scip-python): every file's schema objects,
-        # router prefixes and publisher objects first, then each file's
-        # subscribers, publishers and sends.
-        faststream_sources = [
-            (c, content, tree)
-            for c, content, tree in sources
-            if c.language == "python"
-            and c.file not in tests
-            and b"faststream" in content
-        ]
-        if faststream_sources:
-            faststream_declared = faststream_brokers.Declarations()
-            for c, content, tree in faststream_sources:
-                # Declared names fold as the declaring file runs them.
-                with environment_scope(c.file, c.language, tree, content):
-                    faststream_declared.read(c.file, tree, content, indexed)
-            for c, content, tree in sources:
-                if c.language != "python" or c.file in tests:
-                    continue
-                with environment_scope(c.file, c.language, tree, content):
-                    found = faststream_brokers.endpoints(
-                        c.file,
-                        tree,
-                        content,
-                        indexed,
-                        faststream_declared,
-                        repo_url,
-                        result.definitions,
-                    )
-                endpoints.extend(found[0])
-                messaging_unread.extend(found[1])
         if redis_candidates:
             found = redis_pubsub.endpoints(
                 root,
