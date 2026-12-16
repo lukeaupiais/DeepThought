@@ -219,9 +219,9 @@ def read_ast_facts(root, sources, environ=None, timeout=600):
     if interpreter.executable is None:
         return python_ast_facts.ast_facts(sources), interpreter
     with tempfile.TemporaryDirectory() as scratch:
-        here = Path(python_ast_facts.__file__).parent
-        for name in python_ast_facts.MODULES:
-            shutil.copyfile(here / name, Path(scratch) / name)
+        for name, module in python_ast_facts.SCRIPT_MODULES.items():
+            source = sys.modules[module].__file__
+            shutil.copyfile(source, Path(scratch) / f"{name}.py")
         try:
             result = _run(
                 [
