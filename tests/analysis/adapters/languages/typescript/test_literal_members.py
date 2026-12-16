@@ -1,0 +1,116 @@
+"""Members of object type literals inside an alias's intersection or union
+get the global symbol of a member of the alias, in every file the checker
+resolves a name to them."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought.analysis.adapters.languages.typescript.literal_members import (
+    name_members,
+)
+from deepthought.analysis.tools.scip.proto import scip_pb2
+from typescript_ready import needs_typescript
+
+FILES = {
+    "tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["*.ts"]}',
+    "types.ts": """export type Item = {
+  price: number;
+};
+export type Row = Item & {
+  name: string;
+};
+""",
+    "read.ts": """import { Row } from "./types";
+export const label = (row: Row) => row.name;
+export function show({ name }: Row) {
+  return name;
+}
+export const make = (): Row => ({ price: 1, name: "x" });
+""",
+}
+
+PREFIX = "scip-typescript npm app 1.0.0 "
+ITEM = PREFIX + "`types.ts`/Item#"
+ROW = PREFIX + "`types.ts`/Row#"
+
+# What scip-typescript writes: (file, line, start, end, symbol, roles).
+OCCURRENCES = [
+    ("types.ts", 0, 12, 16, ITEM, 1),
+    ("types.ts", 1, 2, 7, ITEM + "typeLiteral0:price.", 1),
+    ("types.ts", 3, 12, 15, ROW, 1),
+    ("types.ts", 4, 2, 6, "local 3", 1),
+    ("read.ts", 1, 39, 43, "local 1", 0),
+    # The shorthand name declares a variable and reads the member.
+    ("read.ts", 2, 23, 27, "local 2", 1),
+    ("read.ts", 2, 23, 27, "local 5", 0),
+    ("read.ts", 3, 9, 13, "local 2", 0),
+    ("read.ts", 5, 44, 48, "local 6", 0),
+]
+
+
+def index():
+    built = scip_pb2.Index()
+    documents = {}
+    for file, line, start, end, symbol, roles in OCCURRENCES:
+        if file not in documents:
+            documents[file] = built.documents.add(relative_path=file)
+        documents[file].occurrences.add(
+            symbol=symbol, range=[line, start, end], symbol_roles=roles
+        )
+    documents["types.ts"].symbols.add(symbol="local 3")
+    return built
+
+
+@needs_typescript
+class LiteralMembersTest(unittest.TestCase):
+    def test_members_are_named_as_the_alias_members(self):
+        built = index()
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            counts = name_members(built, directory, "")
+        found = sorted(
+            (d.relative_path, o.range[0], o.range[1], o.symbol, o.symbol_roles)
+            for d in built.documents
+            for o in d.occurrences
+            if "Row#" in o.symbol or o.symbol.startswith("local ")
+        )
+        name = ROW + "name."
+        self.assertEqual(
+            found,
+            [
+                ("read.ts", 1, 39, name, 0),
+                # The variable stays local; its read of the member is named.
+                ("read.ts", 2, 23, "local 2", 1),
+                ("read.ts", 2, 23, name, 0),
+                ("read.ts", 3, 9, "local 2", 0),
+                # An object literal's property, by its contextual type.
+                ("read.ts", 5, 44, name, 0),
+                ("types.ts", 3, 12, ROW, 1),
+                ("types.ts", 4, 2, name, 1),
+            ],
+        )
+        self.assertEqual(counts, {"members": 1, "occurrences": 4})
+        types = next(d for d in built.documents if d.relative_path == "types.ts")
+        self.assertEqual([s.symbol for s in types.symbols], [name])
+
+    def test_a_member_another_run_declares(self):
+        # This run reads only read.ts; it names the alias under the
+        # package of the run that indexed types.ts.
+        other = "scip-typescript npm other 1.0.0 `types.ts`/Row#"
+        built = scip_pb2.Index()
+        document = built.documents.add(relative_path="read.ts")
+        document.occurrences.add(symbol=other, range=[1, 27, 30])
+        document.occurrences.add(symbol="local 1", range=[1, 39, 43])
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            name_members(built, directory, "")
+        self.assertEqual(
+            [o.symbol for o in document.occurrences], [other, other + "name."]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

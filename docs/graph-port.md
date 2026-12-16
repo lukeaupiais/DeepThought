@@ -576,6 +576,21 @@ key, and the members of a member's own object type (`'/v1/rooms': { GET:
 () => R }`) are named under it (`Routes./v1/rooms.GET`), so maps keyed by
 paths, event names or settings keep one declaration per key.
 
+A member of an object type literal the alias writes inside an
+intersection or union (`type Row = Base & { name: string }`) is a field of
+the alias too (`Row#name.`). scip-typescript names such a member with a
+symbol local to each file, so after it runs the TypeScript checker
+(tsfacts in its `literal-members` mode, the same programs) finds the
+declaration and every name it resolves to the member (member accesses,
+object literal properties by their contextual type, destructuring
+property names), and those occurrences take the alias member's symbol, as
+the run spells the alias (a file another run indexed is named under that
+run's package). A name written in more than one literal of one alias is
+left local. On an untuned repository (umami) 138 such members become
+fields, with 53 reads and 50 writes joined to them; a member whose alias
+also names a type the checker cannot resolve (an ungenerated client) is
+unknown to it and stays local.
+
 A TypeScript constructor parameter property (`constructor(private readonly
 store: Store)`) is a field too: scip-typescript names it as the
 constructor's parameter (``T#`<constructor>`().(store)``), and it is read as

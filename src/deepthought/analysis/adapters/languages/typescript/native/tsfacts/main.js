@@ -2123,6 +2123,113 @@ function protoFacts(checker, file, out) {
   visit(file);
 }
 
+// The members of object type literals that a type alias writes inside an
+// intersection or union (`type T = Base & { name: string }`): scip-typescript
+// gives a type literal a global symbol only where it is the alias's whole
+// type, and names these members with a symbol local to each file, so the
+// files reading one cannot be told to read the same member. For each such
+// member, its declaration and each name the checker resolves to it (a
+// member access, an object literal property its contextual type gives, a
+// destructuring property name) are printed as {"file", "member": {"line",
+// "character", "end", "file", "alias", "aliasLine", "aliasCharacter",
+// "name", "declares"}}, "declares" true at the declaration, with 0-based
+// lines and UTF-16 characters as SCIP counts them.
+// A name written in more than one literal of one alias is left out.
+function literalMembers(checker, file, out) {
+  const owner = (signature) => {
+    const literal = signature.parent;
+    if (!literal || !ts.isTypeLiteralNode(literal)) return null;
+    let node = literal.parent;
+    let nested = false;
+    while (
+      node &&
+      (ts.isIntersectionTypeNode(node) || ts.isUnionTypeNode(node) || ts.isParenthesizedTypeNode(node))
+    ) {
+      if (!ts.isParenthesizedTypeNode(node)) nested = true;
+      node = node.parent;
+    }
+    if (!nested || !node || !ts.isTypeAliasDeclaration(node)) return null;
+    let count = 0;
+    const walk = (type) => {
+      if (ts.isParenthesizedTypeNode(type)) return walk(type.type);
+      if (ts.isIntersectionTypeNode(type) || ts.isUnionTypeNode(type)) return type.types.forEach(walk);
+      if (ts.isTypeLiteralNode(type)) {
+        for (const m of type.members) {
+          if (m.name && m.name.getText() === signature.name.getText()) count += 1;
+        }
+      }
+    };
+    walk(node.type);
+    return count === 1 ? node : null;
+  };
+  const declarationOf = (symbol) => {
+    if (!symbol) return null;
+    if (symbol.flags & ts.SymbolFlags.Alias) return null;
+    const found = (symbol.declarations || []).filter(
+      (d) => ts.isPropertySignature(d) && d.name && (ts.isIdentifier(d.name) || ts.isStringLiteral(d.name)),
+    );
+    if (found.length !== 1) return null;
+    const alias = owner(found[0]);
+    return alias ? [found[0], alias] : null;
+  };
+  const print = (name, found, declares) => {
+    const [signature, alias] = found;
+    const source = signature.getSourceFile();
+    const declared = relative(source.fileName);
+    if (declared.startsWith("..") || declared.split("/").includes("node_modules")) return;
+    const at = file.getLineAndCharacterOfPosition(name.getStart(file));
+    const aliasAt = source.getLineAndCharacterOfPosition(alias.name.getStart(source));
+    const text = ts.isStringLiteral(signature.name) ? signature.name.text : signature.name.getText(source);
+    emit({
+      file: out,
+      member: {
+        line: at.line,
+        character: at.character,
+        end: at.character + (name.getEnd() - name.getStart(file)),
+        file: declared,
+        alias: alias.name.text,
+        aliasLine: aliasAt.line,
+        aliasCharacter: aliasAt.character,
+        name: text,
+        declares,
+      },
+    });
+  };
+  const visit = (node) => {
+    let name = null;
+    let symbol = null;
+    if (ts.isPropertySignature(node) && node.name) {
+      const found = owner(node);
+      if (found && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))) {
+        print(node.name, [node, found], true);
+      }
+    } else if (ts.isPropertyAccessExpression(node)) {
+      name = node.name;
+      symbol = checker.getSymbolAtLocation(name);
+    } else if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && ts.isIdentifier(node.name)) {
+      const literal = node.parent;
+      const type = literal && ts.isObjectLiteralExpression(literal) ? checker.getContextualType(literal) : null;
+      name = node.name;
+      symbol = type ? checker.getPropertyOfType(type, node.name.text) : null;
+    } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+      const written = node.propertyName || node.name;
+      if (ts.isIdentifier(written)) {
+        name = written;
+        const type = checker.getTypeAtLocation(node.parent);
+        symbol = type ? checker.getPropertyOfType(type, written.text) : null;
+      }
+    }
+    if (name && symbol) {
+      const found = declarationOf(symbol);
+      if (found) print(name, found, false);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+}
+
+const MODE = process.env.TSFACTS_MODE || "";
+
 const done = new Set();
 for (const [config, names, options] of programs()) {
   const program = ts.createProgram({ rootNames: names, options });
@@ -2131,6 +2238,10 @@ for (const [config, names, options] of programs()) {
     const rel = relative(file.fileName);
     if (!wanted.has(rel) || done.has(rel)) continue;
     done.add(rel);
+    if (MODE === "literal-members") {
+      literalMembers(checker, file, rel);
+      continue;
+    }
     emit({ file: rel, program: config });
     for (const statement of file.statements) {
       const specifier = statement.moduleSpecifier;
