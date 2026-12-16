@@ -337,6 +337,80 @@ class GenericBaseReplyTests(unittest.TestCase):
         )
 
 
+RETURNING_HELPER_FILES = {
+    **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
+    "src/fetcher.ts": (
+        "export async function apiFetch<TData, TBody>({ url, body }: "
+        "{ url: string; body?: TBody }): Promise<TData> {\n"
+        "  const response = await fetch(url, { method: 'GET' });\n"
+        "  return await response.json();\n"
+        "}\n"
+    ),
+    "src/api.ts": (
+        'import { apiFetch } from "./fetcher";\n'
+        'import type * as Schemas from "./schemas";\n'
+        "export const fetchItem = (base: string) =>\n"
+        "  apiFetch<Schemas.Item, undefined>({ url: base + '/items' });\n"
+    ),
+    "src/schemas.ts": "export interface Item { name: string; }\n",
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class ReturningHelperReplyTests(unittest.TestCase):
+    def test_the_callers_type_argument_for_the_returned_parameter(self):
+        # A generated fetcher returns `Promise<TData>`: each caller's type
+        # argument at TData is the reply.
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, RETURNING_HELPER_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertEqual(
+            sorted({(f, t, r) for f, t, _, _, r in client_side(output)}),
+            [
+                (
+                    "src/schemas.ts",
+                    "Item",
+                    "service-contracts.client-reply-type-argument",
+                )
+            ],
+        )
+
+
+WRAPPED_FILES = {
+    **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
+    "src/api.ts": (
+        "export interface Item { name: string; }\n"
+        "async function json<T>(sent: Promise<Response>): Promise<T> {\n"
+        "  return (await sent).json();\n"
+        "}\n"
+        "export const loadItem = (base: string) =>\n"
+        "  json<Item>(fetch(base + '/items'));\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class WrappedRequestReplyTests(unittest.TestCase):
+    def test_the_type_argument_the_wrapping_call_returns(self):
+        # The request is made inside the arguments of a call whose function
+        # returns its type argument.
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, WRAPPED_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertEqual(
+            sorted({(f, t, r) for f, t, _, _, r in client_side(output)}),
+            [("src/api.ts", "Item", "service-contracts.client-reply-type-argument")],
+        )
+
+
 PY_FILES = {
     "server/go.mod": "module example.com/svc\n\ngo 1.22\n",
     "server/main.go": GO_SERVER,
