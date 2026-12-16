@@ -329,6 +329,7 @@ def _changed(flows, changes):
                 "signature",
                 "changed_code",
                 "reads_changed_data",
+                "trigger_changed",
                 "blind",
             )
             if change.get(k)
