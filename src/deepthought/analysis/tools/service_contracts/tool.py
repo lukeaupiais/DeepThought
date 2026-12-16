@@ -65,9 +65,6 @@ from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings impor
     MavenModules,
     extract_stream,
 )
-from deepthought.analysis.adapters.frameworks.flask_appbuilder.routes import (
-    appbuilder_routes,
-)
 from deepthought.analysis.adapters.frameworks.flask.views import flask_view_routes
 from deepthought.analysis.adapters.frameworks.fastify.plugins import FastifyPlugins
 from .script_proxies import ProxyRoutes
@@ -7689,16 +7686,6 @@ class ServiceContractTool(AnalysisTool):
             )
             routes.extend(found)
             unread.extend(not_read)
-        # Flask-AppBuilder views and APIs, identified through the scip-python
-        # index.
-        found_fab, unread_fab = appbuilder_routes(
-            [source for source in sources if source[0].language == "python"],
-            indexed,
-            result.definitions,
-            repo_url,
-        )
-        routes.extend(found_fab)
-        unread.extend(unread_fab)
         # Flask views registered in code, Flask-RESTful/RESTX resources.
         found_flask, unread_flask = flask_view_routes(
             [source for source in sources if source[0].language == "python"],
