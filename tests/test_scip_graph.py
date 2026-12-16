@@ -294,7 +294,7 @@ class ScipCommandTests(unittest.TestCase):
             )
 
             def command(*arguments):
-                result = run_module("deepthought.graph_cli", *arguments)
+                result = run_module("deepthought.apps.graph_cli", *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout)
 
@@ -335,7 +335,7 @@ class ScipCommandTests(unittest.TestCase):
             self.assertEqual([item["targets"] for item in outward["items"]], [[]])
             (root / "c.ts").write_text("export const changed = 1;\n")
             stale = run_module(
-                "deepthought.graph_cli",
+                "deepthought.apps.graph_cli",
                 "index",
                 str(root),
                 "--tool",

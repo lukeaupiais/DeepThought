@@ -1053,7 +1053,7 @@ class IndexersTest(unittest.TestCase):
         from contextlib import redirect_stderr
         from io import StringIO
 
-        from deepthought.graph_cli import index_scip
+        from deepthought.apps.graph_cli import index_scip
 
         old = os.environ.copy()
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(old)))
@@ -1096,7 +1096,7 @@ class DefaultIndexTest(unittest.TestCase):
         from argparse import Namespace
 
         from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
-        from deepthought.graph_cli import index_scip
+        from deepthought.apps.graph_cli import index_scip
 
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch) / "work"

@@ -51,7 +51,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 # Where the built viewer app is put (web/ builds into it; not in git).
-APP_DIR = Path(__file__).with_name("view_app")
+APP_DIR = Path(__file__).with_name("app")
 MAX_REQUEST_BYTES = 16384
 MAX_BODY_BYTES = 4096
 _LOOPBACK = ("127.0.0.1", "localhost", "[::1]")

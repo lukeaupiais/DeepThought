@@ -127,8 +127,8 @@ import sys
 import deepthought.analysis_tools as tools
 import deepthought.storage.graph
 import deepthought.query.service
-import deepthought.graph_cli
-import deepthought.graph_mcp
+import deepthought.apps.graph_cli
+import deepthought.apps.mcp_server
 assert [m.name for m in tools.tool_registry.list_tools()] == ['components', 'data-contracts', 'scip', 'service-contracts', 'tree-sitter']
 for module in ('tree_sitter', 'tree_sitter_python', 'tree_sitter_typescript', 'neo4j', 'mcp', 'torch'):
     assert module not in sys.modules, module

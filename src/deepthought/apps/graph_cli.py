@@ -56,7 +56,7 @@ def query_observer():
     )
     if not any(os.environ.get(key) for key in keys):
         return None
-    from .evaluation.neo4j import query_recorder_from_environment
+    from ..evaluation.neo4j import query_recorder_from_environment
 
     return query_recorder_from_environment()
 
@@ -552,8 +552,8 @@ def index_scip(args, directory):
     report, cut to the files the run analyzes, and the ingested indexes. A
     missing, failing or wrong-version indexer stops the run; each file without
     an index is named on stderr with the reason."""
-    from .analysis.adapters.languages.go.callgraph import start_early
-    from .analysis.tools.scip.indexers import IndexerFailure, index_for_analysis
+    from ..analysis.adapters.languages.go.callgraph import start_early
+    from ..analysis.tools.scip.indexers import IndexerFailure, index_for_analysis
 
     if args.language is None or "go" in args.language:
         # Before the indexers: the Go call graph needs only the packages,
@@ -585,7 +585,7 @@ def _report_coverage(report):
                 f"({run['reason']})" + (f": {run['detail']}" if run["detail"] else ""),
                 file=sys.stderr,
             )
-        from .analysis.tools.scip.indexers import missing_dependencies
+        from ..analysis.tools.scip.indexers import missing_dependencies
 
         missing = missing_dependencies(run)
         if missing is not None:
@@ -601,7 +601,7 @@ async def execute(args):
 
     scip_report, scip_indexes, scratch = None, [], None
     if args.command == "index":
-        from .common.scratch import make_directory, remove_abandoned
+        from ..common.scratch import make_directory, remove_abandoned
 
         # Scratch left by killed runs can fill the disk this run needs.
         for path in remove_abandoned():
@@ -647,7 +647,7 @@ def _remove(directory):
 
 
 async def _execute(args, scip_report, scip_indexes):
-    from .storage.graph.connection import Neo4jConnectionManager
+    from ..storage.graph.connection import Neo4jConnectionManager
 
     config = connection_settings()
     manager = Neo4jConnectionManager(**config)
@@ -655,10 +655,10 @@ async def _execute(args, scip_report, scip_indexes):
     try:
         if args.command == "index":
             from dataclasses import asdict
-            from .analysis_tools import tool_registry
-            from .analysis.engine.write_coordinator import WriteCoordinator
+            from ..analysis_tools import tool_registry
+            from ..analysis.engine.write_coordinator import WriteCoordinator
 
-            from .storage.graph.schema import setup_schema
+            from ..storage.graph.schema import setup_schema
 
             await setup_schema(driver, database=config["database"])
             names = args.tool or list(DEFAULT_TOOLS)
@@ -666,7 +666,7 @@ async def _execute(args, scip_report, scip_indexes):
                 raise ValueError("Each AnalysisTool may occur once")
             if len(names) > 1 and not args.snapshot and names[0] != "tree-sitter":
                 raise ValueError("Multiple tools require --snapshot graph revision")
-            from .core.revisions import CommitLink, commit_link, head_commit
+            from ..core.revisions import CommitLink, commit_link, head_commit
 
             # Read HEAD before any file so a commit that moves mid-run is caught.
             commit_before = head_commit(args.workspace)
@@ -678,7 +678,7 @@ async def _execute(args, scip_report, scip_indexes):
             earlier = None
             if args.previous_artifact is not None:
                 from .cli import _read_artifact
-                from .core.models import AnalysisResult
+                from ..core.models import AnalysisResult
 
                 earlier = AnalysisResult.from_json(
                     _read_artifact(args.previous_artifact, 50_000_000).decode("utf-8")
@@ -735,7 +735,7 @@ async def _execute(args, scip_report, scip_indexes):
                 finally:
                     await tool.cleanup()
 
-            from .common.tool_processes import (
+            from ..common.tool_processes import (
                 affordable_children,
                 fork_analysis,
                 tool_processes,
@@ -870,7 +870,7 @@ async def _execute(args, scip_report, scip_indexes):
                 }
             return report
         if args.command == "add-call-facts":
-            from .analysis.engine.post_processing.call_facts import add_call_facts
+            from ..analysis.engine.post_processing.call_facts import add_call_facts
 
             return await add_call_facts(
                 driver,
@@ -880,7 +880,7 @@ async def _execute(args, scip_report, scip_indexes):
                 database=config["database"],
             )
         if args.command == "add-field-stores":
-            from .analysis.engine.post_processing.field_store_facts import (
+            from ..analysis.engine.post_processing.field_store_facts import (
                 add_field_stores,
             )
 
@@ -892,7 +892,9 @@ async def _execute(args, scip_report, scip_indexes):
                 database=config["database"],
             )
         if args.command == "add-channel-sends":
-            from .analysis.engine.post_processing.channel_sends import add_channel_sends
+            from ..analysis.engine.post_processing.channel_sends import (
+                add_channel_sends,
+            )
 
             return await add_channel_sends(
                 driver,
@@ -902,7 +904,7 @@ async def _execute(args, scip_report, scip_indexes):
                 database=config["database"],
             )
         if args.command == "add-wire-values":
-            from .analysis.engine.post_processing.wire_values import add_wire_values
+            from ..analysis.engine.post_processing.wire_values import add_wire_values
 
             return await add_wire_values(
                 driver,
@@ -911,7 +913,7 @@ async def _execute(args, scip_report, scip_indexes):
                 args.workspace,
                 database=config["database"],
             )
-        from .query.service import GraphQueryService
+        from ..query.service import GraphQueryService
 
         service = GraphQueryService(
             driver,
@@ -951,7 +953,7 @@ async def _execute(args, scip_report, scip_indexes):
         if args.command == "view":
             return await _serve_view(args, driver, config["database"])
         if args.command == "map":
-            from .query.graph_map import graph_map
+            from ..query.graph_map import graph_map
 
             return {"map": await graph_map(service)}
         if args.command == "check-plan":
@@ -962,7 +964,7 @@ async def _execute(args, scip_report, scip_indexes):
                 max_sites=args.max_sites,
             )
         if args.command.startswith("plan-"):
-            from .planning import loop as plan_loop
+            from ..planning import loop as plan_loop
 
             if args.command == "plan-export" and args.format == "markdown":
                 return {
@@ -1016,7 +1018,7 @@ async def _execute(args, scip_report, scip_indexes):
                 return await plan_loop.conform_plan(service, args.plan, args.snapshot)
             return await plan_loop.merge_plan(service, args.plan, args.person)
         if args.command in ("rules-set", "rules-check"):
-            from .planning import arch_rules
+            from ..planning import arch_rules
 
             if args.command == "rules-set":
                 return await arch_rules.set_rules(
@@ -1213,8 +1215,8 @@ async def _execute(args, scip_report, scip_indexes):
 
 
 async def _serve_view(args, driver, database):
-    from .system_view import SystemViews
-    from .view_server import APP_DIR, serve
+    from .viewer.system_view import SystemViews
+    from .viewer.server import APP_DIR, serve
 
     def ready(url):
         print(f"DeepThought viewer at {url} (Ctrl+C stops it)", file=sys.stderr)

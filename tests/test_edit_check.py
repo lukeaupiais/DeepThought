@@ -136,7 +136,7 @@ class GoEditTest(unittest.TestCase):
         import io
         import json
 
-        from deepthought.cli import main
+        from deepthought.apps.cli import main
 
         lib = "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
         use = "package calc\n\nfunc Twice(a int) int {\n\treturn Add(a, a)\n}\n"
@@ -594,7 +594,7 @@ class WorkingCopyTest(unittest.TestCase):
         import json
         from unittest.mock import patch
 
-        from deepthought.graph_mcp import create_server
+        from deepthought.apps.mcp_server import create_server
 
         with tempfile.TemporaryDirectory() as root:
             _write(root, self.files)

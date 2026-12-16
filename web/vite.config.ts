@@ -10,7 +10,7 @@ export default defineConfig({
   root: fileURLToPath(new URL('./src/shells/standalone', import.meta.url)),
   base: './',
   build: {
-    outDir: fileURLToPath(new URL('../src/deepthought/view_app', import.meta.url)),
+    outDir: fileURLToPath(new URL('../src/deepthought/apps/viewer/app', import.meta.url)),
     emptyOutDir: true,
   },
   server: {

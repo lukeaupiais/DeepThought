@@ -79,10 +79,10 @@ grpc = ["grpcio-tools==1.85.4", "googleapis-common-protos==1.76.0"]
 graphql = ["graphql-core==3.2.14"]
 
 [project.scripts]
-deepthought = "deepthought.cli:main"
+deepthought = "deepthought.apps.cli:main"
 deepthought-eval = "deepthought.evaluation.__main__:main"
-deepthought-graph = "deepthought.graph_cli:main"
-deepthought-mcp = "deepthought.graph_mcp:main"
+deepthought-graph = "deepthought.apps.graph_cli:main"
+deepthought-mcp = "deepthought.apps.mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/deepthought"]

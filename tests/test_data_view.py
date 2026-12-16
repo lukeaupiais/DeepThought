@@ -8,7 +8,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from deepthought.data_view import assemble_data_map  # noqa: E402
+from deepthought.apps.viewer.data_view import assemble_data_map
 
 try:
     import neo4j  # noqa: F401
@@ -101,7 +101,7 @@ class DataMapTests(unittest.TestCase):
 
 class FoldTests(unittest.TestCase):
     def test_many_unshared_contracts_of_one_component_fold_into_one_box(self):
-        from deepthought.data_view import FOLD_OVER
+        from deepthought.apps.viewer.data_view import FOLD_OVER
 
         tables = [(f"t{i}", "Table") for i in range(FOLD_OVER + 2)]
         links = [link("WRITES", "orders/w.go", t) for t in tables]
@@ -134,7 +134,7 @@ class StoredDataMapTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
         from deepthought.analysis.engine.write_coordinator import WriteCoordinator
-        from deepthought.system_view import SystemViews
+        from deepthought.apps.viewer.system_view import SystemViews
         from test_components import contract_outputs
 
         self.manager = Neo4jConnectionManager(

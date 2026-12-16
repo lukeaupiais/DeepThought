@@ -8,17 +8,17 @@ import stat
 import sys
 from threading import Event
 
-from .analysis.engine.consistency import check_source_consistency
-from .analysis.engine.orchestrator import (
+from ..analysis.engine.consistency import check_source_consistency
+from ..analysis.engine.orchestrator import (
     DEFAULT_MAX_FILES,
     DEFAULT_MAX_TOTAL_BYTES,
     analyze_repository,
 )
-from .analysis.tools.tree_sitter.syntax import DEFAULT_LANGUAGES
-from .analysis.tools.scip.ingest import ingest_scip
-from .analysis.engine.composition import GraphSnapshot, compose_graph
-from .analysis.engine.snapshot_query import QueryRequest, query_graph
-from .core.models import AnalysisResult
+from ..analysis.tools.tree_sitter.syntax import DEFAULT_LANGUAGES
+from ..analysis.tools.scip.ingest import ingest_scip
+from ..analysis.engine.composition import GraphSnapshot, compose_graph
+from ..analysis.engine.snapshot_query import QueryRequest, query_graph
+from ..core.models import AnalysisResult
 
 
 def _read_artifact(path, max_bytes):
@@ -179,13 +179,13 @@ def main(argv=None) -> int:
             previous[sig] = signal.signal(sig, lambda _sig, _frame: cancel.set())
     try:
         if args.command == "indexers":
-            from .analysis.tools.scip.indexers import requirements
+            from ..analysis.tools.scip.indexers import requirements
 
             listed = requirements()
             print(json.dumps(listed, sort_keys=True))
             return 0 if all(item["installed"] for item in listed) else 1
         if args.command == "check-edit":
-            from .planning.edit_check import check_edit
+            from ..planning.edit_check import check_edit
 
             if args.diff == "-":
                 text = sys.stdin.read()
@@ -206,7 +206,7 @@ def main(argv=None) -> int:
                 return 3
             return 1 if report["breaks"] else 0
         if args.command == "index-scip":
-            from .analysis.tools.scip.indexers import index_workspace
+            from ..analysis.tools.scip.indexers import index_workspace
 
             report = index_workspace(
                 args.workspace,
@@ -225,7 +225,7 @@ def main(argv=None) -> int:
                         + (f": {run['detail']}" if run["detail"] else ""),
                         file=sys.stderr,
                     )
-            from .analysis.tools.scip.indexers import failed_files
+            from ..analysis.tools.scip.indexers import failed_files
 
             for path, entry in sorted(report["coverage"].items()):
                 if entry["status"] != "covered":
@@ -236,7 +236,7 @@ def main(argv=None) -> int:
             # index (no go.mod, built on no platform) is reported, not fatal.
             return 3 if failed_files(report) else 0
         if args.command == "index-typescript":
-            from .analysis.tools.scip.indexing import index_typescript
+            from ..analysis.tools.scip.indexing import index_typescript
 
             receipt = index_typescript(
                 args.workspace,

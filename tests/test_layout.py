@@ -12,12 +12,7 @@ import unittest
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deepthought"
 
 # Modules at the package root that have not moved into their layer yet.
-LEGACY_ROOT = frozenset(
-    """
-    architecture_view cli data_view field_view graph_cli graph_mcp lens_view
-    plan_view scope_view system_view view_server
-    """.split()
-)
+LEGACY_ROOT = frozenset()
 ROOT_MODULES = frozenset({"__init__", "__main__", "_version"})
 
 # Folders at the package root that have not moved yet: packages and the
@@ -288,6 +283,14 @@ KNOWN_EXCEPTIONS = {
         "deepthought.query.service",
         "deepthought.planning.session",
     ): "the query service serves the plan tools; they move to a planning service",
+    (
+        "deepthought.apps.graph_cli",
+        "deepthought.analysis.adapters.languages.go.callgraph",
+    ): "starts the Go call graph early; becomes a plugin startup hook",
+    (
+        "deepthought.apps.graph_cli",
+        "deepthought.evaluation.neo4j",
+    ): "records queries for evaluation runs; the recorder moves into query",
 }
 
 
@@ -444,6 +447,8 @@ class LayoutTest(unittest.TestCase):
                 continue
             if "__pycache__" in relative.parts or "native" in relative.parts:
                 continue
+            if relative.parts[:3] == ("apps", "viewer", "app"):
+                continue  # the viewer's built web app (web/), not a helper
             if path.suffix in (".go", ".js", ".cjs", ".mjs", ".mod", ".sum"):
                 misplaced.append(str(relative))
         self.assertEqual(misplaced, [], "helper programs belong in native/")

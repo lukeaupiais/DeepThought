@@ -120,7 +120,7 @@ class ConditionInterfaceTests(unittest.TestCase):
 
     @unittest.skipUnless(HAVE("mcp"), "Provision the mcp extra")
     def test_every_listed_tool_exists_in_the_served_mcp(self):
-        from deepthought.graph_mcp import create_server
+        from deepthought.apps.mcp_server import create_server
 
         with patch.dict(os.environ, {"DEEPTHOUGHT_ALLOW_DATABASE_SCOPE_CYPHER": "1"}):
             server = create_server()
@@ -163,7 +163,7 @@ class CombinedPreparationTests(unittest.TestCase):
         self.clean()
 
     def clean(self):
-        from deepthought.graph_cli import connection_settings
+        from deepthought.apps.graph_cli import connection_settings
         from deepthought.storage.graph import Neo4jConnectionManager
 
         async def clean():
