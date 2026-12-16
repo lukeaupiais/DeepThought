@@ -895,14 +895,32 @@ export interface ChangeMark {
   declarations: number;
 }
 
+/** A link between two parts (a service-map line) that differs from the base. */
+export interface LineChange {
+  /** The service-map line id: the same in every snapshot that draws it. */
+  id: string;
+  from: string;
+  to: string;
+  kind: string;
+  reads_as: string;
+  /** `added`, `removed`, or `changed` (the contracts it carries differ). */
+  change: string;
+  /** A few words: "new: uses · GET /items", "+POST /orders · −PUT /orders". */
+  words: string;
+}
+
 /** What changed from a base snapshot to the one in view, keyed by box id. */
 export interface ChangesView {
   repo_url: string;
   snapshot_id: string;
   base_snapshot_id: string;
-  summary: { files: number; declarations: number };
+  summary: { files: number; declarations: number; lines?: number };
   files: { path: string; change: string }[];
   marks: Record<string, ChangeMark>;
+  /** Links between parts that were added, removed or changed. */
+  lines?: LineChange[];
+  /** Parts the base has and the snapshot in view no longer has. */
+  removed_parts?: { id: string; name: string }[];
 }
 
 /** A watched workspace (`deepthought-graph view --live`), as `/api/live` reports it. */

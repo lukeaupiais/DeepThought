@@ -119,7 +119,7 @@ export function Home({ client, bridge, elk, cursor }: HomeProps) {
         />
       )}
       <LiveBar live={live} />
-      <LiveContext.Provider value={{ snapshot: live.snapshot, marks: live.changes?.marks ?? null }}>
+      <LiveContext.Provider value={{ snapshot: live.snapshot, marks: live.changes?.marks ?? null, lines: live.changes?.lines ?? null }}>
       <div className="dt-home-body">
         <Panel
           key={live.snapshot ? repo.repo_url : `${repo.repo_url}\n${snapshot}`}

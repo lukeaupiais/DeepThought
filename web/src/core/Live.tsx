@@ -1,6 +1,6 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { GraphClient } from './client';
-import type { ChangeMark, ChangesView, LiveStatus, PlanView } from './view';
+import type { ChangeMark, ChangesView, LineChange, LiveStatus, PlanView } from './view';
 
 /**
  * The live picture (`deepthought-graph view --live`): the viewer follows each
@@ -20,9 +20,79 @@ export interface LiveMarks {
   snapshot: string | null;
   /** Each changed box by id, when a base is set. */
   marks: Record<string, ChangeMark> | null;
+  /** Links between parts that differ from the base, when a base is set. */
+  lines?: LineChange[] | null;
 }
 
-export const LiveContext = createContext<LiveMarks>({ snapshot: null, marks: null });
+export const LiveContext = createContext<LiveMarks>({ snapshot: null, marks: null, lines: null });
+
+type DrawableBox = { id: string; members?: string[]; runs_as?: { id: string }[] };
+type DrawableLine = { id: string; from: string; to: string; kind: string; reads_as: string; label?: string; members?: string[] };
+
+/** The drawn box a part is in: the box itself, a deploy unit drawn as it, or an area holding it. */
+function boxOf(boxes: DrawableBox[], part: string): string | null {
+  for (const b of boxes) if (b.id === part) return b.id;
+  for (const b of boxes) if (b.runs_as?.some((u) => u.id === part)) return b.id;
+  for (const b of boxes) if (b.members?.includes(part)) return b.id;
+  return null;
+}
+
+/**
+ * The picture's lines with the links that changed since the base: a drawn
+ * line that holds an added or changed link says so; a link the base had and
+ * the code no longer has is drawn as a line of its own between the boxes it
+ * joined, or said on the line still drawn between them. Links inside one
+ * drawn box are not drawn.
+ */
+export function withChanges<L extends DrawableLine>(
+  boxes: DrawableBox[],
+  lines: L[],
+  changes: LineChange[] | null | undefined,
+): { lines: L[]; kinds: Map<string, 'added' | 'removed' | 'changed'> } {
+  const kinds = new Map<string, 'added' | 'removed' | 'changed'>();
+  if (!changes?.length) return { lines, kinds };
+  const out = lines.map((l) => ({ ...l }));
+  const said = new Map<string, string[]>();
+  const say = (l: L, words: string, kind: 'added' | 'removed' | 'changed') => {
+    said.set(l.id, [...(said.get(l.id) ?? []), words]);
+    const was = kinds.get(l.id);
+    kinds.set(l.id, was && was !== kind ? 'changed' : kind);
+  };
+  for (const c of changes) {
+    if (c.change === 'removed') {
+      const from = boxOf(boxes, c.from);
+      const to = boxOf(boxes, c.to);
+      if (!from || !to || from === to) continue;
+      const same = out.find((l) => l.from === from && l.to === to);
+      if (same) {
+        say(same, c.words, 'changed');
+        continue;
+      }
+      const id = `gone:${from}>${to}:${c.kind}`;
+      if (out.some((l) => l.id === id)) continue;
+      const ghost = { id, from, to, kind: c.kind, reads_as: c.reads_as, label: c.words, links: 0, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] } as unknown as L;
+      out.push(ghost);
+      kinds.set(id, 'removed');
+      continue;
+    }
+    const held = out.find((l) => l.id === c.id || l.members?.includes(c.id));
+    // A new link is said once on its line: the line's own words already
+    // name what flows along it.
+    if (held) say(held, c.change === 'added' ? 'new' : c.words, c.change === 'added' ? 'added' : 'changed');
+  }
+  for (const l of out) {
+    const words = [...new Set(said.get(l.id) ?? [])];
+    // The change comes first, so it stays when the line's words are cut.
+    if (words.length) l.label = `${words.join(' · ')} · ${l.label ?? l.reads_as ?? ''}`.replace(/ · $/, '');
+  }
+  return { lines: out, kinds };
+}
+
+/** ``withChanges`` with the live links of the picture's context. */
+export function useChangedLines<L extends DrawableLine>(boxes: DrawableBox[], lines: L[]) {
+  const { lines: changes } = useContext(LiveContext);
+  return useMemo(() => withChanges(boxes, lines, changes), [boxes, lines, changes]);
+}
 
 /** The mark for a box: by its id, the declaration or path it opens, or an area's members. */
 export function markFor(
@@ -206,12 +276,21 @@ export function LiveBar({ live }: { live: Live }) {
       </span>
       {changed && (
         <span className="dt-live-count">
-          {changed.files ? `${changed.files} file${changed.files === 1 ? '' : 's'} · ${changed.declarations} declaration${changed.declarations === 1 ? '' : 's'} changed` : 'no changes'}
+          {countWords(changed)}
         </span>
       )}
       {live.problem && <span className="dt-error">{live.problem}</span>}
     </div>
   );
+}
+
+/** The bar's count: files, declarations and links between parts changed. */
+export function countWords(c: { files: number; declarations: number; lines?: number }): string {
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const parts = [];
+  if (c.files) parts.push(plural(c.files, 'file'), plural(c.declarations, 'declaration'));
+  if (c.lines) parts.push(plural(c.lines, 'link'));
+  return parts.length ? `${parts.join(' · ')} changed` : 'no changes';
 }
 
 /** The width a mark's chip takes: about 6.5 px a character at 11 px. */

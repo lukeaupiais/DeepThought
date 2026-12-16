@@ -15,6 +15,12 @@ repository from rows already read:
 - a **folder** holds the changed files under it, and a **component** the
   changed files that are part of it in either snapshot.
 
+Links between parts are compared too (``compare_lines``): a line of the
+service map is **added** or **removed** when only one snapshot draws it,
+and **changed** when the contracts it carries differ. Line ids come from
+the kind and the two ends alone, so a line keeps its id across snapshots
+and a drawn line that holds it (its ``members``) can be marked.
+
 Every mark is keyed by the id a view gives the box: a component's
 qualified name, a file's or folder's path, a declaration's qualified name.
 The digests are the index's own, so this reads the same for every
@@ -182,6 +188,95 @@ def assemble_changes(
         "complete": len(counted) <= LISTED,
         "marks": shown,
     }
+
+
+def _contract_words(contracts):
+    return {c["id"]: c.get("name") or c["id"] for c in contracts}
+
+
+def compare_lines(base_lines, head_lines, base_boxes=(), head_boxes=()):
+    """The links between parts that differ from base to head.
+
+    ``*_lines``: service-map lines (``id``, ``from``, ``to``, ``kind``,
+    ``reads_as``, ``links``, ``contracts``). ``*_boxes``: the component
+    ids of each side, so a part that only head has is marked new. Returns
+    ``(lines, boxes)``: the changed lines in id order, each with
+    ``change`` and ``words``, and ``{component: change}`` for parts added
+    or removed.
+    """
+    base = {line["id"]: line for line in base_lines}
+    head = {line["id"]: line for line in head_lines}
+    out = []
+    for key in sorted(base.keys() | head.keys()):
+        before, after = base.get(key), head.get(key)
+        line = after or before
+        entry = {
+            "id": key,
+            "from": line["from"],
+            "to": line["to"],
+            "kind": line["kind"],
+            "reads_as": line.get("reads_as") or line["kind"],
+        }
+        if before is None:
+            words = [f"new: {entry['reads_as']}"]
+            words += sorted(_contract_words(after.get("contracts", ())).values())[
+                :NAMED
+            ]
+            out.append({**entry, "change": "added", "words": " · ".join(words)})
+            continue
+        if after is None:
+            out.append(
+                {**entry, "change": "removed", "words": f"gone: {entry['reads_as']}"}
+            )
+            continue
+        was = _contract_words(before.get("contracts", ()))
+        now = _contract_words(after.get("contracts", ()))
+        gained = sorted(now[k] for k in now.keys() - was.keys())
+        lost = sorted(was[k] for k in was.keys() - now.keys())
+        if not gained and not lost:
+            continue
+        parts = []
+        if gained:
+            more = len(gained) - NAMED
+            parts.append(
+                "+" + ", ".join(gained[:NAMED]) + (f" +{more}" if more > 0 else "")
+            )
+        if lost:
+            more = len(lost) - NAMED
+            parts.append(
+                "−" + ", ".join(lost[:NAMED]) + (f" +{more}" if more > 0 else "")
+            )
+        out.append({**entry, "change": "changed", "words": " · ".join(parts)})
+    base_ids, head_ids = set(base_boxes), set(head_boxes)
+    boxes = {b: "added" for b in head_ids - base_ids}
+    boxes.update({b: "removed" for b in base_ids - head_ids})
+    return out, dict(sorted(boxes.items()))
+
+
+def with_lines(view, base_map, head_map):
+    """``view`` (``assemble_changes``) with the links between parts that
+    differ between two service maps: ``lines`` lists them, a new part's
+    mark says so, and ``removed_parts`` names the parts head no longer has."""
+    lines, parts = compare_lines(
+        base_map["lines"],
+        head_map["lines"],
+        [b["id"] for b in base_map["boxes"]],
+        [b["id"] for b in head_map["boxes"]],
+    )
+    names = {b["id"]: b.get("name") or b["id"] for b in base_map["boxes"]}
+    marks = view["marks"]
+    for part, change in parts.items():
+        if change == "added":
+            mark = marks.get(part, {"files": 0, "declarations": 0})
+            marks[part] = {**mark, "change": "added", "words": "new part"}
+    view["lines"] = lines
+    view["removed_parts"] = [
+        {"id": part, "name": names.get(part, part)}
+        for part, change in parts.items()
+        if change == "removed"
+    ]
+    view["summary"]["lines"] = len(lines)
+    return view
 
 
 FILES = (

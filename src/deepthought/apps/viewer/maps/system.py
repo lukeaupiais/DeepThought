@@ -998,15 +998,21 @@ class SystemViews:
 
     async def changes(self, repo_url, snapshot_id, base_snapshot_id):
         """What changed from ``base_snapshot_id`` to ``snapshot_id``
-        (``changes.diff``), as marks keyed by the ids views give boxes.
+        (``changes.diff``), as marks keyed by the ids views give boxes, and
+        the links between parts that were added, removed or changed.
         Kept: two snapshots never change."""
-        from ..changes.diff import read_changes
+        from ..changes.diff import read_changes, with_lines
 
         _text(base_snapshot_id, "base_snapshot_id")
         key = (repo_url, snapshot_id, base_snapshot_id)
         if key not in self._changes:
-            self._changes[key] = await read_changes(
+            view = await read_changes(
                 self._rows, repo_url, snapshot_id, base_snapshot_id
+            )
+            self._changes[key] = with_lines(
+                view,
+                await self._service_map(repo_url, base_snapshot_id),
+                await self._service_map(repo_url, snapshot_id),
             )
             while len(self._changes) > 8:
                 self._changes.popitem(last=False)
