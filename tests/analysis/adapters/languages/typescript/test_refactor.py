@@ -100,6 +100,27 @@ class TypeScriptEngineTest(unittest.TestCase):
         )
         self.assertEqual(result.outcomes[0][1].notes, [])
 
+    def test_a_parameter_defaulting_to_undefined_is_optional(self):
+        self.done(
+            run(
+                self.root,
+                [
+                    EditRequest(
+                        "add_parameter",
+                        "src/lib/prices.ts",
+                        2,
+                        "price",
+                        parameter=Parameter(
+                            "currency", type="string", default="undefined"
+                        ),
+                    )
+                ],
+            )
+        )
+        prices = self.read("src/lib/prices.ts")
+        self.assertIn("price(id: string, currency?: string): number;", prices)
+        self.assertIn('p.price("a") + f.price("b")', self.read("src/app.ts"))
+
     def test_constructor_parameter_reaches_new_and_super(self):
         self.done(
             run(
