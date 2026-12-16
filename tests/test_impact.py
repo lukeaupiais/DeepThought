@@ -2093,6 +2093,65 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(any("check" in c for c in chains), chains)
 
+    async def test_a_client_resending_an_answers_id_reaches_only_that_handler(self):
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "agent"\n',
+            "agent/api.py": "from fastapi import FastAPI\n"
+            "\n"
+            "app = FastAPI()\n"
+            "\n"
+            "def new_run_id():\n"
+            "    return 42\n"
+            "\n"
+            "def forward(run_id):\n"
+            '    return {"run_id": run_id}\n'
+            "\n"
+            '@app.post("/runs")\n'
+            "def start_run():\n"
+            "    found = new_run_id()\n"
+            '    return {"run_id": found}\n'
+            "\n"
+            '@app.post("/runs/{run_id}/update")\n'
+            "def update_run(run_id: int):\n"
+            "    return forward(run_id)\n",
+            "cli/runs.py": "import requests\n"
+            "\n"
+            "def interrupt():\n"
+            '    answer = requests.post("http://agent/runs")\n'
+            '    run_id = answer.json()["run_id"]\n'
+            '    requests.post(f"http://agent/runs/{run_id}/update")\n',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "new_run_id", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        names = " ".join(chains)
+        # The client gets the changed id back and sends it to the update
+        # route: that route's handler receives it and must accept its new
+        # form; what the handler goes on to do (forward) handles requests of
+        # its kind, not the changed answer.
+        self.assertIn("update_run", names, chains)
+        self.assertNotIn("forward", names, chains)
+
     async def test_a_guarded_walk_says_where_the_data_goes_once_read(self):
         from deepthought.analysis.tools.data_contracts.tool import DataContractTool
         from deepthought.analysis.tools.service_contracts.tool import (
