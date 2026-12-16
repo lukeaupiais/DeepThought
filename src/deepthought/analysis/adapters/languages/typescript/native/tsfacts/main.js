@@ -1836,6 +1836,25 @@ function declaredTypes(checker, file, offset, out) {
           types: found,
         });
       }
+      // What a function takes: the repository types its parameters'
+      // written types name. Read for the functions that make a request
+      // with a body, which they are given to send.
+      const taken = [];
+      unresolved = 0;
+      for (const parameter of node.parameters) {
+        try {
+          if (parameter.type) named(parameter.type, 0, taken);
+        } catch (error) {
+          unresolved += 1;
+        }
+      }
+      if (taken.length > 0) {
+        emit({
+          file: out,
+          takes: { start: offset(node.getStart(file)), end: offset(node.end) },
+          types: taken,
+        });
+      }
     }
     if (
       (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
