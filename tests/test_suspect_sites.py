@@ -111,6 +111,24 @@ class SuspectSiteTest(unittest.TestCase):
         self.assertEqual([f for f in found if f[0] == "shared_key"], [])
 
 
+class PathShapeTest(unittest.TestCase):
+    def test_a_long_text_that_is_not_a_path_is_turned_down_at_once(self):
+        import time
+
+        from deepthought.analysis.tools.service_contracts.suspects import _is_path
+
+        started = time.monotonic()
+        self.assertFalse(
+            _is_path("/instance/service-accounts/default/identity?audience=%s")
+        )
+        self.assertFalse(_is_path("/" + "a" * 60 + "?"))
+        self.assertLess(time.monotonic() - started, 1)
+        for path in ("/a", "/a/b/", "/items/{id}", "https://x.io/api/v1/items"):
+            self.assertTrue(_is_path(path), path)
+        for text in ("/", "//a", "/a//b"):
+            self.assertFalse(_is_path(text), text)
+
+
 class PathMatchTest(unittest.TestCase):
     def test_segments(self):
         self.assertEqual(suspects.segments("/api/items/{id}"), ("api", "items", "*"))

@@ -85,7 +85,11 @@ _MEMBERS = {
 # One path segment: letters, digits and the characters routes use, or a
 # part the code fills in.
 _SEGMENT = r"[A-Za-z0-9_\-.~:{}@$" + PLACEHOLDER + r"]+"
-_PATH = re.compile(rf"^(?:https?://[^/\s]+)?/(?:{_SEGMENT}/?)+$")
+# Segments joined by single slashes, so each text splits into segments one
+# way only: a nested repeat (``(?:segment/?)+``) tries every split of a long
+# segment before it fails, which takes exponential time on a text with a
+# character no segment holds.
+_PATH = re.compile(rf"^(?:https?://[^/\s]+)?/{_SEGMENT}(?:/{_SEGMENT})*/?$")
 _KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.:\-]{2,79}$")
 _TEXT_LIMIT = 120
 
