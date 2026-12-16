@@ -5088,6 +5088,7 @@ def _go_messaging_facts(root, sources):
             [],
             ([], [], [], [], [], []),
             {},
+            {},
         )
     facts = go_facts.collect(
         root,
@@ -5202,7 +5203,20 @@ def _go_messaging_facts(root, sources):
             facts.method_returns,
         ),
         _go_argument_methods(facts),
+        _go_dispatches(facts),
     )
+
+
+def _go_dispatches(facts):
+    """{(file, line) of an interface method: [(file, line) of each method of
+    the module's types a call through it runs]}, as the type checker
+    decides which types implement the interface."""
+    found = defaultdict(list)
+    for implements in facts.implementations:
+        for method, target in implements.dispatches:
+            if target[:2] not in found[method[:2]]:
+                found[method[:2]].append(target[:2])
+    return {method: sorted(targets) for method, targets in found.items()}
 
 
 def _go_argument_methods(facts):
@@ -7183,6 +7197,7 @@ class ServiceContractTool(AnalysisTool):
                 go_method_returns,
             ),
             go_argument_methods,
+            go_dispatches,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -9307,17 +9322,36 @@ class ServiceContractTool(AnalysisTool):
                     )
             return found
 
+        def go_bodies(handler):
+            """The declarations whose bodies run for the route's handler:
+            the handler, or for a method of an interface (a controller
+            registered through its interface), the methods of the module's
+            types that implement it."""
+            targets = go_dispatches.get((handler.file, handler.line))
+            if not targets:
+                return [handler]
+            found = []
+            for target in targets:
+                ids = go_declarations.get(target, [])
+                if len(ids) == 1 and (d := definitions.get(ids[0])) is not None:
+                    found.append(d)
+            return found
+
+        handled = []
         for route in routes:
             handler = (
                 None if route.handler_id is None else definitions.get(route.handler_id)
             )
             literal = go_literals.get((route.file, route.line, route.column))
             if handler is not None:
-                file = handler.file
+                handled.extend((route, body, None) for body in go_bodies(handler))
             elif literal is not None:
-                file = route.file
+                handled.append((route, None, literal))
+        for route, handler, literal in handled:
+            if handler is not None:
+                file = handler.file
             else:
-                continue
+                file = route.file
             # A handler that only delegates makes no context call of its
             # own: its file may give no calls, and its helpers still count.
             calls = go_handler_calls.get(file) or []
