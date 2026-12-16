@@ -316,8 +316,9 @@ function parameters(ls, source, file, pos, request, edits, notes) {
       throw new Error(`existing calls of ${request.name} need a value for ${p.name}: give a default or the value they pass`);
     }
     const limit = rest >= 0 ? rest : params.length;
-    index = p.index == null ? limit : p.index;
-    if (index > limit) throw new Error(`a parameter cannot follow ${request.name}'s rest parameter`);
+    // A position past the end is the end: after the last parameter,
+    // before a rest parameter, which nothing may follow.
+    index = p.index == null ? limit : Math.min(p.index, limit);
     const optionalBefore = params.slice(0, index).some((x) => x.questionToken || x.initializer);
     if (p.default == null && optionalBefore) {
       throw new Error(`${p.name} has no default but follows an optional parameter`);
