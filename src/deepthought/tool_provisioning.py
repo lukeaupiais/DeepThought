@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .prisma_schema import _cache_directory
+from .common.cache import cache_directory
 
 INSTALL_TIMEOUT = 900
 _VERSION = re.compile(r"v?[0-9A-Za-z.+-]+")
@@ -32,7 +32,7 @@ class ToolInstallFailed(RuntimeError):
 
 def tools_directory(environ=None):
     environ = os.environ if environ is None else environ
-    return _cache_directory(environ) / "tools"
+    return cache_directory(environ) / "tools"
 
 
 def _install(target, ready, command, environ, what, extra=None):

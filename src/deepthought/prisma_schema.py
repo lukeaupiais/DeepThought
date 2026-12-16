@@ -41,6 +41,7 @@ import subprocess
 import tempfile
 
 from .data_contracts import PrismaModel
+from .common.cache import cache_directory
 
 _PACKAGE = "@prisma/prisma-schema-wasm"
 _CLIENTS = ("prisma", "@prisma/client")
@@ -52,14 +53,6 @@ class SchemaRead:
     models: list = field(default_factory=list)
     unread: dict = field(default_factory=dict)  # file -> reason
     engines: dict = field(default_factory=dict)  # schema file -> engines version
-
-
-def _cache_directory(environ):
-    configured = environ.get("DEEPTHOUGHT_CACHE")
-    if configured:
-        return Path(configured)
-    base = environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "deepthought"
 
 
 def _json(path):
@@ -200,7 +193,7 @@ def install(npm, build, environ):
     cache when missing."""
     if not re.fullmatch(r"[0-9A-Za-z.+-]+", build):
         raise RuntimeError(f"not a prisma-schema-wasm version: {build!r}")
-    target = _cache_directory(environ) / "prisma-schema-wasm" / build
+    target = cache_directory(environ) / "prisma-schema-wasm" / build
     package = target / "node_modules" / "@prisma" / "prisma-schema-wasm"
     if (package / "package.json").is_file():
         return package

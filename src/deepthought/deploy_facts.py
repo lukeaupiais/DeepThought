@@ -50,6 +50,7 @@ import shutil
 import subprocess
 
 from .common import scratch as scratch_directories
+from .common.cache import cache_directory
 
 PLACEHOLDER = "\x00"  # text a variable nothing sets would have held
 # The helper's placeholder: compose-go reads NUL as the end of a volume spec.
@@ -181,14 +182,6 @@ class DeployFacts:
         )
 
 
-def _cache_directory():
-    configured = os.environ.get("DEEPTHOUGHT_CACHE")
-    if configured:
-        return Path(configured)
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "deepthought"
-
-
 def _go():
     found = os.environ.get("DEEPTHOUGHT_GO") or shutil.which("go")
     if not found:
@@ -212,7 +205,7 @@ def _building():
     processes of their own and each asks for the binary; a caller that
     arrives during a build waits for that binary instead of compiling it
     again."""
-    directory = _cache_directory()
+    directory = cache_directory()
     directory.mkdir(parents=True, exist_ok=True)
     try:
         import fcntl
@@ -244,7 +237,7 @@ def _build(timeout):
         env=environment,
     ).stdout
     digest = sha256(b"\0".join(sources[n] for n in _SOURCES) + version.encode())
-    binary = _cache_directory() / f"deployfacts-{digest.hexdigest()[:16]}"
+    binary = cache_directory() / f"deployfacts-{digest.hexdigest()[:16]}"
     if binary.is_file():
         return binary
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -380,7 +373,7 @@ def _collect(root, skipped, signature, timeout):
         elif item["kind"] == "kustomize":
             facts.kustomizations.add(item["directory"])
     environment = dict(os.environ)
-    environment["DEEPTHOUGHT_HELM_CACHE"] = str(_cache_directory() / "helm")
+    environment["DEEPTHOUGHT_HELM_CACHE"] = str(cache_directory() / "helm")
     run = subprocess.run(
         [str(build()), root],
         env=environment,

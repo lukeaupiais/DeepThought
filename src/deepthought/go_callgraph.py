@@ -36,7 +36,6 @@ import sys
 
 from .common.path_patterns import matches_any
 from .go_facts import (
-    _cache_directory,
     _environment,
     _go_directives,
     _info,
@@ -45,6 +44,7 @@ from .go_facts import (
     directory_digest as _directory_digest,
     file_digest as _file_digest,
 )
+from .common.cache import cache_directory
 
 GO_CALLGRAPH_MODULE = "golang.org/x/tools"
 GO_CALLGRAPH_VERSION = "v0.53.0"
@@ -1096,7 +1096,7 @@ def program_keys(
 
 
 def _results_path(key):
-    return _cache_directory() / "gocallgraph-results" / key[:2] / f"{key}.json"
+    return cache_directory() / "gocallgraph-results" / key[:2] / f"{key}.json"
 
 
 def _cached(key):

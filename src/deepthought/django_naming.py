@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 
-from .prisma_schema import _cache_directory
+from .common.cache import cache_directory
 from .python_dependencies import declared
 
 _TIMEOUT = 300
@@ -49,7 +49,7 @@ def install(requirement, environ):
     """The directory Django ``requirement`` is installed in, installing it
     into the cache when missing."""
     key = sha256(requirement.encode()).hexdigest()[:16]
-    target = _cache_directory(environ) / "django" / key
+    target = cache_directory(environ) / "django" / key
     if (target / "django" / "__init__.py").is_file():
         return target
     target.parent.mkdir(parents=True, exist_ok=True)

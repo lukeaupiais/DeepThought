@@ -722,9 +722,9 @@ def _kept_key(scenario, before, tool):
 
 
 def _kept_path(key):
-    from ..go_facts import _cache_directory
+    from ..common.cache import cache_directory
 
-    return _cache_directory() / "tool-outputs" / key[:2] / key
+    return cache_directory() / "tool-outputs" / key[:2] / key
 
 
 def _kept_output(key):

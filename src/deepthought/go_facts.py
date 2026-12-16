@@ -45,6 +45,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .common import scratch as scratch_directories
 from .component_dependencies import _go_directives
+from .common.cache import cache_directory
 
 PLACEHOLDER = "\x00"  # gofacts' stand-in for text the code does not fix
 
@@ -830,14 +831,6 @@ def download(go, directory, modfile, timeout=900):
     return "downloaded"
 
 
-def _cache_directory():
-    configured = os.environ.get("DEEPTHOUGHT_CACHE")
-    if configured:
-        return Path(configured)
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "deepthought"
-
-
 def build(go, timeout=300, program="gofacts", package=None):
     """(path of the ``program`` binary (a directory of this package holding
     main.go) for this source and toolchain, built into the cache directory
@@ -867,7 +860,7 @@ def build(go, timeout=300, program="gofacts", package=None):
     key = sha256(
         source + b"".join(module.values()) + "\0".join(version[:3]).encode()
     ).hexdigest()[:16]
-    binary = _cache_directory() / f"{program}-{key}"
+    binary = cache_directory() / f"{program}-{key}"
     if binary.is_file():
         return binary, version[3]
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -1284,7 +1277,7 @@ def directory_digest(directory):
 
 
 def _kept_path(key):
-    return _cache_directory() / "gofacts-results" / key[:2] / f"{key}.json.gz"
+    return cache_directory() / "gofacts-results" / key[:2] / f"{key}.json.gz"
 
 
 def _kept_output(key):

@@ -631,7 +631,7 @@ class BuildOnceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with (
                 unittest.mock.patch.object(
-                    deploy_facts, "_cache_directory", return_value=Path(directory)
+                    deploy_facts, "cache_directory", return_value=Path(directory)
                 ),
                 unittest.mock.patch.object(
                     deploy_facts,

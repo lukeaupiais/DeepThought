@@ -41,7 +41,8 @@ import shutil
 import subprocess
 import tempfile
 
-from .prisma_schema import _cache_directory, _directories, _json, _npm_view
+from .prisma_schema import _directories, _json, _npm_view
+from .common.cache import cache_directory
 
 PYRIGHT_RELEASE = "1.1.409"
 TOP_LEVEL = "(top level of file)"
@@ -493,7 +494,7 @@ def _npm_install(npm, name, release, environ):
     the cache when missing (no package scripts run)."""
     if not re.fullmatch(r"[0-9A-Za-z.+-]+", release):
         raise RuntimeError(f"not a {name} release: {release!r}")
-    target = _cache_directory(environ) / name / release
+    target = cache_directory(environ) / name / release
     package = target / "node_modules" / name
     if (package / "package.json").is_file():
         return package
@@ -780,7 +781,7 @@ def _install_dependencies(top, environ, timeout):
         except OSError:
             pass
     key = digest.hexdigest()[:20]
-    base = _cache_directory(environ) / "node-dependencies"
+    base = cache_directory(environ) / "node-dependencies"
     target = base / key
     failed = base / f"{key}.failed"
     if (target / ".installed").is_file():

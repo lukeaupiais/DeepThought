@@ -26,6 +26,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from .common.cache import cache_directory
+
 TYPESCRIPT_VERSION = "5.9.3"
 
 
@@ -96,14 +98,6 @@ class Setting:
     declared: str = None
 
 
-def _cache_directory():
-    configured = os.environ.get("DEEPTHOUGHT_CACHE")
-    if configured:
-        return Path(configured)
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "deepthought"
-
-
 def node():
     found = os.environ.get("DEEPTHOUGHT_NODE") or shutil.which("node")
     if not found:
@@ -117,7 +111,7 @@ def typescript(timeout=600):
     configured = os.environ.get("DEEPTHOUGHT_TYPESCRIPT")
     if configured:
         return Path(configured)
-    prefix = _cache_directory() / f"typescript-{TYPESCRIPT_VERSION}"
+    prefix = cache_directory() / f"typescript-{TYPESCRIPT_VERSION}"
     package = prefix / "node_modules" / "typescript"
     if (package / "package.json").is_file():
         return package
