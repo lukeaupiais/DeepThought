@@ -38,6 +38,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -196,10 +197,16 @@ func compose(r request) fact {
 	// The port-shaped texts written with port 1, back to the Placeholder
 	// form: an environment value shaped the same keeps it.
 	ported := map[string]string{}
+	// unsetValues: on a further load, the schema's checks of values are
+	// skipped when a value it rejects is text a variable nothing sets
+	// would have held (container_name: ${CONTAINER_NAME} in a template
+	// the deploy fills): the check says nothing about the file then.
+	unsetValues := false
 	load := func(envFiles bool) (*composetypes.Project, error) {
 		return composeloader.LoadWithContext(context.Background(), details, func(o *composeloader.Options) {
 			o.SetProjectName("project", true)
 			o.SkipConsistencyCheck = true
+			o.SkipValidation = unsetValues
 			o.SkipResolveEnvironment = !envFiles
 			o.Profiles = []string{"*"}
 			o.Interpolate.LookupValue = func(key string) (string, bool) {
@@ -256,6 +263,12 @@ func compose(r request) fact {
 		// A port mapping built from variables only the deploy sets
 		// (often a git-ignored .env copied from an example).
 		portShaped = true
+		project, err = load(!unreadEnvFiles)
+	}
+	// The schema's message quotes the rejected value, escaped.
+	escaped := strings.Trim(strconv.QuoteToASCII(Placeholder), `"`)
+	if err != nil && strings.HasPrefix(err.Error(), "validating ") && (strings.Contains(err.Error(), Placeholder) || strings.Contains(err.Error(), escaped)) {
+		unsetValues = true
 		project, err = load(!unreadEnvFiles)
 	}
 	if err != nil {
