@@ -1898,6 +1898,32 @@ class SystemViews:
             id=subject,
             writes=list(WRITES),
         )
+        held = await self._rows(
+            "MATCH (d {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$id}) "
+            "OPTIONAL MATCH (t:DbTable)-[:HAS_COLUMN]->(d) "
+            "WITH coalesce(t, d) AS t "
+            "MATCH (c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[:HOSTS_TABLE]->(t) "
+            "RETURN {id: c.qualified_name, name: c.name, kind: c.kind} AS host "
+            "ORDER BY host.id",
+            repo_url,
+            snapshot_id,
+            id=subject,
+        )
+        fills = await self._rows(
+            "MATCH (s {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$id}) "
+            "MATCH (h {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[m:MAPS_COLUMN]->(d) WHERE m.scan_file IS NOT NULL "
+            "AND (d = s OR (s)-[:HAS_COLUMN]->(d)) "
+            "RETURN coalesce(h.display_name, h.name) + '.' + m.field AS name, "
+            "h.file_path AS file, m.line AS line, m.scan_file AS scan_file, "
+            "m.scan_line AS scan_line ORDER BY name, scan_file, scan_line",
+            repo_url,
+            snapshot_id,
+            id=subject,
+        )
         trace = {}
         answer = await blast_radius(
             GraphQueryService(self.driver, self.database),
@@ -1932,6 +1958,8 @@ class SystemViews:
             trace.get("parent") or {},
             part_of,
             complete=walk is None or walk.startswith("complete"),
+            host=drawn(held[0]["host"]) if held else None,
+            fills=fills,
         )
 
     async def data_map(self, repo_url, snapshot_id, line=None):

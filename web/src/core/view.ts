@@ -886,6 +886,8 @@ export interface JourneyStop {
   evidence_type: string | null;
   /** The contract the value crossed to get here (a route, a topic). */
   across: { id: string; name: string | null; kind: string | null } | null;
+  /** The fields a row read here copies the value into (Item.Price). */
+  fills?: { name: string; file: string | null; line: number | null }[];
 }
 
 /** The journey of one field, column or contract (`GET /api/view/journey`). */

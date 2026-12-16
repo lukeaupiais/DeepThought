@@ -117,6 +117,11 @@ export function Journey({ client, repo, snapshot, view, onOpen }: JourneyProps) 
               {stop.code?.name && stop.part ? <span className="dt-j-name"> · {stop.code.name}</span> : null}
             </span>
             {code !== undefined && <code className="dt-j-code">{code}</code>}
+            {stop.fills?.length ? (
+              <span className="dt-j-fills" title={stop.fills.map((f) => (f.file ? `${f.name} at ${f.file}:${f.line}` : f.name)).join('\n')}>
+                into {stop.fills.map((f) => f.name).join(', ')}
+              </span>
+            ) : null}
           </button>
         </div>
       </>
