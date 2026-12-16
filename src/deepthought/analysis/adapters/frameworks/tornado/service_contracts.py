@@ -201,7 +201,9 @@ class _Classes:
         return found
 
 
-def tornado_routes(python_sources, references, definitions, repository_id):
+def tornado_routes(
+    python_sources, references, definitions, repository_id, router_of=None
+):
     """(routes, unread) of the Tornado rules among ``python_sources``
     ((coverage, content, tree) of each file), through the ``references`` of
     the SCIP indexes."""

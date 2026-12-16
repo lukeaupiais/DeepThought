@@ -77,7 +77,9 @@ def _call_name(call, content):
     return function if function.type == "identifier" else None
 
 
-def django_routes(python_sources, references, definitions, repository_id):
+def django_routes(
+    python_sources, references, definitions, repository_id, router_of=None
+):
     """(routes, unread) of the Django URLconfs among ``python_sources``
     ((coverage, content, tree) of each file), through the ``references``
     of the SCIP indexes. ``definitions`` are the parsed declarations, for

@@ -71,7 +71,6 @@ from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings impor
     MavenModules,
     extract_stream,
 )
-from deepthought.analysis.adapters.frameworks.flask.views import flask_view_routes
 from deepthought.analysis.adapters.frameworks.fastify.plugins import FastifyPlugins
 from .script_proxies import ProxyRoutes
 from .static_folders import origins as static_origins
@@ -7562,19 +7561,10 @@ class ServiceContractTool(AnalysisTool):
                 indexed,
                 result.definitions,
                 repo_url,
+                router_of=python_router_of,
             )
             routes.extend(found)
             unread.extend(not_read)
-        # Flask views registered in code, Flask-RESTful/RESTX resources.
-        found_flask, unread_flask = flask_view_routes(
-            [source for source in sources if source[0].language == "python"],
-            indexed,
-            result.definitions,
-            repo_url,
-            python_router_of,
-        )
-        routes.extend(found_flask)
-        unread.extend(unread_flask)
         unread.extend(
             Unread(file, line, "route", reason)
             for file, line, reason in sorted(set(fastify.unread))
