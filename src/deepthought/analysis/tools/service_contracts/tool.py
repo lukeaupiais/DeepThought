@@ -5496,6 +5496,84 @@ def _byte_offset(content, line, column):
     return at + column
 
 
+def _typed_call_start(tree, request, at):
+    """The byte where the compiler starts the request's call. The grammar
+    reads ``await client.get<T>(...)`` as a call of ``await client.get``
+    with type arguments, so the call it records starts at ``await``; the
+    compiler's call starts after it."""
+    call = _innermost(tree, request.line, request.column, ("call_expression",))
+    callee = None if call is None else call.child_by_field_name("function")
+    if call is None or call.start_byte != at or callee is None:
+        return at
+    if callee.type == "await_expression":
+        inner = [c for c in callee.named_children if c.type != "comment"]
+        if len(inner) == 1:
+            return inner[0].start_byte
+    return at
+
+
+def _caller_replies(request, tree, at, trees, scripts):
+    """[(types, rule)]: what each caller of the shared helper that makes
+    ``request`` takes the reply as (``argument_from``). When the helper's
+    request call is typed with the helper's own type parameter
+    (``axios.get<T>(url)`` inside ``get<T>(url)``), the type argument the
+    caller's call gives at that position; else the caller function's
+    written return type."""
+    compiler = scripts.compiler
+    start = _typed_call_start(tree, request, at)
+    parameter = next(
+        (
+            given
+            for span, given in compiler.type_parameter_calls.get(
+                request.file, {}
+            ).items()
+            if span[0] == start
+        ),
+        None,
+    )
+    if parameter is not None:
+        helper = _innermost(
+            tree, request.line, request.column, _FUNCTION_NODES["script"]
+        )
+        if helper is None or helper.end_byte != parameter[0][1]:
+            parameter = None
+    replies = []
+    for file, _, line in (a.rpartition(":") for a in request.argument_from):
+        if not line.isdigit() or not file.endswith(_SCRIPT_SUFFIXES):
+            continue
+        line = int(line)
+        caller_tree, content = trees.get(file, (None, None))
+        first = None if caller_tree is None else _byte_offset(content, line, 0)
+        if first is None:
+            continue
+        end = content.find(b"\n", first)
+        end = len(content) if end < 0 else end
+        if parameter is not None:
+            calls = [
+                given
+                for span, given in compiler.typed_args.get(file, {}).items()
+                if first <= span[0] < end
+            ]
+            if (
+                len(calls) == 1
+                and parameter[1] < len(calls[0])
+                and calls[0][parameter[1]]
+            ):
+                replies.append((calls[0][parameter[1]], "script-type-argument"))
+                continue
+        # Read at the line's end, inside the call.
+        column = max(len(content[first:end].rstrip()) - 1, 0)
+        function = _innermost(caller_tree, line, column, _FUNCTION_NODES["script"])
+        if function is None:
+            continue
+        replies += [
+            (types, "script-return")
+            for span, types in compiler.returns.get(file, {}).items()
+            if span[1] == function.end_byte
+        ]
+    return replies
+
+
 def _client_reply_types(linked, trees, scripts, go_calls, python_index, declaration):
     """What each linked request's code takes the reply as: {"links":
     [(route name, request, declaration id, rule)], "unresolved": count}.
@@ -5514,19 +5592,33 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
             at = _byte_offset(content, request.line, request.column)
             if at is None:
                 continue
+            if request.argument_from:
+                # A shared helper's callers give the URL, so they give the
+                # reply too; the helper's own types are its envelope.
+                for types, rule in _caller_replies(request, tree, at, trees, scripts):
+                    for type_file, type_name, type_line, _ in types:
+                        found = declaration(type_file, type_name, type_line)
+                        if found is not None:
+                            links.append(
+                                (route_name, request, found, CLIENT_REPLY_RULES[rule])
+                            )
+                continue
             for facts, rule in (
                 (scripts.compiler.typed_calls, "script-type-argument"),
                 (scripts.compiler.returns, "script-return"),
             ):
-                holding = [
-                    span
-                    for span in facts.get(request.file, {})
-                    if span[0] <= at < span[1]
-                ]
                 if rule == "script-type-argument":
                     # The request call itself, not a call holding it.
-                    holding = [span for span in holding if span[0] == at]
+                    start = _typed_call_start(tree, request, at)
+                    holding = [
+                        span for span in facts.get(request.file, {}) if span[0] == start
+                    ]
                 else:
+                    holding = [
+                        span
+                        for span in facts.get(request.file, {})
+                        if span[0] <= at < span[1]
+                    ]
                     # The innermost function holding the request, not one
                     # around it (spans end where the syntax tree's do; a
                     # decorated method's start differs).

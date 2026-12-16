@@ -68,6 +68,15 @@ class TsFacts:
     # ...)}}: the repository's declarations of the named types a call's
     # type arguments name (``get<Order>(url)``).
     typed_calls: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a call: (((file, name, line,
+    # column), ...), ...)}}: the same declarations for each of a call's
+    # type arguments, by position.
+    typed_args: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a call: ((start byte, end byte) of
+    # a function, index)}}: a call whose first type argument is the
+    # function's own type parameter at that index (``axios.get<T>(url)``
+    # inside ``get<T>(url)``).
+    type_parameter_calls: dict = field(default_factory=dict)
     # {(file, type name, line of the name): ((field name or None, line,
     # ((file, name, line, column), ...), unresolved), ...)}: the fields of
     # a class, interface or object type alias and the repository's
@@ -208,6 +217,20 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
             ] = tuple(
                 (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
             )
+        elif "typed_args" in item:
+            facts.typed_args.setdefault(item["file"], {})[
+                (item["typed_args"]["start"], item["typed_args"]["end"])
+            ] = tuple(
+                tuple((t["file"], t["name"], t["line"], t["column"]) for t in types)
+                for types in item["args"]
+            )
+        elif "type_parameter_call" in item:
+            facts.type_parameter_calls.setdefault(item["file"], {})[
+                (
+                    item["type_parameter_call"]["start"],
+                    item["type_parameter_call"]["end"],
+                )
+            ] = ((item["function"]["start"], item["function"]["end"]), item["index"])
         elif "takes" in item:
             facts.takes.setdefault(item["file"], {})[
                 (item["takes"]["start"], item["takes"]["end"])

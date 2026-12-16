@@ -7,7 +7,12 @@ from unittest import mock
 
 from deepthought.analysis.engine.orchestrator import KEEP_ANALYSES_VARIABLE
 from deepthought.analysis.engine.reuse import file_facts
-from deepthought.analysis.engine.reuse.file_facts import file_fact, keep_file_facts
+from deepthought.analysis.engine.reuse.file_facts import (
+    _preorder,
+    file_fact,
+    keep_file_facts,
+    nodes_of,
+)
 from deepthought.analysis.tools.service_contracts.web import _python_imports
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
@@ -81,6 +86,21 @@ class FileFactTests(unittest.TestCase):
         root = tree(content).root_node
         self.assertEqual(_python_imports(root, content), {"os": "os", "d": "a.b.c"})
         self.assertIs(_python_imports(root, content), _python_imports(root, content))
+
+    def test_nodes_of_meets_nodes_as_a_walk_does(self):
+        content = (
+            b"@d(f(g(1)))\nclass A:\n    def m(self):\n        return h(x)(y)\n"
+            b"x = [f(1) for _ in g()]\n"
+        )
+        root = tree(content).root_node
+        for types in (("call",), ("call", "class_definition"), ("identifier",)):
+            walked = [n.id for n in _preorder(root) if n.type in types]
+            self.assertEqual([n.id for n in nodes_of(root, content, types)], walked)
+        body = root.named_children[0]
+        self.assertEqual(
+            [n.id for n in nodes_of(body, content, ("call",))],
+            [n.id for n in _preorder(body) if n.type == "call"],
+        )
 
 
 if __name__ == "__main__":

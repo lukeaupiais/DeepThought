@@ -257,6 +257,28 @@ def _edges(graph):
     return sorted(set(edges), key=lambda e: tuple(map(str, vars(e).values())))
 
 
+# The keyword a parsed call can start with (below).
+_AWAITED = re.compile(rb"await\s+")
+
+
+def call_spans(result, linked, lines):
+    """{(file, line, column, end line, end column): call site id} of the
+    script call sites not in ``linked``. The TypeScript grammar reads
+    ``await f<T>(...)`` as a call of ``await f`` with type arguments, so
+    such a parsed call starts at the keyword; the call expression a call
+    graph reports starts after it, and is keyed there too."""
+    sites = {}
+    for site in result.call_sites:
+        if site.id in linked or not site.file.endswith(_SUFFIXES):
+            continue
+        span = (site.line, site.column, site.end_line, site.end_column)
+        sites[(site.file, *span)] = site.id
+        awaited = _AWAITED.match(lines.get(site.file, site.line), site.column)
+        if awaited is not None and awaited.end() < len(lines.get(site.file, site.line)):
+            sites.setdefault((site.file, site.line, awaited.end(), *span[2:]), site.id)
+    return sites
+
+
 def bind_points_to_calls(result, calls, root, linked=frozenset()):
     """{call site id: sorted declaration ids} for the edges whose call is a
     parsed call site starting and ending where Jelly's call expression does,
@@ -272,13 +294,7 @@ def bind_points_to_calls(result, calls, root, linked=frozenset()):
     def utf8(file, line, column):
         return _to_utf8(lines.get(file, line), column, "utf-16")
 
-    sites = {}
-    for site in result.call_sites:
-        if site.id in linked or not site.file.endswith(_SUFFIXES):
-            continue
-        sites[(site.file, site.line, site.column, site.end_line, site.end_column)] = (
-            site.id
-        )
+    sites = call_spans(result, linked, lines)
     declared = defaultdict(list)
     for d in result.definitions:
         if d.kind in {"Function", "Method"}:
@@ -321,13 +337,7 @@ def literal_points_to_calls(result, calls, root, linked=frozenset()):
     def utf8(file, line, column):
         return _to_utf8(lines.get(file, line), column, "utf-16")
 
-    sites = {}
-    for site in result.call_sites:
-        if site.id in linked or not site.file.endswith(_SUFFIXES):
-            continue
-        sites[(site.file, site.line, site.column, site.end_line, site.end_column)] = (
-            site.id
-        )
+    sites = call_spans(result, linked, lines)
     ends, by_file = set(), defaultdict(list)
     for d in result.definitions:
         if d.kind in {"Function", "Method"}:

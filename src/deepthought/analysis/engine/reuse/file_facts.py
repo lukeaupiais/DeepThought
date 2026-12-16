@@ -122,3 +122,50 @@ def keep_file_facts():
         except (OSError, pickle.PicklingError):
             continue
         prune_kept(path)
+
+
+def _preorder(node):
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(reversed(node.children))
+
+
+@file_fact
+def _spans(node, content, types):
+    """(start byte, end byte, kind, depth among nodes of that span) of the
+    nodes of ``types`` under ``node``, in walk order (parents first)."""
+    found = []
+    for inner in _preorder(node):
+        if inner.type in types:
+            depth, outer = 0, inner.parent
+            while (
+                outer is not None
+                and outer.start_byte == inner.start_byte
+                and outer.end_byte == inner.end_byte
+            ):
+                depth += outer.type == inner.type
+                outer = outer.parent
+            found.append((inner.start_byte, inner.end_byte, inner.type, depth))
+    return found
+
+
+def nodes_of(node, content, types):
+    """The nodes of ``types`` (a tuple of node kinds) under ``node``, in the
+    order a walk from ``node`` meets them (parents before children, then
+    source order), as ``for n in walk(node): if n.type in types`` gives
+    them. Where they are is a file fact (``file_fact``): a file whose bytes
+    did not change is not walked again, and a walk for kinds a file does
+    not hold costs nothing."""
+    for start, end, kind, depth in _spans(node, content, tuple(types)):
+        found = node.descendant_for_byte_range(start, end)
+        matches = []
+        while found is not None and found.start_byte == start and found.end_byte == end:
+            if found.type == kind:
+                matches.append(found)
+            if found == node:
+                break
+            found = found.parent
+        # The outermost node of the span and kind is depth 0.
+        yield matches[len(matches) - 1 - depth]

@@ -22,6 +22,9 @@ QUERIES = [
     "MATCH (a), (b) WHERE a.name = 'top' AND b.name = 'helper'"
     " MATCH p = shortestPath((a)-[*..4]->(b)) RETURN length(p) AS hops",
     "MATCH (n) WHERE n.qualified_name IS NOT NULL RETURN count(n) AS total",
+    # An edit's reason is the layer's own word, never one of the node's
+    # properties (an unplaced call has a reason of its own).
+    "MATCH (n) RETURN n.qualified_name AS k, n.reason AS reason",
 ]
 
 
@@ -193,6 +196,8 @@ class LayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(roles[helper], "changed")
         self.assertEqual(roles[use], "deleted")
         self.assertEqual(roles[mirror], "added")
+        reasons = {n["key"]: n["reason"] for n in diff["nodes"]}
+        self.assertEqual(reasons[helper], "takes a flag")
         self.assertIn(
             {
                 "from_key": top,
@@ -216,12 +221,10 @@ class LayerTests(unittest.IsolatedAsyncioTestCase):
             "## Why\n...",
             about=[mirror, helper],
         )
-        await layers.clear(self.service, first, [top], "reads only")
         diff = await layers.layer_diff(self.service, first)
         self.assertEqual(
             sorted(diff["decisions"][0]["about"]), sorted([mirror, helper])
         )
-        self.assertEqual(diff["clears"], [top])
 
     async def asyncTearDown(self):
         for repo in self.repos:

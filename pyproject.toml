@@ -13,6 +13,7 @@ license-files = ["LICENSE", "licenses/*"]
 # SCIP indexes are the primary source of symbol facts, so reading them is not optional.
 dependencies = [
   "pglast==8.9",
+  "pyhumps==3.8.0",
   "protobuf==7.35.1",
   "pydantic==2.14.4",
   "sqlglot==30.35.0",

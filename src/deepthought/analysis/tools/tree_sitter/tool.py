@@ -1169,10 +1169,7 @@ def _property_calls(root, result, found):
     def utf8(file, line, column):
         return _to_utf8(lines.get(file, line), column, "utf-16")
 
-    sites = {
-        (site.file, site.line, site.column, site.end_line, site.end_column): site.id
-        for site in result.call_sites
-    }
+    sites = js_callgraph.call_spans(result, frozenset(), lines)
     declared = defaultdict(list)
     for d in result.definitions:
         if d.kind in {"Function", "Method"}:

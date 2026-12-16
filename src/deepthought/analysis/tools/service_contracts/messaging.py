@@ -2558,13 +2558,17 @@ JS_CLIENT_PATTERNS = _client_patterns()
 def library_kind(sites, node):
     """(client, kind) of a call JS_CLIENT_PATTERNS match (sites.
     library_calls), (None, None) for any other."""
+    start = node.start_point
+    function = node.child_by_field_name("function")
+    if function is not None and function.type == "await_expression":
+        # The grammar reads ``await obj.f<T>(...)`` as a call of ``await
+        # obj.f``: the call expression the patterns match starts after the
+        # keyword.
+        awaited = [c for c in function.named_children if c.type != "comment"]
+        if awaited:
+            start = awaited[0].start_point
     return sites.library_calls.get(
-        (
-            node.start_point.row,
-            node.start_point.column,
-            node.end_point.row,
-            node.end_point.column,
-        ),
+        (start.row, start.column, node.end_point.row, node.end_point.column),
         (None, None),
     )
 
