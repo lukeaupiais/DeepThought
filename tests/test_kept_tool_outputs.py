@@ -247,12 +247,16 @@ class FingerprintTests(unittest.TestCase):
     def test_a_fingerprint_names_the_functions_that_ran_as_they_are_now(self):
         code_trace.record_process()
         with code_trace.trace() as recorded:
-            code_trace.function_digest("code_trace.py", "function_digest")
+            code_trace.function_digest(
+                "analysis/engine/code_trace.py", "function_digest"
+            )
         self.assertTrue(recorded.complete)
-        self.assertIn(("code_trace.py", "function_digest"), recorded.functions)
+        self.assertIn(
+            ("analysis/engine/code_trace.py", "function_digest"), recorded.functions
+        )
         kept = code_trace.fingerprint(recorded)
         self.assertTrue(code_trace.unchanged(kept))
-        key = "code_trace.py\0function_digest"
+        key = "analysis/engine/code_trace.py\0function_digest"
         self.assertTrue(kept["functions"][key])
         changed = {**kept, "functions": {**kept["functions"], key: "0" * 64}}
         self.assertFalse(code_trace.unchanged(changed))
@@ -267,7 +271,9 @@ class FingerprintTests(unittest.TestCase):
         with code_trace.trace() as later:
             pass
         self.assertTrue(later.complete)
-        self.assertIn(("code_trace.py", "package_digest"), later.functions)
+        self.assertIn(
+            ("analysis/engine/code_trace.py", "package_digest"), later.functions
+        )
 
     def test_a_killed_child_process_has_recorded_what_it_ran(self):
         import signal
@@ -293,11 +299,15 @@ class FingerprintTests(unittest.TestCase):
             child.wait()
             child.stdout.close()
         self.assertTrue(recorded.complete)
-        self.assertIn(("code_trace.py", "_without_bodies"), recorded.functions)
+        self.assertIn(
+            ("analysis/engine/code_trace.py", "_without_bodies"), recorded.functions
+        )
         # A later step may use what the child computed: it names that code.
         with code_trace.trace() as later:
             pass
-        self.assertIn(("code_trace.py", "_without_bodies"), later.functions)
+        self.assertIn(
+            ("analysis/engine/code_trace.py", "_without_bodies"), later.functions
+        )
 
     def test_module_level_code_is_named_without_function_bodies(self):
         import ast
