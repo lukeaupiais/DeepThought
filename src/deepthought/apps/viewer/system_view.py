@@ -890,6 +890,52 @@ class SystemViews:
         root = self.sources.get(repo_url, self.sources.get(None))
         return read_source(root, path, found[0]["sha"], first, last)
 
+    async def source_links(self, repo_url, snapshot_id, path):
+        """What each line of a file links to, for chips beside the code:
+        ``{"path", "links": [{"line", "relation", "name", "kind", ...}]}``.
+        A contract link (a request, a handled route, a table read, a topic
+        published) names the contract and its kind; a call names the
+        declaration it reaches, with its file and line. Column-level links
+        are left to the Lens: the table already has a chip on that line."""
+        from .lens_view import FLOW_RELATIONS
+
+        _text(path, "path")
+        contracts = await self._rows(
+            "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "file_path:$path})-[r]->(k:Contract {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id}) "
+            "WHERE r.line IS NOT NULL AND NOT type(r) ENDS WITH '_COLUMN' "
+            "RETURN DISTINCT r.line AS line, type(r) AS relation, "
+            "k.qualified_name AS id, coalesce(k.display_name, k.name) AS name, "
+            "[l IN labels(k) WHERE NOT l IN ['Contract', $internal]][0] AS kind",
+            repo_url,
+            snapshot_id,
+            path=path,
+            internal=_internal_label(),
+        )
+        calls = await self._rows(
+            "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "file_path:$path})-[r]->(o:Symbol {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id}) "
+            "WHERE type(r) IN $relations AND r.line IS NOT NULL "
+            "AND NOT (o.file_path = $path AND o.start_line <= r.line "
+            "AND coalesce(o.end_line, o.start_line) >= r.line) "
+            "RETURN DISTINCT r.line AS line, type(r) AS relation, "
+            "o.qualified_name AS id, coalesce(o.display_name, o.name) AS name, "
+            "o.kind AS kind, o.file_path AS file, o.start_line AS target_line",
+            repo_url,
+            snapshot_id,
+            path=path,
+            relations=list(FLOW_RELATIONS),
+        )
+        links = [row | {"contract": True} for row in contracts] + [
+            row | {"contract": False} for row in calls
+        ]
+        links.sort(
+            key=lambda row: (row["line"], not row["contract"], row["name"] or "")
+        )
+        return {"path": path, "links": links}
+
     async def locate(self, repo_url, snapshot_id, path, line=None):
         """Where a file, and the declaration at a line of it, sit in the
         inside view: the component it is drawn in, the file, and the

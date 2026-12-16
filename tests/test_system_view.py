@@ -6,8 +6,12 @@ import json
 import os
 import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from uuid import uuid4
 
+from deepthought.apps.viewer.server import ViewServer
+from deepthought.apps.viewer.source_view import read_source, source_roots
 from deepthought.apps.viewer.system_view import (
     VIEW_FORMAT,
     SystemViews,
@@ -16,7 +20,6 @@ from deepthought.apps.viewer.system_view import (
     parsed_declarations,
     strongest,
 )
-from deepthought.apps.viewer.server import ViewServer
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec("neo4j")
 JAVA = importlib.util.find_spec("tree_sitter_java")
@@ -224,6 +227,9 @@ class FakeViews:
     async def source(self, repo, snapshot, path, first=None, last=None):
         return {"source": [path, first, last]}
 
+    async def source_links(self, repo, snapshot, path):
+        return {"links": [path]}
+
     async def inside(
         self, repo, snapshot, component, path=None, symbol=None, line=None
     ):
@@ -317,6 +323,10 @@ class ServerTests(unittest.TestCase):
             ],
             400,
         )
+        status, _, body = self.request(
+            "GET /api/source/links?repo=r&snapshot=s&path=a.py HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["links"], ["a.py"])
         status, _, body = self.request(
             "GET /api/lens?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
         )
@@ -447,11 +457,12 @@ class ServerTests(unittest.TestCase):
 )
 class StoredViewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from deepthought.analysis.tools.components.tool import ComponentsTool
-        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
-        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
-        from deepthought.apps.viewer.system_view import SystemViews
         from test_components import DEPENDENCIES, contract_outputs, write
+
+        from deepthought.analysis.engine.write_coordinator import WriteCoordinator
+        from deepthought.analysis.tools.components.tool import ComponentsTool
+        from deepthought.apps.viewer.system_view import SystemViews
+        from deepthought.storage.graph import Neo4jConnectionManager, setup_schema
 
         self.manager = Neo4jConnectionManager(
             os.environ["DEEPTHOUGHT_NEO4J_URI"],
@@ -610,3 +621,48 @@ class ParsedDeclarationTests(unittest.TestCase):
                 }
             ],
         )
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        (self.root / "src").mkdir()
+        self.text = "one\ntwo\nthree\n"
+        (self.root / "src" / "a.py").write_text(self.text)
+        self.sha = sha256(self.text.encode()).hexdigest()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_reads_lines_and_says_whether_the_file_is_the_indexed_one(self):
+        answer = read_source(self.root, "src/a.py", self.sha)
+        self.assertEqual(answer["lines"], ["one", "two", "three"])
+        self.assertEqual((answer["first"], answer["total"]), (1, 3))
+        self.assertTrue(answer["available"])
+        self.assertFalse(answer["changed"])
+        self.assertTrue(read_source(self.root, "src/a.py", "0" * 64)["changed"])
+
+    def test_reads_a_range(self):
+        answer = read_source(self.root, "src/a.py", self.sha, 2, 3)
+        self.assertEqual((answer["first"], answer["lines"]), (2, ["two", "three"]))
+
+    def test_never_reads_outside_the_directory(self):
+        outside = self.root.parent / "outside.txt"
+        for path in ("../outside.txt", "/etc/passwd", "src/missing.py"):
+            with self.subTest(path=path):
+                answer = read_source(self.root, path, None)
+                self.assertFalse(answer["available"])
+                self.assertEqual(answer["lines"], [])
+        self.assertFalse(outside.exists())
+
+    def test_without_a_source_directory_it_says_how_to_add_one(self):
+        answer = read_source(None, "src/a.py", self.sha)
+        self.assertFalse(answer["available"])
+        self.assertIn("--source", answer["reason"])
+
+    def test_source_roots(self):
+        roots = source_roots([str(self.root), f"shop={self.root / 'src'}"])
+        self.assertEqual(roots, {None: self.root, "shop": self.root / "src"})
+        with self.assertRaises(ValueError):
+            source_roots([str(self.root / "nope")])
