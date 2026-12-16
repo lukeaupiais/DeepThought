@@ -55,7 +55,7 @@ def affordable_children(wanted, available=None, resident=None):
     process and once more for each child; none starts when it cannot be
     read."""
     if available is None:
-        from .go_callgraph import available_memory
+        from .common.memory import available_memory
 
         available = available_memory()
     if resident is None:

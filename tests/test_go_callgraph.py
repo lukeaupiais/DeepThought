@@ -1103,12 +1103,6 @@ class CallgraphWorkersTest(unittest.TestCase):
         # Free memory that cannot be read admits.
         self.assertTrue(admits(None, [None]))
 
-    def test_resident_memory_is_read_here(self):
-        resident = go_callgraph.resident_bytes(os.getpid())
-        if resident is not None:
-            self.assertGreater(resident, 0)
-        self.assertIsNone(go_callgraph.resident_bytes(-1))
-
     def test_workers_can_be_set(self):
         variable = go_callgraph.WORKERS_VARIABLE
         workers = go_callgraph.callgraph_workers
@@ -1116,51 +1110,3 @@ class CallgraphWorkersTest(unittest.TestCase):
         for bad in ("0", "-1", "two"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, variable):
                 workers({variable: bad})
-
-    def test_available_memory_is_read_here(self):
-        memory = go_callgraph.available_memory()
-        if memory is not None:
-            self.assertGreater(memory, 0)
-
-    def test_memory_in_swap_is_not_available(self):
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root)
-        meminfo = root / "meminfo"
-        meminfo.write_text(
-            "MemTotal:       15000000 kB\n"
-            "MemAvailable:    5000000 kB\n"
-            "SwapTotal:       8000000 kB\n"
-            "SwapFree:        5000000 kB\n"
-        )
-        with mock.patch.object(go_callgraph, "_cgroup_v1_room", return_value=None):
-            free = go_callgraph.available_memory(meminfo)
-            waiting = go_callgraph.available_memory(meminfo, swap=False)
-        # 3 GB in swap is memory the programs take back as they run; left
-        # out, the caller counts it only for processes that will run.
-        if not Path("/sys/fs/cgroup/memory.max").exists():
-            self.assertEqual(free, 2_000_000 * 1024)
-            self.assertEqual(waiting, 5_000_000 * 1024)
-        else:
-            self.assertLessEqual(free, 2_000_000 * 1024)
-            self.assertLessEqual(waiting, 5_000_000 * 1024)
-        self.assertGreaterEqual(go_callgraph.swapped_bytes(os.getpid()), 0)
-
-    def test_a_cgroup_v1_limit_bounds_the_memory_available(self):
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root)
-        (root / "cgroup").write_text("5:cpu:/\n4:memory:/box/shell\n0::/\n")
-        limits = root / "memory" / "box" / "shell"
-        limits.mkdir(parents=True)
-        (limits / "memory.limit_in_bytes").write_text("14000\n")
-        (limits / "memory.usage_in_bytes").write_text("12000\n")
-        # Page cache, active or not, is room: the kernel reclaims it.
-        (limits / "memory.stat").write_text(
-            "total_cache 7000\ntotal_active_file 3000\ntotal_inactive_file 4000\n"
-            "total_rss 4500\ntotal_shmem 0\ntotal_mapped_file 500\n"
-        )
-        room = go_callgraph._cgroup_v1_room(root / "cgroup", root / "memory")
-        self.assertEqual(room, 9000)
-        (limits / "memory.limit_in_bytes").write_text("9223372036854771712\n")
-        self.assertIsNone(
-            go_callgraph._cgroup_v1_room(root / "cgroup", root / "memory")
-        )

@@ -32,7 +32,9 @@ class SettingTests(unittest.TestCase):
             affordable_children(3, available=7.5 * gb, resident=4.5 * gb), 0
         )
         # Nothing to go by: none, the tools run here.
-        with mock.patch("deepthought.go_callgraph.available_memory", return_value=None):
+        with mock.patch(
+            "deepthought.common.memory.available_memory", return_value=None
+        ):
             self.assertEqual(affordable_children(3, resident=gb), 0)
 
     def test_the_kernel_stops_a_child_before_this_process(self):
