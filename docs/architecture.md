@@ -147,7 +147,10 @@ complete and loadable, so a copy starts from working code.
 
 A folder holds at most ten loose modules (`__init__`, `__main__`,
 `contributions`, `plugin` and `tool` not counted). Past that, the files are
-grouped into named sub-packages. Tests mirror the source tree.
+grouped into named sub-packages. Tests mirror the source tree: the test of
+`src/deepthought/<folder>/<module>.py` is `tests/<folder>/test_<module>.py`,
+with an empty `__init__.py` in each test folder. The top-level `tests/`
+folder takes no new test files.
 `tests/test_layout.py` checks both rules; `CROWDED_FOLDERS` and
 `PLUGINS_BEFORE_TEMPLATE` list what has not been brought into shape yet, and
 both lists only shrink.

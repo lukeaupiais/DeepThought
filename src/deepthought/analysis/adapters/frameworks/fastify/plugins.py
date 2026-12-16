@@ -29,8 +29,8 @@ prefix leaves the base unknown.
 import posixpath
 import re
 
-from deepthought.analysis.tools.service_contracts.folding import text
-from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.values.folding import text
+from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 
 VERBS = {
     "get": "GET",

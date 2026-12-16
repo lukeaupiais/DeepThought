@@ -192,153 +192,12 @@ _MEMBERS_SHOWN = 12
 _PICKS = ("remove", "move", "replace", "rename")
 
 
-# Where a top-down plan starts: the contracts a title names (by protocol,
-# service, or a long word in the contract's name) and the libraries whose
-# names hold one of its words, with how much code uses each.
-_START_CONTRACTS = (
-    "MATCH (c:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-    "WITH c, toLower(coalesce(c.protocol, '')) AS protocol, "
-    "toLower(coalesce(c.service, '')) AS service, toLower(c.name) AS name "
-    "WHERE NOT c:ErrorCode AND (any(w IN $words WHERE protocol = w "
-    "OR (service <> '' AND service CONTAINS w)) "
-    "OR any(w IN $rare WHERE name CONTAINS w)) "
-    "RETURN [l IN labels(c) WHERE NOT l IN ['GraphNode', 'Contract']][0] AS kind, "
-    "coalesce(c.service, c.table, c.name) AS owner, "
-    "coalesce(c.file_path, '') AS file, count(c) AS n, min(c.name) AS first "
-    "ORDER BY n DESC, owner LIMIT 30"
-)
-# A library matches when a title word starts one of its name's parts
-# ("grpc" matches grpcio and @grpc/grpc-js, "mirror" doesn't match
-# prosemirror-view): the parts a package manager's names are made of.
-_NAME_PARTS = (
-    "split(reduce(s = toLower(p.name), c IN ['@', '/', '.', '_', ':'] | "
-    "replace(s, c, '-')), '-')"
-)
-# How many contracts' names hold each title word: only a rare word names
-# the contracts a change is about (a table's own name, not a word most
-# contract names share).
-_WORD_COUNTS = (
-    "UNWIND $words AS w "
-    "OPTIONAL MATCH (c:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-    "WHERE NOT c:ErrorCode AND toLower(c.name) CONTAINS w "
-    "WITH w, count(c) AS n "
-    "OPTIONAL MATCH (p:ExternalPackage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-    "WHERE any(t IN " + _NAME_PARTS + " WHERE t STARTS WITH w) "
-    "RETURN w, n, count(p) AS packages"
-)
-_RARE = 25
-_RARE_PACKAGES = 12
-_START_PACKAGES = (
-    "MATCH (p:ExternalPackage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-    "WITH p, " + _NAME_PARTS + " AS parts "
-    "WHERE any(w IN $package_words WHERE any(t IN parts WHERE t STARTS WITH w)) "
-    "MATCH (u)-[:USES_PACKAGE]->(p) "
-    "RETURN p.name AS name, count(DISTINCT u) AS users "
-    "ORDER BY users DESC, name LIMIT 8"
-)
 _KIND_WORDS = {
     "GrpcMethod": "gRPC method",
     "HttpRoute": "HTTP route",
     "DbTable": "table",
     "DbColumn": "column",
 }
-
-
-_PLAIN_WORDS = frozenset(
-    "the and for from into onto with without out all any each every this that "
-    "move migrate change replace rename remove drop add use new old plan code "
-    "stop start then off over".split()
-)
-
-
-def _title_words(title):
-    """The words of a plan title worth matching: three letters or more, not
-    the plain words any plan title has."""
-    return sorted(
-        {
-            w
-            for w in re.findall(r"[a-z0-9]+", (title or "").lower())
-            if len(w) >= 3 and w not in _PLAIN_WORDS
-        }
-    )
-
-
-async def _start(service, repo_url, snapshot_id, title, timeout):
-    """The contracts and libraries a new plan's title names, as the places
-    to start a top-down plan; None when the title names none."""
-    # The repository's own name matches its own packages, not a change.
-    words = [w for w in _title_words(title) if w not in repo_url.lower()]
-    if not words:
-        return None
-    params = {"repo_url": repo_url, "snapshot_id": snapshot_id, "words": words}
-    async with service.driver.session(
-        database=service.database, default_access_mode="READ"
-    ) as session:
-        tx = await session.begin_transaction(timeout=timeout)
-        try:
-            counts = await (await tx.run(_WORD_COUNTS, params)).data()
-            params["rare"] = [
-                r["w"] for r in counts if len(r["w"]) >= 6 and 0 < r["n"] <= _RARE
-            ]
-            params["package_words"] = [
-                r["w"]
-                for r in counts
-                if len(r["w"]) >= 4 and 0 < r["packages"] <= _RARE_PACKAGES
-            ]
-            contracts = await (await tx.run(_START_CONTRACTS, params)).data()
-            packages = await (await tx.run(_START_PACKAGES, params)).data()
-        finally:
-            await tx.rollback()
-    answer = _start_answer(contracts, packages)
-    if answer:
-        answer["_items"] = [
-            {
-                "owner": r["owner"],
-                "says": f"{r['n']} {_KIND_WORDS.get(r['kind'], 'contract')}(s) of "
-                f"{r['owner']}",
-            }
-            for r in contracts
-        ] + [
-            {
-                "package": p["name"],
-                "says": f"library {p['name']} (used by {p['users']})",
-            }
-            for p in packages
-        ]
-    return answer
-
-
-def _start_answer(contracts, packages):
-    if not contracts and not packages:
-        return None
-    lines = []
-    for row in contracts:
-        kind = _KIND_WORDS.get(row["kind"], (row["kind"] or "contract").lower())
-        where = f"{row['file']} " if row["file"] else ""
-        lines.append(
-            f"{where}{row['owner']}: {row['n']} {kind}{'s' if row['n'] != 1 else ''}"
-            f", e.g. {row['first']}"
-        )
-    libs = [f"{p['name']}: used by {p['users']}" for p in packages]
-    parts = []
-    if contracts:
-        parts.append(f"{len(contracts)} contract group(s)")
-    if packages:
-        parts.append(f"{len(packages)} librar{'y' if len(packages) == 1 else 'ies'}")
-    out = {
-        "says": "The title names " + " and ".join(parts) + ": a top-down plan "
-        "starts there, one edit for each, and each edit lists what it forces.",
-    }
-    if lines:
-        out["contracts"] = lines
-    if libs:
-        out["libraries"] = libs
-    first = contracts[0]["first"] if contracts else packages[0]["name"]
-    out["next"] = (
-        f'addPlanEdit(op="replace", target="{first}", replacement="..."), then '
-        "the same for each group and library listed that the change moves."
-    )
-    return out
 
 
 def _scope(repo_url, snapshot_id):
@@ -1454,54 +1313,7 @@ def _session_next(session, gap, new_gaps, dropped=False):
         asked["names"].update(sorted(unseen["unlinked_calls_by_name"])[:4])
     elif said.startswith("Some calls could be this declaration"):
         asked["ambiguous"] = True
-    else:
-        said = _start_left(session, said)
     return said
-
-
-def _covers(root, item):
-    """Whether an edit's resolved target is one of the plan's start items:
-    the library itself, or a contract of the group."""
-    name = root.get("name") or ""
-    if "package" in item:
-        return name == item["package"]
-    owner = item["owner"]
-    return owner in (name, root.get("service"), root.get("table")) or (
-        name.startswith(owner + "/")
-    )
-
-
-_START_LEFT = "The plan title also names "
-
-
-def _start_uncovered(session):
-    """The start items (contract groups and libraries the plan title names)
-    that no edit covers yet."""
-    roots = [s["root"] for s in session["edits"].values()]
-    return [
-        i for i in session.get("start") or [] if not any(_covers(r, i) for r in roots)
-    ]
-
-
-def _start_left(session, said):
-    """Once the plan has an edit for every contract group its title named
-    (or has nothing open), name once the start items no edit covers yet:
-    a plan that works through the contracts one by one forgets the
-    libraries listed beside them."""
-    left = _start_uncovered(session)
-    asked = session["asked"].setdefault("start", set())
-    pending = [i for i in left if i["says"] not in asked]
-    groups_open = any("owner" in i for i in left)
-    if not pending or (groups_open and not said.startswith("Nothing open")):
-        return said
-    asked.update(i["says"] for i in pending)
-    return (
-        _START_LEFT
-        + "; ".join(i["says"] for i in pending)
-        + ", and no edit covers them yet. If the change replaces or removes "
-        "any of them, add those edits together in one addPlanEdit call with "
-        "targets=[...]. Then: " + said
-    )
 
 
 _OPS = {
@@ -1850,12 +1662,6 @@ async def open_plan(
         answers.append(await add_edit(service, ident, edit))
     store[ident].pop("read_ahead", None)
     out = plan_status(service, ident)
-    if not edits and title:
-        start = await _start(service, repo_url, snapshot_id, title, timeout)
-        if start:
-            store[ident]["start"] = start.pop("_items")
-            out["start"] = start
-            out["next"] = start["next"]
     refused = [
         a for a in answers if "did_you_mean" in a or a.get("status") == "unknown_target"
     ]
@@ -2169,10 +1975,6 @@ async def add_edits(service, session_id, edits, *, brief=False):
         session.pop("read_ahead", None)
     answer = dict(answers[-1])
     answer.pop("edit", None)
-    # The start reminder is given once: keep it if an earlier edit got it.
-    reminder = [a["next"] for a in answers if a.get("next", "").startswith(_START_LEFT)]
-    if reminder and not answer.get("next", "").startswith(_START_LEFT):
-        answer["next"] = reminder[0]
     answer["added"] = [
         a.get("says")
         for a in answers
@@ -2236,12 +2038,9 @@ def _brief(session, answers, answer, places, new_gaps):
         out["not_added"] = answer["not_added"]
     out["complete"] = answer.get("complete")
     # The next step after the last edit that was added, not after a refused
-    # one; the start reminder is given once, as in the long answer.
+    # one.
     ok = [a for a in answers if "status" not in a]
     out["next"] = ok[-1].get("next") if ok else answer.get("next")
-    reminder = [a["next"] for a in ok if a.get("next", "").startswith(_START_LEFT)]
-    if reminder and not out["next"].startswith(_START_LEFT):
-        out["next"] = reminder[0]
     return out
 
 

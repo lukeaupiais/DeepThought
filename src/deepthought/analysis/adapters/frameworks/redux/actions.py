@@ -27,8 +27,11 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from deepthought.analysis.tools.service_contracts.folding import PLACEHOLDER, Folder
-from deepthought.analysis.tools.service_contracts.python_jobs import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
+    PLACEHOLDER,
+    Folder,
+)
+from deepthought.analysis.tools.service_contracts.jobs.python_jobs import (
     _at as _at_any,
     _walk,
 )
@@ -364,7 +367,7 @@ def endpoints(
     """(MessageEndpoints, MessageUnreads) of one JavaScript or TypeScript
     file's Redux action sites; ``known`` is what ``reducers`` found across
     the repository."""
-    from deepthought.analysis.tools.service_contracts.messaging import (
+    from deepthought.analysis.tools.service_contracts.brokers.messaging import (
         MessageUnread,
         _Sites,
     )
@@ -809,7 +812,9 @@ class Toolkit:
     ):
         """(MessageEndpoints, MessageUnreads) of one file's creator calls
         and Redux Toolkit case reducers."""
-        from deepthought.analysis.tools.service_contracts.messaging import _Sites
+        from deepthought.analysis.tools.service_contracts.brokers.messaging import (
+            _Sites,
+        )
 
         sites = _Sites(tree, content, repository_id, file, definitions)
         folder = Folder(language, tree.root_node, content)

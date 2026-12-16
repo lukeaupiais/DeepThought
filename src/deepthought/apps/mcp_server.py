@@ -588,6 +588,10 @@ def create_server(instructions=None):
           behaviour uses that it does not use today (names, or names the
           plan adds; [] when nothing new). Without the headers and
           ``uses`` the step is refused, with the current headers listed.
+          An add step gives ``uses`` too: the existing code, data or
+          contracts the new code will use ([] when none). The code that
+          already uses them is reached, as peers of the step: each is
+          changed, reused, or ruled out with a reason.
           A header change that breaks users says how it treats them:
           ``callers`` change (all of them change; with a ``reason`` when
           they span more than one file), optional or default (a header

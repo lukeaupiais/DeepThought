@@ -6,7 +6,9 @@ import unittest
 
 from deepthought.analysis.adapters.frameworks.redux import actions as store_actions
 from deepthought.analysis.adapters.frameworks.redux import slices as store_slices
-from deepthought.analysis.tools.service_contracts.messaging import MessageEndpoint
+from deepthought.analysis.tools.service_contracts.brokers.messaging import (
+    MessageEndpoint,
+)
 from test_python_jobs import READY
 
 SCRIPT_READY = READY and importlib.util.find_spec("tree_sitter_typescript")

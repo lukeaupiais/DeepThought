@@ -42,10 +42,9 @@ ALLOWED = {
 # once it is within the limit.
 LOOSE_MODULE_LIMIT = 10
 CROWDED_FOLDERS = {
-    "analysis/tools/service_contracts": 47,
     "common": 12,
     "planning": 17,
-    "tests": 367,
+    "tests": 264,
 }
 UNCOUNTED = frozenset({"__init__", "__main__", "contributions", "plugin", "tool"})
 
@@ -245,15 +244,15 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.languages.typescript.receivers",
     ): "language and framework parts of the data-contracts tool; move into plugins with registration",
     (
-        "deepthought.analysis.tools.service_contracts.config_documents",
+        "deepthought.analysis.tools.service_contracts.environment.config_documents",
         "deepthought.analysis.adapters.languages.python.runtime",
     ): "language and framework parts of the service-contracts tool; move into plugins with registration",
     (
-        "deepthought.analysis.tools.service_contracts.grpc",
+        "deepthought.analysis.tools.service_contracts.rpc.grpc",
         "deepthought.analysis.adapters.languages.go.facts",
     ): "language and framework parts of the service-contracts tool; move into plugins with registration",
     (
-        "deepthought.analysis.tools.service_contracts.grpc",
+        "deepthought.analysis.tools.service_contracts.rpc.grpc",
         "deepthought.analysis.adapters.languages.typescript.dependencies",
     ): "language and framework parts of the service-contracts tool; move into plugins with registration",
     (
@@ -365,7 +364,7 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.flask.service_contracts",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.php",
+        "deepthought.analysis.tools.service_contracts.routes.php",
         "deepthought.analysis.adapters.frameworks.laravel.routes",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
@@ -377,7 +376,7 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.nextjs.service_contracts",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.openapi",
+        "deepthought.analysis.tools.service_contracts.routes.openapi",
         "deepthought.analysis.adapters.frameworks.openapi_generator.gradle",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
@@ -393,7 +392,7 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.spring.web",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.messaging",
+        "deepthought.analysis.tools.service_contracts.brokers.messaging",
         "deepthought.analysis.adapters.frameworks.spring.web",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
@@ -409,7 +408,7 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.trpc.procedures",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.script_proxies",
+        "deepthought.analysis.tools.service_contracts.routes.script_proxies",
         "deepthought.analysis.adapters.frameworks.ts_rest.contracts",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
@@ -429,15 +428,15 @@ KNOWN_EXCEPTIONS = {
         "deepthought.analysis.adapters.frameworks.redux.slices",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.datastores",
+        "deepthought.analysis.tools.service_contracts.environment.datastores",
         "deepthought.analysis.adapters.frameworks.connect.clients",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.grpc",
+        "deepthought.analysis.tools.service_contracts.rpc.grpc",
         "deepthought.analysis.adapters.frameworks.connect.clients",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
     (
-        "deepthought.analysis.tools.service_contracts.redis_pubsub",
+        "deepthought.analysis.tools.service_contracts.brokers.redis_pubsub",
         "deepthought.analysis.adapters.frameworks.connect.clients",
     ): "the service-contracts tool calls this framework's reader directly; goes once frameworks register readers",
 }
@@ -630,7 +629,17 @@ class LayoutTest(unittest.TestCase):
             for name, count in counts.items()
             if count > CROWDED_FOLDERS.get(name, LOOSE_MODULE_LIMIT)
         }
-        self.assertEqual(too_many, {}, "group loose modules into sub-packages")
+        message = "group loose modules into sub-packages"
+        if "tests" in too_many:
+            message += (
+                "; tests/ takes no new top-level test: put a test in the tree"
+                " that mirrors src/deepthought, tests/<folder of the module it"
+                " tests>/test_<module>.py (src/deepthought/analysis/tools/scip/"
+                "ingest.py -> tests/analysis/tools/scip/test_ingest.py), with an"
+                " empty __init__.py in each new folder; unittest discovery finds"
+                " it there and keeps tests/ on sys.path for shared helpers"
+            )
+        self.assertEqual(too_many, {}, message)
         within = sorted(
             name
             for name in CROWDED_FOLDERS

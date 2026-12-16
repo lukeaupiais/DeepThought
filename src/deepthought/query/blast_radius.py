@@ -1838,6 +1838,38 @@ def _store_kinds(stores, line):
     return None
 
 
+# The classes (and the classes extending them) holding each field, and the
+# places the project builds one: a call of the class itself (Python), or
+# of its constructor with ``new`` (TypeScript, JavaScript, Java).
+_CLASS_BUILDS = (
+    "UNWIND $ids AS id MATCH (f) WHERE elementId(f) = id "
+    "MATCH (owner:Class)-[:CONTAINS]->(f) "
+    "MATCH (kind:Class)-[:INHERITS_FROM*0..5]->(owner) "
+    "WITH id, [(s)-[:CALLS]->(kind) | s.file_path] + "
+    "[(kind)-[:CONTAINS]->(:Method)<-[c:CALLS]-(s) WHERE c.call_kind = 'new' "
+    "| s.file_path] AS built "
+    "WITH id, collect(built) AS builds "
+    "RETURN id, reduce(files = [], b IN builds | files + b) AS files"
+)
+
+
+async def _shared_instance_fields(tx, fields):
+    """The ``fields`` held by a class the project builds at most once
+    outside its tests (``_CLASS_BUILDS``), counting the classes extending
+    it: a service a framework's container builds and hands to every class
+    that asks for it, or one module-level instance. Code of any type that
+    reads the field reads that one object, so a write into the
+    declaration's own object reaches every reader, not only its own type's
+    code. A class built in several places holds a field per object (a
+    record, a value), and Go's structs, built by composite literals rather
+    than calls, are never counted as shared."""
+    classes = {
+        row["id"]: [f for f in row["files"] if f and not _is_test(f)]
+        for row in await _rows(tx, _CLASS_BUILDS, ids=fields)
+    }
+    return {field for field, files in classes.items() if len(files) <= 1}
+
+
 async def _field_writes(tx, writes, scope=None):
     """{(holder, field): (stores, positions)} for the ``writes`` (a
     ``WRITES_FIELD`` row and the lines its holder holds the value on): how
@@ -1935,6 +1967,12 @@ async def _field_writes(tx, writes, scope=None):
             for key, (stores, positions) in list(found.items()):
                 if key[1] in saved and key not in instance_only:
                     found[key] = ("all", positions)
+    owned = sorted({key[1] for key, (stores, _) in found.items() if stores == "own"})
+    if owned:
+        shared = await _shared_instance_fields(tx, owned)
+        for key, (stores, positions) in list(found.items()):
+            if stores == "own" and key[1] in shared:
+                found[key] = ("all", positions)
     kept = [key[1] for key, (stores, _) in found.items() if stores != "all"]
     if kept:
         messages = {
@@ -3797,6 +3835,10 @@ async def _walk(
     handles = defaultdict(list)
     # Declarations a value hop reached again after a plain one.
     upgraded = set()
+    # The contracts a client sends something taken from a changed response
+    # to (``resent``), and their handlers (``resent_ends``): reached, not
+    # walked on (see the SENDS_VALUE hop below).
+    resent, resent_ends = set(), set()
     # What holds a protobuf message as the value, whole: a generated
     # message's getter, its callers, and what they pass the message to.
     whole = set()
@@ -3974,15 +4016,20 @@ async def _walk(
                     # What receives the value changes with it; its callers, a
                     # contract's other clients, do not.
                     continue
-                if row["type"] == SENDS_VALUE and _got_back(target, parent) not in (
-                    None,
-                    dependent,
+                if target in resent_ends or (
+                    target in resent and row["type"] != RECEIVES_VALUE
                 ):
-                    # A client that got the changed value back in a response
-                    # and sends something of it in another request makes a
-                    # second request of its own: that contract's handlers
-                    # see requests of their kind, not the changed response.
                     continue
+                second = row["type"] == SENDS_VALUE and _got_back(
+                    target, parent
+                ) not in (None, dependent)
+                # A client that got the changed value back in a response and
+                # sends something of it in another request makes a second
+                # request of its own. Its contract's handlers receive what
+                # was taken from the response (an id, a token, a page) and
+                # must accept its new form, so they are reached; what they
+                # go on to do handles requests of their kind, not the
+                # changed response, so they are not walked on.
                 if parent.get(target, (None, None))[1] == STORES_VALUE and row[
                     "type"
                 ] not in ("READS_FIELD", SAME_FIELD):
@@ -4101,6 +4148,10 @@ async def _walk(
                         # caller): it receives the changed value too, so its
                         # value hops are walked from here.
                         upgraded.add(dependent)
+                        if second:
+                            resent.add(dependent)
+                        elif target in resent:
+                            resent_ends.add(dependent)
                         if target in whole:
                             whole.add(dependent)
                         received[dependent] = set(row.get("received") or ())
@@ -4122,6 +4173,10 @@ async def _walk(
                     break
                 depth[dependent] = depth[target] + 1
                 nodes[dependent] = row["node"]
+                if second:
+                    resent.add(dependent)
+                elif target in resent:
+                    resent_ends.add(dependent)
                 if row["type"] in _FOLDED_HOPS and dependent in entered:
                     folded[dependent] = entered[dependent]
                 elif (

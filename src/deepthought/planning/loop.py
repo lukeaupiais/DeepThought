@@ -98,10 +98,18 @@ def _reached(plan):
     forced = ps._state(session)
     out = {}
 
+    # A function a step reaches at several lines is one place to decide:
+    # the lines a statement or a use reaches it at are kept on the row.
+    by_function = {}
+
     def put(node, place, kind, steps, auto=None, site=None):
         if not place.file:
-            return
+            return None
         key = _anchor(place)
+        if kind in ("stated", "retest") and place.name and key not in out:
+            first = by_function.get((place.file, place.name))
+            if first is not None and out[first]["kind"] in ("stated", "retest"):
+                key = first
         row = out.get(key)
         if row is None:
             row = out[key] = {
@@ -123,6 +131,11 @@ def _reached(plan):
             )
         if auto == "step" or (auto and not row["auto"]):
             row["auto"] = auto
+        if place.line:
+            row.setdefault("lines", set()).add(place.line)
+        if kind in ("stated", "retest") and place.name:
+            by_function.setdefault((place.file, place.name), key)
+        return row
 
     for ident, state in session["edits"].items():
         root = state["root"]
@@ -211,8 +224,7 @@ def _reached(plan):
             + (f"; the call {r['gives']}" if r.get("gives") else ""),
             test=ps._is_test(r["file"]),
         )
-        put(r["id"], place, "stated", [r["step"]])
-        row = out.get(_anchor(place))
+        row = put(r["id"], place, "stated", [r["step"]])
         tier = r.get("tier") or st.tier(r["statement"]["kind"])
         if (
             row is not None
@@ -468,9 +480,15 @@ def _statement_words(x):
         "order": "says when it runs, or what runs before it, changes",
         "input": "says it needs more from what it is given",
         "every": "says the change applies to every user of",
+        "peers": "will use",
     }[x["kind"]]
     if x["kind"] == "every":
         words += f" {x.get('of')}"
+    if x["kind"] == "peers":
+        words += (
+            f" {', '.join(x.get('of') or ())}, which this code already uses: "
+            "change it, reuse it, or rule it out"
+        )
     return words
 
 
@@ -498,6 +516,11 @@ async def _refresh_stated(plan):
         # Where the change starts is the graph's too: code on the same seam
         # as what any step changes is reached, whatever the step targets.
         said = [{"kind": "seam"}, *said]
+        # New behaviour or new code that uses existing code: the code that
+        # already uses it is where the same thing is done today. A design
+        # that adds its own way must say what happens to the old one.
+        if c.get("uses"):
+            said.append({"kind": "peers", "of": sorted(c["uses"])})
         for x in said:
             if x["kind"] in st.REACHING:
                 wanted.append((c["id"], x, sorted(state.get("seeds") or ())))
@@ -533,6 +556,12 @@ async def _refresh_stated(plan):
             of_ids = []
             if x["kind"] == "every":
                 _, of_ids = await ov.lookup(service, str(x["of"]), repo, snap)
+                if not of_ids:
+                    continue
+            if x["kind"] == "peers":
+                for name in x["of"]:
+                    _, found = await ov.lookup(service, str(name), repo, snap)
+                    of_ids += found or []
                 if not of_ids:
                     continue
             async with service.driver.session(
@@ -1793,13 +1822,23 @@ def _not_green(reached, decided):
 
 
 def _open(reached, decided):
+    """Undecided places someone must decide. A test, or generated code,
+    that runs a change is not one: it is a test to run (``_tests_apart``),
+    listed with the group it covers, and regenerated code follows its
+    source."""
     return {
         a: r
         for a, r in reached.items()
         if not r["auto"]
         and a not in decided
         and (r["kind"] != "retest" or r.get("only"))
+        and not (r["kind"] in ("stated", "retest") and _runs_only(r))
     }
+
+
+def _runs_only(row):
+    """Whether a reached place is a test or generated code."""
+    return bool(row["place"].test or row["place"].generated)
 
 
 def _unasked(reached, decided):
@@ -2434,24 +2473,36 @@ _GROUPS_SHOWN = 40
 def _stated_lines(rows):
     """``s1a2b3c4: step s3 says ..., via X, in api: 4 place(s) to decide:
     file:line Name, ...``: the places a statement reaches, one line per
-    group, every place named. Each needs a decision before the plan is
-    green: the group's id decides them all, a place's file:line one."""
+    group, the first few named (``_STATED_SHOWN``) and the rest counted.
+    Each needs a decision before the plan is green: the group's id decides
+    them all, a place's file:line one."""
     by = {}
     for r in rows:
         by.setdefault(r.get("group") or "", []).append(r)
     out = []
     for gid, rs in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         rs = sorted(rs, key=lambda r: (r["place"].file or "", r["place"].line or 0))
+        more = len(rs) - _STATED_SHOWN
         out.append(
             f"{gid}: {rs[0].get('group_label') or 'reached by a statement'}: "
             f"{len(rs)} place(s) to decide: "
             + ", ".join(
                 f"{r['place'].file}:{r['place'].line} {r['place'].name}"
                 + (f" | {r['code_line']}" if r.get("code_line") else "")
-                for r in rs
+                for r in rs[:_STATED_SHOWN]
+            )
+            + (
+                f", and {more} more (the group's id decides them all; "
+                f'checkPlan(report=true, parts=["open"]) names each)'
+                if more > 0
+                else ""
             )
         )
     return out
+
+
+# Places named per statement group in a reply; the rest are counted.
+_STATED_SHOWN = 4
 
 
 def _varied(rows, n):
@@ -2564,7 +2615,7 @@ def _group_question_rows(reached, decided):
     ]
 
 
-def _group_questions(reached, decided):
+def _group_questions(reached, decided, shown=None):
     """The places the change reaches outside the files the plan changes that
     no one is asked about (see ``_unasked``), by impact group (else by
     area), largest first, each with varied examples. The answer leaves them
@@ -2575,9 +2626,21 @@ def _group_questions(reached, decided):
     # Two varied examples per group: a plan reaching far lists hundreds of
     # groups, most of which stay, so each line is kept short.
     grouped = [r for r in rows if r.get("group")]
-    return _group_lines(grouped, examples=2, cap=None) + _areas(
-        [r for r in rows if not r.get("group")]
+    # Replies stay in the conversation: a group an earlier reply named is
+    # counted by its id, not described again (``shown`` keeps the ids).
+    earlier = set()
+    if shown is not None:
+        earlier = {r["group"] for r in grouped if r["group"] in shown}
+        shown.update(r["group"] for r in grouped)
+    lines = _group_lines(
+        [r for r in grouped if r["group"] not in earlier], examples=2, cap=None
     )
+    if earlier:
+        lines.append(
+            f"{len(earlier)} group(s) named in an earlier reply still have no "
+            "answer: " + ", ".join(sorted(earlier))
+        )
+    return lines + _areas([r for r in rows if not r.get("group")])
 
 
 def _exit_lines(rows):
@@ -3012,8 +3075,10 @@ def _resolve(spec, reached, open_only):
         hits = [
             a
             for a, r in reached.items()
-            if r["place"].line
-            and abs(r["place"].line - int(line)) <= 2
+            if any(
+                abs(n - int(line)) <= 2
+                for n in (r.get("lines") or ()) or [r["place"].line or -9]
+            )
             and _same_file(r["place"].file, path)
         ]
         if hits:
@@ -3060,20 +3125,11 @@ def _unit_word(rows):
     return "group(s) and area(s)"
 
 
-def _next(open_rows, contradicted, uncovered=(), before=None):
+def _next(open_rows, contradicted, before=None):
     if contradicted:
         return (
             "Decide again on the contradicted places (editPlan with decide), "
             "or add a step for them."
-        )
-    if not open_rows and uncovered:
-        return (
-            "Nothing reached is undecided, but the intent also names "
-            + "; ".join(uncovered)
-            + ", and no step covers them yet. If the change replaces, removes "
-            "or modifies any of them, add those steps together (editPlan "
-            "steps=[...]) and decide what they reach; otherwise the plan is "
-            "ready for checkPlan(report=true)."
         )
     if not open_rows:
         return (
@@ -3182,6 +3238,14 @@ def _retool(value):
     if isinstance(value, list):
         return [_retool(v) for v in value]
     return value
+
+
+_ADD_NEEDS_USES = (
+    "An add step gives uses: the existing code, data or contracts the new "
+    "code will use (names, or names the plan adds; [] when it uses nothing "
+    "that exists). The code that already uses them is reached: change it, "
+    "reuse it, or rule it out."
+)
 
 
 async def _shape_step(plan, c, edit, added, earlier):
@@ -3909,8 +3973,6 @@ async def _edit_plan(
             "commit": commit["commit_id"],
             "says": f"Plan opened for: {intent}",
         }
-        if opened.get("start"):
-            out["start"] = {k: _retool(v) for k, v in opened["start"].items()}
         if draft and not kinds:
             # The graph drafts the plan from what the intent is about: a
             # behaviour step on each target with the header it has today.
@@ -3966,6 +4028,17 @@ async def _edit_plan(
             await ov.annotate(
                 service, c, earlier + added, record["repo_url"], record["snapshot_id"]
             )
+            if c["op"] == "add" and "uses" not in c:
+                # New code that does what existing code already does
+                # elsewhere leaves the old way behind: what it will use
+                # names the code that already uses the same thing.
+                refused.append(
+                    {
+                        "target": edit.get("target"),
+                        "says": _ADD_NEEDS_USES,
+                    }
+                )
+                continue
             session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
             if session_edit:
                 answer = await ps.add_edit(service, session_id, session_edit)
@@ -4333,8 +4406,6 @@ async def _check_plan(
         f"step {ident}: {old} -> {fmt.short_name(new) or new}"
         for ident, (old, new) in sorted((record.get("target_moves") or {}).items())
     ]
-    session = ps._sessions(service).get(record["session_id"]) or {}
-    uncovered = [i["says"] for i in ps._start_uncovered(session)] if session else []
     seen = record.get("last_check") or {"open": set(), "flags": set()}
     record["last_check"] = {
         "open": set(open_all),
@@ -4344,8 +4415,7 @@ async def _check_plan(
         | {f"document:{d}" for d in stale_docs}
         | {f"rule:{v}" for v in broken_rules}
         | {f"contract:{c}" for c in contract_lines}
-        | {f"follow:{f}" for f in followed}
-        | {f"start:{u}" for u in uncovered},
+        | {f"follow:{f}" for f in followed},
     }
     open_rows = list(open_all.values())
     summary = _summary(record, reached, decided)["text"]
@@ -4438,17 +4508,6 @@ async def _check_plan(
         docs = docs_.documents(record)
         if docs:
             out["documents"] = docs_.lines(docs, flagged)
-    # What the intent names (contracts, libraries) that no step covers yet:
-    # listed when it first shows and in the report, and named again by
-    # ``next`` once nothing else is open, since plans worked through one
-    # contract at a time forget the libraries named beside them.
-    shown_uncovered = (
-        uncovered
-        if report
-        else [u for u in uncovered if f"start:{u}" not in seen["flags"]]
-    )
-    if shown_uncovered:
-        out["intent_not_covered"] = shown_uncovered
     if report:
         out["plan_places"] = _by_file(
             _one_each(
@@ -4462,7 +4521,7 @@ async def _check_plan(
         out["changes"] = _change_list(
             reached, decided, {i: _change(st) for i, st in _steps(record).items()}
         )
-    out["next"] = _next(open_rows, contradicted, uncovered)
+    out["next"] = _next(open_rows, contradicted)
     if (answer or "").strip():
         answer, kept = _drafted(record, answer)
         if kept:
@@ -4529,11 +4588,13 @@ async def _check_plan(
     if report:
         # Places in the files the plan changes count as changing; with the
         # exact rules nothing can take them out, so nothing is asked.
-        group_questions = _group_questions(reached, decided)
+        shown = set(record.get("shown_groups") or ())
+        group_questions = _group_questions(reached, decided, shown=shown)
+        record["shown_groups"] = sorted(shown)
         if group_questions:
             out["group_questions"] = group_questions
         out["final_answer"] = final_answer(await export_plan(service, plan, branch))
-        if not open_rows and not contradicted and not uncovered:
+        if not open_rows and not contradicted:
             out["next"] = _ANSWER_NEXT
         missing = _not_green(reached, decided)
         waiting = record.get("refused") or {}
@@ -5075,7 +5136,12 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 "line": p.line,
                 "name": p.name,
                 "kind": row["kind"],
-                "verdict": verdict or "open",
+                "verdict": verdict
+                or (
+                    "test"
+                    if row["kind"] in ("stated", "retest") and _runs_only(row)
+                    else "open"
+                ),
                 "reason": (d or {}).get("reason", ""),
                 "decided": bool(d),
                 "auto": row["auto"],

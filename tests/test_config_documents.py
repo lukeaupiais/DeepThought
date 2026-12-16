@@ -12,7 +12,7 @@ import unittest
 
 from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.config_documents import (
+from deepthought.analysis.tools.service_contracts.environment.config_documents import (
     ConfigDocuments,
 )
 

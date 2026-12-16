@@ -13,7 +13,7 @@ from deepthought.analysis.engine.reuse.file_facts import (
     keep_file_facts,
     nodes_of,
 )
-from deepthought.analysis.tools.service_contracts.web import _python_imports
+from deepthought.analysis.tools.service_contracts.routes.web import _python_imports
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
 CALLS = []

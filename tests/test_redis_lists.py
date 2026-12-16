@@ -4,7 +4,7 @@ scip-python index names (service_contracts.redis_lists)."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts import redis_lists
+from deepthought.analysis.tools.service_contracts.brokers import redis_lists
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"

@@ -72,6 +72,10 @@ class TsFacts:
     # column), ...), ...)}}: the same declarations for each of a call's
     # type arguments, by position.
     typed_args: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a call: index}}: the position of
+    # the type argument a typed call's function returns, when its written
+    # return type is one of its own type parameters.
+    typed_replies: dict = field(default_factory=dict)
     # {file: {(start byte, end byte) of a call: (((start byte, end byte) of
     # a function or class, index) or None, ...)}}: by position, the type
     # arguments of a call that are type parameters of a function or class
@@ -83,6 +87,14 @@ class TsFacts:
     # of the generic repository class it extends, by position: the
     # declarations a type names, or one of its own type parameters.
     class_bases: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a function: index}}: a function
+    # whose written return type is its own type parameter at that index,
+    # also inside a Promise (``fetcher<T>(): Promise<T>``).
+    return_parameters: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a function: (((start byte, end
+    # byte) of a function or class, index), ...)}}: the type parameters its
+    # parameters are written as (``payload: CreateType``).
+    takes_parameters: dict = field(default_factory=dict)
     # {(file, type name, line of the name): ((field name or None, line,
     # ((file, name, line, column), ...), unresolved), ...)}: the fields of
     # a class, interface or object type alias and the repository's
@@ -224,9 +236,10 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
                 (t["file"], t["name"], t["line"], t["column"]) for t in item["types"]
             )
         elif "typed_args" in item:
-            facts.typed_args.setdefault(item["file"], {})[
-                (item["typed_args"]["start"], item["typed_args"]["end"])
-            ] = tuple(
+            span = (item["typed_args"]["start"], item["typed_args"]["end"])
+            if item.get("reply") is not None:
+                facts.typed_replies.setdefault(item["file"], {})[span] = item["reply"]
+            facts.typed_args.setdefault(item["file"], {})[span] = tuple(
                 tuple((t["file"], t["name"], t["line"], t["column"]) for t in types)
                 for types in item["args"]
             )
@@ -242,6 +255,17 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
                 else ((p["holder"]["start"], p["holder"]["end"]), p["index"])
                 for p in item["parameters"]
             )
+        elif "takes_parameters" in item:
+            facts.takes_parameters.setdefault(item["file"], {})[
+                (item["takes_parameters"]["start"], item["takes_parameters"]["end"])
+            ] = tuple(
+                ((p["holder"]["start"], p["holder"]["end"]), p["index"])
+                for p in item["parameters"]
+            )
+        elif "return_parameter" in item:
+            facts.return_parameters.setdefault(item["file"], {})[
+                (item["return_parameter"]["start"], item["return_parameter"]["end"])
+            ] = item["index"]
         elif "class_base" in item:
             base = item["base"]
             facts.class_bases.setdefault(item["file"], {})[

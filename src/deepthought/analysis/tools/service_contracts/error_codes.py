@@ -17,7 +17,7 @@ error's code with. No class, object or member name is read.
 from dataclasses import dataclass
 import re
 
-from .messaging import _walk
+from .brokers.messaging import _walk
 
 _COMPARISON = {b"===", b"==", b"!==", b"!="}
 

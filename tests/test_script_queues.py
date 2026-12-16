@@ -4,7 +4,7 @@ resolves their calls and option properties to the libraries' declarations."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts import script_queues
+from deepthought.analysis.tools.service_contracts.jobs import script_queues
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""import { boss } from './boss';
@@ -367,7 +367,7 @@ class HeldReceiverTests(unittest.TestCase):
         from deepthought.analysis.adapters.languages.typescript.callgraph import (
             PointsToCall,
         )
-        from deepthought.analysis.tools.service_contracts.value_origins import (
+        from deepthought.analysis.tools.service_contracts.values.value_origins import (
             ValueOrigins,
         )
         from deepthought.analysis.tools.tree_sitter.syntax import make_parser

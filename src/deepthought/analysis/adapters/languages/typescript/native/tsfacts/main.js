@@ -1479,6 +1479,8 @@ const ARRAY_CALLBACKS = new Set([
   "every",
 ]);
 
+// Builtin types that keep the members of the type they are given.
+const MEMBER_KEEPING = new Set(["Partial", "Required", "Readonly"]);
 const WRAPPERS = new Set([
   "Promise",
   "PromiseLike",
@@ -1922,6 +1924,31 @@ function declaredTypes(checker, file, offset, out) {
           types: found,
         });
       }
+      // A written return type that is one of the function's own type
+      // parameters, also inside a Promise (`fetcher<T>(): Promise<T>`):
+      // each caller's type argument at that position is what it returns.
+      let returned = node.type;
+      while (
+        returned &&
+        ts.isTypeReferenceNode(returned) &&
+        returned.typeArguments &&
+        returned.typeArguments.length === 1 &&
+        ts.isIdentifier(returned.typeName) &&
+        (returned.typeName.text === "Promise" || returned.typeName.text === "PromiseLike")
+      ) {
+        returned = returned.typeArguments[0];
+      }
+      const parameter =
+        returned && ts.isTypeReferenceNode(returned) && !returned.typeArguments
+          ? typeParameterOf(returned.typeName)
+          : null;
+      if (parameter && parameter.parent === node) {
+        emit({
+          file: out,
+          return_parameter: { start: offset(node.getStart(file)), end: offset(node.end) },
+          index: node.typeParameters.indexOf(parameter),
+        });
+      }
       // What a function takes: the repository types its parameters'
       // written types name. Read for the functions that make a request
       // with a body, which they are given to send.
@@ -1939,6 +1966,41 @@ function declaredTypes(checker, file, offset, out) {
           file: out,
           takes: { start: offset(node.getStart(file)), end: offset(node.end) },
           types: taken,
+        });
+      }
+      // The parameters written as a type parameter of the function or a
+      // class around it, also through a builtin that keeps its members
+      // (`payload: Partial<UpdateType>`): what each caller or subclass gives
+      // that parameter is what the function is given.
+      const parameters = [];
+      for (const parameter of node.parameters) {
+        let written = parameter.type;
+        while (
+          written &&
+          ts.isTypeReferenceNode(written) &&
+          written.typeArguments &&
+          written.typeArguments.length === 1 &&
+          ts.isIdentifier(written.typeName) &&
+          MEMBER_KEEPING.has(written.typeName.text)
+        ) {
+          written = written.typeArguments[0];
+        }
+        const held =
+          written && ts.isTypeReferenceNode(written) && !written.typeArguments
+            ? typeParameterOf(written.typeName)
+            : null;
+        if (held) {
+          parameters.push({
+            holder: { start: offset(held.parent.getStart(file)), end: offset(held.parent.end) },
+            index: held.parent.typeParameters.indexOf(held),
+          });
+        }
+      }
+      if (parameters.length > 0) {
+        emit({
+          file: out,
+          takes_parameters: { start: offset(node.getStart(file)), end: offset(node.end) },
+          parameters,
         });
       }
     }
@@ -1993,11 +2055,41 @@ function declaredTypes(checker, file, offset, out) {
         }
         return types;
       });
+      // The type argument the called function returns, when its written
+      // return type is one of its own type parameters (`fetcher<TData>():
+      // Promise<TData>`): what a request made inside the call's arguments
+      // takes its reply as.
+      let reply = null;
+      try {
+        const signature = checker.getResolvedSignature(node);
+        const declaration = signature && signature.declaration;
+        let returned = declaration && declaration.type;
+        while (
+          returned &&
+          ts.isTypeReferenceNode(returned) &&
+          returned.typeArguments &&
+          returned.typeArguments.length === 1 &&
+          ts.isIdentifier(returned.typeName) &&
+          (returned.typeName.text === "Promise" || returned.typeName.text === "PromiseLike")
+        ) {
+          returned = returned.typeArguments[0];
+        }
+        const parameter =
+          returned && ts.isTypeReferenceNode(returned) && !returned.typeArguments
+            ? typeParameterOf(returned.typeName)
+            : null;
+        if (parameter && parameter.parent === declaration) {
+          reply = declaration.typeParameters.indexOf(parameter);
+        }
+      } catch (error) {
+        reply = null;
+      }
       if (args.some((types) => types.length > 0)) {
         emit({
           file: out,
           typed_args: { start: offset(node.getStart(file)), end: offset(node.end) },
           args,
+          reply,
         });
       }
       // The type arguments that are type parameters of a function or class

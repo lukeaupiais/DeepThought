@@ -8,7 +8,7 @@ value, or unknown. A write in a loop leaves the variable unknown."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts.folding import (
+from deepthought.analysis.tools.service_contracts.values.folding import (
     ALTERNATIVES,
     PLACEHOLDER,
     Folder,

@@ -195,7 +195,7 @@ def _image_command(root, context, dockerfile):
     Dockerfile builds last, a stage it starts FROM giving what it does not
     set; copies are (repository path, container path) of what it COPYs or
     ADDs from the build context. None when the Dockerfile cannot be read."""
-    from deepthought.analysis.tools.service_contracts.deployed import (
+    from deepthought.analysis.tools.service_contracts.environment.deployed import (
         _image_path,
         _instructions,
         _words,
@@ -428,7 +428,7 @@ def dockerfile_sources(root, context, dockerfile):
     copy, in turn. None when the Dockerfile cannot be read, or copies a
     path written with a pattern or a variable (what it holds is not known
     then)."""
-    from deepthought.analysis.tools.service_contracts.deployed import (
+    from deepthought.analysis.tools.service_contracts.environment.deployed import (
         _instructions,
         _words,
     )

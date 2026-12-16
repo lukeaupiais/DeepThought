@@ -25,7 +25,7 @@ import re
 
 from deepthought.core.definition_files import in_file
 from deepthought.analysis.tools.tree_sitter.syntax import identifier
-from deepthought.analysis.tools.service_contracts.http import (
+from deepthought.analysis.tools.service_contracts.routes.http import (
     ANY_METHOD,
     HTTP_METHODS,
     join_paths,

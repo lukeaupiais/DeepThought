@@ -4,7 +4,7 @@ Bull and BullMQ, directly and through NestJS's modules for them."""
 import importlib.util
 import unittest
 
-from deepthought.analysis.tools.service_contracts import script_jobs
+from deepthought.analysis.tools.service_contracts.jobs import script_jobs
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"

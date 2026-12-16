@@ -56,13 +56,24 @@ from deepthought.analysis.adapters.frameworks.fastapi.dependencies import (
 )
 from deepthought.analysis.adapters.frameworks.pytest.fixtures import FixtureUse
 from deepthought.analysis.adapters.languages.python.ast_facts import ast_facts
-from deepthought.analysis.adapters.languages.python.runtime import read_ast_facts
+from deepthought.analysis.adapters.languages.python.runtime import (
+    interpreter_for,
+    read_ast_facts,
+)
+from deepthought.analysis.adapters.frameworks.pytest.fixtures import (
+    _is_test_module as is_test_module,
+)
 from ..scip import uses as scip_uses
-from deepthought.analysis.tools.service_contracts import environment_reads
+from deepthought.analysis.tools.service_contracts.environment import environment_reads
 from ..components.tool import environment_name
 from ..scip import imports as scip_imports
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
 from .contributions import unnamed_field_writes
+from deepthought.analysis.engine.reuse.file_facts import (
+    keep_fact,
+    keep_file_facts,
+    kept_fact,
+)
 from .syntax import (
     declaration_owners,
     DEFAULT_LANGUAGES,
@@ -641,13 +652,27 @@ def _declaration_sources(root, result, read=None):
         and item.digest is not None
         and Path(item.file).suffix in LANGUAGES.get(item.language, ((),))[0]
     ]
-    again = [job for job in jobs if job[1] not in read]
-    found_again = dict(
-        zip(
-            (job[1] for job in again),
-            map_in_workers(_file_declaration_sources, again),
-        )
-    )
+    # A file's sources depend only on its bytes (its digest), its
+    # language, the repository id and the item macros, so they are kept
+    # between runs (``file_facts``): only files read for the first time
+    # with these inputs are parsed again.
+    found_again = {}
+    again = []
+    for job in jobs:
+        if job[1] in read:
+            continue
+        kept = kept_fact(_SOURCES_FACT, job[1:])
+        if kept is None:
+            again.append(job)
+        elif _digest_of(root, job[1]) != job[3]:
+            # Changed since the analysis: its text would not match.
+            found_again[job[1]] = None
+        else:
+            found_again[job[1]] = kept
+    for job, found in zip(again, map_in_workers(_file_declaration_sources, again)):
+        found_again[job[1]] = found
+        if found is not None:
+            keep_fact(_SOURCES_FACT, job[1:], found)
     sources, changed = {}, []
     for job in jobs:
         found = read[job[1]] if job[1] in read else found_again[job[1]]
@@ -658,7 +683,74 @@ def _declaration_sources(root, result, read=None):
     return sources, sorted(changed)
 
 
+_AST_FILE_FACT = "tree_sitter.python_ast_file"
+_AST_FIXTURES_FACT = "tree_sitter.python_ast_fixtures"
+
+
+def _kept_ast_facts(root, sources):
+    """``read_ast_facts`` of ``sources``, with what an earlier run read
+    kept (``file_facts``): a file's own facts (whether it parses, its
+    dependency and parameter facts) by its text and the interpreter, and
+    the fixture uses by the text of every test module, the only files they
+    read. Only files whose text changed are read again, with every test
+    module when one of them changed."""
+    interpreter = interpreter_for(root)
+    reading = (interpreter.executable, interpreter.version)
+
+    def digest(text):
+        return sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+    digests = {path: digest(text) for path, text in sources.items()}
+    tests = tuple(sorted((p, d) for p, d in digests.items() if is_test_module(p)))
+    fixtures = kept_fact(_AST_FIXTURES_FACT, (reading, tests))
+    own = {p: kept_fact(_AST_FILE_FACT, (reading, p, d)) for p, d in digests.items()}
+    wanted = {
+        p for p in sources if own[p] is None or (fixtures is None and is_test_module(p))
+    }
+    if fixtures is None and not tests:
+        fixtures = (interpreter.version, [])
+    read, reader = (None, interpreter)
+    if wanted:
+        read, reader = read_ast_facts(
+            root, {p: sources[p] for p in sorted(wanted)}, interpreter=interpreter
+        )
+        if reader is interpreter:
+            # Kept only when the interpreter asked for read them.
+            for p in wanted:
+                own[p] = (
+                    read["unparsed"].get(p),
+                    read["dependencies"].get(p),
+                    read["parameters"].get(p),
+                )
+                keep_fact(_AST_FILE_FACT, (reading, p, digests[p]), own[p])
+            if fixtures is None:
+                fixtures = (read["python"], read["fixtures"])
+                keep_fact(_AST_FIXTURES_FACT, (reading, tests), fixtures)
+        else:
+            # The interpreter failed: everything as the fallback read it.
+            return read_ast_facts(root, sources, interpreter=interpreter)
+    python = fixtures[0] if fixtures is not None else read["python"]
+    return {
+        "python": python,
+        "unparsed": {p: f[0] for p, f in sorted(own.items()) if f[0] is not None},
+        "fixtures": fixtures[1],
+        "dependencies": {p: f[1] for p, f in sorted(own.items()) if f[0] is None},
+        "parameters": {p: f[2] for p, f in sorted(own.items()) if f[0] is None},
+    }, reader
+
+
 _DECLARATION_PARSERS = {}
+
+
+def _digest_of(root, file):
+    """The digest of a workspace file's bytes now, or None."""
+    try:
+        return sha256((Path(root) / file).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+_SOURCES_FACT = "tree_sitter.declaration_sources"
 
 
 def _file_declaration_sources(job):
@@ -1663,6 +1755,22 @@ class TreeSitterTool(AnalysisTool):
         output equals a full run. The analysis and reuse counts are kept on
         ``last_analysis`` and ``last_reuse``, outside the published metadata.
         """
+        try:
+            return await self._analyze(
+                repo_url,
+                languages,
+                file_patterns,
+                skip_patterns,
+                previous,
+                scip_indexes,
+            )
+        finally:
+            # The per-file facts read serve the next run (a save).
+            keep_file_facts()
+
+    async def _analyze(
+        self, repo_url, languages, file_patterns, skip_patterns, previous, scip_indexes
+    ):
         self._definitions = {}
         started = time.monotonic()
         self.last_reuse = {}
@@ -1930,7 +2038,7 @@ class TreeSitterTool(AnalysisTool):
         # Python the repository declares; a file it still cannot parse is
         # reported.
         if python_files:
-            facts, reader = read_ast_facts(self.repo_path, python_files)
+            facts, reader = _kept_ast_facts(self.repo_path, python_files)
         else:
             facts, reader = ast_facts({}), None
         interpreter = ".".join(facts["python"].split(".")[:2])
