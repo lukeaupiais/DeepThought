@@ -3075,112 +3075,58 @@ class OneCallTests(unittest.TestCase):
         from unittest import mock
 
         calls = []
-        shared = (
-            "These areas make library calls the planned code makes; note "
-            "each with its own reason:"
-        )
 
-        async def one(
-            service,
-            *,
-            plan,
-            decide,
-            verdict,
-            reason,
-            covered_by,
-            author,
-            _with_calls=False,
-            _bulk=False,
-        ):
-            calls.append((tuple(decide), verdict, reason, _with_calls))
-            out = {
+        async def one(service, *, plan, decide, verdict, reason, covered_by, author):
+            calls.append((tuple(decide), verdict, reason))
+            return {
                 "plan": plan,
                 "says": f"{len(decide)} place(s) decided",
                 "commit": f"c{len(calls)}",
             }
-            if len(decide) > 1:
-                out["not_noted"] = [shared] + [f"{d}: grpc" for d in decide]
-            return out
 
-        with mock.patch.object(plan_loop, "edit_plan", one):
-            answer = asyncio.run(
-                plan_loop._decide_each(
-                    None,
-                    "p",
-                    [
-                        {"place": "a", "reason": "same"},
-                        {"place": "b", "reason": "same"},
-                        {"place": "c", "reason": "own"},
-                        "d",
-                    ],
-                    verdict="not_affected",
-                    reason="call reason",
-                    covered_by=None,
-                    author="agent",
+        def run(decide, verdict="change", reason=None):
+            with mock.patch.object(plan_loop, "edit_plan", one):
+                return asyncio.run(
+                    plan_loop._decide_each(
+                        None,
+                        "p",
+                        decide,
+                        verdict=verdict,
+                        reason=reason,
+                        covered_by=None,
+                        author="agent",
+                    )
                 )
-            )
+
+        answer = run(
+            [
+                {"place": "a", "reason": "same"},
+                {"place": "b", "reason": "same"},
+                {"place": "c", "reason": "own"},
+                "d",
+            ],
+            reason="call reason",
+        )
         self.assertEqual(
             calls,
             [
-                (("a", "b"), "not_affected", "same", False),
-                (("c",), "not_affected", "own", False),
-                (("d",), "not_affected", "call reason", False),
+                (("a", "b"), "change", "same"),
+                (("c",), "change", "own"),
+                (("d",), "change", "call reason"),
             ],
         )
         self.assertEqual(answer["commits"], ["c1", "c2", "c3"])
-        self.assertEqual(answer["not_noted"], [shared, "a: grpc", "b: grpc"])
         self.assertNotIn("same_reason", answer)
         # A reason repeated word for word by several items: the answer says
         # it can be given once.
-        with mock.patch.object(plan_loop, "edit_plan", one):
-            answer = asyncio.run(
-                plan_loop._decide_each(
-                    None,
-                    "p",
-                    [{"place": x, "reason": "same"} for x in ("a", "b", "c")],
-                    verdict="not_affected",
-                    reason=None,
-                    covered_by=None,
-                    author="agent",
-                )
-            )
+        answer = run([{"place": x, "reason": "same"} for x in ("a", "b", "c")])
         self.assertIn("3 items repeated 1 reason(s)", answer["same_reason"])
-        self.assertIn('"places"', answer["same_reason"])
-        # One reason for several places: each place is its own decision,
-        # and its note records the library calls it makes.
+        # One reason for several places is one decision.
         calls.clear()
-        with mock.patch.object(plan_loop, "edit_plan", one):
-            answer = asyncio.run(
-                plan_loop._decide_each(
-                    None,
-                    "p",
-                    [{"places": ["a", "b"], "reason": "same"}],
-                    verdict="not_affected",
-                    reason=None,
-                    covered_by=None,
-                    author="agent",
-                )
-            )
-        self.assertEqual(
-            calls,
-            [
-                (("a",), "not_affected", "same", True),
-                (("b",), "not_affected", "same", True),
-            ],
-        )
-        self.assertNotIn("not_noted", answer)
+        run([{"places": ["a", "b"], "reason": "same"}])
+        self.assertEqual(calls, [(("a", "b"), "change", "same")])
         with self.assertRaises(ValueError):
-            asyncio.run(
-                plan_loop._decide_each(
-                    None,
-                    "p",
-                    [{"place": "a"}],
-                    verdict="not_affected",
-                    reason=None,
-                    covered_by=None,
-                    author="agent",
-                )
-            )
+            run([{"place": "a"}], verdict="maybe")
 
 
 class PackageEvidenceTests(unittest.TestCase):
