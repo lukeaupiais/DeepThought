@@ -150,7 +150,7 @@ from .messaging import (
 )
 from .oapi_codegen import generated_requests
 from .openapi import generated_apis
-from .aspnet import extract_aspnet
+from deepthought.analysis.adapters.frameworks.aspnet.routes import extract_aspnet
 from .csharp_http import (
     extract_csharp_requests,
     extract_refit_requests,

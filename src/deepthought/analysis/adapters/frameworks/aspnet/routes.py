@@ -24,9 +24,13 @@ read as plain parameters.
 import re
 
 from deepthought.core.definition_files import in_file
-from ..tree_sitter.syntax import identifier
-from .http import ANY_METHOD, HTTP_METHODS, join_paths
-from .model import HttpRoute, Unread
+from deepthought.analysis.tools.tree_sitter.syntax import identifier
+from deepthought.analysis.tools.service_contracts.http import (
+    ANY_METHOD,
+    HTTP_METHODS,
+    join_paths,
+)
+from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
 
 _VERBS = {f"Http{m[0]}{m[1:].lower()}": m for m in HTTP_METHODS}
 _MAPS = {
