@@ -418,29 +418,6 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("describe: reads Row.title", listed)
         self.assertNotIn("to_view", listed)
 
-    async def test_a_title_word_starts_a_library_name_part(self):
-        from deepthought.planning.session import _start
-
-        repo, snapshot, names, plan = await self.open()
-        async with self.manager.driver.session(
-            database=self.manager.database
-        ) as session:
-            await (
-                await session.run(
-                    "MATCH (f:File {repo_url: $repo, snapshot_id: $snap}) "
-                    "WITH f LIMIT 1 UNWIND $names AS name "
-                    "CREATE (p:ExternalPackage {repo_url: $repo, "
-                    "snapshot_id: $snap, name: name}) "
-                    "CREATE (f)-[:USES_PACKAGE]->(p)",
-                    repo=repo,
-                    snap=snapshot,
-                    names=["grpcio", "@grpc/grpc-js", "prosemirror-view"],
-                )
-            ).consume()
-        start = await _start(self.service, repo, snapshot, "Mirror every grpc call", 30)
-        libs = [line.split(":")[0] for line in start["libraries"]]
-        self.assertEqual(sorted(libs), ["@grpc/grpc-js", "grpcio"])
-
     async def test_a_suggested_target_resolves_with_its_label_and_twin_routes(self):
         files = {
             **test_plan_check.SERVICES,
@@ -604,75 +581,6 @@ class CodegenTests(unittest.TestCase):
         self.assertNotIn("call0", second)
         third = _session_next(session, [], [])
         self.assertFalse(third.startswith("Grep"), third)
-
-    def test_a_title_names_where_a_top_down_plan_starts(self):
-        from deepthought.planning.session import _start_answer, _title_words
-
-        self.assertEqual(
-            _title_words("Migrate the ledger from Thrift to gRPC"),
-            ["grpc", "ledger", "thrift"],
-        )
-        self.assertIsNone(_start_answer([], []))
-        start = _start_answer(
-            [
-                {
-                    "kind": "GrpcMethod",
-                    "owner": "Ledger",
-                    "file": "api/ledger.proto",
-                    "n": 16,
-                    "first": "Ledger/GetBalance",
-                }
-            ],
-            [{"name": "github.com/apache/thrift", "users": 458}],
-        )
-        self.assertEqual(
-            start["contracts"],
-            ["api/ledger.proto Ledger: 16 gRPC methods, e.g. Ledger/GetBalance"],
-        )
-        self.assertEqual(start["libraries"], ["github.com/apache/thrift: used by 458"])
-        self.assertTrue(
-            start["next"].startswith(
-                'addPlanEdit(op="replace", target="Ledger/GetBalance"'
-            )
-        )
-
-    def test_the_libraries_the_title_names_are_recalled_once_groups_are_done(self):
-        from deepthought.planning.session import _LIST_PAST, _session_next
-
-        def edit(root):
-            return {
-                "root": root,
-                "unseen": {
-                    "ambiguous_calls_naming_it": 0,
-                    "unlinked_calls_by_name": {},
-                },
-            }
-
-        session = {
-            "start": [
-                {"owner": "Orders", "says": "2 gRPC method(s) of Orders"},
-                {"owner": "orders", "says": "1 table(s) of orders"},
-                {"package": "rpclib", "says": "library rpclib (used by 40)"},
-                {"package": "httplib", "says": "library httplib (used by 9)"},
-            ],
-            "edits": {"e1": edit({"name": "Orders/Get", "service": "Orders"})},
-        }
-        # A contract group is still open: the step stays on the places.
-        many = [
-            {"name": f"f{i}", "file": f"a/f{i}.go", "edits": {"e1"}}
-            for i in range(_LIST_PAST + 1)
-        ]
-        said = _session_next(session, many, [])
-        self.assertTrue(said.startswith(f"{_LIST_PAST + 1} places"), said)
-        session["edits"]["e2"] = edit({"name": "orders", "table": "orders"})
-        session["edits"]["e3"] = edit({"name": "httplib"})
-        said = _session_next(session, [], [])
-        self.assertTrue(said.startswith("The plan title also names library rpclib"))
-        self.assertNotIn("httplib", said)
-        self.assertIn("targets=[...]", said)
-        self.assertIn("Then: Nothing open", said)
-        # Given once.
-        self.assertTrue(_session_next(session, [], []).startswith("Nothing open"))
 
     def test_a_group_pastes_its_own_places_and_a_long_plan_pastes_by_file(self):
         from deepthought.query import answer_format as fmt

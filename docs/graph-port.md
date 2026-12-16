@@ -1931,13 +1931,10 @@ the chat model. The port answers from stored edges only:
   protoc plugin names its types fits only the plugins it lists. `next`
   never points at generated code, which is regenerated. Places in
   tests are listed apart by file (`tests`), like generated code.
-  `openPlan` with a title and no edits answers `start`: the contracts the
-  title names (by protocol, service, or a word that only a few contract
-  names hold) and the libraries with a name part that starts with one of
-  its words (a word shared by many packages, like "core", names none), with `next` replacing
-  the first. Why: on hatchet's gRPC-to-ConnectRPC migration a run that
-  began at the gRPC services listed 85 of the 97 places to change; a run
-  that began at one server file walked file by file and listed 5.
+  A plan's title starts nothing: matching its words to contract and
+  library names led runs to code the change does not touch (a plan to
+  cap list sizes was sent to unrelated tables and calls named after the
+  same word), and the start a change needs comes from its steps.
   An edit's re-test list (a behaviour change's users, or the users of a
   target's other parts) comes with `retest_paste`: every one of those
   places, one per line, and a cut list points at it. Why: the cut list
@@ -1945,18 +1942,6 @@ the chat model. The port answers from stored edges only:
   edit's re-test places; on twenty a behaviour change of the workflow
   version entity showed 40 of 79 users, and runs left out the 9 records
   hooks behind the cut.
-  The session keeps that start. Once an edit covers every contract group
-  it named (or nothing is open), the next add or drop answer names, once,
-  the start items no edit covers yet, ahead of its usual `next`. A
-  library is covered by an edit on that package, and a group by an edit
-  on one of its contracts. Why: runs worked through the contracts one
-  edit at a time and never came back to the libraries listed beside
-  them. One hatchet run that never replaced the gRPC library listed 66
-  of 97 places; the reach walk from the same start, with the libraries,
-  reaches 92. `reviewPlan` lists the start items still uncovered every
-  time, as `title_also_names`. Why: a hatchet run was recalled the gRPC
-  libraries once, carried on with the contracts and ended at 72 of 97
-  without ever deciding on them; the review is the answer a plan ends on.
   A remove, replace or move edit whose target holds declarations (a
   class, interface or module, through CONTAINS, or a file, through
   DEFINES) names them on its line:

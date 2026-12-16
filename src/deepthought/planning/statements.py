@@ -80,9 +80,11 @@ import re
 # - input: it needs more from what it is given;
 # - every: the change applies to every user of a shared declaration.
 KINDS = ("shape", "range", "failure", "effects", "order", "input", "every")
-# Statements that reach places of their own. ``users`` and ``seam`` are
-# the engine's own: every behaviour step on shared code makes ``users``,
-# and every step makes ``seam``, whatever else the step says.
+# Statements that reach places of their own. ``users``, ``seam`` and
+# ``peers`` are the engine's own: every behaviour step on shared code makes
+# ``users``, every step makes ``seam``, and a step that ``uses`` existing
+# code makes ``peers``: the other code already using it, where the same
+# thing is done today.
 REACHING = (
     "users",
     "seam",
@@ -92,6 +94,7 @@ REACHING = (
     "order",
     "input",
     "every",
+    "peers",
 )
 
 # How exactly the graph can sort the places a kind reaches. ``exact``: the
@@ -110,6 +113,7 @@ TIERS = {
     "order": "grouped",
     "input": "grouped",
     "every": "grouped",
+    "peers": "grouped",
 }
 
 
@@ -253,7 +257,7 @@ def _split_data(rows, part):
 _USERS_OF = (
     "UNWIND $of AS id MATCH (t) WHERE elementId(t) = id "
     "MATCH (d)-[k:CALLS|REFERENCES_FUNCTION|READS_FIELD|WRITES_FIELD|"
-    "READS_COLUMN|WRITES_COLUMN|READS_CONFIG]->(t) "
+    "READS_VALUE|WRITES_VALUE|READS_COLUMN|WRITES_COLUMN|READS_CONFIG]->(t) "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "AND NOT elementId(d) IN $ids "
     "RETURN DISTINCT t.name AS via, k.line AS line, " + _NODE
@@ -275,6 +279,11 @@ _SEAM = (
     "CALL (x) { "
     "MATCH (x)-[:WRITES_FIELD|WRITES_COLUMN|WRITES|SETS_CONFIG]->(v)"
     "<-[k:WRITES_FIELD|WRITES_COLUMN|WRITES|SETS_CONFIG]-(d) "
+    # Two callers filling in the parameter of the same call pass a value,
+    # they share no data: a field of a type the callee's signature names,
+    # written by both while calling it.
+    "WHERE NOT EXISTS { MATCH (o)-[:CONTAINS]->(v), (g)-[:SIGNATURE_USES]->(o) "
+    "WHERE (x)-[:CALLS]->(g) AND (d)-[:CALLS]->(g) } "
     "RETURN d, v, k, 'writes the same data' AS seam "
     "UNION "
     "MATCH (v)-[:DISPATCHES_TO]->(x) MATCH (v)-[k:DISPATCHES_TO]->(d) "
@@ -392,6 +401,10 @@ async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id, cleared=Non
     scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
     kind = statement["kind"]
     ids = sorted(ids)
+    if kind == "peers" and of_ids:
+        # Code a step adds has no declaration yet: the existing users of
+        # what it will use are reached whatever it is seeded from.
+        return await _rows(tx, _USERS_OF, of=sorted(of_ids), ids=ids, **scope)
     if not ids or kind not in REACHING:
         return []
     if kind == "seam":

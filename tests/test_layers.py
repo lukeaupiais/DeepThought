@@ -160,6 +160,7 @@ class LayerTests(unittest.IsolatedAsyncioTestCase):
             {"op": "delete", "key": use, "reason": "folded into top"},
             {
                 "op": "add",
+                "uses": [],
                 "key": mirror,
                 "labels": ["Symbol"],
                 "props": {"name": "mirror", "file_path": "base.py"},

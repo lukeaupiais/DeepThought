@@ -233,6 +233,7 @@ class LayerGraphTests(unittest.IsolatedAsyncioTestCase):
                 },
                 {
                     "op": "add",
+                    "uses": [],
                     "key": "web.extra",
                     "labels": ["Function"],
                     "props": {"name": "extra", "file_path": "web/extra.ts"},

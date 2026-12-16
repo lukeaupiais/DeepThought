@@ -231,6 +231,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "step": "e1",
                     "op": "add",
+                    "uses": [],
                     "name": "n",
                     "target": "app.py",
                     "node": None,
@@ -239,6 +240,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "step": "e2",
                     "op": "add",
+                    "uses": [],
                     "name": "m",
                     "target": names["helper"],
                     "node": None,
@@ -247,6 +249,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "step": "e3",
                     "op": "add",
+                    "uses": [],
                     "name": "z",
                     "target": "nowhere/",
                     "node": None,
@@ -264,20 +267,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             await views.plan(repo, snapshot, "graph:plan-missing")
         # Reading wrote nothing.
         self.assertEqual(await self.plan_nodes(plan, count), before)
-
-    async def test_what_the_intent_names_and_no_step_covers_is_recalled(self):
-        plan, _ = await self.open()
-        record = plan_loop._plans(self.service)[plan]
-        session = plan_session._sessions(self.service)[record["session_id"]]
-        session["start"] = [{"package": "rpclib", "says": "library rpclib (used by 4)"}]
-        first = await plan_loop.check_plan(self.service, plan)
-        self.assertEqual(first["intent_not_covered"], ["library rpclib (used by 4)"])
-        self.assertIn("no step covers them", first["next"])
-        again = await plan_loop.check_plan(self.service, plan)
-        self.assertNotIn("intent_not_covered", again)
-        self.assertIn("library rpclib", again["next"])
-        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
-        self.assertIn("intent_not_covered", report)
 
     async def test_a_draft_answer_is_checked_against_the_plan(self):
         plan, names = await self.open()
@@ -730,7 +719,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 await plan_loop.edit_plan(
                     self.service,
                     plan=plan,
-                    steps=[{"op": "add", "name": "target", "target": target}],
+                    steps=[
+                        {"op": "add", "name": "target", "target": target, "uses": []}
+                    ],
                 )
                 exported = await plan_loop.export_plan(self.service, plan)
                 by_name = {
@@ -802,7 +793,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 await plan_loop.edit_plan(
                     self.service,
                     plan=plan,
-                    steps=[{"op": "add", "name": "target", "target": target}],
+                    steps=[
+                        {"op": "add", "name": "target", "target": target, "uses": []}
+                    ],
                 )
                 exported = await plan_loop.export_plan(self.service, plan)
                 by_name = {
@@ -1981,9 +1974,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service,
             plan=plan,
             steps=[
-                {"op": "add", "name": "first", "target": "app.py"},
-                {"op": "add", "name": "second", "target": "app.py"},
-                {"op": "add", "name": "third", "target": "app.py"},
+                {"op": "add", "name": "first", "target": "app.py", "uses": []},
+                {"op": "add", "name": "second", "target": "app.py", "uses": []},
+                {"op": "add", "name": "third", "target": "app.py", "uses": []},
             ],
         )
         ids = [
@@ -2024,6 +2017,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             steps=[
                 {
                     "op": "add",
+                    "uses": [],
                     "name": "helper_v2",
                     "target": "base.py",
                     "links": ["CALLS " + names["helper"]],
@@ -2105,7 +2099,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             plan=plan,
             steps=[
                 {"op": "rename", "target": names["helper"], "replacement": "compute"},
-                {"op": "add", "name": "check", "target": "base.py"},
+                {"op": "add", "name": "check", "target": "base.py", "uses": []},
                 {"op": "remove", "target": names["top"]},
             ],
         )
@@ -2143,14 +2137,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "add", "name": "check", "target": "base.py"}],
+            steps=[{"op": "add", "name": "check", "target": "base.py", "uses": []}],
         )
         # Another step adds it again: the layer's proposed node is rewritten,
         # not created a second time.
         again = await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "add", "name": "check", "target": "app.py"}],
+            steps=[{"op": "add", "name": "check", "target": "app.py", "uses": []}],
         )
         self.assertNotIn("error", again)
         removed = await plan_loop.edit_plan(self.service, plan=plan, remove_step="e1")
@@ -3729,6 +3723,45 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("mark_refunded", report["final_answer"])
 
+    async def test_callers_filling_in_the_same_call_share_no_seam(self):
+        # Two callers build the argument of the same function: writing the
+        # fields of the type its signature names passes a value, it shares
+        # no data, so a step on one caller does not reach the other.
+        repo, snapshot, names = await self.write(
+            {
+                "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+                "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                "src/send.ts": "export interface Options {\n  to: string;\n}\n\n"
+                "export function send(o: Options): string {\n  return o.to;\n}\n",
+                "src/a.ts": 'import { send } from "./send";\n\n'
+                "export function notifyPaid(): string {\n"
+                '  return send({ to: "paid" });\n}\n',
+                "src/b.ts": 'import { send } from "./send";\n\n'
+                "export function notifyRefunded(): string {\n"
+                '  return send({ to: "refunded" });\n}\n',
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Paid notices go elsewhere",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["notifyPaid"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        reached = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertNotIn("notifyRefunded", reached, exported["places"])
+
     async def test_adding_to_a_file_does_not_take_over_its_code(self):
         # New code added to a file changes none of what is already there:
         # the file's functions stay outside the step, so a function that is
@@ -3758,7 +3791,14 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "add", "name": "collect_pages", "target": "service.py"}],
+            steps=[
+                {
+                    "op": "add",
+                    "name": "collect_pages",
+                    "target": "service.py",
+                    "uses": [],
+                }
+            ],
         )
         exported = await plan_loop.export_plan(self.service, plan)
         held = {
@@ -3775,6 +3815,109 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         exported = await plan_loop.export_plan(self.service, plan)
         users = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
         self.assertIn("show", users, exported["places"])
+
+    async def test_new_code_reaches_the_code_already_using_what_it_uses(self):
+        # A design that adds its own way of doing something leaves the old
+        # way behind unless it says what it will use: the code that already
+        # uses the same thing is reached, and each must be decided.
+        repo, snapshot, names = await self.write(
+            {
+                "limits.py": "MAX_ITEMS = 100\n",
+                "users.py": "from limits import MAX_ITEMS\n"
+                "\n"
+                "def list_users(n):\n"
+                "    return min(n, MAX_ITEMS)\n",
+                "orders.py": "from limits import MAX_ITEMS\n"
+                "\n"
+                "def list_orders(n):\n"
+                "    return min(n, MAX_ITEMS)\n",
+                "api.py": "def serve():\n    return 1\n",
+                "tests/test_users.py": "from users import list_users\n"
+                "\n"
+                "def test_list():\n"
+                "    assert list_users(3) == 3\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Cap every list at a configured size",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        step = {"op": "add", "name": "cap_request", "target": "api.py"}
+        refused = await plan_loop.edit_plan(self.service, plan=plan, steps=[step])
+        self.assertIn("not_added", refused, refused)
+        self.assertIn("uses", json.dumps(refused["not_added"]), refused)
+        added = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{**step, "uses": [names["MAX_ITEMS"]]}],
+        )
+        self.assertNotIn("not_added", added, added)
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = {p["name"]: p for p in exported["places"] if p.get("kind") == "stated"}
+        self.assertIn("list_users", stated, exported["places"])
+        self.assertIn("list_orders", stated, exported["places"])
+        self.assertIn("will use", stated["list_orders"]["how"])
+        self.assertEqual(stated["list_orders"]["verdict"], "open")
+
+    async def test_a_function_is_one_place_and_tests_that_run_it_are_apart(self):
+        # A function reached on several lines is one place to decide, and a
+        # test that only runs the changed code is listed with the tests,
+        # not left undecided.
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "def save(item):\n    return len(item)\n",
+                "jobs.py": "from store import save\n"
+                "\n"
+                "def both(a, b):\n"
+                "    x = save(a)\n"
+                "    y = save(b)\n"
+                "    return x + y\n",
+                "tests/test_store.py": "from store import save\n"
+                "\n"
+                "def test_save():\n"
+                "    assert save('ab') == 2\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Saving counts differently",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["save"],
+                    "exactly": [{"kind": "range", "why": "counts bytes"}],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        both = [p for p in stated if p["name"] == "both"]
+        self.assertEqual(len(both), 1, stated)
+        tests = [p for p in stated if p["file"].startswith("tests/")]
+        self.assertTrue(tests, stated)
+        self.assertTrue(all(p["verdict"] == "test" for p in tests), tests)
+        report = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("test_save", json.dumps(report.get("open") or []), report)
 
     async def test_the_graph_clears_code_that_ignores_the_answer(self):
         repo, snapshot, names = await self.write(
@@ -3985,7 +4128,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             },
             "Filters remember a target",
             lambda names: [
-                {"op": "add", "name": "target", "target": "src/filter.ts:1"}
+                {"op": "add", "name": "target", "target": "src/filter.ts:1", "uses": []}
             ],
         )
         patch = report["apply"]["patch"]
@@ -4007,7 +4150,12 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             },
             "Filters remember a target",
             lambda names: [
-                {"op": "add", "name": "Filter.target", "target": "src/filter.ts"}
+                {
+                    "op": "add",
+                    "name": "Filter.target",
+                    "target": "src/filter.ts",
+                    "uses": [],
+                }
             ],
         )
         self.assertIn("+    target: f.target,", report["apply"]["patch"])
@@ -4041,7 +4189,9 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "add", "name": "target", "target": "src/filter.ts:1"}],
+            steps=[
+                {"op": "add", "name": "target", "target": "src/filter.ts:1", "uses": []}
+            ],
         )
         step = next(
             iter(plan_loop._steps(await plan_loop._load(self.service, plan, "draft")))
@@ -4054,6 +4204,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             steps=[
                 {
                     "op": "add",
+                    "uses": [],
                     "name": "Filter.target",
                     "target": "src/filter.ts",
                     "replaces": [step],
