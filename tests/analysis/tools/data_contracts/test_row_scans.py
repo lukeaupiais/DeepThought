@@ -137,3 +137,33 @@ class GoRowScanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HelperSqlTests(unittest.TestCase):
+    def test_sql_passed_to_a_helper_parameter(self):
+        from deepthought.analysis.tools.data_contracts.tables import go_sql_from_facts
+
+        param = ("o", "repo.go", 3, 30)
+        query = GoCall(
+            "repo.go",
+            4,
+            1,
+            "QueryContext",
+            "database/sql",
+            (),
+            ("database/sql", "DB"),
+            (None, None),
+            (),
+            refs=(("o", "repo.go", 3, 10), param),
+        )
+        passed = {
+            param: {
+                ("repo.go", 20): ("SELECT id FROM items WHERE id = ?",),
+                ("repo.go", 30): ("SELECT id FROM items WHERE name = ?",),
+            }
+        }
+        self.assertEqual(go_sql_from_facts([query], []), [])
+        (use,) = go_sql_from_facts([query], [], passed)
+        self.assertEqual(use.statement.reads, ("items",))
+        self.assertEqual(len(use.statement.alternatives), 2)
+        self.assertEqual(statement_outputs(use.statement, SCHEMA), (("items", "id"),))
