@@ -5,7 +5,8 @@ A plugin is a package under ``deepthought.analysis.adapters`` whose
 ``plugin.py`` defines ``PLUGIN``. Loading it calls ``PLUGIN.register`` with
 the registry, which records each contribution under a named point
 (``"<tool>.<what>"``, such as ``"service_contracts.route_readers"``). A tool
-reads its points with ``contributions``; it never imports a plugin. Core
+reads its points with ``contributions``; it never imports a plugin. The
+analysis package sets ``discover``, so plugins load on the first read. Core
 names no language, framework or tool.
 """
 
@@ -46,8 +47,10 @@ class ContributionRegistry:
     """Contributions by point, in the order plugins registered them."""
 
     plugins: dict[str, Plugin] = field(default_factory=dict)
+    discover: Callable[[], None] | None = None
     _points: dict[str, list[Contribution]] = field(default_factory=dict)
     _current: str | None = None
+    _discovered: bool = False
 
     def load(self, plugin: Plugin):
         """Record ``plugin`` and let it register its contributions."""
@@ -70,6 +73,12 @@ class ContributionRegistry:
         self._points.setdefault(point, []).append(Contribution(self._current, value))
 
     def contributions(self, point: str) -> tuple[Contribution, ...]:
+        """What plugins contributed at ``point``. The first read runs
+        ``discover`` (set by whoever knows where plugins live), so a tool
+        used on its own still sees every plugin."""
+        if not self._discovered and self.discover is not None:
+            self._discovered = True
+            self.discover()
         return tuple(self._points.get(point, ()))
 
 
