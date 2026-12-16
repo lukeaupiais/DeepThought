@@ -703,9 +703,15 @@ SA_GENERIC_RULE = register_rule(
         "delete (WRITES), or .query or .get; this class binds M to a mapped "
         "class by extending the generic class, directly or through generic "
         "bases (Users(Repo[UserOut, User])), or this function constructs it "
-        "with the mapped class as that argument (Repo(session, User)). The "
-        "attribute, the parameter, the bases and the model resolved through "
-        "a SCIP index.",
+        "with the mapped class as that argument (Repo(session, User)), or "
+        "this function calls a method on a value holding such a bound "
+        "repository: the receiver followed through the functions, properties "
+        "and variables returning or holding it to its construction, and "
+        "through the constructor parameter of an object it was handed to "
+        "into the field that object's methods call (bound_by value). The "
+        "attribute, the parameter, the bases, the model and each name on the "
+        "way resolved through a SCIP index; a method the index cannot type "
+        "is looked up on the class the value flow found.",
     )
 )
 
