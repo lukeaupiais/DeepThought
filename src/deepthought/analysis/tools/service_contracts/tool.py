@@ -5310,7 +5310,7 @@ def _carry_field_types(
             if at != line:
                 continue
             if member == field or (member is None and embedded):
-                return name, member is None
+                return name, name is None
         # A base class or interface: its fields are the holder's own.
         return (None, True) if field is None else None
 

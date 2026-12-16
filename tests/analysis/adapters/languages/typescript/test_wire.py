@@ -18,6 +18,12 @@ export class Row {
   constructor(public owner: string, unused: number) {}
   method() {}
 }
+export type ReadItemResponses = {
+  /** Successful Response */
+  200: Item;
+  '201': Item;
+  404: unknown;
+};
 """
 
 
@@ -41,6 +47,12 @@ class TypeScriptWireTests(unittest.TestCase):
         self.assertEqual(
             members(self.tree, SOURCE, 7, True),
             [("price", 9, "price"), ("owner", 11, "owner")],
+        )
+
+    def test_replies_by_status_code_are_their_success_bodies(self):
+        self.assertEqual(
+            members(self.tree, SOURCE, 14, False),
+            [("200", 16, None), ("201", 17, None)],
         )
 
 
