@@ -8,6 +8,7 @@ import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroup
 import { MARKS } from './marks';
 import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
+import { Flows } from './Flows';
 import type { OverlayEntry } from './view';
 import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView } from './view';
 
@@ -535,6 +536,9 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go, opening: loadingName, width: pictureWidth, plan, groupBy, openPlace }} onNames={learn} onMiddle={onMiddle} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan, openPlace }} onMiddle={onMiddle} />
+      )}
+      {spot.level === 'service' && spot.component && (
+        <Flows client={client} repo={repo} snapshot={snapshot} component={spot.component} plan={plan} goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)} />
       )}
       {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
       {spot.level === 'field' && <FieldLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth, plan, openPlace }} />}

@@ -777,3 +777,52 @@ export interface SourceLinks {
   path: string;
   links: SourceLink[];
 }
+
+/** A plan colour (docs/plan-vocabulary.md): needs you, the plan changes it, settled. */
+export type PlanTone = 'red' | 'indigo' | 'grey';
+
+/** One step of a flow (`GET /api/view/flows`). */
+export interface FlowStep {
+  kind: 'reads' | 'writes' | 'checks' | 'requests' | 'sends' | 'setting' | 'takes' | 'answers' | 'planned';
+  target: string | null;
+  /** Columns read or written; for a check, what it tests (`fails`, `answer`). */
+  detail?: string | null;
+  /** A check that stops the flow when it holds. */
+  stops?: boolean;
+  file: string | null;
+  line: number | null;
+  /** The declaration the step is in. */
+  within: string | null;
+  /** The declaration that handles what a request or message step sends. */
+  to?: string;
+  plan?: PlanTone;
+}
+
+/** What one entry of a component does, step by step. */
+export interface Flow {
+  id: string;
+  name: string;
+  file: string;
+  line: number;
+  /** The routes, methods and messages it handles; none: no known trigger. */
+  triggers: { relation: 'HANDLES' | 'CONSUMES'; id: string; name: string; line: number | null }[];
+  steps: FlowStep[];
+  left_out: number;
+  signature: string[];
+  /** Calls the graph could not follow (libraries, dynamic calls). */
+  unresolved: number;
+  code: number;
+  plan?: PlanTone;
+  plan_counts?: Record<PlanTone, number>;
+}
+
+export interface FlowsView {
+  format: string;
+  repo_url: string;
+  snapshot_id: string;
+  component: { id: string; name: string | null };
+  flows: Flow[];
+  left_out: number;
+  /** With a plan: how many flows take each colour. */
+  plan?: Record<PlanTone, number>;
+}

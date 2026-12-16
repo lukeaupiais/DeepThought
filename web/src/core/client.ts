@@ -1,4 +1,5 @@
 import type {
+  FlowsView,
   ArchitectureView,
   DataView,
   OpenAt,
@@ -34,6 +35,7 @@ export interface GraphClient {
   lens(repo: string, snapshot: string, path: string, line: number): Promise<LensView>;
   lensImpact(repo: string, snapshot: string, path: string, line: number): Promise<LensImpactView>;
   requestPath(repo: string, snapshot: string, path: string, line: number): Promise<RequestPathView>;
+  flows(repo: string, snapshot: string, component: string, plan?: string): Promise<FlowsView>;
   dataEvidence(repo: string, snapshot: string, line: string): Promise<InsideEvidence>;
   fieldPath(repo: string, snapshot: string, field: string, plan?: string): Promise<FieldView>;
   fieldEvidence(repo: string, snapshot: string, field: string, line: string): Promise<InsideEvidence>;
@@ -137,6 +139,10 @@ export class HttpGraphClient implements GraphClient {
 
   requestPath(repo: string, snapshot: string, path: string, line: number) {
     return this.get<RequestPathView>('/api/lens/path', { repo, snapshot, path, line: String(line) });
+  }
+
+  flows(repo: string, snapshot: string, component: string, plan?: string) {
+    return this.get<FlowsView>('/api/view/flows', { repo, snapshot, component, ...(plan ? { plan } : {}) });
   }
 
   dataMap(repo: string, snapshot: string) {

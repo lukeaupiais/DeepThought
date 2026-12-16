@@ -416,3 +416,30 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-chip { font: inherit; font-family: var(--dt-sans, system-ui, sans-serif); font-size: 11px; border: 1px solid var(--dt-line); border-radius: 999px; padding: 0 8px; background: var(--dt-surface); color: var(--dt-fg); cursor: pointer; white-space: nowrap; }
 .dt-chip.is-contract { border-color: var(--dt-move-line); background: var(--dt-move-soft); color: var(--dt-move); }
 .dt-chip:hover { text-decoration: underline; }
+
+/* Flows: what a part does, one column of steps per entry (Flows.tsx). */
+.dt-flows { margin: 14px 0 6px; }
+.dt-flows-title { font-size: 13px; font-weight: 700; margin: 0 0 6px; color: var(--dt-muted); }
+.dt-flows-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.dt-flow { border: 1px solid var(--dt-line); border-left: 4px solid var(--dt-line); border-radius: 6px; background: var(--dt-surface); }
+.dt-flow.is-untriggered { border-style: dashed; border-left-style: solid; }
+.dt-flow.is-red { border-left-color: #c62828; }
+.dt-flow.is-indigo { border-left-color: #3949ab; }
+.dt-flow.is-grey { border-left-color: #9aa5ae; }
+.dt-flow-head { all: unset; box-sizing: border-box; display: flex; width: 100%; gap: 8px; align-items: baseline; padding: 7px 10px; cursor: pointer; font-weight: 600; font-size: 13.5px; }
+.dt-flow-head:focus-visible { outline: 2px solid var(--dt-accent); outline-offset: -2px; }
+.dt-flow-name { flex: 1; overflow-wrap: anywhere; }
+.dt-flow-n { color: var(--dt-muted); font-weight: 400; font-size: 12px; }
+.dt-flow-steps { list-style: none; margin: 0 10px 8px 14px; padding: 0 0 0 10px; border-left: 2px solid var(--dt-line); display: grid; gap: 4px; }
+.dt-step { all: unset; box-sizing: border-box; display: flex; width: 100%; gap: 8px; align-items: baseline; padding: 5px 8px; border: 1px solid var(--dt-line); border-radius: 5px; cursor: pointer; font-size: 13px; }
+.dt-step:hover:not(:disabled) { border-color: var(--dt-edge); }
+.dt-step:focus-visible { outline: 2px solid var(--dt-accent); }
+.dt-step:disabled { cursor: default; }
+.dt-step-kind { min-width: 62px; color: var(--dt-muted); font-size: 12px; }
+.dt-step-words { flex: 1; overflow-wrap: anywhere; }
+.dt-step-line { color: var(--dt-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dt-step.is-red { border-color: #c62828; border-width: 2px; }
+.dt-step.is-indigo { border-color: #3949ab; border-width: 2px; }
+.dt-step.is-grey { background: var(--dt-trail); }
+.dt-step.is-planned { border: 2px dashed #3949ab; color: #3949ab; font-weight: 600; }
+.dt-step.is-planned .dt-step-kind { color: #3949ab; }
