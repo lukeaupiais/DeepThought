@@ -9823,7 +9823,7 @@ change.
 ### Spring Cloud Stream
 
 Spring Cloud Stream code names a binding and each service's configuration
-names its destination (`deepthought.analysis.tools.service_contracts.cloud_stream`). Read
+names its destination (`deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings`). Read
 sites, in Java:
 
 - consume: a `@StreamListener` method whose value or `target` names a

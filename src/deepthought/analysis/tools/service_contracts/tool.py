@@ -60,7 +60,10 @@ from .config_documents import (
     PythonConfigReads,
     ScriptSettings,
 )
-from .cloud_stream import MavenModules, extract_stream
+from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings import (
+    MavenModules,
+    extract_stream,
+)
 from .django_urls import django_routes
 from .tornado_routes import tornado_routes
 from .falcon_routes import falcon_routes
