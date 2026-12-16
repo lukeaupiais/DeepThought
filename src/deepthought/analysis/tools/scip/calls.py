@@ -711,8 +711,44 @@ class ScipReferences:
         by_site = self._references_by_site()
         found = set()
         for site in set(sites):
-            found.update(by_site.get(site, ()))
+            entries = by_site.get(site)
+            if entries is None:
+                entries = [
+                    (file, line, column, site)
+                    for earlier in self._earlier_definitions(site)
+                    for file, line, column, _ in by_site.get(earlier, ())
+                    if (file, line, column) != site
+                ]
+            found.update(entries)
         return sorted(found)
+
+    def _earlier_definitions(self, site):
+        """The definition sites, in the same file, of the symbol an index
+        records only a mention of at ``site``. An indexer can give names
+        declared again in one scope one symbol, defined where the name is
+        first declared (scip-python: each ``@overload`` stub and the
+        implementation after them); a declaration written later is then a
+        mention, and its references are those of the first."""
+        file, line, column = site
+        view = self.covering.get(file)
+        if view is None:
+            return ()
+        text = self.lines.get(file, line)
+        earlier = set()
+        for encoding in sorted(view.encodings.get(file, ())):
+            for reference in view.references.get(
+                (file, line, _to_index(text, column, encoding)), ()
+            ):
+                if view.encoding(reference) != encoding or reference.symbol_roles & 1:
+                    continue
+                for d in view.definitions.get(_key(file, reference.native_id), ()):
+                    if d.file != file or d.line > line:
+                        continue
+                    written = self.lines.get(d.file, d.line)
+                    earlier.add(
+                        (d.file, d.line, _to_utf8(written, d.column, view.encoding(d)))
+                    )
+        return tuple(sorted(earlier))
 
     def _references_by_site(self):
         """Every reference ``references_to`` reports, grouped by the
