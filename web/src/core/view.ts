@@ -826,3 +826,37 @@ export interface FlowsView {
   /** With a plan: how many flows take each colour. */
   plan?: Record<PlanTone, number>;
 }
+
+/** One stop of a journey: a place in the code and the hop that brought the value there. */
+export interface JourneyStop {
+  number: number;
+  /** writes, holds, reads, answers, receives, uses, ... */
+  verb: string;
+  /** The drawn part the place is in, if any. */
+  part: { id: string; name: string; kind: string | null } | null;
+  code: { id: string; name: string | null; kind: string | null } | null;
+  file: string | null;
+  line: number | null;
+  /** The relationship that reached the place. */
+  how: string | null;
+  evidence_type: string | null;
+  /** The contract the value crossed to get here (a route, a topic). */
+  across: { id: string; name: string | null; kind: string | null } | null;
+}
+
+/** The journey of one field, column or contract (`GET /api/view/journey`). */
+export interface JourneyView {
+  format: string;
+  level: 'journey';
+  repo_url: string;
+  snapshot_id: string;
+  subject: { id: string; name: string | null; kind: string | null; file: string | null; line: number | null };
+  /** The main line, in order. */
+  stops: JourneyStop[];
+  /** Other branches of the walk, each beside the stop it leaves from (`before`: it leads into that stop). */
+  branches: { at: number; before: boolean; stops: JourneyStop[] }[];
+  /** The parts the main line passes through, in order. */
+  parts: { id: string; name: string; kind: string | null }[];
+  left_out: number;
+  complete: boolean;
+}

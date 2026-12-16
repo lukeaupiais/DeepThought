@@ -8,6 +8,7 @@ import type {
   RequestPathView,
   LensView,
   InsideEvidence,
+  JourneyView,
   InsideView,
   LineEvidence,
   Opening,
@@ -39,6 +40,8 @@ export interface GraphClient {
   dataEvidence(repo: string, snapshot: string, line: string): Promise<InsideEvidence>;
   fieldPath(repo: string, snapshot: string, field: string, plan?: string): Promise<FieldView>;
   fieldEvidence(repo: string, snapshot: string, field: string, line: string): Promise<InsideEvidence>;
+  /** Where one field, column or contract's value goes, stop by stop. */
+  journey(repo: string, snapshot: string, subject: string): Promise<JourneyView>;
   /** With ``repo``, also the plans kept in the graph for it. */
   plans(repo?: string): Promise<PlanFile[]>;
   plan(repo: string, snapshot: string, name: string): Promise<PlanView>;
@@ -155,6 +158,10 @@ export class HttpGraphClient implements GraphClient {
 
   fieldPath(repo: string, snapshot: string, field: string, plan?: string) {
     return this.get<FieldView>('/api/view/field', { repo, snapshot, field, ...(plan ? { plan } : {}) });
+  }
+
+  journey(repo: string, snapshot: string, subject: string) {
+    return this.get<JourneyView>('/api/view/journey', { repo, snapshot, subject });
   }
 
   fieldEvidence(repo: string, snapshot: string, field: string, line: string) {
