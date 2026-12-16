@@ -4249,6 +4249,130 @@ def _imports_any(imports, aliases, modules):
     return any(o == m or o.startswith(m + ".") for o in origins for m in modules)
 
 
+# psycopg's row factory that builds each row as ``cls(**row)``: the
+# documented ``psycopg.rows.class_row``, by its scip-python symbol.
+PSYCOPG_CLASS_ROW_SYMBOL = re.compile(
+    r"scip-python python psycopg \S+ `?psycopg\.rows`?/class_row\(\)\."
+)
+
+
+def python_row_classes(tree):
+    """{(line, column) of a Python call that runs SQL on a cursor (as
+    extract_python_sql places it): ((line, column) of the row factory
+    called, (line, column) of the class named)} for cursors made with
+    ``row_factory=<factory>(<class>)`` (``with x.cursor(row_factory=...)
+    as cur``, ``cur = x.cursor(row_factory=...)``) or given one
+    (``cur.row_factory = <factory>(<class>)``), and calls of
+    PYTHON_SQL_METHODS on that name later in the same function. Which
+    factory it is is left to the caller (PSYCOPG_CLASS_ROW_SYMBOL)."""
+    found = {}
+    for call in _descendants(tree.root_node, "call"):
+        arguments = call.child_by_field_name("arguments")
+        named = [
+            c
+            for c in (arguments.named_children if arguments else ())
+            if c.type != "comment"
+        ]
+        if len(named) != 1 or named[0].type not in ("identifier", "attribute"):
+            continue
+        factory = call.child_by_field_name("function")
+        if factory is None or factory.type not in ("identifier", "attribute"):
+            continue
+        if factory.type == "attribute":
+            factory = factory.child_by_field_name("attribute")
+        target = named[0]
+        if target.type == "attribute":
+            target = target.child_by_field_name("attribute")
+        variable, start = None, None
+        parent = call.parent
+        if (
+            parent is not None
+            and parent.type == "keyword_argument"
+            and parent.child_by_field_name("name").text == b"row_factory"
+            and parent.parent is not None
+            and parent.parent.parent is not None
+            and parent.parent.parent.type == "call"
+        ):
+            made = parent.parent.parent
+            holder = made.parent
+            if holder is not None and holder.type == "as_pattern":
+                alias = holder.child_by_field_name("alias")
+                names = [n for n in _descendants(alias, "identifier")] if alias else []
+                variable = names[0] if len(names) == 1 else None
+            elif holder is not None and holder.type == "assignment":
+                left = holder.child_by_field_name("left")
+                variable = (
+                    left if left is not None and left.type == "identifier" else None
+                )
+            start = made.end_point
+        elif parent is not None and parent.type == "assignment":
+            left = parent.child_by_field_name("left")
+            if (
+                left is not None
+                and left.type == "attribute"
+                and left.child_by_field_name("attribute").text == b"row_factory"
+                and left.child_by_field_name("object").type == "identifier"
+            ):
+                variable = left.child_by_field_name("object")
+                start = parent.end_point
+        if variable is None:
+            continue
+        scope = call.parent
+        while scope is not None and scope.type not in ("function_definition", "module"):
+            scope = scope.parent
+        if scope is None:
+            continue
+        for use in _descendants(scope, "call"):
+            function = use.child_by_field_name("function")
+            if (
+                use.start_point < start
+                or function is None
+                or function.type != "attribute"
+                or function.child_by_field_name("object").text != variable.text
+                or function.child_by_field_name("attribute").text.decode()
+                not in PYTHON_SQL_METHODS
+            ):
+                continue
+            found[(use.start_point.row + 1, use.start_point.column)] = (
+                (factory.start_point.row + 1, factory.start_point.column),
+                (target.start_point.row + 1, target.start_point.column),
+            )
+    return found
+
+
+def python_class_fields(tree, line, column):
+    """[(field name, line)] of the Python class whose name is at ``line``
+    and ``column``: its annotated class-level names, the keyword arguments
+    a dataclass, attrs, pydantic or NamedTuple class is built with
+    (``ClassVar`` annotations left out); None when no class is there."""
+    point = (line - 1, column)
+    node = tree.root_node.named_descendant_for_point_range(point, point)
+    declaration = node.parent if node is not None else None
+    if (
+        declaration is None
+        or declaration.type != "class_definition"
+        or declaration.child_by_field_name("name") != node
+    ):
+        return None
+    fields = []
+    for statement in declaration.child_by_field_name("body").named_children:
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        assignment = statement.named_children[0]
+        if assignment.type != "assignment":
+            continue
+        left = assignment.child_by_field_name("left")
+        annotation = assignment.child_by_field_name("type")
+        if left is None or left.type != "identifier" or annotation is None:
+            continue
+        if b"ClassVar" in annotation.text:
+            continue
+        fields.append(
+            (left.text.decode("utf-8", "replace"), statement.start_point.row + 1)
+        )
+    return fields
+
+
 def extract_python_sql(tree, content, file, definitions):
     """SQL that one Python module passes to an execute-style call, in a
     module that imports a database driver, SQLAlchemy or ``django.db``."""
