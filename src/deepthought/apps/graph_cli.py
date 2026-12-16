@@ -465,6 +465,28 @@ def parser():
     )
     flow_changes.add_argument("--layer", required=True)
     flow_changes.add_argument("--format", choices=("text", "json"), default="text")
+    down = commands.add_parser(
+        "roll-down",
+        help="What a change stated on an area, part, contract, table or flow "
+        "implies: the flows it holds and the functions that take it, as plan steps",
+    )
+    down.add_argument("--repository-id", required=True)
+    down.add_argument("--snapshot", required=True)
+    down.add_argument(
+        "--subject",
+        required=True,
+        help="An area, part, contract, table or column (name or qualified "
+        "name), or a flow id",
+    )
+    down.add_argument(
+        "--kind",
+        required=True,
+        choices=("shape", "range", "failure", "effects", "order", "input"),
+    )
+    down.add_argument(
+        "--part", help="The parameter or request field a range or input is about"
+    )
+    down.add_argument("--format", choices=("text", "json"), default="text")
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -1205,6 +1227,19 @@ async def _execute(args, scip_report, scip_indexes):
             from ..query.shape.cards import changes_text
 
             return {"flow_changes": changes_text(found)}
+        if args.command == "roll-down":
+            found = await service.roll_down(
+                args.subject,
+                args.kind,
+                args.repository_id,
+                snapshot_id=args.snapshot,
+                part=args.part,
+            )
+            if args.format == "json":
+                return found
+            from ..query.shape.down import roll_down_text
+
+            return {"roll_down": roll_down_text(found)}
         if args.command == "blast-radius":
             return await service.get_blast_radius(
                 args.subject,

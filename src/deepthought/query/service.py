@@ -1721,6 +1721,29 @@ class GraphQueryService:
                 await tx.rollback()
         return select(found, subject)
 
+    async def roll_down(
+        self, subject, kind, repo_url, *, snapshot_id, part=None, timeout=120
+    ):
+        """What a change stated on an area, part, contract, table, column or
+        flow implies: the flows it holds and the functions that take the
+        statement, as plan steps (``shape.down.roll_down``)."""
+        from .shape.down import roll_down
+        from .shape.flows import snapshot_reader
+
+        async with self.driver.session(
+            database=self.database,
+            default_access_mode="READ",
+            notifications_min_severity="OFF",
+        ) as session:
+            tx = await session.begin_transaction(timeout=timeout)
+            try:
+                await self._marker(tx, repo_url, snapshot_id)
+                return await roll_down(
+                    snapshot_reader(tx, repo_url, snapshot_id), subject, kind, part=part
+                )
+            finally:
+                await tx.rollback()
+
     async def check_plan(self, plan, repo_url, *, snapshot_id, **options):
         """What a proposed plan of typed edits misses: the places that must
         change with its breaking edits that no edit covers, its first
