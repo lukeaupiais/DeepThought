@@ -2895,6 +2895,28 @@ class StatementTests(unittest.TestCase):
                 statement = statement_tables(text)
                 self.assertEqual((statement.reads, statement.writes), (reads, writes))
 
+    def test_system_catalogs_are_listed_apart(self):
+        # Read by sqlglot, and by the token reader (text the code does not fix).
+        for text, catalogs in {
+            "SELECT table_name FROM INFORMATION_SCHEMA.TABLES t "
+            "JOIN pg_catalog.pg_class c ON true JOIN pg_attribute a ON true "
+            "JOIN users u ON true": (
+                "information_schema.tables",
+                "pg_catalog.pg_class",
+                "pg_catalog.pg_attribute",
+            ),
+            "SELECT name FROM sqlite_master UNION SELECT name FROM sys.databases": (
+                "sqlite_master",
+                "sys.databases",
+            ),
+            "SELECT reltuples FROM pg_class WHERE relname = '\x00'": (
+                "pg_catalog.pg_class",
+            ),
+            "SELECT * FROM users": (),
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(statement_tables(text).catalogs, catalogs)
+
     def test_jpql_names_entities_not_paths(self):
         statement = statement_tables(
             "FROM Owner o LEFT JOIN FETCH o.pets JOIN Vet v ON v.city = o.city",

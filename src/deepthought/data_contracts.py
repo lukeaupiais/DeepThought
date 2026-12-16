@@ -1238,6 +1238,10 @@ class Statement:
     alternatives: tuple["Statement", ...] = _field(
         default=(), compare=False, repr=False
     )
+    # The database system catalogs it reads (is_catalog), named with their
+    # catalog schema (``catalog_name``): kept apart from ``reads``, which
+    # holds the application's tables.
+    catalogs: tuple[str, ...] = _field(default=(), compare=False, repr=False)
 
 
 def _word(token):
@@ -1296,6 +1300,18 @@ def is_catalog(parts):
     )
 
 
+def catalog_name(parts):
+    """The name of the system catalog ``parts`` names (lower case,
+    possibly schema-qualified), with its catalog schema: ``pg_catalog.``
+    for PostgreSQL's ``pg_*`` written without one (pg_catalog is always on
+    PostgreSQL's search path), else as written."""
+    if len(parts) > 1 and parts[-2] in CATALOG_SCHEMAS:
+        return f"{parts[-2]}.{parts[-1]}"
+    if parts[-1].startswith("pg_"):
+        return f"pg_catalog.{parts[-1]}"
+    return ".".join(parts[-2:])
+
+
 # Dialects sqlglot tries, in order; the first that parses the text reads it.
 SQL_DIALECTS = ("postgres", "mysql", "sqlite", "tsql", "oracle", None)
 
@@ -1311,9 +1327,9 @@ def statement_tables(text, jpql=False):
 
     INSERT/REPLACE/MERGE targets, UPDATE and DELETE targets (an alias in a
     multi-table DELETE resolved to its table) and TRUNCATE are written;
-    every other table is read. Common table expression names, ``dual`` and
-    system catalogs (is_catalog) are left out; ``schema.table`` gives
-    ``table``."""
+    every other table is read. Common table expression names and ``dual``
+    are left out; system catalogs (is_catalog) are listed apart, in
+    ``catalogs``; ``schema.table`` gives ``table``."""
     if jpql or PLACEHOLDER in text:
         return replace(_token_statement_tables(text, jpql), reader="tokens")
     # JDBC and JPA positional parameters (?1), which no dialect reads, are
@@ -1343,12 +1359,13 @@ def statement_tables(text, jpql=False):
         # (OLD AS o), SQLite's VARYING CHARACTER): read by the token
         # reader and counted as such.
         return replace(_token_statement_tables(text), reader="tokens_not_parsed")
-    reads, writes, dialect = found
-    return Statement(reads, writes, text=text, dialect=dialect)
+    reads, writes, dialect, catalogs = found
+    return Statement(reads, writes, text=text, dialect=dialect, catalogs=catalogs)
 
 
 def _sqlglot_tables(text):
-    """(reads, writes, dialect) of SQL text by sqlglot, or None."""
+    """(reads, writes, dialect, system catalogs read) of SQL text by
+    sqlglot, or None."""
     # sqlglot is a required dependency, imported when SQL is first read so
     # that importing the package stays free of it (a core-only install).
     import sqlglot
@@ -1362,7 +1379,7 @@ def _sqlglot_tables(text):
             continue
         if not trees or any(isinstance(t, exp.Command) for t in trees):
             continue  # A statement sqlglot only passes through as text.
-        reads, writes = [], []
+        reads, writes, catalogs = [], [], []
         for tree in trees:
             aliases = {
                 table_key(t.alias): t
@@ -1396,7 +1413,14 @@ def _sqlglot_tables(text):
                 name = _sqlglot_name(table)
                 if name is not None:
                     reads.append(name)
-        return tuple(dict.fromkeys(reads)), tuple(dict.fromkeys(writes)), dialect
+                elif (catalog := _sqlglot_catalog(table)) is not None:
+                    catalogs.append(catalog)
+        return (
+            tuple(dict.fromkeys(reads)),
+            tuple(dict.fromkeys(writes)),
+            dialect,
+            tuple(dict.fromkeys(catalogs)),
+        )
     return None
 
 
@@ -1737,6 +1761,17 @@ def _sqlglot_name(table, ctes=None):
     return parts[-1]
 
 
+def _sqlglot_catalog(table):
+    """``catalog_name`` of a sqlglot Table that names a system catalog,
+    else None."""
+    from sqlglot import exp
+
+    if not table.name or not isinstance(table.this, exp.Identifier):
+        return None
+    parts = [table_key(p) for p in (table.catalog, table.db, table.name) if p]
+    return catalog_name(parts) if is_catalog(parts) else None
+
+
 def _token_statement_tables(text, jpql=False):
     """The tables a SQL statement (or entities a JPQL one) names after FROM,
     JOIN, USING, INTO, UPDATE and TRUNCATE.
@@ -1769,7 +1804,7 @@ def _token_statement_tables(text, jpql=False):
                 j -= 1
             if j >= 0 and _is_name(tokens[j]):
                 ctes.add(table_key(tokens[j]))
-    reads, writes = [], []
+    reads, writes, catalogs = [], [], []
     # Per parenthesis level: whether a statement verb opened it, so FROM is a
     # clause and not part of a function's arguments.
     levels = [False]
@@ -1792,6 +1827,7 @@ def _token_statement_tables(text, jpql=False):
         if jpql:
             return (parts[0] if len(parts) == 1 else None), k
         if is_catalog([table_key(p) for p in parts]):
+            catalogs.append(catalog_name([table_key(p) for p in parts]))
             return None, k
         return table_key(parts[-1]), k
 
@@ -1848,7 +1884,11 @@ def _token_statement_tables(text, jpql=False):
                 k += 1
             take(k, writes)
         i += 1
-    return Statement(tuple(dict.fromkeys(reads)), tuple(dict.fromkeys(writes)))
+    return Statement(
+        tuple(dict.fromkeys(reads)),
+        tuple(dict.fromkeys(writes)),
+        catalogs=tuple(dict.fromkeys(catalogs)),
+    )
 
 
 def default_table_name(entity):
@@ -6382,6 +6422,9 @@ def go_sql_from_facts(calls, definitions):
                     "sqlglot",
                 ),
                 alternatives=tuple(s for _, s in statements),
+                catalogs=tuple(
+                    dict.fromkeys(t for _, s in statements for t in s.catalogs)
+                ),
             )
         )
         if not (statement.reads or statement.writes) and any(
