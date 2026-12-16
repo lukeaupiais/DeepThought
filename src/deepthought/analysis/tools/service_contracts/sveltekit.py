@@ -21,7 +21,7 @@ from pathlib import PurePosixPath
 from ..tree_sitter.syntax import identifier
 from .http import ANY_METHOD
 from .model import HttpRoute
-from .nextjs import _exports
+from deepthought.analysis.adapters.frameworks.nextjs.routes import _exports
 
 _VERBS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 _ENDPOINT = re.compile(r"^src/routes/(?:(.*)/)?\+server\.(?:js|ts|mjs|cjs)$")
