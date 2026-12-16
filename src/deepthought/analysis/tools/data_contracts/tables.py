@@ -27,8 +27,8 @@ import posixpath
 from pathlib import Path
 import re
 
-from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.spring import (
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.spring import (
     _Imports,
     _Values,
     _annotations,
@@ -14856,7 +14856,7 @@ def extract_query_library_calls(tree, content, file, definitions, loaders, files
     ``loaders`` is {file: [(QueryLoader, {name: SqlFileQuery})]}; a module
     name is visible in modules importing it from its module (``files``: the
     analysed Python files)."""
-    from deepthought.service_contracts.web import _python_module_file
+    from deepthought.analysis.tools.service_contracts.web import _python_module_file
 
     root = tree.root_node
     visible = list(loaders.get(file, ()))

@@ -3,7 +3,7 @@ the code the index records as implementing it."""
 
 import unittest
 
-from deepthought.service_contracts.indexed_calls import IndexedCalls
+from deepthought.analysis.tools.service_contracts.indexed_calls import IndexedCalls
 from test_python_jobs import READY
 
 SOURCE = b"""interface Connection {

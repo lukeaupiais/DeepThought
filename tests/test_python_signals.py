@@ -4,7 +4,7 @@ library's Signal methods and the signal's name."""
 
 import unittest
 
-from deepthought.service_contracts import python_signals
+from deepthought.analysis.tools.service_contracts import python_signals
 from test_python_jobs import READY, _Index
 
 SOURCE = b"""from django.dispatch import receiver

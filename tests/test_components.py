@@ -497,7 +497,7 @@ JAVA = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
 
 
 async def contract_outputs(directory, repo):
-    from deepthought.analysis_tools.service_contracts import ServiceContractTool
+    from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
     write(directory, CONTRACTS)
     return [
@@ -567,7 +567,9 @@ SHARED_ENV = {
 class SharedSettingTests(unittest.TestCase):
     @needs_deploy_tools
     def test_a_shared_env_file_links_only_the_units_reading_it(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             write(directory, SHARED_ENV)
@@ -650,7 +652,9 @@ class SharedClientTests(unittest.TestCase):
     )
     @needs_deploy_tools
     def test_a_shared_client_package_counts_only_the_clients_a_unit_calls(self):
-        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from deepthought.analysis.tools.service_contracts.tool import (
+            ServiceContractTool,
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             write(directory, SHARED_CLIENTS)

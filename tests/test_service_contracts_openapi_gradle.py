@@ -7,8 +7,10 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.openapi import generated_apis
-from deepthought.service_contracts.openapi_gradle import gradle_executions
+from deepthought.analysis.tools.service_contracts.openapi import generated_apis
+from deepthought.analysis.tools.service_contracts.openapi_gradle import (
+    gradle_executions,
+)
 
 READY = (
     importlib.util.find_spec("yaml")

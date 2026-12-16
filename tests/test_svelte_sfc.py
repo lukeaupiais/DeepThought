@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis.adapters.frameworks.svelte import sfc as svelte_sfc
-from deepthought.analysis_tools.service_contracts import ServiceContractTool
+from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.engine import analyze_repository
 from deepthought.analysis.adapters.languages.typescript.modules import (
     with_compiler_modules,

@@ -34,7 +34,7 @@ is retained in NOTICE and licenses/deepthought-original-MIT.txt.
 | libs/analysis/.../parsers/utils/base/config.py `LanguageConfig["go"]` | deepthought.analysis.tools.tree_sitter.syntax `LANGUAGES["go"]` | Opt-in Go functions, receiver-named methods, named types and import facts; imports are not resolved to files (see below) |
 | libs/analysis/.../tools/scip (indexing/indexer_runner.py, parsing/occurrence_processor.py) | deepthought.analysis.tools.scip.indexing + deepthought.analysis.tools.scip.tool + GraphQueryService.get_references/get_file_dependencies | Source-bound TypeScript index, Reference nodes, REFERENCES and file DEPENDS_ON edges with registered `resolved` rules instead of `confidence: 1.0` (see below) |
 | libs/analysis/.../tools/scip/transformation/enhanced_relationship_mapper.py `is_implementation` | deepthought.analysis.tools.scip.tool + GraphQueryService.get_implementations/get_supertypes | Symbol -> IMPLEMENTS -> Symbol under a registered `resolved` rule; the original's doc-keyword EXTENDS guess and TYPE_OF mapping are not ported (see below) |
-| libs/analysis/.../tools/api_contract (string-pattern endpoint detector with confidence tiers; client matching never implemented) | deepthought.service_contracts + deepthought.analysis_tools.service_contracts | HttpRoute nodes with HANDLES and REQUESTS edges from parsed Spring, Flask, FastAPI, Express and Go routes and client calls, linked by declared path-template rules instead of confidence scores (see below) |
+| libs/analysis/.../tools/api_contract (string-pattern endpoint detector with confidence tiers; client matching never implemented) | deepthought.analysis.tools.service_contracts + deepthought.analysis.tools.service_contracts.tool | HttpRoute nodes with HANDLES and REQUESTS edges from parsed Spring, Flask, FastAPI, Express and Go routes and client calls, linked by declared path-template rules instead of confidence scores (see below) |
 | libs/analysis/.../tools/service_detector (weighted Dockerfile/compose/k8s/serialization/modularity score and `confidence`) | deepthought.analysis.tools.components.manifests + deepthought.analysis.tools.components.tool + GraphQueryService.list_components/get_file_components/get_component_files | Components that build manifests declare and File -> PART_OF -> Component by nearest root, all `resolved`; no score, port guess or clustering (see below) |
 
 The CLI/MCP adapters call this shared query implementation. They do not implement
@@ -6117,7 +6117,7 @@ below):
   environment variables and remote config repositories are not read.
 
 Python, JavaScript/TypeScript and Go sources are read too
-(`deepthought.service_contracts.web`), outside test files (`test_*.py`,
+(`deepthought.analysis.tools.service_contracts.web`), outside test files (`test_*.py`,
 `*_test.py`, `*_test.go`, `*.test.js`, `*.spec.ts` and the like), from
 which only client requests are read:
 
@@ -6665,7 +6665,7 @@ which only client requests are read:
 #### Angular HttpClient
 
 Angular services call `HttpClient` through a field, and keep the API root in
-a constant another module exports (`deepthought.service_contracts.web`,
+a constant another module exports (`deepthought.analysis.tools.service_contracts.web`,
 `script_constants`, `folding`):
 
 - **Clients.** `get`, `post`, `put`, `delete`, `patch`, `head`, `options`
@@ -6768,7 +6768,7 @@ by path alone (`service-contracts.http-path`). A request path with no literal
 text at all (`base + "/" + path`, or `"http://" + addr` with nothing after it)
 is unresolved rather than matched against every route.
 
-Each request is resolved by `deepthought.service_contracts.resolve`:
+Each request is resolved by `deepthought.analysis.tools.service_contracts.resolve`:
 
 | Rule | Evidence | Links |
 |---|---|---|
@@ -7238,7 +7238,7 @@ server is one `GraphqlField` node (labels `GraphqlField`, `Contract`;
 `protocol` `graphql`), scoped to the Node package (the nearest
 `package.json`) of the files that declare or resolve it, or, for a Python
 server or a schema file outside any Node package, to its project (the
-nearest directory with a build manifest) (`deepthought.service_contracts.graphql`):
+nearest directory with a build manifest) (`deepthought.analysis.tools.service_contracts.graphql`):
 
 - Schema files (`*.graphql`, `*.gql`) declare the fields of `type Query`,
   `type Mutation` and `type Subscription`, including `extend type` blocks.
@@ -7278,7 +7278,7 @@ nearest directory with a build manifest) (`deepthought.service_contracts.graphql
 - In those packages, GraphQL templates declare fields as schema files do:
   templates tagged `gql` or `graphql`, marked by a `/* GraphQL */` comment,
   or starting with `#graphql`. A substitution (`${fragment}`) is not read.
-- Python servers (`deepthought.service_contracts.python_graphql`).
+- Python servers (`deepthought.analysis.tools.service_contracts.python_graphql`).
   Strawberry and Graphene build the schema from classes, and the schema
   call says which class is which root: `strawberry.Schema(query=Query,
   mutation=Mutation)` (and Strawberry's federation `Schema`),
@@ -7527,7 +7527,7 @@ languages (Go, TypeScript and JavaScript, Python) is not followed.
 Browser and load-test code usually calls a gateway, not the service:
 robot-shop's pages call `/api/cart/...`, which nginx forwards to the cart
 service as `/...`. The tool reads four kinds of gateway route
-(`deepthought.service_contracts.gateways`):
+(`deepthought.analysis.tools.service_contracts.gateways`):
 
 - **Spring Cloud Gateway.** `spring.cloud.gateway.routes` (or
   `spring.cloud.gateway.server.webflux.routes`) in the YAML configuration of
@@ -7613,7 +7613,7 @@ A spec-first Spring service keeps its routes in an OpenAPI document, and
 `openapi-generator-maven-plugin` turns the document into Java interfaces at
 build time. Its controllers implement those interfaces, so the repository
 holds no mapping annotations for these routes
-(`deepthought.service_contracts.openapi`). For each plugin execution in a
+(`deepthought.analysis.tools.service_contracts.openapi`). For each plugin execution in a
 `pom.xml` with generator `spring` (library `spring-boot` or none), plugin
 version 7 or later, `interfaceOnly` true and no `delegatePattern`, every
 operation of the `inputSpec` file (OpenAPI 3 or Swagger 2, YAML or JSON) is
@@ -7662,7 +7662,7 @@ pom's own. Without `apiPackage`, the generator's default applies
 (`org.openapitools.api` for spring, `org.openapitools.client.api` for java).
 
 Gradle builds that apply `org.openapi.generator` are read the same way
-(`deepthought.service_contracts.openapi_gradle`): the `openApiGenerate { }`
+(`deepthought.analysis.tools.service_contracts.openapi_gradle`): the `openApiGenerate { }`
 block and each task of type `GenerateTask` (Groovy `task x(type: ...)`,
 Kotlin `tasks.register<GenerateTask>`, `tasks.register("x", GenerateTask::class)`
 and `by tasks.registering(GenerateTask::class)`), with comments skipped.
@@ -8096,7 +8096,7 @@ marked as test sources. No other request changed.
 ### gRPC
 
 The same tool reads gRPC contracts from `.proto` files and from Go, Python,
-Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
+Java, JavaScript and C# sources (`deepthought.analysis.tools.service_contracts.grpc`).
 
 - **Methods.** Every `rpc` of a `service` in a `.proto` file (directories
   `node_modules`, `vendor` and hidden ones skipped) is a `GrpcMethod` node
@@ -8112,7 +8112,7 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   out when the copies of the proto disagree.
 - **Reading .proto files.** protoc reads them, from `grpcio-tools` (the
   `grpc` extra, also in `languages`;
-  `deepthought.service_contracts.protoc`): each file compiles to a
+  `deepthought.analysis.tools.service_contracts.protoc`): each file compiles to a
   `FileDescriptorSet` with source info, and the services, rpcs, streaming
   kinds and the lines of the rpc names come from the descriptor. protoc
   needs the files a proto imports, under include roots the repository does
@@ -8563,7 +8563,7 @@ send using a message type from `vscode-languageclient` itself.
 ### Message destinations
 
 The same tool reads where code publishes messages and where it consumes them
-(`deepthought.service_contracts.messaging`). Each destination is one
+(`deepthought.analysis.tools.service_contracts.messaging`). Each destination is one
 `MessageDestination` node (labels `MessageDestination`, `Contract`;
 `protocol` is `kafka`, `amqp` or `redis`), and publishers link to it by `PUBLISHES`
 and consumers by `CONSUMES`, from the enclosing declaration (a listener
@@ -9621,7 +9621,7 @@ No edge is wrong. On the corpora, nothing changes.
 
 #### Amazon SQS and SNS
 
-`deepthought.service_contracts.aws_messaging` reads SQS queues (protocol
+`deepthought.analysis.tools.service_contracts.aws_messaging` reads SQS queues (protocol
 `sqs`) and SNS topics (protocol `sns`). Code sites are the AWS SDK's own
 request shapes, which every SDK names the same way:
 
@@ -9682,7 +9682,7 @@ content (`prefix`, `anything-but`) or names neither field is unread. Event
 buses are not told apart.
 
 AWS CDK apps in TypeScript, JavaScript and Python are read the same way
-(`deepthought.service_contracts.aws_cdk`): each stack file is one
+(`deepthought.analysis.tools.service_contracts.aws_cdk`): each stack file is one
 template. `aws_sqs.Queue` and `aws_sns.Topic` are named by `queueName`/
 `topicName`, else the construct id. Functions are `aws_lambda.Function`
 (`Code.fromAsset(path)`, `handler`, `runtime`), `NodejsFunction` (`entry`,
@@ -9736,7 +9736,7 @@ meet at the `MessageDestination` of the same name:
   `@SendToUser` and `convertAndSendToUser` are `publish:user_destination`. A
   `@MessageMapping` method's default reply destination, used without
   `@SendTo`, is not read.
-- **Clients (JavaScript/TypeScript)** (`deepthought.service_contracts.stomp_clients`).
+- **Clients (JavaScript/TypeScript)** (`deepthought.analysis.tools.service_contracts.stomp_clients`).
   The call must be on a name (`x`, or `this.x` for a class member) that
   every declaration and assignment in the file gives the same client kind.
   A value gives a kind when it is a factory call or `new` of the client
@@ -9823,7 +9823,7 @@ change.
 ### Spring Cloud Stream
 
 Spring Cloud Stream code names a binding and each service's configuration
-names its destination (`deepthought.service_contracts.cloud_stream`). Read
+names its destination (`deepthought.analysis.tools.service_contracts.cloud_stream`). Read
 sites, in Java:
 
 - consume: a `@StreamListener` method whose value or `target` names a
@@ -9933,7 +9933,7 @@ helper. With the Compose identity below, `contracts-packt-chapter07` and
 #### Services that Compose builds
 
 A Compose service whose `build` context is a module's directory runs that
-module (`deepthought.service_contracts.compose`). Each Compose file is a
+module (`deepthought.analysis.tools.service_contracts.compose`). Each Compose file is a
 deployment of its own, and every file name of the `compose*.yml` /
 `docker-compose*.yml` family counts, `docker-compose-kafka.yml` included.
 Such a module is a running service even without its own

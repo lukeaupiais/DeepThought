@@ -16,7 +16,9 @@ from deepthought.analysis.tools.components.library_env import (
     symbol_package,
 )
 from deepthought.core.models import Reference
-from deepthought.service_contracts.environment_reads import indexed_library_reads
+from deepthought.analysis.tools.service_contracts.environment_reads import (
+    indexed_library_reads,
+)
 
 JAVASCRIPT = importlib.util.find_spec("tree_sitter_javascript") is not None
 

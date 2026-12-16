@@ -11,8 +11,12 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.folding import ITEMS, Folder, lists_fold
-from deepthought.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.folding import (
+    ITEMS,
+    Folder,
+    lists_fold,
+)
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 from typescript_ready import needs_typescript
 

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.http import PLACEHOLDER
+from deepthought.analysis.tools.service_contracts.http import PLACEHOLDER
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_php"
@@ -188,7 +188,10 @@ class SeveralProgramsTests(unittest.TestCase):
 
 class ReferenceTests(unittest.TestCase):
     def test_unknown_base(self):
-        from deepthought.service_contracts.php import _appended, _resolve_reference
+        from deepthought.analysis.tools.service_contracts.php import (
+            _appended,
+            _resolve_reference,
+        )
 
         unknown = PLACEHOLDER
         cases = [

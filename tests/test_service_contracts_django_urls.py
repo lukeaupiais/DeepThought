@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.django_urls import _regex_path
+from deepthought.analysis.tools.service_contracts.django_urls import _regex_path
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"

@@ -121,7 +121,7 @@ class ContractCoverageTests(unittest.TestCase):
         # must come with linked or partial coverage for its files. Rules of
         # edges that are not sites (NON_SITE_RULES: what a site carries) are
         # not coverage's.
-        import deepthought.analysis_tools.service_contracts as contracts
+        import deepthought.analysis.tools.service_contracts.tool as contracts
         from deepthought.core.tools.evidence import _RULES
 
         self.assertTrue(contracts.CONTRACT_READERS)

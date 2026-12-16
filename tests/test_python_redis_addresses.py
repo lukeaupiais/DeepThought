@@ -3,11 +3,14 @@
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.datastores import (
+from deepthought.analysis.tools.service_contracts.datastores import (
     python_addresses,
     python_constructions,
 )
-from deepthought.service_contracts.environment_reads import EnvRead, python_reads
+from deepthought.analysis.tools.service_contracts.environment_reads import (
+    EnvRead,
+    python_reads,
+)
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"

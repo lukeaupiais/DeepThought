@@ -5,8 +5,8 @@ through the SCIP index (analysis_tools.service_contracts._indexed_handlers)."""
 from types import SimpleNamespace
 import unittest
 
-from deepthought.analysis_tools.service_contracts import _indexed_handlers
-from deepthought.service_contracts.model import HttpRoute
+from deepthought.analysis.tools.service_contracts.tool import _indexed_handlers
+from deepthought.analysis.tools.service_contracts.model import HttpRoute
 
 
 class _References:

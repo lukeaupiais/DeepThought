@@ -5,7 +5,7 @@ slice reducers placed in the store by name."""
 import importlib.util
 import unittest
 
-from deepthought.service_contracts import store_actions, store_slices
+from deepthought.analysis.tools.service_contracts import store_actions, store_slices
 from test_python_jobs import READY, _Index
 
 SLICE = b"""import { createSlice, createAsyncThunk, createAction } from '@reduxjs/toolkit';
