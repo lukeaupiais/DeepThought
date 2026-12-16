@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { GraphClient } from './client';
-import type { ChangeMark, ChangesView, LineChange, LiveStatus, PlanView } from './view';
+import type { ChangeMark, ChangesView, LineChange, LiveStatus, PlanConformance, PlanView } from './view';
 
 /**
  * The live picture (`deepthought-graph view --live`): the viewer follows each
@@ -376,6 +376,55 @@ export function PlanCheck({ view }: { view: PlanView }) {
             <b>! left as it was</b> {unchanged} user{unchanged === 1 ? '' : 's'} of changed code
           </li>
         )}
+      </ul>
+    </section>
+  );
+}
+
+/** A step's words without its id: "e1: + add check (in a.py)" -> "+ add check (in a.py)". */
+export function stepWords(change: string): string {
+  return change.replace(/^[^:]+:\s*/, '');
+}
+
+/** How many entries a by-file list ("a.py: f, g") names. */
+export function namedCount(rows: string[]): number {
+  return rows.reduce((n, r) => n + (r.split(': ')[1]?.split(', ').length ?? 1), 0);
+}
+
+/**
+ * A graph plan checked against the working copy on every save: each step
+ * done or missing, the code no step proposes, and the places the plan
+ * decided on that the code went against.
+ */
+export function GraphPlanCheck({ check }: { check: PlanConformance }) {
+  const extra = namedCount(check.unplanned_added) + namedCount(check.unplanned_removed) + namedCount(check.decisions.unplanned_changed);
+  const against = [...check.decisions.missed.map((p) => ({ ...p, why: 'must change, left as it was' })), ...check.decisions.contradicted.map((p) => ({ ...p, why: 'decided not affected, changed' }))];
+  return (
+    <section className="dt-plan-check" aria-label="Code vs plan">
+      <h4>
+        Code vs plan
+        <span className="dt-muted"> · your working copy against the code the plan was made on, checked on every save</span>
+      </h4>
+      <ul>
+        {check.changes.map((c) => {
+          const state = STATES[c.status === 'missing' ? 'not_done' : c.status] ?? { sign: '?', words: c.status, tone: 'warn' };
+          return (
+            <li key={c.step} className={`is-${state.tone}`}>
+              <b>
+                {state.sign} {state.words}
+              </b>{' '}
+              {stepWords(c.change)} {c.detail && <span className="dt-muted">{c.detail}</span>}
+            </li>
+          );
+        })}
+        {against.map((p) => (
+          <li key={`${p.place}:${p.why}`} className="is-bad">
+            <b>! {p.why}</b> {p.name ?? p.place} <span className="dt-muted">{p.place}</span>
+          </li>
+        ))}
+        <li className={extra ? 'is-warn' : 'is-quiet'}>
+          <b>? unplanned</b> {extra ? `${extra} declaration${extra === 1 ? '' : 's'} no step proposes` : 'none'}
+        </li>
       </ul>
     </section>
   );

@@ -256,6 +256,8 @@ class SystemViews:
         # The directory plans are read from (``changes.plan``), if one was given.
         self.plans_dir = plans
         self._checked = {}
+        # Graph plans checked against the live snapshot (``_live_conformance``).
+        self._conformed = {}
         # The watched workspace (``live.LiveWorkspace``), with ``view --live``.
         self.live = None
         # A graph plan's proposed code, as places and lines, per plan.
@@ -528,6 +530,7 @@ class SystemViews:
         if plan_id is not None:
             key = await self._graph_plan(repo_url, snapshot_id, name, plan_id)
             report, _, places = self._checked[key]
+            conformance = await self._live_conformance(key, plan_id)
             return {
                 "format": VIEW_FORMAT,
                 "level": "plan",
@@ -536,6 +539,7 @@ class SystemViews:
                 "name": name,
                 "report": report,
                 "review": None,
+                **({"conformance": conformance} if conformance else {}),
                 "places": [
                     {k: v for k, v in p.items() if k != "endpoint"} for p in places
                 ],
@@ -582,6 +586,41 @@ class SystemViews:
             **({"reviewed_against": against} if against else {}),
             "places": [{k: v for k, v in p.items() if k != "endpoint"} for p in places],
         }
+
+    async def _live_conformance(self, key, plan_id):
+        """On the live picture, a graph plan checked against the working
+        copy on every save: the code of the live snapshot compared with the
+        snapshot the plan was made on (``plan_loop.conform_plan``): each
+        proposed change done or missing, declarations added or removed that
+        no step proposes, and each place the plan decided on. None off the
+        live picture. Kept per plan head and live snapshot."""
+        repo_url, snapshot_id, _, branch, _ = key
+        live = self.live
+        if live is None or live.repo_url != repo_url or live.snapshot_id != snapshot_id:
+            return None
+        report = self._checked[key][0]
+        if not report.get("snapshot") or report["snapshot"] == snapshot_id:
+            return None
+        if key not in self._conformed:
+            from deepthought.planning import loop as plan_loop
+
+            out = await plan_loop.conform_plan(
+                self._plans_service(), plan_id, snapshot_id, branch
+            )
+            # One check per plan is kept: the last save's.
+            self._conformed = {
+                k: v
+                for k, v in self._conformed.items()
+                if (k[0], k[2]) != (key[0], key[2])
+            }
+            self._conformed[key] = {
+                **out,
+                "reviewed_against": {
+                    "plan_snapshot": report["snapshot"],
+                    "snapshot_id": snapshot_id,
+                },
+            }
+        return self._conformed[key]
 
     async def _live_edits(self, repo_url, snapshot_id):
         """When ``snapshot_id`` is the live snapshot of the watched workspace
