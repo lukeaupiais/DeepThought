@@ -728,11 +728,21 @@ function GroupChooser({ view, onPick }: { view: ArchitectureView; onPick(by: str
   );
 }
 
+/**
+ * A drawn view's boxes under the names a picture shows, kept the same while
+ * the view is: the picture forgets a tapped box whenever it is given new
+ * boxes, so boxes made afresh on each render would undo every tap.
+ */
+function usePlainBoxes(view: ArchitectureView | null | undefined, repo: string): Box[] {
+  return useMemo(() => (view ? view.boxes.map((b) => ({ ...b, name: plainName(b.name, repoName(repo)) })) : []), [view, repo]);
+}
+
 function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge, onNames, onMiddle, opening, width, plan, groupBy, onGroupBy }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void; onMiddle: OnMiddle; onGroupBy(by: string | undefined): void }) {
   const { value: view, error } = useLoad(() => client.architecture(repo, snapshot, undefined, plan, groupBy), [client, repo, snapshot, plan, groupBy]);
   useEffect(() => {
     if (view) onNames(viewNames(view));
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+  const boxes = usePlainBoxes(view, repo);
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
   const one = view.level === 'area';
@@ -771,7 +781,7 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
         </>
       )}
       <Focused
-        boxes={view.boxes.map((b) => ({ ...b, name: plainName(b.name, repoName(repo)) }))}
+        boxes={boxes}
         lines={view.lines}
         here={one ? spot.drawn : spot.area}
         width={width}
@@ -804,6 +814,7 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
   useEffect(() => {
     if (view) onNames(viewNames(view));
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+  const boxes = usePlainBoxes(view, repo);
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
   const inner = view.boxes.filter((b) => !b.outside).length;
@@ -821,7 +832,7 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
         {inner > 1 && inner <= 4 ? `: ${view.boxes.filter((b) => !b.outside).map((b) => b.name).join(', ')}` : ''} · {view.boxes.length - inner} outside it
       </p>}
       <Focused
-        boxes={view.boxes.map((b) => ({ ...b, name: plainName(b.name, repoName(repo)) }))}
+        boxes={boxes}
         lines={view.lines}
         here={spot.drawn}
         toward={spot.toward}
