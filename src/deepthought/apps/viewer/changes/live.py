@@ -418,6 +418,20 @@ def for_store(driver, database, workspace, repo_url, **options):
             return row["snapshot_id"] if row else None
 
     async def drop(snapshot_id):
+        # A plan made on a live snapshot keeps it: the plan is checked
+        # against the snapshot it was made on.
+        async with driver.session(
+            database=database, default_access_mode="READ"
+        ) as session:
+            result = await session.run(
+                "MATCH (l:Layer {repo_url:$repo_url,base:$snapshot_id}) "
+                "RETURN count(l) AS plans",
+                repo_url=repo_url,
+                snapshot_id=snapshot_id,
+            )
+            row = await result.single()
+        if row and row["plans"]:
+            return
         await writer.drop(repo_url, snapshot_id)
 
     return LiveWorkspace(

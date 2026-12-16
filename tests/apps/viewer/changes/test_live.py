@@ -275,6 +275,51 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await views._live_edits("repo", "live"))
 
 
+class GraphPlanTests(unittest.IsolatedAsyncioTestCase):
+    """On the live picture a graph plan is checked against each save."""
+
+    async def test_checked_once_per_live_snapshot(self):
+        from unittest import mock
+
+        from deepthought.apps.viewer.maps.system import SystemViews
+        from deepthought.planning import loop as plan_loop
+
+        views = SystemViews(None)
+        views._plan_service = object()
+        key = ("repo", "live-1", "graph:p", "draft", "c-1")
+        views._checked[key] = ({"snapshot": "made-on"}, None, [])
+        calls = []
+
+        async def conform(service, plan, after, branch):
+            calls.append((plan, after, branch))
+            return {"changes": [], "summary": "0 of 0"}
+
+        with mock.patch.object(plan_loop, "conform_plan", conform):
+            # Off the live picture: no check.
+            self.assertIsNone(await views._live_conformance(key, "p"))
+
+            class Live:
+                repo_url = "repo"
+                snapshot_id = "live-1"
+
+            views.live = Live()
+            out = await views._live_conformance(key, "p")
+            self.assertEqual(out["reviewed_against"]["plan_snapshot"], "made-on")
+            await views._live_conformance(key, "p")
+            self.assertEqual(calls, [("p", "live-1", "draft")])
+            # The next save is checked again; the older check is let go.
+            Live.snapshot_id = "live-2"
+            later = ("repo", "live-2", "graph:p", "draft", "c-1")
+            views._checked[later] = ({"snapshot": "made-on"}, None, [])
+            await views._live_conformance(later, "p")
+            self.assertEqual(calls[-1], ("p", "live-2", "draft"))
+            self.assertEqual(list(views._conformed), [later])
+            # A plan made on the live snapshot itself has nothing to check.
+            views._checked[later] = ({"snapshot": "live-2"}, None, [])
+            views._conformed.clear()
+            self.assertIsNone(await views._live_conformance(later, "p"))
+
+
 class FakeViews:
     async def repositories(self):
         return [
@@ -383,4 +428,21 @@ class DropTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await count("one"), 0)
         self.assertFalse(await writer.drop(repo, "one"))
         self.assertTrue(await count("two"))
+        # A live snapshot a plan was made on is kept.
+        from deepthought.apps.viewer.changes.live import for_store
+
+        live = for_store(manager.driver, manager.database, tempfile.gettempdir(), repo)
+        async with manager.driver.session(database=manager.database) as session:
+            await session.run(
+                "CREATE (:Layer {repo_url:$repo, base:'two', layer_id:$id})",
+                repo=repo,
+                id="layer-" + repo,
+            )
+        self.addAsyncCleanup(self._drop_layer, manager, repo)
+        await live._drop("two")
+        self.assertTrue(await count("two"))
         self.assertTrue(await writer.drop(repo, "two"))
+
+    async def _drop_layer(self, manager, repo):
+        async with manager.driver.session(database=manager.database) as session:
+            await session.run("MATCH (l:Layer {repo_url:$repo}) DELETE l", repo=repo)

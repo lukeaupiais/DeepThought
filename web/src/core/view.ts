@@ -230,7 +230,27 @@ export interface PlanView {
   } | null;
   /** On the live picture: the base the working copy's edits were reviewed against. */
   reviewed_against?: { ref: string; commit: string; snapshot_id: string };
+  /** A graph plan on the live picture: the working copy checked against it on every save. */
+  conformance?: PlanConformance;
   places: PlanPlace[];
+}
+
+/** A graph plan checked against newer code: each step done or missing, what no step proposes, and each decided place. */
+export interface PlanConformance {
+  before: string;
+  after: string;
+  summary: string;
+  changes: { step: string; change: string; status: string; detail: string }[];
+  unplanned_added: string[];
+  unplanned_removed: string[];
+  decisions: {
+    done: number;
+    kept: number;
+    missed: { place: string; name: string | null; verdict: string; code: string }[];
+    contradicted: { place: string; name: string | null; verdict: string; code: string }[];
+    open_changed: { place: string; name: string | null; verdict: string; code: string }[];
+    unplanned_changed: string[];
+  };
 }
 
 export interface ServiceMap {

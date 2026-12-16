@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ago, baseWords, countWords, liveWords, markFor, withChanges } from './Live';
+import { ago, baseWords, countWords, liveWords, markFor, namedCount, stepWords, withChanges } from './Live';
 import type { LineChange, LiveStatus } from './view';
 
 const status = (over: Partial<LiveStatus> = {}): LiveStatus => ({
@@ -82,5 +82,13 @@ describe('changed links', () => {
   it('counts links in the bar', () => {
     expect(countWords({ files: 1, declarations: 2, lines: 1 })).toBe('1 file · 2 declarations · 1 link changed');
     expect(countWords({ files: 0, declarations: 0 })).toBe('no changes');
+  });
+});
+
+describe('graph plan check', () => {
+  it('reads steps and by-file lists', () => {
+    expect(stepWords('e1: + add check (in a.py)')).toBe('+ add check (in a.py)');
+    expect(namedCount(['a.py: f, g', 'b.py: h'])).toBe(3);
+    expect(namedCount([])).toBe(0);
   });
 });
