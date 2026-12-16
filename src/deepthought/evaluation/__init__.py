@@ -8,6 +8,7 @@ when reporting model performance. Scripted controls validate the harness only.
 import asyncio
 import atexit
 import gc
+import glob
 import json
 import logging
 import math
@@ -53,8 +54,14 @@ def _relative(value):
         and not PurePosixPath(value).is_absolute()
         and not re.match(r"^[A-Za-z]:", value)
         and all(p not in {"", ".", ".."} for p in value.split("/"))
-        and not any(c in value for c in "*?[]")
+        and not any(c in value for c in "*?")
     )
+
+
+def _patterns(files):
+    """Selection patterns that match exactly the manifest's paths: brackets in
+    a path (``pages/[id]/index.tsx``) are literal, not a character class."""
+    return [glob.escape(name) for name in files]
 
 
 def _fact(value):
@@ -433,7 +440,7 @@ def _read_early(scenario, tool, repository):
             read_sources(
                 repository,
                 languages=set(scenario["languages"]),
-                file_patterns=list(scenario["source"]["files"]),
+                file_patterns=_patterns(scenario["source"]["files"]),
             )
         except Exception:
             logger.debug("reading the workspace early failed", exc_info=True)
@@ -589,7 +596,7 @@ def _run_prepared_tool(scenario, before, tool, repository, scip, on_analysed=Non
                 return await tool.analyze(
                     repository,
                     languages=set(scenario["languages"]),
-                    file_patterns=list(scenario["source"]["files"]),
+                    file_patterns=_patterns(scenario["source"]["files"]),
                     **({"scip_indexes": scip_indexes} if indexed is not None else {}),
                 )
             finally:

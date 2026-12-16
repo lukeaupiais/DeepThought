@@ -171,6 +171,37 @@ class EvaluationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prepare(scenario, root)
 
+    def test_bracketed_folders_are_selected_by_their_literal_path(self):
+        # Route folders such as ``pages/[id]/`` hold brackets; they name the
+        # folder itself, not a set of characters to match.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "pages" / "[id]"
+            folder.mkdir(parents=True)
+            source = folder / "view.py"
+            source.write_text("def public(): pass\n")
+            # a sibling the bracket would match as a character class
+            (root / "pages" / "i").mkdir()
+            (root / "pages" / "i" / "view.py").write_text("def other(): pass\n")
+            scenario = deepcopy(self.scenario)
+            scenario["source"] = {
+                "kind": "synthetic",
+                "files": {
+                    "pages/[id]/view.py": sha256(source.read_bytes()).hexdigest()
+                },
+            }
+            scenario["expected"] = [
+                {
+                    "file": "pages/[id]/view.py",
+                    "symbol": "public",
+                    "kind": "Function",
+                    "line": 1,
+                }
+            ]
+            output = prepare(scenario, root)["contexts"]["treatment"]["tool_output"]
+            self.assertIn("pages/[id]/view.py", str(output))
+            self.assertNotIn("other", str(output))
+
     def test_tree_sitter_calls_are_bound_from_the_pinned_indexers(self):
         self.assertEqual(
             [
