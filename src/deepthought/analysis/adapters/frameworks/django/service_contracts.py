@@ -4,10 +4,16 @@ A route is an entry of a URLconf: a call the index resolves to Django's
 ``path``, ``re_path`` or ``url`` (``django.urls.conf``, ``django.conf.urls``)
 whose view is a function or class of the repository (``View.as_view()``
 names its class), or an ``include`` of another URLconf module, whose
-entries take the include's pattern as their prefix. A URLconf no other
-includes is mounted at ``/``. What a name is (Django's ``path`` or a
-local one, a view of this repository or a library's) is the index's
-answer.
+entries take the include's pattern as their prefix. The URLconf a
+settings module names (``ROOT_URLCONF = "site.urls"``) is mounted at
+``/``; another no URLconf includes is included where the code does not
+fix (a module imported by a computed name), so its routes keep an unknown
+base; without such a setting, every URLconf no other includes is mounted
+at ``/``. Entries appended or extended onto the module's list at its top level
+count. A list handed through a repository function that returns it,
+or a sorted copy of it (``sorted(patterns, key=...)``), holds the same
+entries. What a name is (Django's ``path`` or a local one, a view of this
+repository or a library's) is the index's answer.
 
 Patterns are read the way Django reverses them: a ``path`` route's
 ``<converter:name>`` is one parameter; a ``re_path``/``url`` regex is read
@@ -157,6 +163,48 @@ def django_routes(
         }
         return found.pop() if len(found) == 1 else None
 
+    trees = {coverage.file: tree for coverage, _, tree in python_sources}
+
+    def handed_through(file, call):
+        """The argument of ``call`` a repository function returns, as
+        itself or a sorted copy (``return sorted(patterns, key=...)``), or
+        None."""
+        name = _call_name(call, source_of[file])
+        arguments = call.child_by_field_name("arguments")
+        positional = [
+            c
+            for c in (arguments.named_children if arguments else ())
+            if c.type not in ("keyword_argument", "comment")
+        ]
+        if name is None or not positional or not references.covers(file):
+            return None
+        for defined_in, line, _ in (
+            references.definition_sites(
+                file, name.start_point.row + 1, name.start_point.column
+            )
+            or ()
+        ):
+            function = _function_at(trees.get(defined_in), line)
+            index = (
+                None
+                if function is None
+                else _returned_parameter(
+                    defined_in, function, source_of[defined_in], references
+                )
+            )
+            if index is not None and index < len(positional):
+                return positional[index]
+        return None
+
+    roots = {
+        root
+        for coverage, content, tree in python_sources
+        if b"ROOT_URLCONF" in content
+        for module in _root_urlconfs(tree, content)
+        for root in [_module_file(module, files)]
+        if root is not None
+    }
+
     content_of = {}
     for coverage, content, tree in python_sources:
         if b"urlpatterns" not in content:
@@ -165,12 +213,19 @@ def django_routes(
         content_of[file] = content
         folder = Folder("python", tree.root_node, content)
         # Module-level bindings of names to lists of entries, in order
-        # (``urlpatterns += [...]`` adds to the list).
+        # (``urlpatterns += [...]``, ``urlpatterns.append(entry)`` and
+        # ``.extend([...])`` add to the list).
         bound = {}
         for statement in tree.root_node.named_children:
             if statement.type != "expression_statement" or not statement.named_children:
                 continue
             assignment = statement.named_children[0]
+            added = _list_addition(assignment, content)
+            if added is not None:
+                bound.setdefault(added[0], []).append(
+                    (statement.end_byte, False, added[1])
+                )
+                continue
             if assignment.type not in ("assignment", "augmented_assignment"):
                 continue
             left = assignment.child_by_field_name("left")
@@ -231,7 +286,15 @@ def django_routes(
                         "django-rest-framework",
                     )
             elif node.type == "call":
-                yield from entry(node, prefix, depth)
+                through = (
+                    None
+                    if django_kind(file, node, content) is not None
+                    else handed_through(file, node)
+                )
+                if through is not None:
+                    yield from entries_of(through, prefix, depth + 1)
+                else:
+                    yield from entry(node, prefix, depth)
 
         def entry(node, prefix, depth, file=file, content=content, folder=folder):
             if django_kind(file, node, content) not in ("path", "re_path", "url"):
@@ -326,7 +389,8 @@ def django_routes(
 
     def prefixes(file, active):
         if file not in parents:
-            return {""}
+            # Not the root URLconf and included nowhere the code fixes.
+            return {PLACEHOLDER} if roots and file not in roots else {""}
         found = set()
         for parent, path in parents[file]:
             if parent in active:
@@ -369,6 +433,137 @@ def django_routes(
         Unread(f, line, "route", reason) for f, line, reason in sorted(set(drf.unread))
     )
     return routes, unread
+
+
+def _list_addition(call, content):
+    """(name, value added) of ``name.append(entry)`` or
+    ``name.extend(entries)``, or None."""
+    if call.type != "call":
+        return None
+    function = call.child_by_field_name("function")
+    if function is None or function.type != "attribute":
+        return None
+    holder = function.child_by_field_name("object")
+    method = function.child_by_field_name("attribute")
+    arguments = call.child_by_field_name("arguments")
+    values = [
+        c
+        for c in (arguments.named_children if arguments else ())
+        if c.type not in ("keyword_argument", "comment")
+    ]
+    if (
+        holder is None
+        or holder.type != "identifier"
+        or method is None
+        or text(method, content) not in ("append", "extend")
+        or len(values) != 1
+    ):
+        return None
+    return text(holder, content), values[0]
+
+
+def _root_urlconfs(tree, content):
+    """The dotted modules a settings module's top-level ``ROOT_URLCONF``
+    assignments name."""
+    for statement in tree.root_node.named_children:
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        assignment = statement.named_children[0]
+        left = assignment.child_by_field_name("left")
+        right = assignment.child_by_field_name("right")
+        if (
+            assignment.type == "assignment"
+            and left is not None
+            and text(left, content) == "ROOT_URLCONF"
+            and right is not None
+            and right.type == "string"
+        ):
+            value = _string(right, content)
+            if value:
+                yield value
+
+
+def _function_at(tree, line):
+    """The function definition whose name is on ``line`` (1-based)."""
+    if tree is None:
+        return None
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "function_definition":
+            name = node.child_by_field_name("name")
+            if name is not None and name.start_point.row + 1 == line:
+                return node
+        if node.start_point.row + 1 <= line <= node.end_point.row + 1:
+            stack.extend(node.named_children)
+    return None
+
+
+# Python's builtins returning a sequence of the items they are given.
+_COPIES = re.compile(
+    r"^scip-python python python-stdlib \S+ builtins/(?:sorted|list|tuple)(?:#|\(\)\.)$"
+)
+
+
+def _returned_parameter(file, function, content, references):
+    """The position of the parameter every return of ``function`` gives
+    back, as itself or a copy a builtin makes (``sorted(p, key=...)``), or
+    None."""
+    parameters = function.child_by_field_name("parameters")
+    names = []
+    for parameter in parameters.named_children if parameters else ():
+        if parameter.type == "identifier":
+            names.append(text(parameter, content))
+        elif parameter.type in (
+            "typed_parameter",
+            "default_parameter",
+            "typed_default_parameter",
+        ):
+            first = parameter.named_children[0] if parameter.named_children else None
+            name = parameter.child_by_field_name("name") or first
+            names.append(text(name, content) if name is not None else None)
+        else:
+            names.append(None)
+    returned, stack = set(), [function.child_by_field_name("body")]
+    while stack:
+        node = stack.pop()
+        if node is None or node.type in (
+            "function_definition",
+            "lambda",
+            "class_definition",
+        ):
+            continue
+        if node.type != "return_statement":
+            stack.extend(node.named_children)
+            continue
+        value = node.named_children[0] if node.named_children else None
+        if value is not None and value.type == "call":
+            callee = value.child_by_field_name("function")
+            arguments = value.child_by_field_name("arguments")
+            first = [
+                c
+                for c in (arguments.named_children if arguments else ())
+                if c.type not in ("keyword_argument", "comment")
+            ]
+            symbols = (
+                references.symbols(
+                    file, callee.start_point.row + 1, callee.start_point.column
+                )
+                if callee is not None and callee.type == "identifier"
+                else ()
+            )
+            value = (
+                first[0]
+                if first and any(_COPIES.match(s) for s in symbols or ())
+                else None
+            )
+        if value is None or value.type != "identifier":
+            return None
+        returned.add(text(value, content))
+    if len(returned) != 1:
+        return None
+    name = returned.pop()
+    return names.index(name) if name in names else None
 
 
 def _viewset_actions(target, content):
