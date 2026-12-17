@@ -4091,6 +4091,15 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("will use", report["green"], report["green"])
         self.assertEqual(len(report["will_use"]), 1, report["will_use"])
         group = report["will_use"][0].split(":", 1)[0]
+        # A step that only reaches them does not cover them.
+        covered = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[group],
+            verdict="covered",
+            reason="The new code shares the limit.",
+        )
+        self.assertIn("not_decided", covered, covered)
         ruled = await plan_loop.edit_plan(
             self.service,
             plan=plan,

@@ -3551,8 +3551,8 @@ def _next(open_rows, contradicted, before=None):
             "by a few other places (listed in will_use). For each piece, one "
             "answer: change those places too (a step, or editPlan "
             f'decide=[{{"places": ["{first}"], "verdict": "change", '
-            '"reason": ...}]), reuse it as they do (verdict="covered"), or '
-            'rule them out with why (verdict="not_same", reason=...). The '
+            '"reason": ...}]), or say why the change does not belong there '
+            '(verdict="not_same", reason=..., one group per decision). The '
             "group's id answers for all its places."
         )
     stated = [r for r in rows if r["kind"] == "stated"]
@@ -4623,6 +4623,44 @@ async def _edit_plan(
                 anchors.extend(a for a in hit if a not in anchors)
             else:
                 unknown.append(spec)
+        asked = [
+            a
+            for a in anchors
+            if before[a]["kind"] == "sibling" or before[a].get("asked")
+        ]
+        if asked and verdict == "covered":
+            # No step changes a place doing the same work or already using
+            # what new code will use: a step that only reaches it does not
+            # handle it. Either the same change belongs there or not.
+            return {
+                "plan": plan,
+                "not_decided": (
+                    "covered is for places a step changes; "
+                    + ", ".join(asked[:5])
+                    + " are only reached (same work, or already using what "
+                    "new code will use). Say whether the same change belongs "
+                    "there: a step or verdict change, or verdict not_same "
+                    "with why"
+                ),
+            }
+        if asked and verdict == "not_same":
+            # One answer per question: a reason already given for other
+            # places says nothing about these.
+            said = {
+                (d.get("reason") or "").strip().lower()
+                for a, d in decided.items()
+                if d.get("verdict") == "not_same" and a not in anchors
+            }
+            groups = {before[a].get("group") or a for a in asked}
+            if (reason or "").strip().lower() in said or len(groups) > 1:
+                return {
+                    "plan": plan,
+                    "not_decided": (
+                        "each question needs its own reason: answer one group "
+                        "or same-work place per decision, saying what differs "
+                        "there, not a reason already given for others"
+                    ),
+                }
         if verdict == "not_same":
             # Only a place no link ties to the change (one doing the same
             # work) can be ruled out on the agent's word, and only with why.
@@ -5057,10 +5095,9 @@ async def _check_plan(
             out["will_use_read"] = (
                 "Pieces the new code will use that a few other places already "
                 "use, one group each. Answer each group once by its id: those "
-                "places change too (verdict change), they and the new code "
-                "share the piece as it is (covered), or the change does not "
-                "belong there (not_same, with why). Ruling one out is a "
-                "normal answer."
+                "places change too (a step, or verdict change), or the change "
+                "does not belong there (not_same, with what differs there; one "
+                "group per decision). Ruling one out is a normal answer."
             )
         if not missing:
             try:
