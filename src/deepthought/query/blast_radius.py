@@ -4713,6 +4713,30 @@ _PEER_DATA = (
     "mine, theirs, COUNT { MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|"
     "USES_TYPE|READS|WRITES]->(x) RETURN DISTINCT x } AS uses"
 )
+# Code elsewhere holding a copy of the change's declarations' own code
+# (SHARES_CODE, read from the text at index time): the declarations
+# overlapping each shared run on the other side. A copy runs on its own, so
+# no call, type or data link need join it to the change.
+_PEER_COPIES = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "AND d.file_path IS NOT NULL AND d.start_line IS NOT NULL "
+    "MATCH (:File {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "path: d.file_path})-[c:SHARES_CODE]->(g:File) "
+    "UNWIND range(0, size(c.spans) - 2, 2) AS i "
+    "WITH d, g, c, i WHERE c.spans[i] <= coalesce(d.end_line, d.start_line) "
+    "AND c.spans[i + 1] >= d.start_line "
+    "MATCH (o:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "file_path: g.path}) "
+    "WHERE o.start_line <= c.partner_spans[i + 1] "
+    "AND (coalesce(o.end_line, o.start_line) >= c.partner_spans[i] OR o:Value) "
+    "RETURN elementId(o) AS id, o.name AS name, o.file_path AS file, "
+    "o.start_line AS line, coalesce(o.end_line, o.start_line) AS end, "
+    "o:Value AS value, "
+    "d.file_path AS from_file, c.spans[i] AS from_start, "
+    "c.spans[i + 1] AS from_end, c.partner_spans[i] AS start, "
+    "c.partner_spans[i + 1] AS last, c.tokens AS tokens"
+)
+_PEER_COPIES_LIMIT = 3
 _DATA = {"READS", "WRITES"}
 _PEER_WIDEST = 50
 _PEER_SHARED = 2
@@ -4799,7 +4823,65 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
         weight /= math.sqrt(max(peer["uses"] or 1, 1))
         rows.append({**peer, "weight": round(weight, 3)})
     rows.sort(key=lambda p: (-p["weight"], p["file"], p["line"] or 0))
-    return rows[:_PEER_LIMIT]
+    copies = _copy_peers(await _rows(tx, _PEER_COPIES, **scope))
+    copied = {c["id"] for c in copies}
+    rows = [r for r in rows if r["id"] not in copied]
+    return (copies + rows)[:_PEER_LIMIT]
+
+
+def _copy_peers(found):
+    """Peer rows from ``_PEER_COPIES`` rows: per shared run, the innermost
+    declarations overlapping it on the other side (a method, not its
+    class), largest copies first, ``_PEER_COPIES_LIMIT`` at most. A
+    module-level value records only the line it is declared on: when no
+    declaration overlaps the run, the value declared nearest before it
+    holds it in its initializer."""
+    runs = {}
+    for r in found:
+        if _is_test(r["file"] or ""):
+            continue
+        runs.setdefault((r["file"], r["start"], r["last"]), []).append(r)
+    peers = {}
+    for (file, start, last), held in runs.items():
+        over = [r for r in held if r["end"] >= start]
+        if not over:
+            before = [r for r in held if r.get("value") and r["line"] <= start]
+            over = sorted(before, key=lambda r: -r["line"])[:1]
+        held = over
+        for r in held:
+            inner = any(
+                o is not r
+                and r["line"] <= o["line"]
+                and o["end"] <= r["end"]
+                and (o["line"], o["end"]) != (r["line"], r["end"])
+                for o in held
+            )
+            if inner:
+                continue
+            peer = peers.setdefault(
+                r["id"],
+                {
+                    "id": r["id"],
+                    "name": r["name"],
+                    "file": file,
+                    "line": r["line"],
+                    "uses": None,
+                    "shared": {},
+                    "copied": [],
+                    "weight": 0,
+                },
+            )
+            where = (
+                f"{r['from_file']}:{r['from_start']}-{r['from_end']}",
+                f"{start}-{last}",
+            )
+            if where not in peer["copied"]:
+                peer["copied"].append(where)
+            peer["weight"] = max(peer["weight"], r["tokens"] or 0)
+    rows = sorted(
+        peers.values(), key=lambda p: (-p["weight"], p["file"], p["line"] or 0)
+    )
+    return rows[:_PEER_COPIES_LIMIT]
 
 
 # What a call's facts say the caller does with it, strongest first:
@@ -4841,7 +4923,13 @@ def same_work(peer, most=3):
     """What a peer shares with the change, by what both do with each
     piece, the least used pieces first: ``returns the result of A; branches
     on B; calls C; reads D``. Each phrase is a fact both sides' links hold
-    (``_call_roles``), never read from names."""
+    (``_call_roles``), never read from names. A copy says which lines
+    repeat which: ``repeats the code of a.ts:93-101 (here lines 39-49)``."""
+    if peer.get("copied"):
+        return "; ".join(
+            f"repeats the code of {there} (here lines {here})"
+            for there, here in peer["copied"][:most]
+        )
     by = {}
     for name, n, _, how in sorted(
         peer["shared"].values(), key=lambda s: (s[1], s[0] or "")

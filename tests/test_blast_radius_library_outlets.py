@@ -242,6 +242,66 @@ class SamePatternTests(unittest.TestCase):
             ],
         )
 
+    def test_code_holding_a_copy_of_the_change_does_the_same_work(self):
+        def row(id, file, line, end, start, last, tokens=80, src=(93, 101)):
+            return {
+                "id": id,
+                "name": id,
+                "file": file,
+                "line": line,
+                "end": end,
+                "from_file": "s/table.ts",
+                "from_start": src[0],
+                "from_end": src[1],
+                "start": start,
+                "last": last,
+                "tokens": tokens,
+            }
+
+        copies = [
+            # The constant holding the copied text, and the module around
+            # it: the innermost declaration is the peer.
+            row("TABLES", "q/tables.ts", 3, 99, 39, 49),
+            row("tables.ts", "q/tables.ts", 1, 120, 39, 49),
+            # A larger copy elsewhere comes first.
+            row("columnsSql", "q/columns.ts", 20, 60, 41, 51, tokens=94),
+            # A test's copy is never a peer.
+            row("fixture", "q/tables.test.ts", 1, 9, 2, 8),
+        ]
+        uses = [
+            {
+                "id": id,
+                "name": id,
+                "file": f"x/{id}.py",
+                "line": 1,
+                "piece": f"m.{piece}",
+                "piece_name": piece,
+                "n": 2,
+                "mine": [["CALLS", None, None, None]],
+                "theirs": [["CALLS", None, None, None]],
+                "uses": 2,
+            }
+            for id, piece in (("p", "a"), ("p", "b"))
+        ]
+
+        async def rows_(tx, query, **parameters):
+            if query is blast_radius._PEER_COPIES:
+                return copies
+            return uses if query is blast_radius._PEER_USES else []
+
+        with mock.patch.object(blast_radius, "_rows", rows_):
+            found = asyncio.run(blast_radius._same_pattern(None, ["s"], "r", "s"))
+        self.assertEqual(
+            blast_radius._same_pattern_lines(found),
+            [
+                "q/columns.ts:20 columnsSql does the same work: repeats the code "
+                "of s/table.ts:93-101 (here lines 41-51)",
+                "q/tables.ts:3 TABLES does the same work: repeats the code of "
+                "s/table.ts:93-101 (here lines 39-49)",
+                "x/p.py:1 p does the same work: calls a, b",
+            ],
+        )
+
     def test_queries_over_the_same_tables_do_the_same_work(self):
         def row(id, piece, n, theirs="READS", mine="READS"):
             return {

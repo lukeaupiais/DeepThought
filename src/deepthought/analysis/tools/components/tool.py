@@ -17,6 +17,7 @@ from . import dependencies as deps
 from . import declared_areas
 from . import deployments
 from . import environment
+from . import copies
 from . import history
 from . import workspaces
 from .manifests import (
@@ -47,6 +48,21 @@ CHANGED_WITH_RULE = register_rule(
         "commit - 1), commits of more than 50 files left out, each file's 10 "
         "strongest partners kept. It orders places a change reaches; it links "
         "no code by itself.",
+    )
+)
+SHARES_CODE = "SHARES_CODE"
+SHARES_CODE_RULE = register_rule(
+    EvidenceRule(
+        "components.shared-code",
+        "resolved",
+        "Both files hold the same run of at least 60 tokens (words, numbers "
+        "and other single characters, case folded, blanks dropped; string "
+        "contents count like code): winnowed token fingerprints (Schleimer, "
+        "Wilkerson and Aiken 2003) over Python, Go, TypeScript and "
+        "JavaScript sources outside tests, fingerprints more than 8 files "
+        "hold left out, each file's 10 largest partners kept. The spans give "
+        "the shared lines in each file. It marks code a change to its copy "
+        "may also need; it links no calls by itself.",
     )
 )
 CONTAINS_RULE = register_rule(
@@ -449,6 +465,29 @@ def changed_with(repo_url, ties):
             {**_evidence(CHANGED_WITH_RULE), "weight": weight, "commits": commits},
         )
         for (a, b), (weight, commits) in sorted(ties.items())
+    ]
+
+
+def shares_code(repo_url, pairs):
+    """SHARES_CODE between files holding the same code
+    (``copies.shared_code``), with the shared lines of each as flattened
+    [first, last, ...] spans. Only files another tool puts in the graph
+    keep them: the writer drops the rest."""
+    return [
+        RelationshipData(
+            SHARES_CODE,
+            ["File"],
+            {"qualified_name": file_name(repo_url, a), "repo_url": repo_url},
+            ["File"],
+            {"qualified_name": file_name(repo_url, b), "repo_url": repo_url},
+            {
+                **_evidence(SHARES_CODE_RULE),
+                "tokens": size,
+                "spans": mine,
+                "partner_spans": theirs,
+            },
+        )
+        for (a, b), (size, mine, theirs) in sorted(pairs.items())
     ]
 
 
@@ -1289,6 +1328,12 @@ class ComponentsTool(AnalysisTool):
             [a, b, weight, commits]
             for (a, b), (weight, commits) in (ties or {}).items()
         )
+        # So is the code's text: shared code is read from it.
+        shared = copies.shared_code(self.repo_path, include, exclude)
+        identity["shared_code"] = sorted(
+            [a, b, size, mine, theirs]
+            for (a, b), (size, mine, theirs) in shared.items()
+        )
         snapshot_id = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         repository = f"{repo_url}::repository"
         nodes = [
@@ -1509,6 +1554,7 @@ class ComponentsTool(AnalysisTool):
         part_of, membership = bind_components(nodes, repo_url)
         relationships.extend(part_of)
         relationships.extend(changed_with(repo_url, ties or {}))
+        relationships.extend(shares_code(repo_url, shared))
         messages = [
             f"{path}: {message}" if path else message for path, message in diagnostics
         ]

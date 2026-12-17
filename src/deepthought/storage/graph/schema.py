@@ -124,6 +124,7 @@ RELATIONSHIP_SENTENCES = {
     "COPIES_FIELD": "is copied into the field",
     "OWNS": "owns the table its code declares",
     "CHANGED_WITH": "was changed in the same commits as",
+    "SHARES_CODE": "holds a copy of code in",
     "HOSTS_TABLE": "runs the database that holds the table",
     "IMPORTS_PACKAGE": "imports the package",
     "USES_PACKAGE": "uses the external package",
