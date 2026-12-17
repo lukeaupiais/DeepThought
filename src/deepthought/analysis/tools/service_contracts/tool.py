@@ -424,7 +424,10 @@ CLIENT_REPLY_RULES = {
             "request linked to the route has a written return type, else "
             "return statements cast with as or satisfies, naming this type; "
             "the TypeScript compiler resolves the name. That the function "
-            "returns the reply (not something built from it) is assumed.",
+            "returns the reply (not something built from it) is assumed; a "
+            "type argument of a generic of the repository that holds it in "
+            "no field of its own (a handle whose methods yield it) is the "
+            "reply too.",
         )
     ),
     "python-return": register_rule(
@@ -5307,6 +5310,60 @@ def _placed_arguments(entries):
     return list(dict.fromkeys(roots)), arguments
 
 
+def _yielded(entries, held):
+    """``entries`` ((type id, of), as ``_placed_arguments`` takes them) with
+    each type argument that its generic holds in no field of its own taken
+    as a root: a generic whose fields never hold that type parameter (only
+    its methods return it, ``ApiResponse<T> { raw: Response; value():
+    Promise<T> }``) is a handle on the value, not the document, so the
+    document is the argument. ``held(generic id)`` gives the positions the
+    generic's own fields hold, None when that is not known (then the
+    argument stays with its generic)."""
+    present = {i for i, _ in entries}
+    found = []
+    for type_id, of in entries:
+        if of is not None and of[0] in present and of[0] != type_id:
+            positions = held(of[0])
+            if positions is not None and of[1] not in positions:
+                of = None
+        found.append((type_id, of))
+    return found
+
+
+def _script_type_parameters_held(compiler, definitions):
+    """``held`` for ``_yielded``: the type parameter positions the fields of
+    a TypeScript declaration hold, from the compiler's facts; None for any
+    other declaration, or one that extends another (whose fields may hold
+    what it passes on)."""
+    fields = defaultdict(list)
+    for (file, name, line), members in compiler.fields.items():
+        fields[(file, name)].append((line, members))
+    cache = {}
+
+    def held(type_id):
+        if type_id in cache:
+            return cache[type_id]
+        definition = definitions.get(type_id)
+        found = None
+        if definition is not None and definition.file.endswith(_SCRIPT_SUFFIXES):
+            name = definition.symbol.rsplit(".", 1)[-1]
+            found = set()
+            for line, members in fields.get((definition.file, name), ()):
+                if not definition.line <= line <= definition.end_line:
+                    continue
+                if any(member[0] is None for member in members):
+                    found = None
+                    break
+                for positions in compiler.field_parameters.get(
+                    (definition.file, name, line), {}
+                ).values():
+                    found.update(positions)
+        cache[type_id] = found
+        return found
+
+    return held
+
+
 def _carry_field_types(
     roots,
     edges,
@@ -9580,8 +9637,15 @@ class ServiceContractTool(AnalysisTool):
         replies_of = defaultdict(list)
         for route_name, request, found, rule, of in client_replies_found["links"]:
             replies_of[(route_name, request.id)].append((request, found, rule, of))
+        held = (
+            (lambda _: None)
+            if scripts is None
+            else _script_type_parameters_held(scripts.compiler, definitions)
+        )
         for (route_name, _), replies in replies_of.items():
-            roots, arguments = _placed_arguments([(f, of) for _, f, _, of in replies])
+            roots, arguments = _placed_arguments(
+                _yielded([(f, of) for _, f, _, of in replies], held)
+            )
             for request, found, rule, _ in replies:
                 if found in roots:
                     carry(
