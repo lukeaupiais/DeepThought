@@ -6,7 +6,7 @@ import { RequestPath } from './RequestPath';
 import type { FocusBox } from './focus';
 import { shortName } from './names';
 import { overlayAt, overlayWords } from './Overlay';
-import { contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
+import { contractKindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
 
 const SHOWN = 3;
 
@@ -153,26 +153,16 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!lens)
     return (
-      <>
-        <h2 className="dt-panel-title">{opening ?? path.split('/').pop()}</h2>
-        <p className="dt-muted dt-small">reading…</p>
-        <Skeleton name={opening ?? `${path.split('/').pop()}:${line}`} width={width} />
-      </>
+      <Skeleton name={opening ?? `${path.split('/').pop()}:${line}`} width={width} />
     );
   const { here, flow, coupling } = lens;
   if (following && trail) {
-    const parts = new Set(trail.legs.flatMap((l) => [l.from.id, l.to.id]));
     return (
       <>
-        <h2 className="dt-panel-title">Follow this request</h2>
-        <p className="dt-muted dt-small">
-          from {here.name} · {place(here.file, here.line)} · {trail.legs.length} call{trail.legs.length === 1 ? '' : 's'} to {Math.max(0, parts.size - 1)} part
-          {parts.size === 2 ? '' : 's'}
-        </p>
-        <RequestPath view={trail} goTo={goTo} />
-        <button type="button" className="dt-openbar" onClick={() => setFollowing(false)}>
-          Back to the code ↑
+        <button type="button" className="dt-icon-btn" aria-label="Back to the code" title="Back to the code" onClick={() => setFollowing(false)}>
+          ←
         </button>
+        <RequestPath view={trail} goTo={goTo} />
       </>
     );
   }
@@ -269,10 +259,6 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
   const entry = impact && impact !== 'loading' ? impactRows(impact) : null;
   return (
     <>
-      <h2 className="dt-panel-title">{here.name}</h2>
-      <p className="dt-muted dt-small">
-        {kindWords(here.kind ?? '').toLowerCase()} · {place(here.file, here.line)}
-      </p>
       <Focused
         boxes={[...boxes, ...ghosts] as never}
         lines={lines as never}
@@ -283,7 +269,6 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
         tapOpens
         marks={places || overlay ? planMarks : undefined}
         notes={places || overlay ? { [hereId]: decided || proposed.length ? [{ role: decided && decided.role !== 'change' ? decided.role : 'changed', reason: decided?.reason || (proposed.length ? overlayWords(proposed[0]) : null) }] : [] } : undefined}
-        note={tests > 0 ? `${tests} test${tests === 1 ? '' : 's'} call it` : undefined}
         onOpen={(b) => {
           const p = b as unknown as { file?: string | null; line?: number | null; name: string };
           if (p.file && p.line) goTo(p.file, p.line, p.name);
@@ -313,9 +298,6 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
             </button>
           ))}
         </section>
-      )}
-      {!flow.callers.count && !flow.callees.count && (
-        <p className="dt-muted dt-small">Nothing in the graph calls it, and it calls nothing stored.</p>
       )}
       <section className="dt-code-section">
         <h3>

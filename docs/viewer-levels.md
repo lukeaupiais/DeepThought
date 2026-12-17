@@ -24,10 +24,9 @@ points:
 
 ## Levels
 
-The side panel shows one picture at a time, at one of five levels. A path
-trail at the top names where you are (`System › checkout area › checkout ›
-src/`); every step above the current one is one tap away, and a back button
-returns to the last picture:
+The side panel shows one picture at a time, at one of five levels. The
+panel is a stack of bands, one per level the place in view has (System,
+Area, Service, Folder or File, Code), described below under "Strata":
 
 | Level   | Shows                                                          | Read from |
 |---------|----------------------------------------------------------------|-----------|
@@ -37,14 +36,27 @@ returns to the last picture:
 | Folder  | the files of one folder                                        | `/api/view/inside?path=` |
 | Code    | the declaration at the cursor: callers, calls, shared data, impact | `/api/lens` |
 
-Going up keeps the box that holds the cursor highlighted. Clicking a box
-goes down into it. A slim bar at the foot of the panel opens the box in the
-middle of the picture (the one that holds the cursor, else the busiest one
-that has code), named on the bar with its size (`Open src/ ↓ · 46 files`),
-from the system down to a folder, a file and one declaration. A part with
-no code of its own (an image, a store declared only in deploy files) opens
-into the busiest part linked to it that has. The panel either follows the
-cursor or holds still.
+### Strata
+
+The panel lays its levels out as stacked bands. Each band is one row: the
+level's word and the names at that level, with the one on the path to the
+place in view outlined (the areas of the system; the running parts of the
+area; the folders and files at the top of the part; the declarations of
+the file). The band of the level shown opens under its row with the
+picture. Tapping a band's word goes to that level; tapping a name goes
+into that place. The name on the path keeps everything below it, so going
+up and down again comes back to the same code; any other name starts
+afresh below its level. In a narrow pane a tap on a box in the picture goes
+into it. The panel carries no titles, captions or hints: the bands say
+where you are and the picture says what is there.
+
+The panel follows the editor's cursor: a line opens at the lowest level
+where its links leave their box (`/api/open`). The pin on the first band
+holds the panel still while the cursor moves. Colours come from the host's
+theme (the editor's in VS Code). On a wide screen the picture keeps a side
+column with what the box in the middle serves, calls and uses, and a move
+into it; a part with no code of its own (an image, a store declared only in
+deploy files) opens into the busiest part linked to it that has.
 
 While the next picture loads, the box being opened is drawn in the middle
 at once with grey places for its neighbours, and the picture Open would
@@ -56,9 +68,9 @@ what leads into it in one row above, what it leads to in a row below and
 one more step down from those, at most three boxes to a row. Names are
 shown in full: a long name wraps between words, then after a slash, dash,
 dot or before a capital inside a word, and a row grows as tall as its
-tallest box. One row under the picture says what is left out of it (`15
-more`, which lists them; picking one makes it the focus; `1 test box
-hidden`) and holds Edit. A line runs straight down
+tallest box. What a picture leaves out is still a tap away as a name in
+its level's band. A small pencil at the corner of a picture arranges it
+(rename, hide or pin boxes). A line runs straight down
 wherever its two boxes share some width, and bends only where they share
 none; with more than one box above or below, the focus spans the picture so
 every line drops straight into it. Boxes outside the part in
@@ -72,9 +84,8 @@ another part is drawn as a line to (or from) that part, named by the
 contract (`PlaceOrder · gRPC`, `POST /orders`); a contract nothing else in
 the repository uses keeps a box of its own, and links that only carry a
 contract's generated types are left out. Boxes that hold only test files
-(by the same path rules the impact walk uses) are counted under the picture,
-not drawn, and the code level counts the tests that call a declaration
-instead of drawing them.
+(by the same path rules the impact walk uses) are not drawn, and neither
+are the tests that call a declaration.
 
 **Flows** (`/api/view/flows`): under the service picture, what the part
 does, one flow per entry. An entry handles a route or method, consumes a
@@ -112,9 +123,7 @@ what it is and never from its name: ● a running part, with the language of
 its build manifest (Go, JS, Py); ⛁ a store (a data-layer part with no code
 here, or a table or column contract); ≡ a queue or topic; ⇄ a route or
 method; ▯ a file; ƒ a function or method. Stores and topics are drawn as
-drums, and a dashed box marked ↗ sits outside the part in view. A one-line
-key shows under the first picture and folds into the "?" on the trail after
-the first move.
+drums, and a dashed box marked ↗ sits outside the part in view.
 
 At the code level, **If this stops working** lists each entry point the
 impact walk reaches as a row (⇄ a route or RPC handler with what it serves,
@@ -216,10 +225,11 @@ map and the contract roles of the code inside each component:
    busiest first (`api, worker, mailer +3`); an area of one box is named by
    that box, unless a declaration names it.
 
-   Under the system picture one line says where the areas come from and
-   how many of the runtime lines between parts stay inside one area
-   (`Areas by owners declared in CODEOWNERS; 64% of lines stay inside an
-   area.`), and **Group by** offers the other groupings that group the
+   On a wide screen a picker above the system picture offers the other
+   groupings (its tooltip says where the areas come from and how many of
+   the runtime lines between parts stay inside one area, such as `Areas by
+   owners declared in CODEOWNERS; 64% of lines stay inside an area.`): it
+   offers the groupings that group the
    parts: owners, namespaces, Compose profiles, folders, and the runtime
    links alone (areas found by modularity over the lines, every one marked
    suggested). Comparing the share of lines inside shows where the declared
