@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
+from pathlib import Path
 import functools
 import hashlib
 import json
@@ -254,9 +255,13 @@ def _reached(plan):
             peers = r["statement"]["kind"] == "peers"
             own = r.get("asked") == "input" or r.get("hands_on")
             gkey = json.dumps(
+                # A caller missing a new input is one question, whatever
+                # step or input asks it.
+                ["input", r["id"]]
+                if r.get("asked") == "input" and not r.get("source")
                 # What new code will use is one question per piece, wherever
                 # its users are.
-                [r["step"], r["statement"]["kind"], r.get("via") or ""]
+                else [r["step"], r["statement"]["kind"], r.get("via") or ""]
                 + ([] if peers else [_area(place)])
                 # Calls that give the part and calls that leave it out are
                 # decided apart.
@@ -872,6 +877,7 @@ async def _missing_inputs_of(plan, session):
                 wanted.append((c["id"], str(c["name"]), at))
     rows = []
     for step, name, at in wanted:
+        absent = await _when_absent(plan, facts, at, name)
         statement = {"kind": "input", "part": name, "engine": True}
         asked, listed, seen, frontier = [], [], set(at), dict(at)
         # Callers that hand the value on, and those some caller above gives
@@ -971,8 +977,62 @@ async def _missing_inputs_of(plan, session):
         # questions they make.
         questions = {a.get("source") or a["id"] for a in asked}
         flag = "input" if len(questions) <= PEERS_ASKED else None
-        rows += [r | {"asked": flag} for r in asked] + listed
-    return rows
+        rows += [r | {"asked": flag, "absent": absent} for r in asked] + listed
+    return _one_question_a_place(rows)
+
+
+def _one_question_a_place(rows):
+    """A caller missing several new inputs is one question naming them all."""
+    first, out = {}, []
+    for r in rows:
+        if r.get("asked") != "input" or r.get("source"):
+            out.append(r)
+            continue
+        kept = first.get(r["id"])
+        if kept is None:
+            first[r["id"]] = r
+            out.append(r)
+        elif r["statement"]["part"] not in kept["gives"]:
+            kept["gives"] += f"; and {r['gives']}"
+    for r in out:
+        if r.get("absent"):
+            r["gives"] += f" ({r['absent']})"
+        r.pop("absent", None)
+    return out
+
+
+async def _when_absent(plan, facts, at, name):
+    """What the code that depends on ``name`` does without it, read from the
+    working copy where the server has one (the code being written), else
+    from the indexed code: ``without it, ... at file:line``, or None."""
+    workspace = getattr(plan["service"], "workspace", None)
+    files = sorted(
+        {f.get("file") for i, f in facts.items() if i in at and f.get("file")}
+    )
+    for file in files:
+        text = None
+        if workspace:
+            try:
+                text = await asyncio.to_thread(
+                    (Path(workspace) / file).read_text, errors="replace"
+                )
+            except OSError:
+                text = None
+        if text is None:
+            text = next(
+                (
+                    f.get("code")
+                    for i, f in facts.items()
+                    if i in at and f.get("file") == file
+                ),
+                None,
+            )
+        found = st.when_absent(text or "", name)
+        if found:
+            line, words = found
+            where = f"{file}:{line}" if workspace else file
+            return f"without it, {words} at {where}"
+    return None
 
 
 def _handed(value_from, position):
