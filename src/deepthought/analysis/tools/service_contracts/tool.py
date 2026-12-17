@@ -5699,6 +5699,12 @@ def _byte_offset(content, line, column):
     return at + column
 
 
+# A SCIP symbol of a type (``.../Name#``) and of a member of one
+# (``.../Name#member.``).
+_INDEX_TYPE = re.compile(r"(?:^|[/#.])(`[^`]+`|[^/#.`\s]+)#$")
+_INDEX_MEMBER = re.compile(r"^(.*#)(`[^`]+`|[^#./()`:\s]+)\.$")
+
+
 def _typed_call_start(tree, request, at):
     """The byte where the compiler starts the request's call: the call at
     ``at``, or the call the request's URL, found at ``at``, is passed to as
@@ -11243,6 +11249,36 @@ class ServiceContractTool(AnalysisTool):
             return mapping[0]
 
         mapping = []
+        index_members = []
+
+        def derived(definition):
+            """[(member, file, line)] the index names as members of the
+            type ``definition`` declares (``Type#member.``)."""
+            if not index_members:
+                types, members = defaultdict(set), defaultdict(list)
+                for index, _ in scip_indexes:
+                    for d in index.definitions:
+                        native = d.native_id or ""
+                        if native.startswith("local "):
+                            continue
+                        if native.endswith("#"):
+                            name = _INDEX_TYPE.search(native)
+                            if name:
+                                types[(d.file, name[1].strip("`"))].add(native)
+                            continue
+                        member = _INDEX_MEMBER.search(native)
+                        if member:
+                            members[member[1]].append(
+                                (member[2].strip("`"), d.file, d.line)
+                            )
+                index_members.append((types, members))
+            types, members = index_members[0]
+            symbols = types.get(
+                (definition.file, definition.symbol.rsplit(".", 1)[-1]), ()
+            )
+            if len(symbols) != 1:
+                return []
+            return members.get(next(iter(symbols)), [])
 
         def members_of(definition, sending, bases_of, client=False):
             language, content, tree = parsed.get(definition.file, (None, None, None))
@@ -11271,6 +11307,17 @@ class ServiceContractTool(AnalysisTool):
                 place(definition, (definition.id,))[3] if tree is not None else None,
                 resolver(definition.file),
             )
+            if found is not None and not found[0] and scip_indexes:
+                # A type that writes no members of its own: those the index
+                # names as its members (properties of an object literal the
+                # compiler works the type out from, as for a class built
+                # from a schema object).
+                extra = [
+                    (member, line, member, file)
+                    for member, file, line in derived(definition)
+                ]
+                if extra:
+                    found = (extra, found[1])
             names = (
                 mapped().get((definition.file, definition.line, sending))
                 if client and found is not None

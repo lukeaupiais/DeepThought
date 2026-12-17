@@ -16,8 +16,14 @@ own symbol and a term descriptor), so the declaration becomes a field of
 the alias and every read or write of it, in any file, names it. Occurrences
 the indexer did not write are not added, and a name the indexer gave a
 global symbol is left as it is.
+
+A property of an object literal that the checker makes a member of a
+type (a class built from a schema object, ``type T = Infer<typeof s>``)
+and every name resolving to it take the symbol the property would have as
+that type's member (``Type#name.``) the same way (``_name_derived``).
 """
 
+from collections import defaultdict
 import re
 import subprocess
 
@@ -89,7 +95,7 @@ def name_members(index, directory, prefix, *, timeout=1800):
         for d in index.documents
         if d.relative_path.startswith(lead)
     }
-    found = literal_members(directory, list(documents), timeout=timeout)
+    found, derived, reads = literal_members(directory, list(documents), timeout=timeout)
     aliases = {}
     for document_path, document in documents.items():
         for occurrence in document.occurrences:
@@ -132,7 +138,65 @@ def name_members(index, directory, prefix, *, timeout=1800):
                         document.symbols.add(symbol=symbol)
                         added[symbol] = True
                 break
-    return {"members": declared, "occurrences": renamed}
+    fields = _name_derived(documents, derived, reads, aliases)
+    return {"members": declared, "occurrences": renamed, **fields}
+
+
+def _name_derived(documents, derived, reads, aliases):
+    """Give each object literal property the checker makes a member of a
+    type (``derivedMembers``), and each name it resolves to that property,
+    the symbol the property would have as that type's member
+    (``Type#name.``), so the property becomes a field of the type and every
+    read of it names it. Occurrences are renamed by place: the indexer may
+    give properties of one name in several literals of a file one symbol.
+    A property several types take their members from is named under the
+    first of them, by file and line."""
+    owners = {}
+    for item in derived:
+        owner = item["owner"]
+        key = (item["file"], item["line"], item["character"])
+        place = (owner["file"], owner["line"], owner["character"])
+        owners.setdefault(key, (item["name"], item["end"], set()))[2].add(place)
+    symbols = {}
+    for key, (name, end, places) in owners.items():
+        owner = aliases.get(min(places))
+        if owner is not None:
+            symbols[key] = (owner + _term(name), end)
+    places = defaultdict(list)
+    for (file, line, character), (symbol, end) in symbols.items():
+        places[file].append((line, character, end, symbol, True))
+    for item in reads:
+        found = symbols.get(
+            (item["of"]["file"], item["of"]["line"], item["of"]["character"])
+        )
+        if found is not None:
+            places[item["file"]].append(
+                (item["line"], item["character"], item["end"], found[0], False)
+            )
+    renamed = 0
+    for file, wanted in places.items():
+        document = documents.get(file)
+        if document is None:
+            continue
+        at = {}
+        for occurrence in document.occurrences:
+            if _start(occurrence)[0] == _end(occurrence)[0]:
+                at.setdefault((*_start(occurrence), _end(occurrence)[1]), []).append(
+                    occurrence
+                )
+        known = {information.symbol for information in document.symbols}
+        for line, character, end, symbol, declares in wanted:
+            for occurrence in at.get((line, character, end), ()):
+                if bool(occurrence.symbol_roles & 1) != declares:
+                    continue
+                if occurrence.symbol.endswith("#") or occurrence.symbol == symbol:
+                    continue
+                occurrence.symbol = symbol
+                renamed += 1
+                if declares and symbol not in known:
+                    document.symbols.add(symbol=symbol)
+                    known.add(symbol)
+    return {"derived_members": len(symbols), "derived_occurrences": renamed}
 
 
 def _run(index, directory, prefix, timeout):
@@ -148,4 +212,4 @@ def _run(index, directory, prefix, timeout):
 
 
 # Raise the version when the pass names more or other members.
-INDEX_PASS = IndexPass("typescript.literal_members", "scip-typescript", _run, 1)
+INDEX_PASS = IndexPass("typescript.literal_members", "scip-typescript", _run, 4)

@@ -591,6 +591,26 @@ fields, with 53 reads and 50 writes joined to them; a member whose alias
 also names a type the checker cannot resolve (an ungenerated client) is
 unknown to it and stays local.
 
+A property of an object literal that a type takes its members from is a
+field of that type too. The checker works such members out from the
+value (a class built from a schema object, `class D extends
+toClass(schema)`, or `type T = Infer<typeof schema>`, whichever library
+makes the schema): the property is the member's declaration. In the same
+`literal-members` pass, which loads the ES5 library so the standard
+utility types these inferences go through resolve, the checker lists
+each class, interface and alias whose members are declared by such
+properties, and every name it resolves to one; those occurrences take the
+symbol the property has as a member of the type (`D#ids.`), by place,
+since scip-typescript may give same-named properties of several literals
+in a file one symbol. A property several types take from one schema is
+named under the first of them by file and line. The field's owner is the
+type its symbol names when the property sits outside the type's own
+declaration. A type that writes no members of its own travels under the
+names of the members the index gives it. On an untuned NestJS
+application 1,444 schema properties become fields and its client and
+server field pairs go from 14 to 1,518; on a second untuned application
+300 become fields, with 2,571 reads in 284 files joined to them.
+
 A TypeScript constructor parameter property (`constructor(private readonly
 store: Store)`) is a field too: scip-typescript names it as the
 constructor's parameter (``T#`<constructor>`().(store)``), and it is read as

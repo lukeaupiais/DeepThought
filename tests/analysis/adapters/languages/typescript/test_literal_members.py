@@ -91,7 +91,8 @@ class LiteralMembersTest(unittest.TestCase):
                 ("types.ts", 4, 2, name, 1),
             ],
         )
-        self.assertEqual(counts, {"members": 1, "occurrences": 4})
+        self.assertEqual(counts["members"], 1)
+        self.assertEqual(counts["occurrences"], 4)
         types = next(d for d in built.documents if d.relative_path == "types.ts")
         self.assertEqual([s.symbol for s in types.symbols], [name])
 
@@ -114,3 +115,87 @@ class LiteralMembersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Types the checker works out from object literals: a class built from a
+# schema object by a generic function, one built from a literal written in
+# its own declaration, and an alias inferred from the schema's type.
+DERIVED_FILES = {
+    "tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["*.ts"]}',
+    "schema.ts": """type Shape = Record<string, unknown>;
+type Infer<S> = { [K in keyof S]: S[K] };
+declare function model<S extends Shape>(shape: S): new () => Infer<S>;
+const schema = {
+  ids: [] as string[],
+};
+export class Bulk extends model(schema) {}
+export class Inline extends model({
+  id: "",
+}) {}
+export type Alias = Infer<typeof schema>;
+export class Other extends model({ ids: 1 }) {}
+""",
+    "read.ts": """import { Bulk } from "./schema";
+export const ids = (bulk: Bulk) => bulk.ids;
+""",
+}
+
+SCHEMA = PREFIX + "`schema.ts`/"
+DERIVED_OCCURRENCES = [
+    ("schema.ts", 4, 2, 5, SCHEMA + "ids0:", 1),
+    ("schema.ts", 6, 13, 17, SCHEMA + "Bulk#", 1),
+    ("schema.ts", 7, 13, 19, SCHEMA + "Inline#", 1),
+    ("schema.ts", 8, 2, 4, SCHEMA + "id0:", 1),
+    ("schema.ts", 10, 12, 17, SCHEMA + "Alias#", 1),
+    # The indexer gives this literal's property the schema's symbol.
+    ("schema.ts", 11, 13, 18, SCHEMA + "Other#", 1),
+    ("schema.ts", 11, 35, 38, SCHEMA + "ids0:", 1),
+    ("read.ts", 1, 40, 43, SCHEMA + "ids0:", 0),
+]
+
+
+@needs_typescript
+class DerivedMembersTest(unittest.TestCase):
+    def test_literal_properties_are_named_as_members_of_their_type(self):
+        built = scip_pb2.Index()
+        documents = {}
+        for file, line, start, end, symbol, roles in DERIVED_OCCURRENCES:
+            if file not in documents:
+                documents[file] = built.documents.add(relative_path=file)
+            documents[file].occurrences.add(
+                symbol=symbol, range=[line, start, end], symbol_roles=roles
+            )
+        documents["schema.ts"].symbols.add(symbol=SCHEMA + "ids0:")
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in DERIVED_FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            counts = name_members(built, directory, "")
+        found = sorted(
+            (d.relative_path, o.range[0], o.symbol)
+            for d in built.documents
+            for o in d.occurrences
+            if o.symbol.endswith(".")
+        )
+        # The schema's property is named under the first type built from
+        # it; the literal written in a class's declaration under that class.
+        self.assertEqual(
+            found,
+            [
+                ("read.ts", 1, SCHEMA + "Bulk#ids."),
+                ("schema.ts", 4, SCHEMA + "Bulk#ids."),
+                ("schema.ts", 8, SCHEMA + "Inline#id."),
+                ("schema.ts", 11, SCHEMA + "Other#ids."),
+            ],
+        )
+        self.assertEqual(
+            sorted(s.symbol for s in documents["schema.ts"].symbols),
+            [
+                SCHEMA + "Bulk#ids.",
+                SCHEMA + "Inline#id.",
+                SCHEMA + "Other#ids.",
+                SCHEMA + "ids0:",
+            ],
+        )
+        self.assertEqual(
+            (counts["derived_members"], counts["derived_occurrences"]), (3, 4)
+        )

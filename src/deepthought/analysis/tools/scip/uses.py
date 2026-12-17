@@ -1043,6 +1043,17 @@ def bind_uses(result: AnalysisResult, indexes, root):
         if parameter and not _parameter_property(text, column):
             return None
         owner = innermost(scip.file, scip.line, column, TYPE_KINDS)
+        if owner is None and not parameter:
+            # Declared outside the type that holds it (a property of an
+            # object literal the type is built from): the type its
+            # symbol names.
+            owners = {
+                found.id: found
+                for d in view.definitions.get((native[: match.start() + 1],), ())
+                for found in (declaration(d, view),)
+                if found is not None and found.kind in TYPE_KINDS
+            }
+            owner = next(iter(owners.values())) if len(owners) == 1 else None
         if owner is None:
             return None
         key = (owner.id, scip.native_id)
