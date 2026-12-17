@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "deepthought": {
+      "command": "${DEEPTHOUGHT_MCP:-deepthought-mcp}",
+      "env": {
+        "DEEPTHOUGHT_NEO4J_URI": "${DEEPTHOUGHT_NEO4J_URI}",
+        "DEEPTHOUGHT_NEO4J_PASSWORD": "${DEEPTHOUGHT_NEO4J_PASSWORD}",
+        "DEEPTHOUGHT_NEO4J_USER": "${DEEPTHOUGHT_NEO4J_USER:-neo4j}",
+        "DEEPTHOUGHT_NEO4J_DATABASE": "${DEEPTHOUGHT_NEO4J_DATABASE:-neo4j}"
+      }
+    }
+  }
+}
