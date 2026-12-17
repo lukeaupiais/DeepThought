@@ -9,6 +9,9 @@ receipt (a ``status`` and ``reason`` when it could not run; the index is
 then kept as the indexer wrote it). ``indexer`` names the indexer whose
 indexes it corrects. Raise ``version`` when what the pass changes
 changes: an index kept from an older version is made again.
+``share(files)``, when given, is a context manager the indexer's runs over
+parts of ``files`` (``indexers._index_in_parts``) run inside: the pass may
+do once there what each part would otherwise do again.
 """
 
 from collections.abc import Callable
@@ -25,6 +28,7 @@ class IndexPass:
     indexer: str
     run: Callable
     version: int
+    share: Callable | None = None
 
 
 def index_passes(indexer):

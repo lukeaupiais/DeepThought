@@ -343,6 +343,45 @@ class IndexersTest(unittest.TestCase):
         # The workspace-wide run and its parts share one install.
         self.assertEqual(install.call_count, 1)
 
+    def test_parts_run_inside_the_passes_shared_context(self):
+        from contextlib import contextmanager
+
+        from deepthought.analysis.tools.scip.contributions import IndexPass
+
+        entered = []
+        inside = []
+
+        @contextmanager
+        def share(files):
+            entered.append(sorted(files))
+            inside.append(True)
+            try:
+                yield
+            finally:
+                inside.pop()
+
+        def run(spec, root, out, *, files, **options):
+            self.assertEqual(inside, [True])
+            self.assertNotIn("shared_passes", options)
+            return indexers.IndexRun(spec.name, "1", ("typescript",), "indexed")
+
+        files = [f"src/f{n}.ts" for n in range(6)]
+        with (
+            mock.patch.object(
+                indexers,
+                "index_passes",
+                return_value=[IndexPass("p", "scip-typescript", None, 1, share=share)],
+            ),
+            mock.patch.object(indexers, "run_indexer", side_effect=run),
+            mock.patch.object(indexers, "PART_FLOOR", 1),
+        ):
+            runs = indexers._index_in_parts(
+                indexers.INDEXERS["scip-typescript"], self.root, self.out, files
+            )
+        self.assertGreater(len(runs), 1)
+        self.assertEqual(entered, [files])
+        self.assertEqual(inside, [])
+
     def test_a_file_one_part_crashes_on_is_left_out_of_every_later_part(self):
         self.fake("scip-python")
         (self.root / "top.py").write_text("x = 1\n")

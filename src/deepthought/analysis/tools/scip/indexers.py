@@ -12,7 +12,7 @@ TypeScript-only v1 profile.
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import dataclasses
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -2903,6 +2903,22 @@ def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **opt
                 probes=SharedProbes(Path(copy) / "fixture-probes"),
                 **options,
             )
+    if not depth and "shared_passes" not in options:
+        with ExitStack() as stack:
+            for index_pass in index_passes(spec.name):
+                if index_pass.share is not None:
+                    stack.enter_context(index_pass.share(files))
+            return _index_in_parts(
+                spec,
+                root,
+                directory,
+                files,
+                depth=depth,
+                project=project,
+                shared_passes=True,
+                **options,
+            )
+    options.pop("shared_passes", None)
     plan = _parts(files, most, spec.name == "scip-python")
     if depth and len(plan) < 2:
         # Nothing smaller to index: the part that failed stays failed.
