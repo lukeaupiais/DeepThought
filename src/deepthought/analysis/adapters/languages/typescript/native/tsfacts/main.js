@@ -187,10 +187,15 @@ function configs() {
 
 // Members whose value is sent (a router library's reply object's
 // json(body), or its body property assigned), as JSON {"methods": [...],
-// "properties": [...]}: argv[7]. Their values are typed as sent() reads.
+// "properties": [...], "received": [[path, argument], ...]}: argv[7].
+// Their values are typed as sent() reads. "received" are the member paths
+// a request object holds its body at (req.body; with the string argument
+// of a last method call, c.req.valid("json")): those expressions are typed
+// too (received()).
 const sentMembers = JSON.parse(process.argv[7] || "{}");
 const SENT_METHODS = new Set(sentMembers.methods || []);
 const SENT_PROPERTIES = new Set(sentMembers.properties || []);
+const RECEIVED = sentMembers.received || [];
 
 // Only names resolve; nothing is emitted or type-checked in full, and no
 // @types package is loaded. Of the default library only ES5 and promises
@@ -2024,6 +2029,63 @@ function declaredTypes(program, checker, file, offset, out) {
     }
     return undefined;
   }
+  // A request body read through a member path of RECEIVED (`req.body`,
+  // `c.req.valid("json")`): the expression typed for it, the read itself
+  // or, where the code says what it is, the cast around it (`req.body as
+  // T`) or the variable declared with a written type it initializes
+  // (`const b: T = req.body`); else undefined.
+  function received(node) {
+    if (RECEIVED.length === 0) return undefined;
+    const members = (expression) => {
+      const path = [];
+      while (ts.isPropertyAccessExpression(expression)) {
+        path.unshift(expression.name.text);
+        expression = expression.expression;
+      }
+      return ts.isIdentifier(expression) ? path : null;
+    };
+    const same = (a, b) => a.length === b.length && a.every((m, i) => m === b[i]);
+    const matched = RECEIVED.some(([path, argument]) => {
+      if (argument === null) {
+        if (!ts.isPropertyAccessExpression(node)) return false;
+        if (ts.isCallExpression(node.parent) && node.parent.expression === node) return false;
+        const found = members(node);
+        return found !== null && same(found, path);
+      }
+      if (!ts.isCallExpression(node) || node.arguments.length !== 1) return false;
+      const given = node.arguments[0];
+      const found = members(node.expression);
+      return (
+        found !== null &&
+        same(found, path) &&
+        ts.isStringLiteralLike(given) &&
+        given.text === argument
+      );
+    });
+    if (!matched) return undefined;
+    let typed = node;
+    while (
+      typed.parent &&
+      (ts.isAsExpression(typed.parent) ||
+        ts.isSatisfiesExpression(typed.parent) ||
+        ts.isParenthesizedExpression(typed.parent) ||
+        ts.isNonNullExpression(typed.parent) ||
+        ts.isAwaitExpression(typed.parent))
+    ) {
+      typed = typed.parent;
+    }
+    const holder = typed.parent;
+    if (
+      holder &&
+      ts.isVariableDeclaration(holder) &&
+      holder.initializer === typed &&
+      holder.type &&
+      ts.isIdentifier(holder.name)
+    ) {
+      return holder.name;
+    }
+    return typed;
+  }
   // The 1-based line of a node's start.
   function lineOf(node) {
     return file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
@@ -2117,20 +2179,24 @@ function declaredTypes(program, checker, file, offset, out) {
     ) {
       fields(node);
     }
+    // A value sent is typed at its own place; a request body read at the
+    // read, typed as received() says.
     const value = sent(node);
-    if (value) {
+    const read = value ? undefined : received(node);
+    if (value || read) {
       const found = [];
       unresolved = 0;
       try {
-        carried(value, 0, found);
+        carried(value || read, 0, found);
       } catch (error) {
         unresolved += 1;
       }
+      const at = value || node;
       if (found.length > 0 || unresolved > 0) {
         emit({
           file: out,
-          start: offset(value.getStart(file)),
-          end: offset(value.end),
+          start: offset(at.getStart(file)),
+          end: offset(at.end),
           types: found,
           unresolved,
         });
