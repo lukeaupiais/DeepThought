@@ -238,7 +238,7 @@ def compose_arguments(root, project):
 
             try:
                 value = yaml.safe_load(yaml.serialize(node))
-            except yaml.YAMLError:
+            except (yaml.YAMLError, ValueError):
                 continue
             items = _command_items(value)
             if not items:
@@ -438,7 +438,7 @@ def _load_nodes(path):
     try:
         text = path.read_text(encoding="utf-8")
         return [n for n in yaml.compose_all(text, Loader=yaml.SafeLoader)]
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
         return []
 
 
@@ -709,7 +709,7 @@ def _config_values(text):
         # The JSON a Go program writes escapes PLACEHOLDER as \u0000, which
         # YAML does not read raw.
         parsed = yaml.safe_load(text.replace(PLACEHOLDER, _UNFIXED_LABEL))
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         parsed = None
     if isinstance(parsed, (dict, list)):
         return [
@@ -1040,7 +1040,7 @@ def repository_settings(root, facts, manifests):
             documents = list(
                 yaml.safe_load_all((root / file).read_text(encoding="utf-8"))
             )
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
             continue
         settings += kubernetes_settings(file, documents, manifest_locator(file, nodes))
     return settings
@@ -1073,7 +1073,7 @@ def repository_configs(root, facts, manifests):
             documents = list(
                 yaml.safe_load_all((root / file).read_text(encoding="utf-8"))
             )
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
             continue
 
         def place(index, file=file, nodes=nodes):
@@ -1120,7 +1120,7 @@ def repository_arguments(root, facts, manifests):
             documents = list(
                 yaml.safe_load_all((root / file).read_text(encoding="utf-8"))
             )
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
             continue
 
         def place(index, path, file=file, nodes=nodes):

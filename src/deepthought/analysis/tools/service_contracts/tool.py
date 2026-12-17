@@ -4751,7 +4751,7 @@ def _symfony_scoped_clients(root, project, cache):
     for path in sorted(directory.glob("*.y*ml")) if directory.is_dir() else ():
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
             continue
         framework = data.get("framework") if isinstance(data, dict) else None
         client = framework.get("http_client") if isinstance(framework, dict) else None

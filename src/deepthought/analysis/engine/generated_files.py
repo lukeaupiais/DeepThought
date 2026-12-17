@@ -149,7 +149,7 @@ def _configured_releases(root, paths):
             if config not in read:
                 try:
                     loaded = yaml.safe_load((root / config).read_text("utf-8"))
-                except (OSError, UnicodeDecodeError, yaml.YAMLError):
+                except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
                     loaded = None
                 named = loaded.get("yarnPath") if isinstance(loaded, dict) else None
                 read[config] = (

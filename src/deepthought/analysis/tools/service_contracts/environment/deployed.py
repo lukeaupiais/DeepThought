@@ -126,7 +126,7 @@ def kubernetes_units(root):
             continue
         try:
             sources.append((relative, list(yaml.safe_load_all(text))))
-        except yaml.YAMLError:
+        except (yaml.YAMLError, ValueError):
             continue
     sources += [(r.source, list(r.documents)) for r in rendered.renderings]
     for relative, documents in sources:

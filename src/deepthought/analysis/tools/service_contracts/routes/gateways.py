@@ -119,7 +119,7 @@ def spring_gateway_routes(path, text, file):
         return [], [GatewayUnread(file, 1, "yaml_not_installed")]
     try:
         documents = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return [], [GatewayUnread(file, 1, "yaml_not_parsed")]
     routes, unread = [], []
     for document in documents:

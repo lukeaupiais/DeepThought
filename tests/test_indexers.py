@@ -1391,3 +1391,21 @@ class ScipGoBuildTest(unittest.TestCase):
         self.assertIn(
             "golang.org/x/tools v{}.{}.{} ".format(*indexers.SCIP_GO_TOOLS), go_mod
         )
+
+
+class LineBreaksTest(unittest.TestCase):
+    def test_each_indexer_counts_lines_as_its_scanner_does(self):
+        import re
+
+        # U+2028 inside a string literal, a lone CR, then CRLF.
+        source = 'a := "x\u2028y"\rz\r\nnext'
+        lines = {
+            name: re.split(spec.line_breaks, source)
+            for name, spec in indexers.INDEXERS.items()
+        }
+        # go/token: only LF ends a line.
+        self.assertEqual(lines["scip-go"], ['a := "x\u2028y"\rz\r', "next"])
+        # The TypeScript scanner: CR, LF, CRLF, U+2028, U+2029.
+        self.assertEqual(lines["scip-typescript"], ['a := "x', 'y"', "z", "next"])
+        # Pyright: CR, LF, CRLF.
+        self.assertEqual(lines["scip-python"], ['a := "x\u2028y"', "z", "next"])

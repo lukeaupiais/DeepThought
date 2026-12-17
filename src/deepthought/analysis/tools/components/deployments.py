@@ -654,7 +654,7 @@ def _documents(text):
 
     try:
         return list(yaml.safe_load_all(text))
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return None
 
 

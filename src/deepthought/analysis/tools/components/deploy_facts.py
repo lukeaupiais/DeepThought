@@ -416,7 +416,7 @@ def _collect(root, skipped, signature, timeout):
             )
             try:
                 rendering = _rendering(source, kind, item, yaml)
-            except yaml.YAMLError as error:
+            except (yaml.YAMLError, ValueError) as error:
                 facts.errors.append((source, kind, str(error)))
                 continue
             facts.renderings.append(rendering)

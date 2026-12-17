@@ -223,7 +223,7 @@ def _load(path, yaml):
     try:
         text = path.read_text(encoding="utf-8")
         return yaml.safe_load(text), text
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
         return None, None
 
 
