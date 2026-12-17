@@ -3,7 +3,7 @@ parameter or request field a plan statement names (``plan_statements.gives``).""
 
 import unittest
 
-from deepthought.planning.statements import gives, when_absent
+from deepthought.planning.statements import gives, rebuilt_without, when_absent
 from deepthought.analysis.tools.tree_sitter.syntax import (
     extract,
     extract_call_sites,
@@ -108,6 +108,27 @@ class GivesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RebuiltWithoutTests(unittest.TestCase):
+    def test_a_record_written_out_member_by_member_drops_a_new_member(self):
+        members = {"id", "value", "operand", "target"}
+        cases = [
+            ("const f = all.map((x) => ({\n  id: x.id,\n  value: x.value,\n}));", True),
+            ("const f = all.map((x) => ({ ...x, value: norm(x.value) }));", False),
+            ("const f = { id: x.id, value: x.value, target: x.target };", False),
+            ("f = Filter(id=x.id, value=x.value, operand=x.operand)", True),
+            ("f = Filter(**x.dict(), value=1)", False),
+            ('f = {"id": x["id"], "value": x["value"]}', True),
+            ("f := Filter{id: x.id, value: x.value}", True),
+            ("run(x)", False),
+            ("const r = { id: x.id, value }", True),
+        ]
+        for text, dropped in cases:
+            with self.subTest(text=text):
+                self.assertEqual(
+                    rebuilt_without(text, "target", members), dropped, text
+                )
 
 
 class WhenAbsentTests(unittest.TestCase):

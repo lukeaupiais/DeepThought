@@ -4138,7 +4138,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         # callers are.
         repo, snapshot, names = await self.write(
             {
-                "deps.py": "class Deps:\n    zone: str = 'UTC'\n",
+                "deps.py": "class Deps:\n    zone: str = 'UTC'\n    tz: str = ''\n",
                 "build.py": "from deps import Deps\n"
                 "\n"
                 "def build(query: str, deps: Deps) -> str:\n"
@@ -4174,6 +4174,16 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 "\n"
                 "def card(q):\n"
                 "    return build(q, current_deps())\n",
+                "copy.py": "from build import build\n"
+                "from deps import Deps\n"
+                "\n"
+                "def copy_view(q, deps):\n"
+                "    fresh = Deps(zone=deps.zone, tz=deps.tz)\n"
+                "    return build(q, fresh)\n"
+                "\n"
+                "def keep_view(q, deps):\n"
+                "    same = Deps(**vars(deps))\n"
+                "    return build(q, same)\n",
             }
         )
 
@@ -4231,6 +4241,15 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("without it, it returns query at build.py:4", asked, report)
         # A caller handing on what nothing above it gives is asked itself.
         self.assertIn("relay.py:4 relay", asked, report)
+        # A caller writing a new record out member by member drops the new
+        # member: it is asked as dropping it, not as handing it on; one
+        # copying the whole record over still hands it on.
+        copied = [x for x in report["no_input"] if "copy_view" in x]
+        self.assertTrue(copied, report["no_input"])
+        self.assertIn("build a new record without resolve", copied[0])
+        kept = [x for x in report["no_input"] if "keep_view" in x]
+        self.assertTrue(kept, report["no_input"])
+        self.assertIn("hand on what gives resolve", kept[0])
         # Callers taking the value from one piece of code are one question,
         # about where it comes from.
         sourced = [x for x in report["no_input"] if "from current_deps" in x]
