@@ -53,15 +53,17 @@ from ..analysis.tools.tree_sitter import result_use as result_use_mod
 from ..analysis.tools.tree_sitter.result_use import result_use, value_flow
 
 VERDICTS = ("change", "covered", "not_same")
-# The most places outside the plan that may already use a piece new code
-# will use for those places to be asked about before green: one answer per
-# piece (its group), change them, reuse it, or rule it out. Replayed on the
-# functions 59 commits of four untuned projects (Python, Go, TypeScript) add,
-# taking every existing function each calls as what it uses: pieces with
-# at most 10 users held code the same commit also changed in 45 of 86
-# (52%), at most 33 pieces in one plan; with no limit, 58 of 139 (42%)
-# with up to 1,509 places behind them. Past 10 they stay listed, unasked.
-PEERS_ASKED = 10
+# The most places outside the plan (tests left out) that may already use a
+# piece new code will use for those places to be asked about before green:
+# one answer per piece (its group), change them, reuse it, or rule it out.
+# Replayed on the functions 59 commits of four untuned projects (Python, Go,
+# TypeScript) add, taking every existing function each calls as what it
+# uses, the share of asked pieces holding code the same commit also changed
+# stays flat as the limit rises (at most 10 users: 45 of 86, 52%; 15: 47 of
+# 89, 53%; 30: 50 of 104, 48%) and the most pieces asked in one plan barely
+# grows (33, 33, 35). With no limit it falls to 58 of 139 (42%) with up to
+# 1,509 places behind them. Past 30 they stay listed, unasked.
+PEERS_ASKED = 30
 BRANCHES = ("draft", "main")
 MAX_PLANS = 64
 
