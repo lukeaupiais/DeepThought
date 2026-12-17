@@ -3590,6 +3590,25 @@ def extract_javascript(context, nest=None, axios_imports=None):
             for c in (arguments.named_children if arguments is not None else ())
         )
 
+    def fetch_fallback(function):
+        """Whether ``function`` is ``(other || fetch)`` or ``(other ??
+        fetch)``: the global fetch unless the code is given a function to
+        call in its place, which is called as fetch."""
+        while function.type == "parenthesized_expression" and function.named_children:
+            function = function.named_children[0]
+        if function.type != "binary_expression" or b"fetch" not in content:
+            return False
+        operator = function.child_by_field_name("operator")
+        right = function.child_by_field_name("right")
+        return (
+            operator is not None
+            and text(operator, content) in ("||", "??")
+            and right is not None
+            and right.type == "identifier"
+            and text(right, content) == "fetch"
+            and context.folder.binding(right) is None
+        )
+
     stomp = stomp_names(root, content, modules) if b"tomp" in content else {}
     for node in _walk(root):
         _stomp_handshake(context, node, modules, stomp)
@@ -3840,6 +3859,7 @@ def extract_javascript(context, nest=None, axios_imports=None):
         if (
             written == "fetch"
             or (written in modules and modules[written] == _FETCH_EVENT_SOURCE)
+            or fetch_fallback(function)
             or (wrapped := fetch_wrapper(function))
         ) and positional:
             init = positional[1] if len(positional) > 1 else None
