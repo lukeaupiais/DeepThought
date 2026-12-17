@@ -34,14 +34,17 @@ def write(root, files):
 def client_side(output):
     return sorted(
         (
-            r.target_match["qualified_name"].split("::")[1],
-            r.target_match["qualified_name"].split("::")[2].rsplit(".", 1)[-1],
-            r.properties["direction"],
-            r.properties.get("via_field"),
-            r.properties["rule_id"],
-        )
-        for r in output.relationships
-        if r.type == "CARRIES" and r.properties.get("side") == "client"
+            (
+                r.target_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"].split("::")[2].rsplit(".", 1)[-1],
+                r.properties["direction"],
+                r.properties.get("via_field"),
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "CARRIES" and r.properties.get("side") == "client"
+        ),
+        key=lambda entry: tuple("" if part is None else part for part in entry),
     )
 
 
@@ -417,6 +420,28 @@ class WrappedTypeParameterReplyTests(unittest.TestCase):
                     "service-contracts.ts-field-type",
                 ),
             ],
+        )
+
+    def test_a_type_at_two_places_of_the_reply_is_followed_from_both(self):
+        # One request takes the reply as the page, another (to the same
+        # route) as the item itself: the item sits at the top of one
+        # document and in the page's items of the other.
+        files = {
+            **WRAPPED_BASE_FILES,
+            "src/base.ts": WRAPPED_BASE_FILES["src/base.ts"].replace(
+                "  getAll() {\n",
+                "  getOne() {\n"
+                "    return get<Read>(this.baseRoute);\n"
+                "  }\n"
+                "  getAll() {\n",
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertIn(
+            ("src/items.ts", "Item", "Page.items", "service-contracts.ts-field-type"),
+            {(f, t, v, r) for f, t, _, v, r in client_side(output)},
         )
 
 

@@ -5286,6 +5286,8 @@ def _fiber_endpoint(candidates, fiber_next, declarations, definitions):
 
 
 _FIELD_DEPTH = 6
+# How many places of one document a type is followed from.
+_FIELD_PLACES = 16
 
 
 def _placed_arguments(entries):
@@ -5484,6 +5486,7 @@ def _carry_field_types(
 
     added, unresolved_total = 0, 0
     counted = set()
+    places = defaultdict(int)
     for (
         labels,
         name,
@@ -5499,9 +5502,9 @@ def _carry_field_types(
         root_members = mark(
             properties, definitions.get(root_id), direction, side, root_path
         )
-        queue = [(root_id, (), root_path, root_members)]
+        queue = [(root_id, (), root_path, root_members, (root_id,))]
         while queue:
-            current, via, wire_via, holder = queue.pop(0)
+            current, via, wire_via, holder, chain = queue.pop(0)
             definition = definitions.get(current)
             if definition is None or len(via) >= _FIELD_DEPTH:
                 continue
@@ -5527,14 +5530,6 @@ def _carry_field_types(
                         if field is not None
                         else f"{owner}({target.symbol.rsplit('.', 1)[-1]})"
                     )
-                    # A type the root carries at two places of the document
-                    # (a list's page and a single item) is followed from
-                    # each.
-                    edge = (name, target_id, direction, key, side, *root_path)
-                    if edge in edges:
-                        continue
-                    edges.add(edge)
-                    path = (*via, hop)
                     travels = (
                         None
                         if wire_via is None
@@ -5547,6 +5542,28 @@ def _carry_field_types(
                         if travels[1]
                         else (*wire_via, travels[0])
                     )
+                    # A type the document holds at several places (a list's
+                    # page and a single item, two fields of one type) is
+                    # followed from each, up to _FIELD_PLACES places.
+                    edge = (
+                        name,
+                        target_id,
+                        direction,
+                        key,
+                        side,
+                        *(root_path if wire_path is None else wire_path),
+                    )
+                    # A type holding itself (directly or through others) is
+                    # not followed into itself again.
+                    if (
+                        edge in edges
+                        or target_id in chain
+                        or places[edge[:5]] >= _FIELD_PLACES
+                    ):
+                        continue
+                    edges.add(edge)
+                    places[edge[:5]] += 1
+                    path = (*via, hop)
                     properties = {
                         "direction": direction,
                         **({"body_key": key} if key else {}),
@@ -5562,7 +5579,9 @@ def _carry_field_types(
                         if wire_path is None
                         else mark(properties, target, direction, side, wire_path)
                     )
-                    queue.append((target_id, path, wire_path, members))
+                    queue.append(
+                        (target_id, path, wire_path, members, (*chain, target_id))
+                    )
                     target_labels, target_name = symbol_node(target_id)
                     added += 1
                     relationships.append(
