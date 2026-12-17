@@ -3261,6 +3261,51 @@ def _index_workspace(
             else (),
         )
 
+    def in_parts(run):
+        """The part runs of a workspace-wide run Node's heap could not
+        hold, with no room for a larger heap: its files, less those of the
+        indexer's nested projects, in parts (``_index_in_parts``)."""
+        spec = INDEXERS[run.indexer]
+        nested = [
+            module
+            for job_spec, module, _, _ in first
+            if job_spec is spec and module is not None
+        ]
+        wanted = sorted(
+            path
+            for path, language in sources.items()
+            if language in spec.languages and go_module_of(path, nested) is None
+        )
+        groups = {".": wanted}
+        if spec.name == "scip-typescript":
+            groups = {}
+            for path, project in _project_directories(root, wanted).items():
+                groups.setdefault(project, []).append(path)
+        extras = []
+        for project, chosen in sorted(groups.items()):
+            extras += _index_in_parts(
+                spec,
+                root,
+                directory,
+                chosen,
+                project=project,
+                project_name=project_name,
+                timeout=timeout,
+                environ=environ,
+                dependencies_dir=packages,
+            )
+        return extras
+
+    def index_all(jobs):
+        """An indexer's runs, then the parts of its workspace-wide run when
+        that run needs them: started as soon as the indexer's own runs are
+        done, beside the other indexers still running."""
+        done = [index(job) for job in jobs]
+        extras = [
+            in_parts(run) for run in done if run.module is None and run.heap_exhausted
+        ]
+        return done, extras
+
     # Each indexer's runs one after another (they share its installed
     # packages); different indexers side by side, each mostly waiting on a
     # compiler of its own. The runs keep their order.
@@ -3270,13 +3315,14 @@ def _index_workspace(
     if len(by_indexer) > 1:
         with ThreadPoolExecutor(max_workers=len(by_indexer)) as pool:
             indexed = {
-                name: pool.submit(lambda jobs: [index(j) for j in jobs], jobs)
-                for name, jobs in by_indexer.items()
+                name: pool.submit(index_all, jobs) for name, jobs in by_indexer.items()
             }
-            done = {name: iter(future.result()) for name, future in indexed.items()}
-        runs.extend(next(done[job[0].name]) for job in first)
+            results = {name: future.result() for name, future in indexed.items()}
     else:
-        runs.extend(index(job) for job in first)
+        results = {name: index_all(jobs) for name, jobs in by_indexer.items()}
+    done = {name: iter(result[0]) for name, result in results.items()}
+    runs.extend(next(done[job[0].name]) for job in first)
+    parted = {name: iter(result[1]) for name, result in results.items()}
     by_language = {
         language: run
         for run in runs
@@ -3302,40 +3348,15 @@ def _index_workspace(
     # given to (the smallest, when a part was split again).
     part_of = {}
     # A workspace-wide run Node's heap could not hold, with no room for a
-    # larger heap, is indexed in parts instead.
+    # larger heap, was indexed in parts instead (``in_parts``).
     for run in [r for r in runs if r.module is None and r.heap_exhausted]:
-        spec = INDEXERS[run.indexer]
-        nested = list(
-            typescript_runs if spec.name == "scip-typescript" else python_runs
-        )
-        wanted = sorted(
-            path
-            for path, language in sources.items()
-            if language in spec.languages and go_module_of(path, nested) is None
-        )
-        groups = {".": wanted}
-        if spec.name == "scip-typescript":
-            groups = {}
-            for path, project in _project_directories(root, wanted).items():
-                groups.setdefault(project, []).append(path)
-        for project, chosen in sorted(groups.items()):
-            for extra in _index_in_parts(
-                spec,
-                root,
-                directory,
-                chosen,
-                project=project,
-                project_name=project_name,
-                timeout=timeout,
-                environ=environ,
-                dependencies_dir=packages,
-            ):
-                runs.append(extra)
-                crashed_in_parts.update(extra.crashed)
-                for path in extra.part_files:
-                    part_of[path] = extra
-                for path in extra.documents:
-                    passes[path] = (extra, {"pass": "part"})
+        for extra in next(parted[run.indexer]):
+            runs.append(extra)
+            crashed_in_parts.update(extra.crashed)
+            for path in extra.part_files:
+                part_of[path] = extra
+            for path in extra.documents:
+                passes[path] = (extra, {"pass": "part"})
     # Files outside every tsconfig of the workspace get a scip-typescript
     # pass of their own, so they are compiled too.
     typescript = next(
