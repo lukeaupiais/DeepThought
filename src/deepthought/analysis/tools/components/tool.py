@@ -17,6 +17,7 @@ from . import dependencies as deps
 from . import declared_areas
 from . import deployments
 from . import environment
+from . import history
 from . import workspaces
 from .manifests import (
     COMPONENT_KINDS,
@@ -25,6 +26,7 @@ from .manifests import (
     enclosing_components,
     scan_components,
 )
+from deepthought.common.path_patterns import matches_any
 from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
 from deepthought.core.tools.contracts import (
     NodeData,
@@ -35,6 +37,18 @@ from deepthought.core.tools.contracts import (
 from deepthought.core.tools.evidence import EvidenceRule, register_rule
 from deepthought.core.tools.registry import register_tool
 
+CHANGED_WITH = "CHANGED_WITH"
+CHANGED_WITH_RULE = register_rule(
+    EvidenceRule(
+        "components.history-changed-together",
+        "resolved",
+        "Version control records commits that changed both files: git log over "
+        "the latest non-merge commits, each pair weighted 1 / (files in the "
+        "commit - 1), commits of more than 50 files left out, each file's 10 "
+        "strongest partners kept. It orders places a change reaches; it links "
+        "no code by itself.",
+    )
+)
 CONTAINS_RULE = register_rule(
     EvidenceRule(
         "components.repository-contains-manifest",
@@ -404,6 +418,38 @@ def component_name(repo_url, component):
 
 def file_name(repo_url, path):
     return f"{repo_url}::{path}::file"
+
+
+def _history(repo_path, include, exclude):
+    """``history.history_ties`` over the selected files that still exist."""
+    commits = history.read_commits(repo_path)
+    if commits is None:
+        return None
+    root = Path(repo_path)
+    present = {
+        path
+        for path in {f for files in commits for f in files}
+        if matches_any(path, include)
+        and not matches_any(path, exclude)
+        and (root / path).is_file()
+    }
+    return history.changed_together(commits, present)
+
+
+def changed_with(repo_url, ties):
+    """CHANGED_WITH between files history changed together. Only files
+    another tool puts in the graph keep them: the writer drops the rest."""
+    return [
+        RelationshipData(
+            CHANGED_WITH,
+            ["File"],
+            {"qualified_name": file_name(repo_url, a), "repo_url": repo_url},
+            ["File"],
+            {"qualified_name": file_name(repo_url, b), "repo_url": repo_url},
+            {**_evidence(CHANGED_WITH_RULE), "weight": weight, "commits": commits},
+        )
+        for (a, b), (weight, commits) in sorted(ties.items())
+    ]
 
 
 def _component_node(repo_url, component, coordinates=None):
@@ -1236,6 +1282,12 @@ class ComponentsTool(AnalysisTool):
                 for service, target, rule in deployed
             ],
         }
+        # History is an input too: new commits give a new snapshot.
+        ties = _history(self.repo_path, include, exclude)
+        identity["history"] = sorted(
+            [a, b, weight, commits]
+            for (a, b), (weight, commits) in (ties or {}).items()
+        )
         snapshot_id = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         repository = f"{repo_url}::repository"
         nodes = [
@@ -1455,6 +1507,7 @@ class ComponentsTool(AnalysisTool):
         relationships.extend(area_edges)
         part_of, membership = bind_components(nodes, repo_url)
         relationships.extend(part_of)
+        relationships.extend(changed_with(repo_url, ties or {}))
         messages = [
             f"{path}: {message}" if path else message for path, message in diagnostics
         ]
@@ -1484,6 +1537,11 @@ class ComponentsTool(AnalysisTool):
                     "membership": membership,
                     "declared_areas": area_counts,
                     "dependency_resolution": dependency_counts,
+                    "history": (
+                        {"pairs": len(ties)}
+                        if ties is not None
+                        else {"pairs": 0, "skipped": "no git history to read"}
+                    ),
                     "scope": "components that build manifests declare and the "
                     "nearest enclosing root of each kind; no deployment, "
                     "network or call-graph inference",
