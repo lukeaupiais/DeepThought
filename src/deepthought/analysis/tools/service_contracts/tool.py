@@ -11770,7 +11770,7 @@ class ServiceContractTool(AnalysisTool):
             + nodes
             + coverage_nodes
         )
-        artifact = result.to_dict()
+        artifact = result.plain_fields("diagnostics", "coverage")
         diagnostics = artifact["diagnostics"]
         metadata = ToolExecutionMetadata(
             tool_name=self.metadata.name,

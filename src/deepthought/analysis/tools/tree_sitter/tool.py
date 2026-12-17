@@ -11,7 +11,6 @@ from collections import defaultdict
 import dataclasses
 from hashlib import sha256
 import importlib.util
-import json
 import posixpath
 from pathlib import Path
 import re
@@ -3012,20 +3011,8 @@ class TreeSitterTool(AnalysisTool):
         status_counts = dict.fromkeys(("linked", "ambiguous", "unresolved"), 0)
         for resolution in resolutions:
             status_counts[resolution.status] += 1
-        # Only these fields of the artifact are recorded here: serializing
-        # the whole result (every definition, reference and call site) held
-        # it three times over at once, the peak of a large repository's run.
-        artifact = json.loads(
-            json.dumps(
-                {
-                    "coverage": [dataclasses.asdict(item) for item in result.coverage],
-                    "diagnostics": [
-                        dataclasses.asdict(item) for item in result.diagnostics
-                    ],
-                    "analyzer_versions": result.analyzer_versions,
-                    "capabilities": result.capabilities,
-                }
-            )
+        artifact = result.plain_fields(
+            "coverage", "diagnostics", "analyzer_versions", "capabilities"
         )
         # What an indexer ran without, so the reason of its unlinked calls
         # is on the record (``indexers.DEPENDENCIES_UNAVAILABLE``).
