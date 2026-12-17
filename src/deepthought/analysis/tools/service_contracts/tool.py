@@ -5446,8 +5446,9 @@ def _carry_field_types(
 
     def fields_of(definition):
         """[(field or None, file, line, declaration ids, unresolved,
-        embedded, own type parameter positions)], and the language, of a
-        type declaration."""
+        embedded, own type parameter positions, {declaration id: names of
+        the inline object members it is written under})], and the
+        language, of a type declaration."""
         if definition.id in memo:
             return memo[definition.id]
         name = definition.symbol.rsplit(".", 1)[-1]
@@ -5472,6 +5473,7 @@ def _carry_field_types(
                             int(field.interface),
                             field.embedded,
                             (),
+                            {},
                         )
                     )
         elif definition.file.endswith((".py", ".pyi")):
@@ -5496,6 +5498,7 @@ def _carry_field_types(
                             unresolved,
                             field is None,
                             parameters,
+                            {},
                         )
                     )
                 for languages, read in field_types():
@@ -5513,6 +5516,7 @@ def _carry_field_types(
                                 unresolved,
                                 False,
                                 (),
+                                {},
                             )
                         )
         else:
@@ -5524,16 +5528,26 @@ def _carry_field_types(
                     (definition.file, name, line), {}
                 )
                 for field, at, types, unresolved in fields:
-                    ids = [declaration(f, n, at_line) for f, n, at_line, _ in types]
+                    ids, inner = [], {}
+                    for t in types:
+                        found_id = declaration(t[0], t[1], t[2])
+                        if found_id is None:
+                            continue
+                        ids.append(found_id)
+                        # Written inside an inline object type: under its
+                        # members' names (``credits: {cast: Cast[]}``).
+                        if getattr(t, "inner", ()):
+                            inner.setdefault(found_id, t.inner)
                     found.append(
                         (
                             field,
                             definition.file,
                             at,
-                            [i for i in ids if i is not None],
+                            ids,
                             unresolved,
                             field is None,
                             held.get((field, at), ()),
+                            inner,
                         )
                     )
         memo[definition.id] = (found, language)
@@ -5563,7 +5577,7 @@ def _carry_field_types(
         them (members named None)."""
         return [
             definitions[i]
-            for field, _, _, ids, _, _, _ in fields_of(definition)[0]
+            for field, _, _, ids, _, _, _, _ in fields_of(definition)[0]
             if field is None
             for i in ids
             if i in definitions
@@ -5609,7 +5623,7 @@ def _carry_field_types(
             fields, language = fields_of(definition)
             owner = definition.symbol.rsplit(".", 1)[-1]
             given = (arguments or {}).get(current, {})
-            for field, file, line, ids, unresolved, embedded, held in fields:
+            for field, file, line, ids, unresolved, embedded, held, inner in fields:
                 if unresolved and (current, field, line) not in counted:
                     counted.add((current, field, line))
                     unresolved_total += unresolved
@@ -5638,7 +5652,7 @@ def _carry_field_types(
                         if travels is None
                         else wire_via
                         if travels[1]
-                        else (*wire_via, travels[0])
+                        else (*wire_via, travels[0], *inner.get(target_id, ()))
                     )
                     # A type the document holds at several places (a list's
                     # page and a single item, two fields of one type) is

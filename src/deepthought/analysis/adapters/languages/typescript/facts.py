@@ -36,17 +36,21 @@ class TypeRef(tuple):
     column), unpacked as the tuple it is. ``of`` is (file, name, line,
     position) of the repository's generic type whose type argument it is
     written as (``ApiResponse<Item>``: Item's is ApiResponse's at 0), else
-    None. Equality and hashing are the tuple's."""
+    None. ``inner`` names the members of the inline object types it is
+    written inside, outermost first (``credits: {cast: Cast[]}``: Cast's is
+    ("cast",)). Equality and hashing are the tuple's."""
 
     of = None
+    inner = ()
 
-    def __new__(cls, values, of=None):
+    def __new__(cls, values, of=None, inner=()):
         made = super().__new__(cls, values)
         made.of = of
+        made.inner = tuple(inner)
         return made
 
     def __reduce__(self):
-        return (TypeRef, (tuple(self), self.of))
+        return (TypeRef, (tuple(self), self.of, self.inner))
 
 
 def _type_ref(entry):
@@ -55,6 +59,7 @@ def _type_ref(entry):
     return TypeRef(
         (entry["file"], entry["name"], entry["line"], entry["column"]),
         None if of is None else (of["file"], of["name"], of["line"], of["at"]),
+        entry.get("inner") or (),
     )
 
 

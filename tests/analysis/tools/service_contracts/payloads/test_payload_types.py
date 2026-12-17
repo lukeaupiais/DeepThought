@@ -158,12 +158,15 @@ EXPRESS = {
     "src/types.ts": (
         "export interface Item { id: string; name: string; }\n"
         "export interface Report { count: number; }\n"
+        "export interface Cast { name: string; }\n"
+        "export interface Crew { name: string; }\n"
+        "export interface Movie { credits: { cast: Cast[]; crew: Crew[] }; }\n"
     ),
     "src/items.ts": "import { Item } from './types';\n"
     "export async function loadItems(): Promise<Item[]> { return []; }\n",
     "src/server.ts": (
         "import express from 'express';\n"
-        "import { Item, Report } from './types';\n"
+        "import { Item, Movie, Report } from './types';\n"
         "import { loadItems } from './items';\n"
         "const app = express();\n"
         "app.get('/items', async (req, res) => {\n"
@@ -173,6 +176,10 @@ EXPRESS = {
         "app.get('/report', (req, res) => {\n"
         "  const report: Report = { count: 1 };\n"
         "  res.status(200).send(report);\n"
+        "});\n"
+        "app.get('/movie', (req, res) => {\n"
+        "  const movie: Movie = { credits: { cast: [], crew: [] } };\n"
+        "  res.json(movie);\n"
         "});\n"
         "app.get('/text', (req, res) => {\n"
         "  const res2 = { json: (x: Item) => x };\n"
@@ -214,5 +221,19 @@ class ScriptReplyTests(unittest.TestCase):
             [
                 (5, "Item", "response", "service-contracts.script-reply-sent"),
                 (9, "Report", "response", "service-contracts.script-reply-sent"),
+                (13, "Movie", "response", "service-contracts.script-reply-sent"),
             ],
+        )
+        # The types a field's inline object type holds sit under its
+        # members' names, each at its own place in the document.
+        nested = sorted(
+            (
+                r.target_match["qualified_name"].split("::")[2],
+                tuple(r.properties.get("wire_path") or ()),
+            )
+            for r in output.relationships
+            if r.type == "CARRIES" and "via" in r.properties
+        )
+        self.assertEqual(
+            nested, [("Cast", ("credits", "cast")), ("Crew", ("credits", "crew"))]
         )
