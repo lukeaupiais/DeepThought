@@ -2805,6 +2805,57 @@ class OneCallTests(unittest.TestCase):
         self.assertIn("drop the old store", answer)
         self.assertNotIn("`helper`", answer)
 
+    def test_group_lines_write_the_folder_once(self):
+        from deepthought.query import answer_format as fmt
+
+        def row(file, line, name, statements):
+            return {
+                "place": fmt.Place(file=file, line=line, name=name, mechanism=""),
+                "kind": "stated",
+                "group": "s1" if statements == {"calls"} else "s2",
+                "group_label": "step e1 ...",
+                "statements": statements,
+            }
+
+        rows = [
+            row("pkg/peer/p.go", 1, "Peer", {"peers"}),
+            row("pkg/api/a.go", 3, "A", {"calls"}),
+            row("pkg/api/b.go", 7, "B", {"calls"}),
+        ]
+        lines = plan_loop._stated_lines(rows)
+        # What the change reaches comes before code that only shares a use.
+        self.assertTrue(lines[0].startswith("s1:"))
+        self.assertIn("a.go:3 A", lines[0])
+        self.assertNotIn("pkg/api/a.go", lines[0])
+
+    def test_a_short_path_in_two_folders_names_neither(self):
+        from deepthought.query import answer_format as fmt
+
+        def row(file):
+            return {
+                "place": fmt.Place(file=file, line=5, name="f", mechanism=""),
+                "kind": "stated",
+            }
+
+        reached = {"a": row("x/index.ts"), "b": row("y/index.ts")}
+        self.assertEqual(plan_loop._resolve("index.ts:5", reached, None), [])
+        self.assertEqual(plan_loop._resolve("x/index.ts:5", reached, None), ["a"])
+        self.assertIn(
+            "x/index.ts, y/index.ts", plan_loop._not_found("index.ts:5", reached)
+        )
+
+    def test_tests_name_each_file_once(self):
+        found = [
+            "t/a_test.go::TestOne",
+            "t/a_test.go::TestTwo",
+            "t/b_test.go::TestX",
+            "t/c.go::Y",
+        ]
+        self.assertEqual(
+            plan_loop._tests_line(found),
+            "t/a_test.go:: TestOne, TestTwo; t/b_test.go:: TestX ...",
+        )
+
     def test_places_skipping_a_check_say_what_they_share_once(self):
         from deepthought.query import answer_format as fmt
 

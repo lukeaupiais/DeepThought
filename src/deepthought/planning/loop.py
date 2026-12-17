@@ -275,10 +275,8 @@ def _reached(plan):
         found = sorted(tests.get(row.get("group"), ()))
         if found and row.get("tier") == "grouped":
             row["tests"] = found
-            row["group_label"] += (
-                f"; run by {len(found)} test(s): "
-                + ", ".join(found[:_TESTS_SHOWN])
-                + (" ..." if len(found) > _TESTS_SHOWN else "")
+            row["group_label"] += f"; run by {len(found)} test(s): " + _tests_line(
+                found
             )
     for r in (plan.get("siblings") or {}).get("rows") or ():
         row = put(
@@ -828,6 +826,19 @@ CALL (d) {
 RETURN id, t.file_path AS file, t.name AS name
 """
 _TESTS_SHOWN = 3
+
+
+def _tests_line(found):
+    """The first ``_TESTS_SHOWN`` of ``found`` (``file::case``), each file
+    written once with its cases after it."""
+    by = {}
+    for t in found[:_TESTS_SHOWN]:
+        file, sep, case = t.partition("::")
+        by.setdefault(file, []).append(case if sep else "")
+    return "; ".join(
+        file + (":: " + ", ".join(c for c in cases if c) if any(cases) else "")
+        for file, cases in by.items()
+    ) + (" ..." if len(found) > _TESTS_SHOWN else "")
 
 
 async def _covering_tests(plan, rows):
@@ -2716,7 +2727,9 @@ def _reach(rows):
             f"... {len(exits) - _SHOWN} more place(s) skipping the changed "
             "check (checkPlan(report=true) lists all)"
         )
-    out += _stated_lines([r for r in hand if r["kind"] == "stated"])
+    # Questions only the agent can answer (code doing the same work) come
+    # before what the change reaches: a client that keeps only the start
+    # and end of a long reply still shows them.
     out += [
         _evidence(r)
         for r in sorted(
@@ -2724,6 +2737,7 @@ def _reach(rows):
             key=lambda r: (r["place"].file or "", r["place"].line or 0),
         )
     ]
+    out += _stated_lines([r for r in hand if r["kind"] == "stated"])
     rest = [r for r in hand if r["kind"] not in _MUST + ("exit", "stated", "sibling")]
     out += _group_lines([r for r in rest if r.get("group")])
     out += _areas([r for r in rest if not r.get("group")])
@@ -2743,16 +2757,24 @@ def _stated_lines(rows):
     for r in rows:
         by.setdefault(r.get("group") or "", []).append(r)
     out = []
+
     # Where outside input reaches a changed check unguarded comes first,
     # then where it passes a planned check on the way, then the rest.
     # Within a rank, entries history changed most often together with the
     # plan's code come first.
+    # Groups only reached because new code will use what they already use
+    # (``peers``) come after the groups the change itself reaches; among
+    # them, the fewest users first (a rarely used piece says more).
+    def only_peers(rs):
+        return all(r.get("statements") == {"peers"} for r in rs)
+
     for gid, rs in sorted(
         by.items(),
         key=lambda kv: (
             min(r.get("origin_rank", 9) for r in kv[1]),
+            only_peers(kv[1]),
             -max(r.get("changed_with", 0) for r in kv[1]),
-            -len(kv[1]),
+            len(kv[1]) if only_peers(kv[1]) else -len(kv[1]),
             kv[0],
         ),
     ):
@@ -2762,7 +2784,7 @@ def _stated_lines(rows):
             f"{gid}: {rs[0].get('group_label') or 'reached by a statement'}: "
             f"{len(rs)} place(s) to decide: "
             + ", ".join(
-                f"{r['place'].file}:{r['place'].line} {r['place'].name}"
+                f"{_in_group(r['place'].file, rs)}:{r['place'].line} {r['place'].name}"
                 + (f" | {r['code_line']}" if r.get("code_line") else "")
                 for r in rs[:_STATED_SHOWN]
             )
@@ -2778,6 +2800,16 @@ def _stated_lines(rows):
 
 # Places named per statement group in a reply; the rest are counted.
 _STATED_SHOWN = 4
+
+
+def _in_group(path, rows):
+    """``path`` as a group line writes it: relative to the area its label
+    names (``in pkg/api``), which says the folder once for every place.
+    A decision may name the place by that short path (``_resolve``)."""
+    area = _area(rows[0]["place"])
+    if not path or not path.startswith(area + "/"):
+        return path
+    return path[len(area) + 1 :]
 
 
 def _varied(rows, n):
@@ -3356,8 +3388,12 @@ def _resolve(spec, reached, open_only):
             )
             and _same_file(r["place"].file, path)
         ]
-        if hits:
+        # A short path (as a group line writes it) that ends two reached
+        # files names neither: the decision must say which.
+        if len({reached[a]["place"].file for a in hits}) == 1:
             return hits[:1]
+        if hits:
+            return []
     hits = [a for a, r in pool.items() if _same_file(r["place"].file, spec)]
     if hits:
         return hits
@@ -3372,6 +3408,24 @@ def _resolve(spec, reached, open_only):
         for a, r in reached.items()
         if r["place"].name == spec or r["place"].name.endswith("." + spec)
     ]
+
+
+def _not_found(spec, reached):
+    """Why a decision's ``spec`` named no place: a short ``file:line`` that
+    ends more than one reached file says which files it could be."""
+    path, _, line = spec.rpartition(":")
+    files = sorted(
+        {r["place"].file for r in reached.values() if _same_file(r["place"].file, path)}
+    )
+    if line.isdigit() and len(files) > 1:
+        return (
+            f"{spec}: {path} ends more than one file the plan reaches "
+            f"({', '.join(files[:5])}): name the file with its folder"
+        )
+    return (
+        f"{spec}: not a place the plan reaches (use file:line, a file or a "
+        "component from checkPlan)"
+    )
 
 
 def _same_file(a, b):
@@ -4560,10 +4614,7 @@ async def _edit_plan(
             f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
         )
         if unknown:
-            out["not_found"] = [
-                f"{u}: not a place the plan reaches (use file:line, a file or a component from checkPlan)"
-                for u in unknown
-            ]
+            out["not_found"] = [_not_found(str(u), before) for u in unknown]
     elif kinds == ["document"]:
         known = docs_.documents(record)
         doc = docs_.normal(document, known)
