@@ -118,15 +118,24 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
             # The scenario's tool's records wait on disk while the others
             # run: the largest output of all, needed again only to combine.
             spilled = _spill(kept, prepared) if additional_tools and kept else None
+            # So do each additional tool's preparation and output while the
+            # later ones run, so their memory does not stack on it (the last
+            # one is needed at once).
+            held = []
             for name in additional_tools:
                 found = forked[name].result() if name in forked else None
                 if found is None:
                     # Not forked, or stopped by a signal (most likely the
                     # kernel, for memory): run here, alone.
-                    extras.append(supplemental(name, kept))
-                else:
-                    extras.append(found[0])
-                    kept.append(found[1])
+                    own = []
+                    found = supplemental(name, own), own[0]
+                held.append(_Spilled(found) if name != additional_tools[-1] else found)
+                del found
+            for item in held:
+                extra, output = item.load() if isinstance(item, _Spilled) else item
+                extras.append(extra)
+                kept.append(output)
+            del held
             if spilled is not None:
                 kept[0], prepared["private_tool_output"] = spilled.load()
             if _verify_source(scenario, workspace) != before:
