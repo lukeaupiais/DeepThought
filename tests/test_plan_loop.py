@@ -3595,11 +3595,15 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         repo, snapshot, names = await self.write(
             {
                 "lib.py": "def load(q):\n    return [q]\n\n"
-                "def render(rows):\n    return list(rows)\n",
+                "def render(rows):\n    return list(rows)\n\n"
+                "def trim(rows):\n    return rows[:3]\n\n"
+                "def wrap(rows):\n    return {'rows': rows}\n",
                 "events.py": "from lib import load, render\n\n"
                 "def list_events(q):\n    return render(load(q))\n",
-                "hashes.py": "from lib import load, render\n\n"
-                "def list_hashes(q):\n    return render(load(q))\n",
+                "hashes.py": "from lib import load, render, trim, wrap\n\n"
+                "def list_hashes(q):\n    return wrap(trim(render(load(q))))\n",
+                "extra.py": "from lib import trim, wrap\n\n"
+                "def tidy(q):\n    return wrap(trim(q))\n",
                 "other.py": "from lib import render\n\n"
                 "def show(rows):\n    return render(rows)\n",
             }
@@ -3648,6 +3652,23 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertEqual(report["green"], "yes", report)
+        # A step repeating the change on that place does not open the
+        # places doing the same work as it (tidy shares trim and wrap with
+        # list_hashes only).
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["list_hashes"],
+                    "signature": "def list_hashes(q)",
+                    "uses": [],
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("same_work", report, report.get("same_work"))
 
     async def test_the_graph_lists_who_uses_the_shared_code_a_step_changes(self):
         plan, names = await self.open()

@@ -515,14 +515,19 @@ async def _refresh_siblings(plan):
     if "session_id" not in plan:
         return
     session = ps._session(plan["service"], plan["session_id"])
+    prior = plan.get("siblings") or {}
+    # A step on a place listed as doing the same work repeats the change
+    # there: its own peers are not new places doing the change's work, so
+    # they are not asked about (else each answer opens more).
+    listed = set(prior.get("files") or ())
     seeds = {}
     for ident, state in session["edits"].items():
-        if state["edit"]["op"] == "add":
+        if state["edit"]["op"] == "add" or state["root"].get("file") in listed:
             continue
         for node in state.get("seeds") or ():
             seeds.setdefault(node, set()).add(ident)
     key = f"{plan['snapshot_id']}|{','.join(sorted(seeds))}"
-    if (plan.get("siblings") or {}).get("key") == key:
+    if prior.get("key") == key:
         return
     rows = []
     if seeds:
@@ -538,6 +543,7 @@ async def _refresh_siblings(plan):
     steps = sorted({i for idents in seeds.values() for i in idents})
     plan["siblings"] = {
         "key": key,
+        "files": sorted(listed | {r["file"] for r in rows}),
         "rows": [
             {**r, "steps": steps, "why": "does the same work: " + br.same_work(r)}
             for r in rows
@@ -4908,6 +4914,12 @@ async def _check_plan(
             out["phase"] = _phase_refine(waiting)
         else:
             out["phase"] = {"now": "green" if not missing else "decide"}
+            if missing:
+                out["phase"]["code"] = (
+                    "A plan that is not green never blocks writing the code: "
+                    "write what the plan already says whenever you are ready, "
+                    "and settle the open places before you finish."
+                )
         out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
         same = sorted(
             (r for r in open_rows if r["kind"] == "sibling"),
@@ -4916,6 +4928,16 @@ async def _check_plan(
         if same:
             # Few and each owed a decision: listed in every report.
             out["same_work"] = [_evidence(r) for r in same]
+            out["same_work_read"] = (
+                "Code in other files doing the same work as the planned code, "
+                "with what it shares; no link from the change reaches it. For "
+                "each, either the same change belongs there (add a step, or "
+                'editPlan decide=["file:line"], verdict="change"), or it does '
+                'not: editPlan decide=["file:line"], verdict="not_same", '
+                "reason=why it differs. Ruling one out is a normal answer: do "
+                "not change code only to clear this list, and do not wait on "
+                "it to write the code."
+            )
         if not missing:
             try:
                 refactored, covered = await _refactored(record)
@@ -4986,6 +5008,7 @@ _REPORT_ALWAYS = (
     "green",
     "phase",
     "same_work",
+    "same_work_read",
     "blind_spots",
     "intent",
     "proposed_code",

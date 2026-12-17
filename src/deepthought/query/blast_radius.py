@@ -4690,6 +4690,7 @@ _PEER_USES = (
 )
 _PEER_WIDEST = 50
 _PEER_SHARED = 2
+_PEER_RARE = 15
 _RUNS = {"CALLS", "REFERENCES_FUNCTION"}
 _RUNS_OR_TYPE = _RUNS | {"USES_TYPE"}
 _PEER_HOW = {"READS_VALUE": "reads", "USES_TYPE": "takes or gives"}
@@ -4742,6 +4743,10 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
         # type) marks code of the same kind, not code doing the same work:
         # at least one piece both run.
         if not any(run for _, _, run, _ in peer["shared"].values()):
+            continue
+        # Helpers many places call (date ranges, request parsing) mark code
+        # of the same layer: at least one shared piece is rare.
+        if not any(n <= _PEER_RARE for _, n, _, _ in peer["shared"].values()):
             continue
         weight = sum(1 / math.log2(1 + n) for _, n, *_ in peer["shared"].values())
         # Code that uses a great many pieces shares two with almost

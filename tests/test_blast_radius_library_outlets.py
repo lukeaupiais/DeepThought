@@ -191,6 +191,10 @@ class SamePatternTests(unittest.TestCase):
             # type use), and calls the other piece: the same work.
             row("e", "x/e.py", "m.Serializer", 5, ["USES_TYPE"]),
             row("e", "x/e.py", "m.paginate", 7, ["CALLS"]),
+            # Calls only helpers many places call (date ranges, request
+            # parsing): code of the same layer, not the same work.
+            row("f", "x/f.py", "m.dates", 40, ["CALLS"]),
+            row("f", "x/f.py", "m.environments", 34, ["CALLS"]),
             # Only one piece in common.
             row("c", "x/c.py", "m.serialize", 3, ["CALLS"]),
             # A test file is never a peer.
