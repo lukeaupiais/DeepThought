@@ -4385,6 +4385,38 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1, calls)
         self.assertTrue(calls[0].startswith("far.py:7"), calls)
 
+    async def test_the_report_ranks_reached_files_history_ties_to_the_steps(self):
+        repo, snapshot, names = await self.write(SHARED)
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Cap pages", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await self.step(plan, names)
+        exported = await plan_loop.export_plan(self.service, plan)
+        steps = {p["file"] for p in exported["places"] if p.get("kind") == "step"}
+        stated = [p for p in exported["places"] if p.get("kind") == "stated"]
+        far = next(p for p in stated if p["file"] not in steps)
+        async with self.service.driver.session(database=self.service.database) as s:
+            await s.run(
+                "MATCH (a:File {repo_url: $repo, snapshot_id: $snap}), "
+                "(b:File {repo_url: $repo, snapshot_id: $snap, path: $far}) "
+                "WHERE a.path IN $steps "
+                "CREATE (a)-[:CHANGED_WITH {weight: 2.0, commits: 3}]->(b)",
+                repo=repo,
+                snap=snapshot,
+                far=far["file"],
+                steps=sorted(steps),
+            )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        likely = report["blind_spots"]["likely_fix_places"]
+        self.assertTrue(likely[0].startswith(far["file"] + ":"), likely)
+        self.assertIn("(3 commits)", likely[0])
+
     async def test_input_reaches_callers_through_those_that_pass_it_on(self):
         plan, names = await self.open()
         await self.step(plan, names, exactly=["input"])
