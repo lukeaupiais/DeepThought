@@ -1611,24 +1611,34 @@ function declaredTypes(checker, file, offset, out) {
   // The repository's declarations of the named types a written type
   // carries, each with the generic type and position it is a type argument
   // of (`of`) when there is one.
-  function named(node, depth, found, owner) {
+  function named(node, depth, found, owner, inner = []) {
     if (!node || depth > MAX_DEPTH) return;
     if (ts.isParenthesizedTypeNode(node) || ts.isTypeOperatorNode(node)) {
-      named(node.type, depth + 1, found, owner);
+      named(node.type, depth + 1, found, owner, inner);
     } else if (ts.isArrayTypeNode(node)) {
-      named(node.elementType, depth + 1, found, owner);
+      named(node.elementType, depth + 1, found, owner, inner);
     } else if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) {
-      node.types.forEach((t) => named(t, depth + 1, found, owner));
+      node.types.forEach((t) => named(t, depth + 1, found, owner, inner));
     } else if (ts.isTypeLiteralNode(node)) {
-      // An inline object type carries the types of its members.
-      node.members.forEach((m) => m.type && named(m.type, depth + 1, found));
+      // An inline object type carries the types of its members, each under
+      // the member's name (``inner``) when it has a plain one.
+      node.members.forEach((m) => {
+        if (!m.type) return;
+        const key =
+          m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) ? m.name.text : null;
+        named(m.type, depth + 1, found, undefined, key === null ? inner : [...inner, key]);
+      });
     } else if (ts.isTypeReferenceNode(node)) {
       const written = ts.isIdentifier(node.typeName)
         ? node.typeName.text
         : node.typeName.right.text;
       const { local, resolved } = writtenDeclarations(node.typeName);
       for (const entry of local) {
-        found.push(owner ? { ...entry, of: owner } : entry);
+        found.push({
+          ...entry,
+          ...(owner ? { of: owner } : {}),
+          ...(inner.length > 0 ? { inner } : {}),
+        });
       }
       if (local.length === 0 && !resolved && !WRAPPERS.has(written)) {
         // Neither the repository's nor a library's: a name the compiler
@@ -1637,7 +1647,7 @@ function declaredTypes(checker, file, offset, out) {
       }
       // Type arguments are carried too: Promise<T>, Page<T>, Map<K, V>.
       (node.typeArguments || []).forEach((t, position) =>
-        named(t, depth + 1, found, ownerOf(local, position, owner)),
+        named(t, depth + 1, found, ownerOf(local, position, owner), inner),
       );
     }
   }
