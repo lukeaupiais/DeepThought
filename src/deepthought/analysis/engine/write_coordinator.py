@@ -16,6 +16,7 @@ from deepthought.analysis.engine.post_processing.declaration_binding import (
     bind_declarations,
 )
 from deepthought.analysis.tools.components.tool import (
+    CHANGED_WITH,
     bind_components,
     bind_contract_users,
     bind_table_hosts,
@@ -148,6 +149,23 @@ def _own_containers(relationship):
     return rel
 
 
+def _history_on_present(output):
+    """``output`` without the history ties to files it holds no node for."""
+    present = {node.properties.get("qualified_name") for node in output.nodes}
+    kept = [
+        rel
+        for rel in output.relationships
+        if rel.type != CHANGED_WITH
+        or (
+            rel.source_match["qualified_name"] in present
+            and rel.target_match["qualified_name"] in present
+        )
+    ]
+    if len(kept) == len(output.relationships):
+        return output
+    return StandardizedOutput(output.nodes, kept, output.metadata)
+
+
 def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
     # Millions of fresh acyclic records: a collection pass would walk them all.
     with _collector_paused():
@@ -194,7 +212,7 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
     # Single output follows the same batch admission path without changing its
     # semantic fingerprint. It is not copied: the writer only reads it.
     if len(outputs) == 1 and snapshot_id is None:
-        return outputs[0], revision
+        return _history_on_present(outputs[0]), revision
     nodes, edges = {}, {}
     for output in outputs:
         source_snapshot = output.metadata.custom_metrics["snapshot_id"]
@@ -266,6 +284,17 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
                 )
             else:
                 edges[key] = rel
+    # History ties only order files the graph holds: a file no tool put in
+    # the graph keeps none.
+    edges = {
+        key: rel
+        for key, rel in edges.items()
+        if rel.type != CHANGED_WITH
+        or (
+            rel.source_match["qualified_name"] in nodes
+            and rel.target_match["qualified_name"] in nodes
+        )
+    }
     # Indexer symbols bind to the parsed declarations they name (resolved).
     bindings, binding_counts = bind_declarations(nodes.values(), repo_url)
     for rel in bindings:

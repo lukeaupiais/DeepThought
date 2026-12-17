@@ -4,12 +4,14 @@ import asyncio
 import importlib.util
 import os
 import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
 from uuid import uuid4
 
 from deepthought.analysis.tools.components import deploy_facts
+from deepthought.analysis.tools.components import history
 from deepthought.analysis.tools.components.tool import ComponentsTool
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.core.tools.evidence import get_rule
@@ -248,6 +250,81 @@ class ToolTests(unittest.TestCase):
         # Tree-sitter alone is unchanged: no membership metrics or edges.
         alone, _ = _combine(outputs[:1], "repo", "rev", WriteCoordinatorConfig())
         self.assertNotIn("component_membership", alone.metadata.custom_metrics)
+
+
+class HistoryTests(unittest.TestCase):
+    def test_pairs_weigh_less_in_wide_commits(self):
+        commits = [["a.py", "b.py"], ["a.py", "b.py", "c.py"], ["a.py", "gone.py"]]
+        commits.append([f"f{i}.py" for i in range(60)] + ["a.py", "c.py"])
+        ties = history.changed_together(commits, {"a.py", "b.py", "c.py"})
+        self.assertEqual(ties[("a.py", "b.py")], (1.5, 2))
+        self.assertEqual(ties[("a.py", "c.py")], (0.5, 1))
+        # A file no longer present, and a commit of 62 files, tie nothing.
+        self.assertNotIn(("a.py", "gone.py"), ties)
+        self.assertEqual(ties[("c.py", "a.py")], (0.5, 1))
+        kept = history.changed_together(commits, {"a.py", "b.py", "c.py"}, kept=1)
+        self.assertEqual(
+            sorted(kept), [("a.py", "b.py"), ("b.py", "a.py"), ("c.py", "a.py")]
+        )
+
+    def test_outside_a_work_tree_there_is_no_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertIsNone(history.read_commits(directory))
+            output = asyncio.run(ComponentsTool(directory).analyze("repo"))
+        self.assertEqual(
+            output.metadata.custom_metrics["history"],
+            {"pairs": 0, "skipped": "no git history to read"},
+        )
+
+    @unittest.skipUnless(READY and shutil.which("git"), "Provision the python extra")
+    def test_ties_join_only_files_the_graph_holds(self):
+        with tempfile.TemporaryDirectory() as directory:
+
+            def git(*args):
+                subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        directory,
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@example.com",
+                        *args,
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+
+            git("init", "-q")
+            for step, files in enumerate(
+                (["app/a.py", "app/b.py", "notes.md"], ["app/a.py", "app/b.py"])
+            ):
+                write(directory, {f: f"x = {step}\n" for f in files})
+                git("add", "-A")
+                git("commit", "-qm", f"step {step}")
+            outputs = [
+                asyncio.run(
+                    TreeSitterTool(directory).analyze("repo", languages={"python"})
+                ),
+                asyncio.run(ComponentsTool(directory).analyze("repo")),
+            ]
+            alone, _ = _combine(outputs[1:], "repo", None, WriteCoordinatorConfig())
+        combined, _ = _combine(outputs, "repo", "rev", WriteCoordinatorConfig())
+        ties = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"].split("::")[1],
+                r.properties["commits"],
+            )
+            for r in combined.relationships
+            if r.type == "CHANGED_WITH"
+        )
+        # notes.md has no node: its ties are dropped.
+        self.assertEqual(
+            ties, [("app/a.py", "app/b.py", 2), ("app/b.py", "app/a.py", 2)]
+        )
+        self.assertFalse([r for r in alone.relationships if r.type == "CHANGED_WITH"])
 
 
 DEPENDENCIES = {
