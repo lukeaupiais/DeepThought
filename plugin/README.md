@@ -13,6 +13,21 @@ in Convoy and Claude Code, and in any client that reads a `.mcp.json` plugin.
    - `DEEPTHOUGHT_NEO4J_USER` and `DEEPTHOUGHT_NEO4J_DATABASE` (default `neo4j`)
    - `DEEPTHOUGHT_MCP`: the full path of `deepthought-mcp` when it isn't on `PATH`,
      such as `~/.venvs/deepthought/bin/deepthought-mcp`
+   - `DEEPTHOUGHT_GRAPH`: the full path of `deepthought-graph` when it isn't on
+     `PATH`, for the System view below
+3. For the System view, build the viewer app once (`npm ci && npm run build` in
+   the repository's `web/` folder) and install DeepThought from that checkout
+   in editable mode (`pip install -e '.[mcp]'`), so `deepthought-graph view`
+   finds the built app.
+
+## What it adds
+
+- **Agents and chats:** DeepThought's MCP tools.
+- **Code (Convoy):** a System view beside the code. Convoy starts
+  `deepthought-graph view --workspaces <folder>` on the folder's runner and
+  frames its embedded page, which shows the open folder's system (indexing it
+  the first time), opens files in Code when a place is clicked and follows the
+  cursor. It needs a folder you trusted in Code.
 
 ## Add it
 
