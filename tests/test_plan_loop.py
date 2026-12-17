@@ -3668,7 +3668,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             plan,
             "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
-        await plan_loop.edit_plan(
+        edited = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             steps=[
@@ -3681,6 +3681,8 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
+        # The edit already said where the plan stands.
+        self.assertEqual(edited["green"], report["green"])
         # Nothing links list_hashes to the change, but it does the same
         # work: whether the same change belongs there is open, and keeps
         # the plan from green. show shares one piece only.
@@ -3694,13 +3696,14 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             self.service, plan=plan, decide=[anchor], verdict="not_same"
         )
         self.assertIn("not_decided", refused, refused)
-        await plan_loop.edit_plan(
+        decided = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[anchor],
             verdict="not_same",
             reason="lists hashes, which have no pages",
         )
+        self.assertEqual(decided["green"], "yes", decided)
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertEqual(report["green"], "yes", report)
         # A step repeating the change on that place does not open the
