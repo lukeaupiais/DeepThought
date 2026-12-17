@@ -19,5 +19,5 @@ the tool's script route readers.
 
 ## Known limits
 
-- Only inline handlers (a function or arrow written as the route's
-  handler argument) are read.
+- A handler declared elsewhere is read only where the SCIP index resolves
+  the route's handler name to its declaration.

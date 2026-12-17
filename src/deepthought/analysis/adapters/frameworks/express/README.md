@@ -20,8 +20,8 @@ the tool's script route readers.
 
 ## Known limits
 
-- Only inline handlers (a function or arrow written as the route's
-  handler argument) are read; a handler declared elsewhere is not.
+- A handler declared elsewhere is read only where the SCIP index resolves
+  the route's handler name to its declaration.
 - `res.send` of a string or buffer has no repository type and carries
   nothing.
 - `req.body` is untyped unless the code says what it is (a cast, a
