@@ -297,6 +297,63 @@ class AwaitedTypedCallTests(unittest.TestCase):
         )
 
 
+SPEC_CLIENT_FILES = {
+    **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
+    "openapi.json": json.dumps(
+        {
+            "openapi": "3.0.0",
+            "info": {"title": "svc", "version": "1"},
+            "paths": {"/items": {"get": {"responses": {"200": {"description": "ok"}}}}},
+        },
+        indent=2,
+    ),
+    # A library's fetcher, returning more than its type parameter.
+    "node_modules/fetcher/package.json": json.dumps(
+        {"name": "fetcher", "types": "index.d.ts"}
+    ),
+    "node_modules/fetcher/index.d.ts": (
+        "export type ApiResponse = { status: number; data?: unknown };\n"
+        "export declare function fetchJson<T extends ApiResponse>(\n"
+        "  url: string, init: { method: string },\n"
+        "): Promise<T & { headers: unknown }>;\n"
+    ),
+    "src/api.ts": (
+        'import { fetchJson } from "fetcher";\n'
+        "export interface Item { name: string; }\n"
+        "export function listItems() {\n"
+        '  return fetchJson<{ status: 200; data: Item }>("/items", {\n'
+        '    method: "GET",\n'
+        "  });\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class UrlArgumentTypedCallTests(unittest.TestCase):
+    def test_the_call_the_url_is_passed_to_gives_the_reply(self):
+        # A client generated from the API document passes the operation's
+        # path to a library's typed fetcher: its type argument is the
+        # reply.
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, SPEC_CLIENT_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertIn(
+            (
+                "src/api.ts",
+                "Item",
+                "response",
+                None,
+                "service-contracts.client-reply-type-argument",
+            ),
+            client_side(output),
+        )
+
+
 HELPER_FILES = {
     **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
     "src/http.ts": (

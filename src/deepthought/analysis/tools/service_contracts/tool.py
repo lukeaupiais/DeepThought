@@ -413,7 +413,9 @@ CLIENT_REPLY_RULES = {
             "service-contracts.client-reply-type-argument",
             "resolved",
             "A JavaScript or TypeScript request linked to the route is a call "
-            "written with type arguments (an HTTP client's get<T>(url)); "
+            "written with type arguments (an HTTP client's get<T>(url)), or "
+            "its URL is an argument of its own of such a call (a generated "
+            'client\'s fetchJson<{status: 200; data: T}>("/items", init)); '
             "the TypeScript compiler resolves the names in the first one "
             "to these "
             "declarations of the repository (Promise<T>, arrays and unions "
@@ -5698,19 +5700,28 @@ def _byte_offset(content, line, column):
 
 
 def _typed_call_start(tree, request, at):
-    """The byte where the compiler starts the request's call. The grammar
-    reads ``await client.get<T>(...)`` as a call of ``await client.get``
-    with type arguments, so the call it records starts at ``await``; the
-    compiler's call starts after it."""
+    """The byte where the compiler starts the request's call: the call at
+    ``at``, or the call the request's URL, found at ``at``, is passed to as
+    an argument of its own (``fetchJson<T>("/items", init)``, as a client
+    generated from an API document sends). The grammar reads ``await
+    client.get<T>(...)`` as a call of ``await client.get`` with type
+    arguments, so the call it records starts at ``await``; the compiler's
+    call starts after it."""
     call = _innermost(tree, request.line, request.column, ("call_expression",))
     callee = None if call is None else call.child_by_field_name("function")
-    if call is None or call.start_byte != at or callee is None:
+    if call is None or callee is None:
         return at
+    if call.start_byte != at:
+        arguments = call.child_by_field_name("arguments")
+        if arguments is None or not any(
+            a.start_byte == at for a in arguments.named_children
+        ):
+            return at
     if callee.type == "await_expression":
         inner = [c for c in callee.named_children if c.type != "comment"]
         if len(inner) == 1:
             return inner[0].start_byte
-    return at
+    return call.start_byte
 
 
 def _function_around(source, line):
