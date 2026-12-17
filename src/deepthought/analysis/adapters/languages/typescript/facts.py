@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib import resources
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -29,6 +30,8 @@ import subprocess
 import threading
 
 from deepthought.common.cache import cache_directory
+
+from .callgraph import jelly_environment
 
 TYPESCRIPT_VERSION = "5.9.3"
 
@@ -491,32 +494,49 @@ def literal_members(root, files, *, timeout=1800):
     Lines are 0-based and characters UTF-16, as SCIP counts them.
 
     Inside ``sharing_literal_members(files)`` the checker runs once, over
-    all of those files, for every call asking for some of them."""
+    all of those files, for every call asking for some of them; a call's
+    files outside them (an index part's documents include the workspace
+    files its files import) are read by a run over just those."""
     files = sorted(files)
     if not files:
         return [], [], []
     shared = _SHARED.get("session")
-    if shared is not None and set(files) <= shared["files"]:
+    if shared is not None and not shared["files"].isdisjoint(files):
         key = str(Path(root).resolve())
         with shared["lock"]:
             if shared["root"] is None:
                 shared["root"] = key
                 try:
+                    # Node's default heap is sized for one part: the run
+                    # over all of them gets a share of the memory free.
                     shared["run"] = _literal_members_run(
-                        root, sorted(shared["files"]), timeout
+                        root,
+                        sorted(shared["files"]),
+                        timeout * SHARED_TIMEOUT_PARTS,
+                        environ=jelly_environment(),
                     )
-                except (OSError, subprocess.SubprocessError, ValueError):
+                except (OSError, subprocess.SubprocessError, ValueError) as error:
                     # Too much for one run (the checker's heap, its time):
                     # each call runs over its own files.
                     shared["run"] = None
+                    _LOG.warning(
+                        "TypeScript literal members: the run over all %d files "
+                        "of the index failed (%s); each part runs the checker "
+                        "over its own files",
+                        len(shared["files"]),
+                        _why(error),
+                    )
             # A part indexed in another tree (a copy without the files its
             # indexer crashed on) reads that tree itself.
             run = shared["run"] if shared["root"] == key else None
         if run is not None:
             wanted = set(files)
+            rest = sorted(wanted - shared["files"])
+            more = _literal_members_run(root, rest, timeout) if rest else ([],) * 3
             return tuple(
                 [value for visited, value in items if visited in wanted]
-                for items in run
+                + [value for _, value in extra]
+                for items, extra in zip(run, more)
             )
     found, derived, reads = _literal_members_run(root, files, timeout)
     return (
@@ -547,9 +567,24 @@ def sharing_literal_members(files):
 
 
 _SHARED = {}
+# The run over all of an index's files may take as long as this many runs
+# over one part.
+SHARED_TIMEOUT_PARTS = 4
+_LOG = logging.getLogger(__name__)
 
 
-def _literal_members_run(root, files, timeout):
+def _why(error):
+    """What made a checker run fail, in one line."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"no answer in {error.timeout:.0f} s"
+    printed = getattr(error, "stderr", None) or ""
+    if "heap out of memory" in printed or "Reached heap limit" in printed:
+        return "out of Node's heap"
+    lines = [line for line in printed.splitlines() if line.strip()]
+    return lines[-1][:300] if lines else f"{type(error).__name__}: {error}"
+
+
+def _literal_members_run(root, files, timeout, environ=None):
     """``literal_members``' three lists from one checker run over ``files``,
     each item paired with the file the checker read it in."""
     files = sorted(files)
@@ -564,7 +599,10 @@ def _literal_members_run(root, files, timeout):
             text=True,
             timeout=timeout,
             check=True,
-            env={**os.environ, "TSFACTS_MODE": "literal-members"},
+            env={
+                **(os.environ if environ is None else environ),
+                "TSFACTS_MODE": "literal-members",
+            },
         )
     found, derived, reads = [], [], []
     for line in run.stdout.splitlines():
