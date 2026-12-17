@@ -572,6 +572,14 @@ def _run_prepared_tool(scenario, before, tool, repository, scip, on_analysed=Non
             indexed, scip_indexes = scip["indexes"]
             # The code that made the shared indexes made this output too.
             _merge_trace(recorded, scip.get("trace"))
+        elif (kept := _kept_indexes(scenario, before)) is not None:
+            # The same indexes an earlier run made from this source with the
+            # same code: none of their indexers, installs or probes run again.
+            indexed, scip_indexes, indexing = kept
+            _merge_trace(recorded, indexing)
+            if scip is not None:
+                scip["indexes"] = (indexed, scip_indexes)
+                scip["trace"] = indexing
         else:
             checking = None
             if "go" in scenario["languages"]:
@@ -590,6 +598,7 @@ def _run_prepared_tool(scenario, before, tool, repository, scip, on_analysed=Non
                 if checking is not None:
                     checking.join()
             _merge_trace(recorded, indexing)
+            _keep_indexes(scenario, before, indexed, scip_indexes, indexing)
             if scip is not None:
                 scip["indexes"] = (indexed, scip_indexes)
                 scip["trace"] = indexing
@@ -740,6 +749,56 @@ def _kept_key(scenario, before, tool):
             "environment": _digest(environment),
         }
     )
+
+
+def _indexes_key(scenario, before):
+    """The name of the SCIP indexes kept for this scenario's source, as
+    ``_kept_key`` names a tool's output: every tool of the scenario shares
+    them."""
+    from types import SimpleNamespace
+
+    indexes = SimpleNamespace(
+        metadata=SimpleNamespace(name="scip-indexes", version=KEPT_OUTPUT_VERSION)
+    )
+    return _kept_key({**scenario, "tool": None}, before, indexes)
+
+
+def _kept_indexes(scenario, before):
+    """(SCIP receipts, ingested indexes, the trace of the code that made
+    them) an earlier run kept for this source when that code is unchanged,
+    or None."""
+    from ..analysis.engine.code_trace import Trace
+
+    key = _indexes_key(scenario, before)
+    kept = _kept_output(key)
+    if kept is None:
+        return None
+    try:
+        code = json.loads((_kept_path(key) / "code.json").read_text())
+    except (OSError, ValueError):
+        return None
+    indexed, indexes = kept
+    made = Trace()
+    made.complete = True
+    made.functions = {tuple(name.split("\0", 1)) for name in code["functions"]}
+    made.programs = set(code["programs"])
+    # Kept only when every install was complete (``_keep_indexes``).
+    _INDEXED_COMPLETE[id(indexed)] = (indexed, True)
+    return indexed, indexes, made
+
+
+def _keep_indexes(scenario, before, indexed, indexes, indexing):
+    """Keep the SCIP indexes this run made for later runs on the same
+    source, when the code that made them was fully traced and every install
+    was complete. They are written here, at once: the tool that reads them
+    is still to run, and holds them in memory meanwhile."""
+    if indexed is None or not indexing.complete:
+        return
+    if not _scip_dependencies_complete(indexed):
+        return
+    key = _indexes_key(scenario, before)
+    if key is not None:
+        _write_kept(_kept_path(key), indexed, indexes, indexing)
 
 
 def _without_engine(name, value):

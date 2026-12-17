@@ -215,6 +215,71 @@ class KeptToolOutputTests(unittest.TestCase):
         self.assertEqual(len(CALLS), 2)
 
 
+class IndexedTool(CountedTool):
+    async def analyze(self, repo_url, scip_indexes=(), **options):
+        return await super().analyze(repo_url, **options)
+
+
+class OtherCountedTool(IndexedTool):
+    def _get_metadata(self):
+        metadata = super()._get_metadata()
+        metadata.name = "other-counted"
+        return metadata
+
+
+@NEEDS_MONITORING
+class KeptIndexesTests(KeptToolOutputTests.__base__):
+    """The SCIP stage a tool runs first is kept like a tool's output, and
+    shared by every tool of the scenario."""
+
+    scenario = KeptToolOutputTests.scenario
+
+    def prepared(self, tool):
+        from deepthought import evaluation
+
+        indexed = []
+
+        def index_scip(scenario, workspace, directory, repository):
+            receipts = {"runs": [], "uncovered": []}
+            indexed.append(receipts)
+            evaluation._INDEXED_COMPLETE[id(receipts)] = (receipts, True)
+            return receipts, ["ingested"]
+
+        scenario = {**self.scenario(), "tool": tool}
+        code_trace.record_process()
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "DEEPTHOUGHT_CACHE": self.cache,
+                    "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS": "1",
+                },
+            ),
+            patch.object(evaluation, "SCIP_TOOLS", {"counted", "other-counted"}),
+            patch.object(evaluation, "_index_scip", index_scip),
+            patch.object(evaluation, "_read_early", lambda *a: None),
+        ):
+            prepare(scenario, self.workspace, registry=self.registry)
+        return len(indexed)
+
+    def setUp(self):
+        KeptToolOutputTests.setUp(self)
+        self.registry = ToolRegistry()
+        self.registry.register(IndexedTool)
+        self.registry.register(OtherCountedTool)
+
+    def test_a_tool_that_runs_again_reuses_the_kept_indexes(self):
+        self.assertEqual(self.prepared("counted"), 1)
+        # Another tool's output is not kept, the indexes are.
+        self.assertEqual(self.prepared("other-counted"), 0)
+        self.assertEqual(len(CALLS), 2)
+
+    def test_changed_indexing_code_indexes_again(self):
+        self.prepared("counted")
+        with patch.object(code_trace, "unchanged", lambda kept: False):
+            self.assertEqual(self.prepared("other-counted"), 1)
+
+
 class EngineFolderTests(KeptToolOutputTests.__base__):
     setUp = KeptToolOutputTests.setUp
 
