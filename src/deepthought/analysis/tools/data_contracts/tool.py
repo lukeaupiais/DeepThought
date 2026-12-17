@@ -132,6 +132,8 @@ from .tables import (
     extract_mybatis_xml,
     extract_sql_queries,
     extract_query_loaders,
+    extract_go_query_field_uses,
+    go_query_fields,
     extract_query_library_calls,
     loaded_queries,
     python_module,
@@ -937,6 +939,14 @@ SQL_RULES = {
             "used in that module or imported from it) named after a query of "
             "the SQL files its path holds (hyphens as underscores, "
             "subdirectories as namespaces); the query names this table.",
+        ),
+        (
+            "query-field",
+            "The code reads a field of a Go struct whose fields name the "
+            "repository's named queries in their tags (a query loader fills "
+            "each field with the query its tag names; at least two fields "
+            "name distinct queries); the index resolves the selector to that "
+            "field, and the query names this table.",
         ),
         (
             "mybatis-mapper-xml",
@@ -3636,6 +3646,30 @@ class DataContractTool(AnalysisTool):
             if file not in facts.checked or file in facts.partial:
                 go_uses.extend(
                     u for u in found[1] if (u.file, u.line, u.column) not in typed
+                )
+        # Query tables: struct fields a loader fills with named queries.
+        named_queries = defaultdict(list)
+        for query in sql_queries:
+            if query.name is not None:
+                named_queries[query.name].append(query)
+        query_fields = {}
+        if named_queries:
+            for file, content, tree in go_trees:
+                if b"`" in content:
+                    query_fields.update(
+                        go_query_fields(tree, content, file, named_queries)
+                    )
+        if query_fields:
+            for file, content, tree in go_trees:
+                go_uses.extend(
+                    extract_go_query_field_uses(
+                        tree,
+                        content,
+                        file,
+                        result.definitions,
+                        query_fields,
+                        references.definition_sites,
+                    )
                 )
         php_found = [
             (file, extract_php_eloquent(tree, content, file, result.definitions))

@@ -15388,6 +15388,115 @@ def extract_query_library_calls(tree, content, file, definitions, loaders, files
     return found
 
 
+# Go query tables ---------------------------------------------------------------
+# A query loader can fill a struct with the named queries of SQL files: each
+# field's tag names the query it holds (``GetUser *sqlx.Stmt `query:"get-user"```)
+# and code runs the query through the field (``q.GetUser.Get(...)``). The tag
+# key is the loader's own, so any key counts; a struct is a query table only
+# when at least two of its fields name distinct queries of the repository.
+_GO_TAG_VALUE = re.compile(r'(?:^|\s)[\w.-]+:"([^"]*)"')
+
+
+def _nodes(root):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(reversed(node.named_children))
+
+
+def _nearest_query(file, candidates):
+    """The one query of ``candidates`` whose SQL file is nearest the Go
+    ``file``: under its directory, else under the closest ancestor directory
+    that holds any, the shallowest there (each package of an app may load
+    its own queries file, with names other packages reuse); None when that
+    level holds several."""
+    directory = posixpath.dirname(file)
+    while True:
+        level = [q for q in candidates if _under(q.file, directory)]
+        if level:
+            closest = min(q.file.count("/") for q in level)
+            nearest = [q for q in level if q.file.count("/") == closest]
+            return nearest[0] if len(nearest) == 1 else None
+        if not directory:
+            return None
+        directory = posixpath.dirname(directory)
+
+
+def _under(path, directory):
+    return not directory or path.startswith(directory + "/")
+
+
+def go_query_fields(tree, content, file, queries):
+    """{(file, line, column) of a field name: SqlFileQuery} for the fields of
+    one Go file's structs whose tag names a named query: ``queries`` is
+    {name: [SqlFileQuery]} of the repository's named queries; a name several
+    SQL files give is the one nearest the struct (``_nearest_query``)."""
+    found = {}
+    for node in _nodes(tree.root_node):
+        if node.type != "field_declaration_list":
+            continue
+        fields = {}
+        for field in node.named_children:
+            if field.type != "field_declaration":
+                continue
+            tag = field.child_by_field_name("tag")
+            if tag is None:
+                continue
+            written = _text(tag, content).strip("`")
+            names = {
+                m.group(1).split(",", 1)[0] for m in _GO_TAG_VALUE.finditer(written)
+            }
+            bound = {
+                id(q): q
+                for q in (
+                    _nearest_query(file, queries[n]) for n in names if n in queries
+                )
+                if q is not None
+            }
+            if len(bound) != 1:
+                continue
+            for name in field.children_by_field_name("name"):
+                fields[(file, name.start_point.row + 1, name.start_point.column)] = (
+                    next(iter(bound.values()))
+                )
+        if len({id(q) for q in fields.values()}) >= 2:
+            found.update(fields)
+    return found
+
+
+def extract_go_query_field_uses(tree, content, file, definitions, fields, sites):
+    """SqlUse (how "query-field") of each selector of one Go file that the
+    index resolves to a field of a query table (``go_query_fields``):
+    ``sites(file, line, column)`` gives the definition sites of what is
+    referenced there."""
+    found = []
+    for node in _nodes(tree.root_node):
+        if node.type != "selector_expression":
+            continue
+        field = node.child_by_field_name("field")
+        if field is None:
+            continue
+        line, column = field.start_point.row + 1, field.start_point.column
+        defined = {tuple(s)[:3] for s in sites(file, line, column) or ()}
+        queries = {id(fields[s]): fields[s] for s in defined if s in fields}
+        if len(queries) != 1:
+            continue
+        query = next(iter(queries.values()))
+        found.append(
+            SqlUse(
+                file,
+                _innermost(definitions, file, node),
+                "query-field",
+                False,
+                query.statement,
+                line,
+                column,
+            )
+        )
+    return found
+
+
 # Alembic migrations ------------------------------------------------------------
 # Alembic (SQLAlchemy's migration tool) writes each revision as a Python
 # module whose upgrade() calls alembic.op: these build the schema as SQL

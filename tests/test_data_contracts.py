@@ -9648,6 +9648,100 @@ class GoTableTextTests(unittest.TestCase):
         self.assertEqual(output.metadata.custom_metrics["name_texts"]["texts"], 10)
 
 
+@unittest.skipUnless(GO, "Install the go grammar")
+class GoQueryFieldTests(unittest.TestCase):
+    """A struct whose field tags name a repository's named queries is a
+    query table: code that reads one of its fields runs that query."""
+
+    QUERIES = b"""-- name: get-user
+SELECT * FROM users WHERE id = $1;
+
+-- name: add-user
+INSERT INTO users (name) VALUES ($1);
+
+-- name: list-orders
+SELECT * FROM orders;
+"""
+    SOURCE = b"""package app
+
+type Queries struct {
+	GetUser    *sqlx.Stmt `query:"get-user"`
+	AddUser    *sqlx.Stmt `query:"add-user"`
+	ListOrders string     `db:"list-orders" json:"orders"`
+	Other      int        `json:"get-user"`
+}
+
+type Lonely struct {
+	GetUser *sqlx.Stmt `query:"get-user"`
+}
+
+type Plain struct {
+	GetUser int
+}
+
+func load(q *Queries, p Plain) {
+	q.GetUser.Get(&u, 1)
+	db.Select(&o, q.ListOrders)
+	_ = p.GetUser
+}
+"""
+
+    def _found(self, sites):
+        from deepthought.analysis.tools.data_contracts.tables import (
+            extract_go_query_field_uses,
+            go_query_fields,
+        )
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
+
+        queries = {}
+        for q in extract_sql_queries("queries/app.sql", self.QUERIES):
+            queries.setdefault(q.name, []).append(q)
+        # Another package's queries file reuses a name: the nearer one wins.
+        for q in extract_sql_queries(
+            "other/queries.sql", b"-- name: get-user\nSELECT * FROM admins;\n"
+        ):
+            queries.setdefault(q.name, []).append(q)
+        tree = make_parser("go", ".go").parse(self.SOURCE)
+        fields = go_query_fields(tree, self.SOURCE, "queries/app.go", queries)
+        uses = extract_go_query_field_uses(
+            tree, self.SOURCE, "queries/app.go", [], fields, sites
+        )
+        return fields, uses
+
+    def test_fields_of_a_query_table(self):
+        fields, _ = self._found(lambda *_: ())
+        # Three fields name a query (the Other field's json name happens to
+        # be a query's name too: two values, one query, so it counts); the
+        # struct with one such field is not a query table.
+        self.assertEqual(
+            sorted((line, column, q.name) for (_, line, column), q in fields.items()),
+            [
+                (4, 1, "get-user"),
+                (5, 1, "add-user"),
+                (6, 1, "list-orders"),
+                (7, 1, "get-user"),
+            ],
+        )
+
+    def test_reads_of_a_field_run_its_query(self):
+        def sites(file, line, column):
+            # What the index resolves each selector to.
+            return {
+                (19, 3): (("queries/app.go", 4, 1),),
+                (20, 17): (("queries/app.go", 6, 1),),
+                (21, 7): (("queries/app.go", 15, 1),),
+            }.get((line, column), ())
+
+        _, uses = self._found(sites)
+        self.assertEqual(
+            [(u.how, u.line, u.statement.reads, u.statement.writes) for u in uses],
+            [
+                ("query-field", 19, ("users",), ()),
+                ("query-field", 20, ("orders",), ()),
+            ],
+        )
+
+
 class SqlFileQueryTests(unittest.TestCase):
     def test_named_queries(self):
         found = extract_sql_queries(
