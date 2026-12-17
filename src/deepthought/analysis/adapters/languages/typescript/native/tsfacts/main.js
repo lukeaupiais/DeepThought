@@ -2134,6 +2134,168 @@ function declaredTypes(program, checker, file, offset, out) {
     }
     return null;
   }
+  // The fields code reads off the value of a call the compiler types as
+  // any (an untyped reply): the member paths read off the variable it
+  // initializes (`const res = await f(); res.data.id`), the names it is
+  // destructured into, or a member read off the call itself; an array
+  // method's callback parameter reads the elements under the same path.
+  // A shape as shapeOf gives it, at the call, each key at its first read;
+  // null when nothing is read.
+  function replyReads(call) {
+    let outer = call;
+    while (
+      outer.parent &&
+      (ts.isAwaitExpression(outer.parent) || ts.isParenthesizedExpression(outer.parent))
+    ) {
+      outer = outer.parent;
+    }
+    const type = checker.getTypeAtLocation(outer);
+    if (!type || !(type.flags & ts.TypeFlags.Any)) return null;
+    const source = call.getSourceFile();
+    const bytes = byteOffsets(source.text, source.fileName);
+    const place = (n) => {
+      const start = n.getStart(source);
+      const at = source.getLineAndCharacterOfPosition(start);
+      return {
+        line: at.line + 1,
+        column: bytes(start) - bytes(source.getPositionOfLineAndCharacter(at.line, 0)),
+      };
+    };
+    const root = { keys: new Map() };
+    const add = (holder, name, at) => {
+      if (!holder.keys.has(name)) holder.keys.set(name, { name, at, keys: new Map() });
+      return holder.keys.get(name);
+    };
+    // Reads of the expression `node` under `holder`, up its member chain.
+    const chain = (node, holder, depth) => {
+      if (depth > 6) return;
+      let current = node;
+      let target = holder;
+      for (;;) {
+        const parent = current.parent;
+        if (!parent) return;
+        if (ts.isNonNullExpression(parent) || ts.isParenthesizedExpression(parent)) {
+          current = parent;
+          continue;
+        }
+        let name = null;
+        let nameNode = null;
+        if (ts.isPropertyAccessExpression(parent) && parent.expression === current) {
+          name = parent.name.text;
+          nameNode = parent.name;
+        } else if (
+          ts.isElementAccessExpression(parent) &&
+          parent.expression === current &&
+          ts.isStringLiteral(parent.argumentExpression)
+        ) {
+          name = parent.argumentExpression.text;
+          nameNode = parent.argumentExpression;
+        } else if (ts.isElementAccessExpression(parent) && parent.expression === current) {
+          // rs[0]: an element, read under the same path.
+          current = parent;
+          continue;
+        }
+        if (name === null) {
+          if (ts.isVariableDeclaration(parent) && parent.initializer === current) {
+            bound(parent.name, target, depth + 1);
+          }
+          return;
+        }
+        if (ts.isCallExpression(parent.parent) && parent.parent.expression === parent) {
+          // A method called on it, not a field: an array method's callback
+          // reads the elements.
+          const callback = parent.parent.arguments[0];
+          if (
+            ARRAY_CALLBACKS.has(name) &&
+            callback &&
+            (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) &&
+            callback.parameters.length > 0
+          ) {
+            bound(callback.parameters[0].name, target, depth + 1);
+          }
+          return;
+        }
+        target = add(target, name, place(nameNode));
+        current = parent;
+      }
+    };
+    // Reads of what a name (or a destructuring pattern) is bound to.
+    const bound = (name, holder, depth) => {
+      if (depth > 6) return;
+      if (ts.isIdentifier(name)) {
+        const symbol = checker.getSymbolAtLocation(name);
+        if (!symbol) return;
+        let scope = name.parent;
+        while (scope && !ts.isFunctionLike(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+        if (!scope) return;
+        const visitName = (n) => {
+          if (ts.isIdentifier(n) && n !== name && n.text === name.text) {
+            if (checker.getSymbolAtLocation(n) === symbol) chain(n, holder, depth);
+          }
+          ts.forEachChild(n, visitName);
+        };
+        visitName(scope);
+        return;
+      }
+      if (ts.isObjectBindingPattern(name)) {
+        for (const element of name.elements) {
+          if (element.dotDotDotToken) continue;
+          const key = element.propertyName || element.name;
+          if (!(ts.isIdentifier(key) || ts.isStringLiteral(key))) continue;
+          bound(element.name, add(holder, key.text, place(key)), depth + 1);
+        }
+        return;
+      }
+      if (ts.isArrayBindingPattern(name)) {
+        for (const element of name.elements) {
+          if (ts.isBindingElement(element) && !element.dotDotDotToken) {
+            bound(element.name, holder, depth + 1);
+          }
+        }
+      }
+    };
+    chain(outer, root, 0);
+    if (root.keys.size === 0) return null;
+    const file = relative(source.fileName);
+    const shaped = (holder, at) => ({
+      file,
+      ...at,
+      keys: [...holder.keys.values()].map((k) =>
+        k.keys.size > 0
+          ? { name: k.name, ...k.at, shape: shaped(k, k.at) }
+          : { name: k.name, ...k.at, types: [] }
+      ),
+      spreads: [],
+    });
+    const shape = shaped(root, place(outer));
+    // Where the called function is declared (its name), for a call of a
+    // function that returns a request.
+    try {
+      let symbol = checker.getSymbolAtLocation(
+        ts.isPropertyAccessExpression(call.expression) ? call.expression.name : call.expression
+      );
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      const declaration = symbol && symbol.valueDeclaration;
+      const nameNode = declaration && declaration.name;
+      if (nameNode && ts.isIdentifier(nameNode)) {
+        const home = nameNode.getSourceFile();
+        const where = relative(home.fileName);
+        if (!where.startsWith("..") && !where.split("/").includes("node_modules")) {
+          const homeBytes = byteOffsets(home.text, home.fileName);
+          const start = nameNode.getStart(home);
+          const at = home.getLineAndCharacterOfPosition(start);
+          shape.callee = {
+            file: where,
+            line: at.line + 1,
+            column: homeBytes(start) - homeBytes(home.getPositionOfLineAndCharacter(at.line, 0)),
+          };
+        }
+      }
+    } catch (error) {
+      // the callee is not known
+    }
+    return shape;
+  }
   // An object literal's shape: {file, line, column, keys: [{name, line,
   // column, shape | types}], spreads: [declarations]}, lines 1-based and
   // columns in UTF-8 bytes. A key whose value is itself such a literal has
@@ -2513,6 +2675,22 @@ function declaredTypes(program, checker, file, offset, out) {
           file: out,
           class_base: { start: offset(node.getStart(file)), end: offset(node.end) },
           base,
+        });
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      // What code reads off an untyped reply (a call typed any).
+      let reads = null;
+      try {
+        reads = replyReads(node);
+      } catch (error) {
+        reads = null;
+      }
+      if (reads) {
+        emit({
+          file: out,
+          read_shape: { start: offset(node.getStart(file)), end: offset(node.end) },
+          shape: reads,
         });
       }
     }

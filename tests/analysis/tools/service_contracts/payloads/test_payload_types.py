@@ -15,6 +15,7 @@ from pathlib import Path
 from typescript_ready import needs_typescript
 
 from deepthought.analysis.tools.scip import indexers
+from deepthought.analysis.tools.service_contracts.payloads import wire_fields
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -579,5 +580,145 @@ class InlineTypeTests(unittest.TestCase):
                 ("src/server.ts", 9, "total"),
                 ("src/server.ts", 14, "extra"),
                 ("src/server.ts", 17, "label"),
+            ],
+        )
+
+
+READ = {
+    "package.json": json.dumps({"dependencies": {"express": "4"}}),
+    "tsconfig.json": json.dumps({"compilerOptions": {"strict": False}}),
+    "src/server.ts": (
+        "import express from 'express';\n"
+        "const app = express();\n"
+        "app.post('/api/users.info', (req, res) => {\n"
+        "  res.json({ data: { id: 'a', name: 'b' }, policies: [] });\n"
+        "});\n"
+    ),
+    "web/client.ts": (
+        "export async function post(path: string, body?: object): Promise<any> {\n"
+        "  const r = await fetch('/api' + path, { method: 'POST' });\n"
+        "  return r.json();\n"
+        "}\n"
+    ),
+    "web/users.ts": (
+        "import { post } from './client';\n"
+        "export async function info() {\n"
+        "  const res = await post('/users.info');\n"
+        "  const { policies } = res;\n"
+        "  return [res.data.id, res.data.name, policies];\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class ReplyReadTests(unittest.TestCase):
+    def test_reads_off_an_untyped_reply_pair_with_the_server_keys(self):
+        # The helper's reply is typed any: the fields its caller reads off
+        # it are an inline type on the client side, and each pairs with the
+        # server's key of the same name at the same place.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in READ.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        client = sorted(
+            (
+                tuple(r.properties.get("document_path") or ()),
+                tuple(r.properties["wire_names"]),
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "CARRIES" and r.properties.get("side") == "client"
+        )
+        read = "service-contracts.client-reply-read"
+        self.assertEqual(
+            client,
+            [((), ("policies", "data"), read), (("data",), ("id", "name"), read)],
+        )
+        edges, _ = wire_fields.bind_wire_fields(
+            output.nodes, output.relationships, "r"
+        )
+        self.assertEqual(
+            sorted(
+                (
+                    tuple(e.properties["wire"]),
+                    e.source_match["qualified_name"].split("::")[1],
+                    e.target_match["qualified_name"].split("::")[1],
+                )
+                for e in edges
+            ),
+            [
+                (("data",), "src/server.ts", "web/users.ts"),
+                (("data", "id"), "src/server.ts", "web/users.ts"),
+                (("data", "name"), "src/server.ts", "web/users.ts"),
+                (("policies",), "src/server.ts", "web/users.ts"),
+            ],
+        )
+
+
+RETURNED = {
+    "package.json": json.dumps({"name": "app", "private": True}),
+    "tsconfig.json": json.dumps({"compilerOptions": {"strict": False}}),
+    "src/server.ts": (
+        "import express from 'express';\n"
+        "const app = express();\n"
+        "app.post('/api/login', (req, res) => {\n"
+        "  res.json({ code: 0, data: { token: 't' } });\n"
+        "});\n"
+    ),
+    "web/api.ts": (
+        "export function login(): any {\n"
+        "  return fetch('/api/login', { method: 'POST' }).then((r) => r.json());\n"
+        "}\n"
+    ),
+    "web/store.ts": (
+        "import { login } from './api';\n"
+        "export async function signIn() {\n"
+        "  const res = await login();\n"
+        "  return res.code === 0 ? res.data.token : null;\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class ReturnedReplyReadTests(unittest.TestCase):
+    def test_callers_of_a_function_returning_the_request_read_the_reply(self):
+        # The function making the request returns it: its callers take the
+        # reply, and what they read off it is the reply's fields.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in RETURNED.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            _, index = indexers.index_for_analysis(
+                root,
+                Path(directory) / "scip",
+                repository_id="r",
+                languages=("typescript",),
+            )
+            output = asyncio.run(
+                ServiceContractTool(root).analyze("r", scip_indexes=index)
+            )
+        client = sorted(
+            (
+                r.properties["file_path"],
+                tuple(r.properties.get("document_path") or ()),
+                tuple(r.properties["wire_names"]),
+            )
+            for r in output.relationships
+            if r.type == "CARRIES" and r.properties.get("side") == "client"
+        )
+        self.assertEqual(
+            client,
+            [
+                ("web/api.ts", (), ("code", "data")),
+                ("web/api.ts", ("data",), ("token",)),
             ],
         )

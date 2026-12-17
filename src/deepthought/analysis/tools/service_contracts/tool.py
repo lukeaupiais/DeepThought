@@ -516,6 +516,20 @@ CLIENT_REPLY_RULES = {
             "reply is assumed.",
         )
     ),
+    "read-shape": register_rule(
+        EvidenceRule(
+            "service-contracts.client-reply-read",
+            "pattern_matched",
+            "The call that takes a JavaScript or TypeScript request's reply "
+            "(the request call, or the call of a shared helper making it) "
+            "is typed any by the TypeScript compiler, and the code reads "
+            "members off its value: the member paths read off the variable "
+            "it initializes, the names it is destructured into, and the "
+            "elements an array method's callback reads are the reply's "
+            "fields, as an inline type at the call. That the value read is "
+            "the reply is assumed.",
+        )
+    ),
 }
 
 # What a client sends as the body of a request: CARRIES edges from the
@@ -6059,14 +6073,15 @@ def _argument_reply(compiler, file, at):
     return given[index] if index < len(given) else None
 
 
-def _caller_replies(request, tree, at, trees, scripts):
+def _caller_replies(request, tree, at, trees, scripts, shaped=None):
     """[(types, rule)]: what each caller of the shared helper that makes
     ``request`` takes the reply as (``argument_from``). When the helper's
     request call is typed with a type parameter of the function or class
     around it (``axios.get<T>(url)`` inside ``get<T>(url)``), the type
     the calls between each caller and the site give it, a subclass's
-    declaration included; else the caller function's written return
-    type."""
+    declaration included; else what the caller reads off a reply typed
+    any (``shaped``: {site: Shape}, rule "read-shape", the Shape in place
+    of the types); else the caller function's written return type."""
     compiler = scripts.compiler
     start = _typed_call_start(tree, request, at)
     held = next(
@@ -6130,6 +6145,9 @@ def _caller_replies(request, tree, at, trees, scripts):
             if types and len(types) > len(wrapped[0]):
                 replies.append((types, "script-type-argument"))
                 continue
+        if shaped and site in shaped:
+            replies.append((shaped[site], "read-shape"))
+            continue
         line = int(line)
         caller_tree, content = trees.get(file, (None, None))
         span = None if caller_tree is None else _line_span(content, line)
@@ -6209,6 +6227,30 @@ def _describing_request(function, tree, request, content):
     return None
 
 
+def _returns_call(function, at):
+    """Whether ``function`` returns a call holding byte ``at``, the
+    request (``return f(...)``, ``return await f({url})``, or an arrow
+    function's expression body)."""
+    if function is None:
+        return False
+    node = function.descendant_for_byte_range(at, at)
+    while node is not None and node != function:
+        if node.type == "call_expression":
+            holder = node.parent
+            while holder is not None and holder.type in (
+                "await_expression",
+                "parenthesized_expression",
+            ):
+                holder = holder.parent
+            if holder is not None and (
+                holder.type == "return_statement"
+                or (holder == function and function.type == "arrow_function")
+            ):
+                return True
+        node = node.parent
+    return False
+
+
 def _function_name_node(function):
     if function.type != "arrow_function" and function.type != "function_expression":
         return function.child_by_field_name("name")
@@ -6235,14 +6277,33 @@ def _callers(index, trees, file, name):
 
 def _client_reply_types(linked, trees, scripts, go_calls, python_index, declaration):
     """What each linked request's code takes the reply as: {"links":
-    [(route name, request, declaration id, rule, of)], "unresolved":
-    count}; ``of`` is (declaration id, position) of the generic type whose
+    [(route name, request, declaration id, rule, of)], "shapes": [(route
+    name, request, Shape)] of replies typed any that the code reads
+    members off, "unresolved": count}; ``of`` is (declaration id, position) of the generic type whose
     type argument the type is written as, else None.
     ``linked`` holds (request, route name) pairs; ``python_index`` makes
     the scip-python references on first use; ``declaration(file, name,
     line)`` gives a type's declaration id. A request whose function names
     no repository type gives nothing."""
-    links, unresolved, index = [], 0, None
+    links, shapes, unresolved, index = [], [], 0, None
+
+    def read_shape(file, start=None, line=None):
+        """The Shape of the reads off the call typed any starting at byte
+        ``start`` of ``file``, or else the one call so typed starting on
+        ``line``."""
+        found = scripts.compiler.read_shapes.get(file, {}) if scripts else {}
+        if start is not None:
+            return next((v for span, v in found.items() if span[0] == start), None)
+        _, content = trees.get(file, (None, None))
+        if content is None:
+            return None
+        encoded = content if isinstance(content, bytes) else content.encode("utf-8")
+        on_line = [
+            v
+            for span, v in found.items()
+            if encoded.count(b"\n", 0, span[0]) + 1 == line
+        ]
+        return on_line[0] if len(on_line) == 1 else None
 
     def owner(written):
         of = getattr(written, "of", None)
@@ -6262,7 +6323,19 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
             if request.argument_from:
                 # A shared helper's callers give the URL, so they give the
                 # reply too; the helper's own types are its envelope.
-                for types, rule in _caller_replies(request, tree, at, trees, scripts):
+                shaped = {}
+                for site in request.argument_from:
+                    file, _, line = site.rpartition(":")
+                    if line.isdigit() and file.endswith(_SCRIPT_SUFFIXES):
+                        found = read_shape(file, line=int(line))
+                        if found is not None:
+                            shaped[site] = found
+                for types, rule in _caller_replies(
+                    request, tree, at, trees, scripts, shaped
+                ):
+                    if rule == "read-shape":
+                        shapes.append((route_name, request, types))
+                        continue
                     for written in types:
                         found = declaration(*written[:3])
                         if found is not None:
@@ -6293,6 +6366,38 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                             )
                         )
                 continue
+            start = _typed_call_start(tree, request, at)
+            if not any(
+                span[0] == start
+                for span in scripts.compiler.typed_calls.get(request.file, {})
+            ):
+                found = read_shape(request.file, start=start)
+                if found is not None:
+                    # A reply typed any, read member by member.
+                    shapes.append((route_name, request, found))
+                    continue
+                function = _innermost(
+                    tree, request.line, request.column, _FUNCTION_NODES["script"]
+                )
+                name = (
+                    _function_name_node(function)
+                    if _returns_call(function, at)
+                    else None
+                )
+                if name is not None:
+                    # The function returns the call: its callers take the
+                    # reply, and read it where it is typed any.
+                    read = scripts.compiler.read_callees.get(
+                        (
+                            request.file,
+                            name.start_point.row + 1,
+                            name.start_point.column,
+                        ),
+                        [],
+                    )
+                    shapes.extend((route_name, request, found) for found in read)
+                    if read:
+                        continue
             for facts, rule in (
                 (scripts.compiler.typed_calls, "script-type-argument"),
                 (scripts.compiler.returns, "script-return"),
@@ -6386,7 +6491,7 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                 links.append(
                     (route_name, request, found, CLIENT_REPLY_RULES["go-decode"], None)
                 )
-    return {"links": links, "unresolved": unresolved}
+    return {"links": links, "shapes": shapes, "unresolved": unresolved}
 
 
 def _passed_body(compiler, trees, site):
@@ -9732,6 +9837,7 @@ class ServiceContractTool(AnalysisTool):
             path,
             via=(),
             arguments=None,
+            side=None,
         ):
             """Carry a literal no written type names (a TypeScript object
             literal's Shape, a Go map literal's MapShape: file, line,
@@ -9788,7 +9894,7 @@ class ServiceContractTool(AnalysisTool):
                             _evidence(INLINE_TYPE_RULE),
                         )
                     )
-            edge = (name, qualified, direction, key, *path)
+            edge = (name, qualified, direction, key, side, *path)
             if edge not in carried_edges:
                 carried_edges.add(edge)
                 carried += 1
@@ -9804,9 +9910,10 @@ class ServiceContractTool(AnalysisTool):
                             **({"body_key": key} if key else {}),
                             **({"document_path": list(path)} if path else {}),
                             **({"via": list(via)} if via else {}),
+                            **({"side": side} if side else {}),
                             "file_path": file,
                             "line": line,
-                            **_evidence(INLINE_TYPE_RULE),
+                            **_evidence(rule if side else INLINE_TYPE_RULE),
                             **wire_fields.edge_properties(
                                 shape.file,
                                 [(k.name, k.line, k.name) for k in shape.keys],
@@ -9830,6 +9937,7 @@ class ServiceContractTool(AnalysisTool):
                         (*path, k.name),
                         via,
                         arguments,
+                        side,
                     )
                     continue
                 for type_file, type_name, type_line, _ in k.types:
@@ -10215,6 +10323,19 @@ class ServiceContractTool(AnalysisTool):
                         side="client",
                         arguments=arguments or None,
                     )
+        for route_name, request, shape in client_replies_found["shapes"]:
+            carry_shape(
+                ["HttpRoute", "Contract"],
+                route_name,
+                request.file,
+                request.line,
+                "response",
+                shape,
+                CLIENT_REPLY_RULES["read-shape"],
+                None,
+                (),
+                side="client",
+            )
         payload_unresolved += client_replies_found["unresolved"]
         readers = wire_names()
         parsed = {c.file: (c.language, content, tree) for c, content, tree in sources}
