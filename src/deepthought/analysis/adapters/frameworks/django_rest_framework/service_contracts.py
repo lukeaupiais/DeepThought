@@ -326,6 +326,46 @@ def _paginated(view, file, view_node, method, content):
     return value is not None and value.type != "none"
 
 
+def nested_fields(references, trees, definition):
+    """[(field, line, serializer classes, unresolved)] of a serializer's
+    class attributes set to an instance of another serializer of the
+    repository (``tags = TagSerializer(many=True)``), which hold that
+    serializer's document (a list of them with ``many=True``)."""
+    view = _View(references, trees)
+    if not view.is_serializer(definition):
+        return []
+    node = view.reader._class_node(definition)
+    content = trees[definition.file][0]
+    found = []
+    for statement in node.child_by_field_name("body").named_children:
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        assignment = statement.named_children[0]
+        left = assignment.child_by_field_name("left")
+        value = assignment.child_by_field_name("right")
+        if (
+            assignment.type != "assignment"
+            or left is None
+            or left.type != "identifier"
+            or value is None
+            or value.type != "call"
+        ):
+            continue
+        function = value.child_by_field_name("function")
+        if function is None or function.type not in ("identifier", "attribute"):
+            continue
+        classes = view.reader.classes(definition.file, function)
+        if classes is None:
+            found.append((text(left, content), left.start_point.row + 1, (), 1))
+            continue
+        serializers = tuple(c for c in classes if view.is_serializer(c))
+        if serializers:
+            found.append(
+                (text(left, content), left.start_point.row + 1, serializers, 0)
+            )
+    return found
+
+
 RULES = {
     "request": register_rule(
         EvidenceRule(

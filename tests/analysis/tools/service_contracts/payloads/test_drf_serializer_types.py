@@ -7,6 +7,7 @@ serializer are not read."""
 
 import asyncio
 import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,13 +33,17 @@ from .models import Tag
 class Base(serializers.ModelSerializer):
     pass
 
+class ColorSerializer(serializers.Serializer):
+    hex = serializers.CharField()
+
 class TagSerializer(Base):
     name = serializers.CharField()
+    shade = ColorSerializer(read_only=True)
     count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Tag
-        fields = ("id", "name", "color", "count", "secret")
+        fields = ("id", "name", "color", "count", "secret", "shade")
         extra_kwargs = {"secret": {"write_only": True}}
 
 class Other:
@@ -109,6 +114,34 @@ OCCURRENCES = [
         "name",
         SERIALIZERS + "TagSerializer#name.",
         True,
+    ),
+    (
+        "shop/serializers.py",
+        "class ColorSerializer(",
+        "ColorSerializer",
+        SERIALIZERS + "ColorSerializer#",
+        True,
+    ),
+    (
+        "shop/serializers.py",
+        "class ColorSerializer(",
+        "Serializer",
+        DRF + "`rest_framework.serializers`/Serializer#",
+        False,
+    ),
+    (
+        "shop/serializers.py",
+        "shade = ",
+        "shade",
+        SERIALIZERS + "TagSerializer#shade.",
+        True,
+    ),
+    (
+        "shop/serializers.py",
+        "shade = ",
+        "ColorSerializer",
+        SERIALIZERS + "ColorSerializer#",
+        False,
     ),
     (
         "shop/serializers.py",
@@ -236,7 +269,7 @@ def scip_index(directory):
     for path, marker, name, symbol, definition in OCCURRENCES:
         lines = FILES[path].split("\n")
         line = next(i for i, written in enumerate(lines) if marker in written)
-        column = lines[line].index(name)
+        column = re.search(rf"\b{name}\b", lines[line]).start()
         documents[path].occurrences.add(
             symbol=symbol,
             range=[line, column, column + len(name)],
@@ -261,9 +294,17 @@ def analyze():
         )
         _, routes, _, _, _ = tool.last_facts
         by_id = {r.id: r for r in routes}
-        carried, wire = set(), {}
+        carried, wire, nested = set(), {}, set()
         for relationship in output.relationships:
             p = relationship.properties
+            if relationship.type == "CARRIES" and "via_field" in p:
+                nested.add(
+                    (
+                        p["via_field"],
+                        relationship.target_match["qualified_name"].split("::")[-2],
+                        tuple(p.get("wire_path", ())),
+                    )
+                )
             if relationship.type != "CARRIES" or "via_field" in p:
                 continue
             route = by_id[
@@ -284,7 +325,7 @@ def analyze():
                     p["rule_id"],
                 )
             )
-        return carried, wire
+        return carried, wire, nested
 
 
 REPLY = "service-contracts.drf-response-serializer"
@@ -367,6 +408,7 @@ class DrfSerializerTypesTest(unittest.TestCase):
                 ("color", "shop/models.py"),
                 ("count", "shop/serializers.py"),
                 ("name", "shop/serializers.py"),
+                ("shade", "shop/serializers.py"),
             ],
         )
         self.assertEqual(
@@ -376,6 +418,13 @@ class DrfSerializerTypesTest(unittest.TestCase):
                 ("name", "shop/serializers.py"),
                 ("secret", "shop/models.py"),
             ],
+        )
+
+    def test_a_nested_serializer_field_holds_that_serializer(self):
+        nested = analyze()[2]
+        self.assertIn(("TagSerializer.shade", "ColorSerializer", ("shade",)), nested)
+        self.assertIn(
+            ("TagSerializer.shade", "ColorSerializer", ("results", "shade")), nested
         )
 
 

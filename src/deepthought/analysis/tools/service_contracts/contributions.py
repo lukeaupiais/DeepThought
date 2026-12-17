@@ -71,6 +71,15 @@ of the type's file, gives ``(file, tree, content, line, resolve)`` of
 each declaration of the repository the index resolves it to (with the
 same function for that declaration's file).
 
+``FIELD_TYPES``: ``read(references, trees, definition)`` for fields a
+framework builds on a class of the plugin's languages that the language
+does not declare with a type (a serializer's nested serializer field):
+given the scip-python references, ``{file: (content, tree)}`` and the
+class ``Definition``, it returns ``[(field, line, classes, unresolved)]``,
+the repository class ``Definition``s each field holds and the count of
+names the index could not resolve. The tool follows them as it follows
+annotated fields.
+
 ``ROUTE_PAYLOADS``: a ``RoutePayloads`` for a framework whose routes say
 the types of their request body and reply in code: ``framework``, the
 name the framework's routes are recorded under (``Route.framework``), and
@@ -132,6 +141,7 @@ GO_ROUTERS = "service_contracts.go_routers"
 GO_HANDLER_BODIES = "service_contracts.go_handler_bodies"
 SCRIPT_CLIENT_METHODS = "service_contracts.script_client_methods"
 NAME_CONVERTERS = "service_contracts.name_converters"
+FIELD_TYPES = "service_contracts.field_types"
 
 
 @dataclass(frozen=True)
@@ -261,3 +271,8 @@ def client_generators():
 
 def wire_names():
     return _readers(WIRE_NAMES)
+
+
+def field_types():
+    """``(languages, read)`` of the ``FIELD_TYPES`` readers."""
+    return _readers(FIELD_TYPES)

@@ -57,6 +57,7 @@ from .contributions import (
     message_readers,
     indexed_route_readers,
     project_route_readers,
+    field_types,
     route_payloads as route_payload_readers,
     wire_names,
 )
@@ -5397,6 +5398,23 @@ def _carry_field_types(
                             parameters,
                         )
                     )
+                for languages, read in field_types():
+                    if language not in languages:
+                        continue
+                    for field, line, classes, unresolved in read(
+                        references, trees, definition
+                    ):
+                        found.append(
+                            (
+                                field,
+                                definition.file,
+                                line,
+                                [c.id for c in classes],
+                                unresolved,
+                                False,
+                                (),
+                            )
+                        )
         else:
             language = "typescript"
             for line, fields in ts_by_name.get((definition.file, name), ()):
@@ -5477,10 +5495,11 @@ def _carry_field_types(
         path,
         arguments,
     ) in roots:
+        root_path = tuple(path)
         root_members = mark(
-            properties, definitions.get(root_id), direction, side, tuple(path)
+            properties, definitions.get(root_id), direction, side, root_path
         )
-        queue = [(root_id, (), tuple(path), root_members)]
+        queue = [(root_id, (), root_path, root_members)]
         while queue:
             current, via, wire_via, holder = queue.pop(0)
             definition = definitions.get(current)
@@ -5508,7 +5527,10 @@ def _carry_field_types(
                         if field is not None
                         else f"{owner}({target.symbol.rsplit('.', 1)[-1]})"
                     )
-                    edge = (name, target_id, direction, key, side)
+                    # A type the root carries at two places of the document
+                    # (a list's page and a single item) is followed from
+                    # each.
+                    edge = (name, target_id, direction, key, side, *root_path)
                     if edge in edges:
                         continue
                     edges.add(edge)
