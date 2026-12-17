@@ -395,11 +395,14 @@ def literal_members(root, files, *, timeout=1800):
     paths of ``root``) that the checker resolves to a member of an object
     type literal an alias writes inside an intersection or union, and of
     those members' declarations (``literalMembers`` in
-    native/tsfacts/main.js). Lines are 0-based and characters UTF-16, as
-    SCIP counts them."""
+    native/tsfacts/main.js); the members the checker works out from an
+    object literal (``derivedMembers``: {owner, file, line, character, end,
+    name}); and the names resolving to such literal properties ({file,
+    line, character, end, of: the property's {file, line, character}}).
+    Lines are 0-based and characters UTF-16, as SCIP counts them."""
     files = sorted(files)
     if not files:
-        return []
+        return [], [], []
     script = resources.files(__package__).joinpath("native/tsfacts/main.js")
     with resources.as_file(script) as path:
         run = subprocess.run(
@@ -411,9 +414,15 @@ def literal_members(root, files, *, timeout=1800):
             check=True,
             env={**os.environ, "TSFACTS_MODE": "literal-members"},
         )
-    found = []
+    found, derived, reads = [], [], []
     for line in run.stdout.splitlines():
         item = json.loads(line)
+        if "derived" in item:
+            derived.append(item["derived"])
+            continue
+        if "derived_read" in item:
+            reads.append({"file": item["file"], **item["derived_read"]})
+            continue
         member = item.get("member")
         if member is None:
             continue
@@ -433,4 +442,4 @@ def literal_members(root, files, *, timeout=1800):
                 member["declares"],
             )
         )
-    return found
+    return found, derived, reads

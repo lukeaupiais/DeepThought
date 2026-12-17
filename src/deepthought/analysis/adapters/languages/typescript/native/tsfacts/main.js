@@ -2583,10 +2583,116 @@ function literalMembers(checker, file, out) {
   visit(file);
 }
 
+// The members of the classes, interfaces and type aliases a file declares
+// whose declaration is a property of an object literal of the repository,
+// as the checker works the type out from a value (a class built from a
+// schema object, `type T = Infer<typeof schema>`): each as {owner: the
+// type's name and the place of its name, file, line, character, end of
+// the property's name, name}. And each name of the file the checker
+// resolves to such a property (a member read, a destructured name, a
+// property of an object literal it types), as {read: its place, of: the
+// property's place}: the indexer may give properties of one name in
+// several literals of a file one symbol. Lines are 0-based and characters
+// UTF-16, as SCIP counts them.
+function derivedMembers(checker, file, out) {
+  const place = (node) => {
+    const source = node.getSourceFile();
+    const at = source.getLineAndCharacterOfPosition(node.getStart(source));
+    return { file: relative(source.fileName), line: at.line, character: at.character };
+  };
+  const literalProperty = (symbol) => {
+    if (!symbol || symbol.flags & ts.SymbolFlags.Alias) return null;
+    const declarations = symbol.declarations || [];
+    if (declarations.length !== 1) return null;
+    const declaration = declarations[0];
+    if (
+      !(ts.isPropertyAssignment(declaration) || ts.isShorthandPropertyAssignment(declaration)) ||
+      !ts.isObjectLiteralExpression(declaration.parent) ||
+      !(ts.isIdentifier(declaration.name) || ts.isStringLiteral(declaration.name))
+    ) {
+      return null;
+    }
+    const where = place(declaration.name);
+    if (where.file.startsWith("..") || where.file.split("/").includes("node_modules")) return null;
+    return [declaration, where];
+  };
+  const read = (name, symbol) => {
+    const found = literalProperty(symbol);
+    if (!found || found[0].name === name) return;
+    const at = place(name);
+    emit({
+      file: out,
+      derived_read: {
+        line: at.line,
+        character: at.character,
+        end: at.character + (name.getEnd() - name.getStart(file)),
+        of: found[1],
+      },
+    });
+  };
+  const visit = (node) => {
+    try {
+      if (ts.isPropertyAccessExpression(node)) {
+        read(node.name, checker.getSymbolAtLocation(node.name));
+      } else if (
+        (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+        ts.isIdentifier(node.name) &&
+        ts.isObjectLiteralExpression(node.parent)
+      ) {
+        const type = checker.getContextualType(node.parent);
+        if (type) read(node.name, checker.getPropertyOfType(type, node.name.text));
+      } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+        const written = node.propertyName || node.name;
+        if (ts.isIdentifier(written)) {
+          const type = checker.getTypeAtLocation(node.parent);
+          if (type) read(written, checker.getPropertyOfType(type, written.text));
+        }
+      }
+    } catch (error) {
+      // not resolved: no read
+    }
+    if (
+      (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) &&
+      node.name
+    ) {
+      let properties = [];
+      try {
+        const symbol = checker.getSymbolAtLocation(node.name);
+        properties = symbol ? checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol)) : [];
+      } catch (error) {
+        properties = [];
+      }
+      const owner = { name: node.name.text, ...place(node.name) };
+      for (const property of properties) {
+        const found = literalProperty(property);
+        if (!found) continue;
+        const [declaration, where] = found;
+        const name = declaration.name;
+        emit({
+          file: out,
+          derived: {
+            owner,
+            ...where,
+            end: where.character + (name.getEnd() - name.getStart(name.getSourceFile())),
+            name: ts.isStringLiteral(name) ? name.text : name.getText(name.getSourceFile()),
+          },
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+}
+
 const MODE = process.env.TSFACTS_MODE || "";
 
 const done = new Set();
-for (const [config, names, options] of programs()) {
+for (const [config, names, quiet] of programs()) {
+  // Members a type takes from an object literal are worked out through
+  // the standard utility types (Partial, Pick, Record...): the
+  // literal-members pass loads the ES5 library for them.
+  const options =
+    MODE === "literal-members" ? { ...quiet, noLib: false, lib: ["lib.es5.d.ts"] } : quiet;
   const program = ts.createProgram({ rootNames: names, options });
   const checker = program.getTypeChecker();
   for (const file of program.getSourceFiles()) {
@@ -2595,6 +2701,7 @@ for (const [config, names, options] of programs()) {
     done.add(rel);
     if (MODE === "literal-members") {
       literalMembers(checker, file, rel);
+      derivedMembers(checker, file, rel);
       continue;
     }
     emit({ file: rel, program: config });
