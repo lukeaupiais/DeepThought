@@ -4673,8 +4673,7 @@ _PEER_USES = (
     "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
     "MATCH (d)-[du:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->"
     "(t:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-    "WITH t, collect(DISTINCT d.file_path) AS own, "
-    "collect([type(du), du.result_use, du.decides, du.value_from]) AS mine "
+    "WITH t, collect(DISTINCT d.file_path) AS own, collect(DISTINCT type(du)) AS mine "
     "MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->(t) "
     "WITH t, own, mine, collect(DISTINCT o) AS users "
     "WHERE size(users) <= $widest "
@@ -4683,8 +4682,7 @@ _PEER_USES = (
     "WHERE o.file_path IS NOT NULL AND NOT o.file_path IN own "
     "AND o.file_path <> t.file_path "
     "MATCH (o)-[ou:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->(t) "
-    "WITH o, t, n, mine, "
-    "collect([type(ou), ou.result_use, ou.decides, ou.value_from]) AS theirs "
+    "WITH o, t, n, mine, collect(DISTINCT type(ou)) AS theirs "
     "RETURN elementId(o) AS id, o.name AS name, o.file_path AS file, "
     "o.start_line AS line, t.qualified_name AS piece, t.name AS piece_name, n, "
     "mine, theirs, COUNT { MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|"
@@ -4727,22 +4725,15 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
                 "shared": {},
             },
         )
-        mine = {link[0] for link in r["mine"]}
-        theirs = {link[0] for link in r["theirs"]}
+        both = set(r["mine"]) & set(r["theirs"])
         # Run on both sides: called on one, and called or named as a type
         # on the other (a class picked into a variable, then called through
         # it, is linked as a type use).
         run = bool(
-            (_RUNS & mine and _RUNS_OR_TYPE & theirs)
-            or (_RUNS_OR_TYPE & mine and _RUNS & theirs)
+            (_RUNS & set(r["mine"]) and _RUNS_OR_TYPE & set(r["theirs"]))
+            or (_RUNS_OR_TYPE & set(r["mine"]) and _RUNS & set(r["theirs"]))
         )
-        # What both do with it, from the facts of each call: return its
-        # answer, branch on it, hand it their own input.
-        alike = _call_roles(r["mine"]) & _call_roles(r["theirs"])
-        how = next(
-            (role for role in _ROLES if role in alike),
-            "calls" if run else _PEER_HOW.get(min((mine & theirs) or theirs), "uses"),
-        )
+        how = "calls" if run else _PEER_HOW.get(min(both or r["theirs"]), "uses")
         peer["shared"][r["piece"]] = (r["piece_name"], r["n"], run, how)
     rows = []
     for peer in peers.values():
@@ -4766,55 +4757,17 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
     return rows[:_PEER_LIMIT]
 
 
-# What a call's facts say the caller does with it, strongest first:
-# its answer is what the caller returns, decides a branch, or the call
-# takes the caller's own input.
-_ROLES = ("returns", "branches on", "passes its input to")
-
-
-def _call_roles(links):
-    roles = set()
-    for kind, use, decides, value_from in links:
-        if kind not in _RUNS:
-            continue
-        if use == "returned":
-            roles.add("returns")
-        if (decides or "").startswith("answer"):
-            roles.add("branches on")
-        if any(
-            t.startswith("p") and t[1:].isdigit()
-            for source in value_from or ()
-            for t in source.split(":", 1)[-1].split(",")
-        ):
-            roles.add("passes its input to")
-    return roles
-
-
-_SAME_WORK_WORDS = {
-    "returns": "returns the result of {}",
-    "branches on": "branches on {}",
-    "passes its input to": "passes its own input to {}",
-    "calls": "calls {}",
-    "reads": "reads {}",
-    "takes or gives": "takes or gives {}",
-}
-
-
 def same_work(peer, most=3):
-    """What a peer shares with the change, by what both do with each
-    piece, the least used pieces first: ``returns the result of A; branches
-    on B; calls C; reads D``. Each phrase is a fact both sides' links hold
-    (``_call_roles``), never read from names."""
+    """What a peer shares with the change, by how both use it, the least
+    used pieces first: ``calls A, B; reads C; takes or gives D``."""
     by = {}
     for name, n, _, how in sorted(
         peer["shared"].values(), key=lambda s: (s[1], s[0] or "")
     ):
-        names = by.setdefault(how, [])
-        if name not in names:
-            names.append(name)
+        by.setdefault(how, []).append(name)
     return "; ".join(
-        words.format(", ".join(names[:most]))
-        for how, words in _SAME_WORK_WORDS.items()
+        f"{how} {', '.join(names[:most])}"
+        for how in ("calls", "reads", "takes or gives")
         if (names := by.get(how))
     )
 

@@ -3636,7 +3636,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         same = report["same_work"]
         self.assertEqual(len(same), 1, same)
         self.assertIn("list_hashes", same[0])
-        self.assertIn("passes its own input to load", same[0])
+        self.assertIn("calls load, render", same[0])
         self.assertIn("doing the same work", report["green"])
         anchor = same[0].split(" ", 1)[0]
         refused = await plan_loop.edit_plan(

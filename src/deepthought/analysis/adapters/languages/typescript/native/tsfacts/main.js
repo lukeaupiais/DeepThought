@@ -1490,7 +1490,7 @@ function analyze(program, checker, file, seen) {
     return !ts.isTypeNode(parent) && !ts.isTypeReferenceNode(parent);
   }
   visit(file);
-  declaredTypes(checker, file, offset, out);
+  declaredTypes(program, checker, file, offset, out);
   if (failures > 0) emit({ file: out, failures });
 }
 
@@ -1521,7 +1521,82 @@ const WRAPPERS = new Set([
   "Required",
 ]);
 
-function declaredTypes(checker, file, offset, out) {
+// For each property of an object literal in the repository that a
+// class, interface or type alias of the repository takes as a member (its
+// type is inferred from the literal, as schema libraries infer types from
+// schema objects), the first such type by file and position, as
+// {file, name, line, column}: the type the literal-members index pass
+// names the property under.
+const LITERAL_OWNERS = new WeakMap();
+function literalOwners(program, checker) {
+  let owners = LITERAL_OWNERS.get(program);
+  if (owners) return owners;
+  owners = new Map();
+  LITERAL_OWNERS.set(program, owners);
+  const inRepository = (name) => {
+    const where = relative(name);
+    return !where.startsWith("..") && !where.split("/").includes("node_modules");
+  };
+  const files = program
+    .getSourceFiles()
+    .filter((f) => !f.isDeclarationFile && inRepository(f.fileName))
+    .sort((a, b) => (relative(a.fileName) < relative(b.fileName) ? -1 : 1));
+  for (const source of files) {
+    const bytes = byteOffsets(source.text, source.fileName);
+    const visit = (node) => {
+      if (
+        (ts.isClassDeclaration(node) ||
+          ts.isInterfaceDeclaration(node) ||
+          ts.isTypeAliasDeclaration(node)) &&
+        node.name
+      ) {
+        let properties = [];
+        try {
+          const symbol = checker.getSymbolAtLocation(node.name);
+          properties = symbol
+            ? checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol))
+            : [];
+        } catch (error) {
+          properties = [];
+        }
+        let owner = null;
+        for (const property of properties) {
+          const declarations = property.declarations || [];
+          if (declarations.length !== 1) continue;
+          const declaration = declarations[0];
+          if (
+            !(
+              ts.isPropertyAssignment(declaration) ||
+              ts.isShorthandPropertyAssignment(declaration)
+            ) ||
+            !ts.isObjectLiteralExpression(declaration.parent) ||
+            owners.has(declaration) ||
+            !inRepository(declaration.getSourceFile().fileName)
+          ) {
+            continue;
+          }
+          if (owner === null) {
+            const start = node.name.getStart(source);
+            const at = source.getLineAndCharacterOfPosition(start);
+            const lineStart = source.getPositionOfLineAndCharacter(at.line, 0);
+            owner = {
+              file: relative(source.fileName),
+              name: node.name.text,
+              line: at.line + 1,
+              column: bytes(start) - bytes(lineStart),
+            };
+          }
+          owners.set(declaration, owner);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return owners;
+}
+
+function declaredTypes(program, checker, file, offset, out) {
   // For each parameter type and return type written on a decorated method
   // (a NestJS handler, say), the declarations in the repository of the
   // named types it carries: {file, start, end, types: [{file, name, line,
@@ -1697,9 +1772,34 @@ function declaredTypes(checker, file, offset, out) {
       heldParameters(node.type, depth + 1, found, owner);
     }
   }
+  // The types of the repository an object type no declaration of the
+  // repository names (one inferred from a schema object, or a spread of
+  // one) takes its members from: the owners (literalOwners) of the
+  // object literal properties that declare them.
+  function shapeDeclared(type, found) {
+    if (!type || !(type.flags & ts.TypeFlags.Object)) return false;
+    let properties = [];
+    try {
+      properties = checker.getPropertiesOfType(type);
+    } catch (error) {
+      return false;
+    }
+    const owners = literalOwners(program, checker);
+    const seen = new Set();
+    for (const property of properties) {
+      const declarations = property.declarations || [];
+      if (declarations.length !== 1) continue;
+      const owner = owners.get(declarations[0]);
+      if (!owner || seen.has(owner)) continue;
+      seen.add(owner);
+      found.push({ ...owner });
+    }
+    return seen.size > 0;
+  }
   // The repository's declarations a checker type names: each member of a
   // union, else its own declaration, else those of its type arguments
-  // (an array's elements, a Promise's value).
+  // (an array's elements, a Promise's value), else the types its members
+  // are taken from (shapeDeclared).
   function typeDeclared(type, depth, found) {
     if (!type || depth > MAX_DEPTH) return;
     if (type.isUnion() || type.isIntersection()) {
@@ -1709,7 +1809,9 @@ function declaredTypes(checker, file, offset, out) {
     if (declared(type.aliasSymbol || type.getSymbol(), found)) return;
     if (type.flags & ts.TypeFlags.Object && type.objectFlags & ts.ObjectFlags.Reference) {
       checker.getTypeArguments(type).forEach((a) => typeDeclared(a, depth + 1, found));
+      return;
     }
+    shapeDeclared(type, found);
   }
   // What a class gives the type parameters of the generic class it
   // extends, as the checker instantiates them (defaults filled in):
@@ -1877,9 +1979,11 @@ function declaredTypes(checker, file, offset, out) {
       if (declared(t.aliasSymbol || t.getSymbol(), found)) return;
       if (t.flags & ts.TypeFlags.Object && t.objectFlags & ts.ObjectFlags.Reference) {
         checker.getTypeArguments(t).forEach((a) => {
-          declared(a.aliasSymbol || a.getSymbol(), found);
+          if (!declared(a.aliasSymbol || a.getSymbol(), found)) shapeDeclared(a, found);
         });
+        return;
       }
+      shapeDeclared(t, found);
     });
   }
   // What a call sends: the data of `.emit(pattern, data)` and
