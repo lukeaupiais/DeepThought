@@ -1138,9 +1138,39 @@ async def _blind_spots(plan):
             listed, listed_more = await suspects.belongs_in(
                 s, ids, plan["repo_url"], plan["snapshot_id"]
             )
+            _, shared = await br._shared_pieces(
+                s, ids, plan["repo_url"], plan["snapshot_id"]
+            )
+            starts, reached = set(), {}
+            for row in _reached(plan).values():
+                place = row["place"]
+                if row["kind"] == "step":
+                    starts.add(place.file)
+                elif not ps._is_test(place.file):
+                    line = place.line or 0
+                    if place.file not in reached or line < reached[place.file][0]:
+                        reached[place.file] = (line, place.name)
+            likely = await br.likely_fix_places(
+                s,
+                starts,
+                reached,
+                listed,
+                shared,
+                plan["repo_url"],
+                plan["snapshot_id"],
+            )
     except Exception:  # noqa: BLE001 - a note on the report, never a failure
         return None
     out = {}
+    if likely:
+        out["likely_fix_places"] = likely
+        out["likely_fix_places_read"] = (
+            "Where a fix for this plan most likely goes, at most one place per "
+            "file: lists that hold its siblings but not it, shared code it "
+            "uses, then reached files history most often changed together with "
+            "the files the steps change. Read these first; each that needs work "
+            "goes in the plan (editPlan add a step on it)."
+        )
     if listed:
         out["belongs_in"] = suspects.belongs_in_lines(listed, listed_more)
         out["belongs_in_read"] = (
