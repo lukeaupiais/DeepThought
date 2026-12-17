@@ -86,6 +86,11 @@ from deepthought.analysis.adapters.frameworks.spring_cloud_stream.bindings impor
 )
 from deepthought.analysis.adapters.frameworks.fastify.plugins import FastifyPlugins
 from .routes.script_proxies import ProxyRoutes
+from .routes.script_replies import (
+    declared_function,
+    reply_payloads,
+    request_payloads,
+)
 from .routes.static_folders import origins as static_origins
 from .routes.static_folders import static_folders
 from deepthought.analysis.adapters.frameworks.ts_rest.contracts import TsRest
@@ -9944,14 +9949,37 @@ class ServiceContractTool(AnalysisTool):
                             arguments=arguments or None,
                         )
 
+        script_handlers = {d.id: d for d in result.definitions}
         for route in routes:
-            if route.payloads and route.framework not in payload_readers:
+            if route.framework in payload_readers:
+                continue
+            payload_file, payload_line, payloads = (
+                route.file,
+                route.line,
+                route.payloads,
+            )
+            if not payloads and route.handler_id in script_handlers:
+                # A handler declared elsewhere (an imported controller's
+                # function): read in the file declaring it.
+                handler = script_handlers[route.handler_id]
+                tree, content = trees.get(handler.file, (None, None))
+                function = (
+                    None
+                    if tree is None
+                    else declared_function(tree.root_node, handler.line, handler.column)
+                )
+                if function is not None:
+                    payload_file, payload_line = handler.file, handler.line
+                    payloads = request_payloads(
+                        function, route.framework, content
+                    ) + reply_payloads(function, route.framework, content)
+            if payloads:
                 carries(
-                    route.file,
-                    route.payloads,
+                    payload_file,
+                    payloads,
                     ["HttpRoute", "Contract"],
                     f"{repo_url}::{route.file}::http-route::{route.id}",
-                    route.line,
+                    payload_line,
                     PAYLOAD_RULES
                     if route.framework == "nestjs"
                     else SCRIPT_REPLY_RULES,

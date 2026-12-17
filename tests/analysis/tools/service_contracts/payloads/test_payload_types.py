@@ -14,6 +14,7 @@ from pathlib import Path
 
 from typescript_ready import needs_typescript
 
+from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -398,3 +399,76 @@ class SchemaInferredReplyTests(unittest.TestCase):
             if r.type == "CARRIES"
         )
         self.assertEqual(found, [(5, "Item"), (8, "Item")])
+
+
+CONTROLLERS = {
+    "package.json": json.dumps({"dependencies": {"express": "4"}}),
+    "tsconfig.json": json.dumps({"compilerOptions": {"strict": True}}),
+    "src/types.ts": (
+        "export interface Item { id: string; }\n"
+        "export interface NewItem { name: string; }\n"
+    ),
+    "src/controllers/items.ts": (
+        "import { Item, NewItem } from '../types';\n"
+        "export const create = (req: any, res: any) => {\n"
+        "  const body: NewItem = req.body;\n"
+        "  const item: Item = { id: body.name };\n"
+        "  res.status(201).json(item);\n"
+        "};\n"
+        "export function list(req: any, res: any) {\n"
+        "  const items: Item[] = [];\n"
+        "  res.json(items);\n"
+        "}\n"
+    ),
+    "src/server.ts": (
+        "import express from 'express';\n"
+        "import * as items from './controllers/items';\n"
+        "import { list } from './controllers/items';\n"
+        "const app = express();\n"
+        "app.post('/items', items.create);\n"
+        "app.get('/items', list);\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    READY and indexers.locate(indexers.INDEXERS["scip-typescript"]),
+    "Install the grammars and scip-typescript",
+)
+@needs_typescript
+class DeclaredHandlerTests(unittest.TestCase):
+    def test_a_handler_declared_in_another_file_is_read_there(self):
+        # The route's handler name resolves to a controller's function;
+        # its request and reply bodies are read in the controller's file.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in CONTROLLERS.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            _, index = indexers.index_for_analysis(
+                root,
+                Path(directory) / "scip",
+                repository_id="r",
+                languages=("typescript",),
+            )
+            output = asyncio.run(
+                ServiceContractTool(root).analyze("r", scip_indexes=index)
+            )
+        found = sorted(
+            (
+                r.properties["file_path"],
+                r.target_match["qualified_name"].split("::")[2],
+                r.properties["direction"],
+            )
+            for r in output.relationships
+            if r.type == "CARRIES" and "via" not in r.properties
+        )
+        self.assertEqual(
+            found,
+            [
+                ("src/controllers/items.ts", "Item", "response"),
+                ("src/controllers/items.ts", "Item", "response"),
+                ("src/controllers/items.ts", "NewItem", "request"),
+            ],
+        )

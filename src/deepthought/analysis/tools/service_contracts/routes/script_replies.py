@@ -15,12 +15,22 @@ The handler is given the request object the same way, and reads the body
 from it: Express's ``req.body``, koa's ``ctx.request.body``, Hono's
 ``c.req.valid("json")`` (``SCRIPT_REQUEST_BODIES``). Those expressions are
 the route's request payloads.
+
+A handler declared elsewhere (a controller's exported function, which the
+SCIP index resolves the route's handler name to) is read the same way, in
+the file that declares it (``declared_function``).
 """
 
 from ..contributions import script_reply_objects, script_request_bodies
 from ..values.folding import text
 
-_FUNCTIONS = ("arrow_function", "function_expression", "function")
+_FUNCTIONS = (
+    "arrow_function",
+    "function_expression",
+    "function",
+    "function_declaration",
+    "method_definition",
+)
 
 
 def _parameter_names(function, content):
@@ -180,3 +190,29 @@ def request_payloads(handler, framework, content):
                     continue
             stack.extend(node.named_children)
     return tuple(sorted(set(found), key=lambda f: f[1]))
+
+
+def declared_function(root, line, column):
+    """The function a declaration at 1-based ``line`` and UTF-8 byte
+    ``column`` of the tree ``root`` declares (its name, or its start, as
+    an index places it): a function or method declaration, or the function
+    or arrow a variable is initialized with (``export const create = (req,
+    res) => ...``); else None."""
+    point = (line - 1, column)
+    node = root.descendant_for_point_range(point, point)
+    while node is not None and node.start_point[0] == line - 1:
+        if node.type in ("function_declaration", "method_definition"):
+            return node
+        if node.type == "variable_declarator":
+            value = node.child_by_field_name("value")
+            while value is not None and value.type in (
+                "parenthesized_expression",
+                "as_expression",
+                "satisfies_expression",
+            ):
+                value = value.named_children[0] if value.named_children else None
+            return value if value is not None and value.type in _FUNCTIONS else None
+        if node.type in ("statement_block", "class_body", "program"):
+            return None
+        node = node.parent
+    return None
