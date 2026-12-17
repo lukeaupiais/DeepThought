@@ -382,6 +382,12 @@ def extract(
             # call of it runs theirs.
             kind = "Method"
             name_node = node.child_by_field_name("name")
+        if node.type == "type_alias_statement":
+            # Python's `type Name = ...` and `type Name[T] = ...` (PEP 695).
+            name_node = node.child_by_field_name("left")
+            while name_node is not None and name_node.type != "identifier":
+                name_node = next(iter(name_node.named_children), None)
+            kind = "TypeAlias" if name_node is not None else None
         if node.type == "type_spec":
             kind = _GO_TYPE_KINDS.get(
                 getattr(node.child_by_field_name("type"), "type", None), "Type"
@@ -1104,6 +1110,15 @@ def _repaired(parser, language, suffix, tree, source):
             return tree
         candidate = parser.parse(repaired)
         return candidate if _error_rows(candidate)[0] < _error_rows(tree)[0] else tree
+    if language == "python":
+        # The grammar has no type-parameter defaults (PEP 696:
+        # ``class C[T, D = Any]``). Each default is read as blanks, which
+        # keeps every offset; that tree is used when it has fewer errors.
+        repaired = _python_type_parameter_defaults(source)
+        if repaired == source:
+            return tree
+        candidate = parser.parse(repaired)
+        return candidate if _error_rows(candidate)[0] < _error_rows(tree)[0] else tree
     if language != "typescript":
         return tree
     tree, source = _tagged_template_types(parser, tree, source)
@@ -1120,6 +1135,46 @@ def _repaired(parser, language, suffix, tree, source):
         return tree
     candidate = parser.parse(bytes(repaired))
     return candidate if _error_rows(candidate)[0] < errors[0] else tree
+
+
+_PYTHON_TYPE_PARAMETERS = re.compile(rb"\b(?:class|def|type)[ \t]+\w+[ \t]*\[")
+
+
+def _python_type_parameter_defaults(source):
+    """``source`` with the default of each type parameter of a class,
+    function or type alias header (``= Any`` in ``class C[T, D = Any]``)
+    replaced by blanks. Brackets, parentheses and strings inside a default
+    are skipped over; line breaks are kept."""
+    out = bytearray(source)
+    for match in _PYTHON_TYPE_PARAMETERS.finditer(source):
+        depth, i, blanking, quote = 0, match.end(), False, None
+        while i < len(source):
+            ch = source[i : i + 1]
+            if quote:
+                if ch == b"\\":
+                    if blanking:
+                        out[i] = 32
+                    i += 1
+                elif ch == quote:
+                    quote = None
+            elif ch in (b"'", b'"'):
+                quote = ch
+            elif ch in (b"[", b"(", b"{"):
+                depth += 1
+            elif ch in (b")", b"}"):
+                depth -= 1
+            elif ch == b"]":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and ch == b",":
+                blanking = False
+            elif depth == 0 and ch == b"=":
+                blanking = True
+            if blanking and ch not in (b"\n", b"\r") and i < len(out):
+                out[i] = 32
+            i += 1
+    return bytes(out)
 
 
 def _tagged_template_types(parser, tree, source):

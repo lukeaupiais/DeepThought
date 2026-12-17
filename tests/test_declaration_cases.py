@@ -310,6 +310,34 @@ class DeclarationTests(unittest.TestCase):
                 ("café", 17),
             )
 
+    def test_python_type_parameters_aliases_and_defaults_parse(self):
+        # PEP 695 aliases and type parameters, and PEP 696 defaults, which
+        # the grammar has no rule for: each default is read as blanks.
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "types.py").write_text(
+                "from typing import Any, Literal, Protocol\n"
+                "type Pair[T] = tuple[T, T]\n"
+                "class Client[R, S = dict[str, Any]](Protocol):\n"
+                "    def send(self, r: R) -> S: ...\n"
+                "class Config[B: (Literal[True], Literal[False]) = Literal[True]]:\n"
+                "    def get[T = int](self, x: T) -> T:\n"
+                "        return x\n"
+            )
+            result = analyze_repository(
+                directory, repository_id="fixture", languages=("python",)
+            )
+            self.assertEqual(result.status, "succeeded", result.diagnostics)
+            self.assertEqual(
+                [(d.kind, d.symbol, d.line) for d in result.definitions],
+                [
+                    ("TypeAlias", "Pair", 2),
+                    ("Class", "Client", 3),
+                    ("Method", "Client.send", 4),
+                    ("Class", "Config", 5),
+                    ("Method", "Config.get", 6),
+                ],
+            )
+
 
 class ModuleScopeTests(unittest.TestCase):
     def test_ambient_modules_preserve_owners_in_definitions_and_queries(self):
