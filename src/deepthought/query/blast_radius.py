@@ -4886,9 +4886,7 @@ def reached_files(nodes, depth, seeds):
     return starts, first
 
 
-async def likely_fix_places(
-    tx, starts, reached, listed, shared, repo_url, snapshot_id
-):
+async def likely_fix_places(tx, starts, reached, listed, shared, repo_url, snapshot_id):
     """At most ``_LIKELY_LIMIT`` places a fix for a change most likely
     goes, one per file, in three tiers: lists that hold the change's
     siblings but not it (``suspects.belongs_in``); shared code it uses,

@@ -1,7 +1,7 @@
 """Portable artifacts; lines are one-based, columns retain declared encoding."""
 
 import json
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from functools import lru_cache
 from pathlib import PurePosixPath, PureWindowsPath
 
@@ -1015,6 +1015,22 @@ class AnalysisResult:
                 "Successful analysis cannot contain incomplete coverage or diagnostics"
             )
 
+    # The fields ``to_dict`` serializes as they are, with no per-item
+    # pruning.
+    PLAIN_FIELDS = ("coverage", "diagnostics", "analyzer_versions", "capabilities")
+
+    def plain_fields(self, *names) -> dict:
+        """``{name: to_dict()[name]}`` for some of ``PLAIN_FIELDS``, without
+        serializing the rest: on a large repository ``to_dict`` holds every
+        definition, reference and call site three times over at once."""
+        if not set(names) <= set(self.PLAIN_FIELDS):
+            raise ValueError(
+                f"Not a plain field: {sorted(set(names) - set(self.PLAIN_FIELDS))}"
+            )
+        return json.loads(
+            json.dumps({name: _plain(getattr(self, name)) for name in names})
+        )
+
     def to_dict(self) -> dict:
         data = json.loads(
             json.dumps(
@@ -1373,3 +1389,7 @@ class AnalysisResult:
             return cls(**data)
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError("Invalid extraction artifact") from exc
+
+
+def _plain(value):
+    return [asdict(item) if is_dataclass(item) else item for item in value]
