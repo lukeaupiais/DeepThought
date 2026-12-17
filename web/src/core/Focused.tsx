@@ -30,8 +30,6 @@ export interface FocusedProps {
   frame?: string;
   /** Every tap opens, instead of first moving the box to the middle. */
   tapOpens?: boolean;
-  /** Words in the row under the picture, such as what was left out of it. */
-  note?: string;
   /** The picture's width: a wide screen spreads it out at the same text size. */
   width?: number;
   label: string;
@@ -446,13 +444,12 @@ function crosses(x1: number, y1: number, x2: number, y2: number, rx: number, ry:
   return true;
 }
 
-export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, newBoxes, onNote, decisions }: FocusedProps) {
+export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, width, marks, planned, planTitle, notes, newBoxes, onNote, decisions }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
   // The decision whose full text is open under the picture.
   const [reading, setReading] = useState<string | null>(null);
-  const [listing, setListing] = useState(false);
   const [draft, setDraft] = useState('');
   useEffect(() => setPins(saveKey ? loadPins(saveKey) : NO_PINS), [saveKey]);
   useEffect(() => {
@@ -492,7 +489,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const side = decisions?.length ? (W >= 700 ? 250 : 150) : 0;
   // With a plan on the picture the boxes say only their names: colour tells
   // what the plan does to each, so kind words would only add noise.
-  const metaOf = (b: Shown) => (b.kind === 'planned' ? 'new' : marks ? '' : b.id === centre && b.id === here ? hereWords ?? 'you are here' : drawnMeta(b));
+  const metaOf = (b: Shown) => (b.kind === 'planned' ? 'new' : marks ? '' : b.id === centre && b.id === here ? hereWords ?? drawnMeta(b) : drawnMeta(b));
   const placed = useMemo(
     () =>
       centre
@@ -538,7 +535,6 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const chosen = editing ? boxes.find((b) => b.id === editing) : null;
   // Only a box with a line to the middle can be kept in its rows.
   const touchesCentre = (id: string) => lines.some((l) => (l.from === centre && l.to === id) || (l.to === centre && l.from === id));
-  const hasRow = left.length > 0 || !!note || !!saveKey;
   // The plan's note on top, the picture under it, a box's note beside it.
   const titleLines = planTitle ? wrap(headline(planTitle), W - 16, 19, 650, 2) : [];
   const top = titleLines.length ? titleLines.length * 24 + 20 : 0;
@@ -726,20 +722,12 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
           decisions={!!decisionAt.length}
         />
       )}
-      {hasRow && editing === null && (
-        <div className="dt-f-row">
-          {left.length > 0 && (
-            <button type="button" className="dt-linkbtn" aria-expanded={listing} onClick={() => setListing((x) => !x)}>
-              {left.length} more {left.length === 1 ? 'part' : 'parts'} not drawn
-            </button>
-          )}
-          {note && !marks && <span>{note}</span>}
-          {saveKey && !marks && (
-            <button type="button" className="dt-linkbtn dt-f-edit" onClick={() => setEditing('')}>
-              Edit
-            </button>
-          )}
-        </div>
+      {saveKey && !marks && editing === null && (
+        <button type="button" className="dt-f-edit" aria-label="Arrange this picture" title="Arrange" onClick={() => setEditing('')}>
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+            <path d="M3 13l1-3.5 7-7 2.5 2.5-7 7z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+          </svg>
+        </button>
       )}
       {saveKey && editing !== null && left.some((b) => touchesCentre(b.id)) && (
         <ul className="dt-f-left">
@@ -752,20 +740,8 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
           ))}
         </ul>
       )}
-      {listing && left.length > 0 && editing === null && (
-        <ul className="dt-f-left">
-          {left.map((b) => (
-            <li key={b.id}>
-              <button type="button" onClick={() => { setPicked(b.id); setListing(false); }}>
-                {b.name}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
       {saveKey && editing !== null && (
         <div className="dt-pins">
-          {!chosen && <span className="dt-muted dt-small">Tap a box to rename, hide or pin it.</span>}
           {chosen && (
             <form
               className="dt-pins-edit"

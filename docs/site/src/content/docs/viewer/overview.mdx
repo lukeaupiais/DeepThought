@@ -81,14 +81,21 @@ catalog:
 `web` requests a route that `catalog` handles, so a line joins them, named
 by the route. `worker` never calls `catalog`, but both use the `items`
 table, so they **share** it. `catalog` reaches `db` through the address
-Compose gives it. Kafka is counted under "1 more part not drawn": only the
-worker talks to it.
+Compose gives it. Kafka is left out of the picture: only the worker talks
+to it.
 </Fragment>
 
 </CodeBeside>
 
 The side panel reads the picture back in words: what the highlighted part
 serves, what it calls, and what data it reads and writes.
+
+Beside the editor the viewer is a pane of stacked bands, one per level:
+System, Area, Service, Folder or File, and Code. Each band lists the names
+at its level and outlines the one you are in; the band you are looking at
+opens with its picture. Tap a name to go into it and a band to go back up
+to it. Moving the cursor in the editor moves the pane, unless the pin holds
+it still.
 
 ## One service
 
