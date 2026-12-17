@@ -134,9 +134,10 @@ class LikelyFixPlaceTests(unittest.TestCase):
             ]
 
         with mock.patch.object(blast_radius, "_rows", rows):
+            starts, reached = blast_radius.reached_files(nodes, depth, ["s"])
             found = asyncio.run(
-                blast_radius._likely_fix_places(
-                    None, nodes, depth, ["s"], listed, shared, "r", "s"
+                blast_radius.likely_fix_places(
+                    None, starts, reached, listed, shared, "r", "s"
                 )
             )
         # History is asked only about files the walk reached, tests aside.

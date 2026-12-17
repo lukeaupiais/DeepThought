@@ -4707,16 +4707,32 @@ _CHANGED_WITH_REACHED = (
 _LIKELY_LIMIT = 10
 
 
-async def _likely_fix_places(
-    tx, nodes, depth, seeds, listed, shared, repo_url, snapshot_id
-):
-    """At most ``_LIKELY_LIMIT`` places a fix for this change most likely
-    goes, one per file, in three tiers: lists that hold the change's
-    siblings but not it; shared code it uses, least widely used first; then
-    the files the walk reached, those history most often changed together
-    with the change's own files first. Places with none of these signals
-    are left to the full answer."""
+def reached_files(nodes, depth, seeds):
+    """(files the change starts in, {reached file: (first line, name)}) of
+    a walk: code it reached beyond its start, tests and contracts aside."""
     starts = {nodes[n].get("file") for n in seeds if nodes.get(n, {}).get("file")}
+    first = {}
+    for n, d in depth.items():
+        info = nodes[n]
+        file = info.get("file")
+        if d <= 0 or not file or _is_test(file) or info.get("contract"):
+            continue
+        if info.get("file_node"):
+            continue
+        line = info.get("start_line") or 0
+        if file not in first or line < first[file][0]:
+            first[file] = (line, _place_name(info))
+    return starts, first
+
+
+async def likely_fix_places(tx, starts, reached, listed, shared, repo_url, snapshot_id):
+    """At most ``_LIKELY_LIMIT`` places a fix for a change most likely
+    goes, one per file, in three tiers: lists that hold the change's
+    siblings but not it (``suspects.belongs_in``); shared code it uses,
+    least widely used first (``_shared_pieces`` rows); then the ``reached``
+    files ({file: (line, name)}), those history most often changed together
+    with the ``starts`` files first. Places with none of these signals are
+    left to the full answer."""
     out, seen = [], set(starts)
 
     def add(file, line):
@@ -4736,28 +4752,17 @@ async def _likely_fix_places(
             f"{r['file']}:{r['line']} {r['name']}: shared code this uses, from "
             f"{r['users']} other file{'s' if r['users'] != 1 else ''}",
         )
-    first = {}
-    for n, d in depth.items():
-        info = nodes[n]
-        file = info.get("file")
-        if d <= 0 or not file or _is_test(file) or info.get("contract"):
-            continue
-        if info.get("file_node"):
-            continue
-        line = info.get("start_line") or 0
-        if file not in first or line < first[file][0]:
-            first[file] = (line, _place_name(info))
-    reached = sorted(set(first) - seen)
-    if starts and reached and len(out) < _LIKELY_LIMIT:
+    files = sorted(set(reached) - seen)
+    if starts and files and len(out) < _LIKELY_LIMIT:
         for r in await _rows(
             tx,
             _CHANGED_WITH_REACHED,
             starts=sorted(starts),
-            reached=reached,
+            reached=files,
             repo_url=repo_url,
             snapshot_id=snapshot_id,
         ):
-            line, name = first[r["file"]]
+            line, name = reached[r["file"]]
             add(
                 r["file"],
                 f"{r['file']}:{line} {name}: reached, and changed in the same "
@@ -4831,8 +4836,9 @@ async def _completeness(
         tx, list(depth), repo_url, snapshot_id, rows=_rows
     )
     shared, shared_rows = await _shared_pieces(tx, seeds, repo_url, snapshot_id)
-    likely = await _likely_fix_places(
-        tx, nodes, depth, seeds, listed, shared_rows, repo_url, snapshot_id
+    starts, reached = reached_files(nodes, depth, seeds)
+    likely = await likely_fix_places(
+        tx, starts, reached, listed, shared_rows, repo_url, snapshot_id
     )
     return {
         **({"likely_fix_places": likely} if likely else {}),
