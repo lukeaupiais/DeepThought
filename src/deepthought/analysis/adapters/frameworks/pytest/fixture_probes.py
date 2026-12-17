@@ -33,6 +33,7 @@ parse.
 
 import ast
 import os
+import posixpath
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -320,10 +321,14 @@ def merge(index, rewritten, rewrite, directory):
     documents = {d.relative_path: d for d in index.documents}
     added = 0
     for document in rewritten.documents:
+        # Relative to the --target-only, which may be a file or any prefix
+        # of paths (scip-python matches it as a string).
         path = (
             document.relative_path
             if directory == "."
-            else f"{directory}/{document.relative_path}"
+            else posixpath.normpath(posixpath.join(directory, document.relative_path))
+            if document.relative_path
+            else directory
         )
         if path not in rewrite.files or path not in documents:
             continue
