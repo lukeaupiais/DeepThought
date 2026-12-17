@@ -1141,6 +1141,9 @@ async def _blind_spots(plan):
             _, shared = await br._shared_pieces(
                 s, ids, plan["repo_url"], plan["snapshot_id"]
             )
+            peers = await br._same_pattern(
+                s, ids, plan["repo_url"], plan["snapshot_id"]
+            )
             starts, reached = set(), {}
             for row in _reached(plan).values():
                 place = row["place"]
@@ -1158,6 +1161,7 @@ async def _blind_spots(plan):
                 shared,
                 plan["repo_url"],
                 plan["snapshot_id"],
+                peers,
             )
     except Exception:  # noqa: BLE001 - a note on the report, never a failure
         return None
@@ -1166,8 +1170,8 @@ async def _blind_spots(plan):
         out["likely_fix_places"] = likely
         out["likely_fix_places_read"] = (
             "Where a fix for this plan most likely goes, at most one place per "
-            "file: lists that hold its siblings but not it, shared code it "
-            "uses, then reached files history most often changed together with "
+            "file: lists that hold its siblings but not it, code elsewhere "
+            "doing the same, shared code it uses, then reached files history most often changed together with "
             "the files the steps change. Read these first; each that needs work "
             "goes in the plan (editPlan add a step on it)."
         )

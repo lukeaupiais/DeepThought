@@ -34,6 +34,7 @@ the depth or size limit cut the walk.
 """
 
 from collections import defaultdict
+import math
 import json
 import re
 from pathlib import PurePosixPath
@@ -4665,6 +4666,74 @@ _SHARED_PIECES = (
 )
 
 
+# Code elsewhere that uses what the change's declarations use: called,
+# passed as a value, read, or named as a type. A piece more than
+# ``_PEER_WIDEST`` declarations use is too common to mark a pattern.
+_PEER_USES = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (d)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->"
+    "(t:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WITH t, collect(DISTINCT d.file_path) AS own "
+    "MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->(t) "
+    "WITH t, own, collect(DISTINCT o) AS users "
+    "WHERE size(users) <= $widest "
+    "UNWIND users AS o "
+    "WITH t, own, size(users) AS n, o "
+    "WHERE o.file_path IS NOT NULL AND NOT o.file_path IN own "
+    "AND o.file_path <> t.file_path "
+    "RETURN elementId(o) AS id, o.name AS name, o.file_path AS file, "
+    "o.start_line AS line, t.qualified_name AS piece, t.name AS piece_name, n"
+)
+_PEER_WIDEST = 30
+_PEER_SHARED = 2
+_PEER_LIMIT = 5
+
+
+async def _same_pattern(tx, ids, repo_url, snapshot_id):
+    """Declarations in other files doing what the change's declarations
+    do: they use at least ``_PEER_SHARED`` of the same pieces (functions,
+    classes, values, types), pieces few declarations use weighing most. A
+    place doing the same thing likely needs the same change, though no
+    link from the change leads to it. Rows, best first."""
+    peers = {}
+    for r in await _rows(
+        tx,
+        _PEER_USES,
+        ids=sorted(ids),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+        widest=_PEER_WIDEST,
+    ):
+        if _is_test(r["file"] or ""):
+            continue
+        peer = peers.setdefault(
+            r["id"],
+            {"name": r["name"], "file": r["file"], "line": r["line"], "shared": {}},
+        )
+        peer["shared"][r["piece"]] = (r["piece_name"], r["n"])
+    rows = []
+    for peer in peers.values():
+        if len(peer["shared"]) < _PEER_SHARED:
+            continue
+        weight = sum(1 / math.log2(1 + n) for _, n in peer["shared"].values())
+        rows.append({**peer, "weight": round(weight, 3)})
+    rows.sort(key=lambda p: (-p["weight"], p["file"], p["line"] or 0))
+    return rows[:_PEER_LIMIT]
+
+
+def _shared_names(peer, most=4):
+    """The pieces a peer shares with the change, the least used first."""
+    ranked = sorted(peer["shared"].values(), key=lambda s: (s[1], s[0] or ""))
+    return ", ".join(name for name, _ in ranked[:most])
+
+
+def _same_pattern_lines(rows):
+    return [
+        f"{p['file']}:{p['line']} {p['name']} also uses {_shared_names(p)}"
+        for p in rows
+    ]
+
+
 async def _shared_pieces(tx, ids, repo_url, snapshot_id):
     """``file:line`` lines naming the shared pieces the declarations
     ``ids`` use (see ``_SHARED_PIECES``), the least widely used first: a
@@ -4725,10 +4794,13 @@ def reached_files(nodes, depth, seeds):
     return starts, first
 
 
-async def likely_fix_places(tx, starts, reached, listed, shared, repo_url, snapshot_id):
+async def likely_fix_places(
+    tx, starts, reached, listed, shared, repo_url, snapshot_id, peers=()
+):
     """At most ``_LIKELY_LIMIT`` places a fix for a change most likely
-    goes, one per file, in three tiers: lists that hold the change's
-    siblings but not it (``suspects.belongs_in``); shared code it uses,
+    goes, one per file, in four tiers: lists that hold the change's
+    siblings but not it (``suspects.belongs_in``); code elsewhere doing
+    the same (``_same_pattern`` rows, ``peers``); shared code it uses,
     least widely used first (``_shared_pieces`` rows); then the ``reached``
     files ({file: (line, name)}), those history most often changed together
     with the ``starts`` files first. Places with none of these signals are
@@ -4745,6 +4817,12 @@ async def likely_fix_places(tx, starts, reached, listed, shared, repo_url, snaps
             r["file"],
             f"{r['file']}:{r['line']} lists {', '.join(r['siblings'][:3])} but not "
             f"{r['subject']}",
+        )
+    for p in peers:
+        add(
+            p["file"],
+            f"{p['file']}:{p['line']} {p['name']}: does the same, using "
+            + _shared_names(p, 3),
         )
     for r in shared:
         add(
@@ -4836,9 +4914,10 @@ async def _completeness(
         tx, list(depth), repo_url, snapshot_id, rows=_rows
     )
     shared, shared_rows = await _shared_pieces(tx, seeds, repo_url, snapshot_id)
+    peers = await _same_pattern(tx, seeds, repo_url, snapshot_id)
     starts, reached = reached_files(nodes, depth, seeds)
     likely = await likely_fix_places(
-        tx, starts, reached, listed, shared_rows, repo_url, snapshot_id
+        tx, starts, reached, listed, shared_rows, repo_url, snapshot_id, peers
     )
     return {
         **({"likely_fix_places": likely} if likely else {}),
@@ -4849,6 +4928,7 @@ async def _completeness(
             else {}
         ),
         **({"shared_uses": shared} if shared else {}),
+        **({"same_pattern": _same_pattern_lines(peers)} if peers else {}),
         "walk": (
             f"cut: more than {len(depth)} declarations"
             if capped
@@ -5424,6 +5504,13 @@ def _places(
         answer["likely_fix_places"] = completeness["likely_fix_places"]
     if completeness.get("shared_uses"):
         answer["shared_uses"] = completeness["shared_uses"]
+    if completeness.get("same_pattern"):
+        answer["same_pattern"] = completeness["same_pattern"]
+        blind.append(
+            "code elsewhere uses the same uncommon pieces this does, though no "
+            "link leads there: read each line in same_pattern, it may need the "
+            "same change"
+        )
     if completeness.get("belongs_in"):
         answer["belongs_in"] = completeness["belongs_in"]
         blind.append(
