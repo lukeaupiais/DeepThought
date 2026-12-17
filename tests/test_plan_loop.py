@@ -4046,7 +4046,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 "\n"
                 "def list_users(n):\n"
                 "    return min(n, MAX_ITEMS)\n",
-                "orders.py": "from limits import MAX_ITEMS\n"
+                "shop/orders.py": "from limits import MAX_ITEMS\n"
                 "\n"
                 "def list_orders(n):\n"
                 "    return min(n, MAX_ITEMS)\n",
@@ -4085,6 +4085,23 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("list_orders", stated, exported["places"])
         self.assertIn("will use", stated["list_orders"]["how"])
         self.assertEqual(stated["list_orders"]["verdict"], "open")
+        # Few places use the piece, so one answer for all of them, wherever
+        # they are, is owed before green.
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("will use", report["green"], report["green"])
+        self.assertEqual(len(report["will_use"]), 1, report["will_use"])
+        group = report["will_use"][0].split(":", 1)[0]
+        ruled = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[group],
+            verdict="not_same",
+            reason="Those lists cap stored rows, not requests.",
+        )
+        self.assertNotIn("not_decided", ruled, ruled)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("will use", report["green"], report["green"])
+        self.assertNotIn("will_use", report, report.get("will_use"))
 
     async def test_a_function_is_one_place_and_tests_that_run_it_are_apart(self):
         # A function reached on several lines is one place to decide, and a
