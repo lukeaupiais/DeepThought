@@ -3723,6 +3723,53 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("mark_refunded", report["final_answer"])
 
+    async def test_callers_of_the_same_data_writer_share_a_seam(self):
+        # Two functions in different files end an order through the same
+        # data-access function and never call each other: a step on one
+        # reaches the other, since both write the same rows.
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "def end_order(db, order_id):\n"
+                "    db.execute(\"UPDATE orders SET status = 'ended' WHERE id = ?\", "
+                "(order_id,))\n",
+                "service.py": "from store import end_order\n"
+                "\n"
+                "def finish(db, order_id):\n"
+                "    end_order(db, order_id)\n",
+                "expiry.py": "from store import end_order\n"
+                "\n"
+                "def expire(db, order_id):\n"
+                "    end_order(db, order_id)\n",
+            },
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Ending an order sends an event",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["finish"]}],
+        )
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        seam = {
+            p["name"]: p.get("how") or ""
+            for p in exported["places"]
+            if p.get("kind") == "stated"
+        }
+        self.assertIn("expire", seam, exported["places"])
+        self.assertIn("writes the same data through the same call", seam["expire"])
+
     async def test_callers_filling_in_the_same_call_share_no_seam(self):
         # Two callers build the argument of the same function: writing the
         # fields of the type its signature names passes a value, it shares
