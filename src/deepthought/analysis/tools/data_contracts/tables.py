@@ -14623,16 +14623,31 @@ def sql_text_statement(text):
         return None
     upper = verb == verb.upper()
     statement = _strict_sql_text(text, upper)
-    if statement is _UNPARSED:
+    unparsed = statement is _UNPARSED
+    if unparsed:
         # A line holding only text the code does not fix is a fragment the
         # code joins in (a join, a filter, a column list): SQL around it
         # reads without it.
         joined = re.sub(rf"(?m)^[ \t]*(?:{re.escape(PLACEHOLDER)}[ \t]*)+$", "", text)
         statement = _strict_sql_text(joined, upper) if joined != text else None
+    if unparsed and statement in (None, _UNPARSED) and not _NAME_SLOT.search(text):
+        # Text the code joins in may also sit at the end of a line or right
+        # after a word or bracket (an optional "AND ..." filter, an "ORDER
+        # BY ..." suffix): SQL that reads with every such piece left out
+        # names the tables it always reads. Only SQL that does not parse
+        # with the pieces as values is read this way, and never when a
+        # piece stands where a table's name goes.
+        dropped = _strict_sql_text(text.replace(PLACEHOLDER, ""), upper)
+        if dropped is not _UNPARSED and dropped is not None:
+            statement = dropped
     return None if statement is _UNPARSED else statement
 
 
 _UNPARSED = object()
+# Text the code does not fix standing where a table's name goes.
+_NAME_SLOT = re.compile(
+    r"\b(?:from|join|into|update|table)\s+" + re.escape(PLACEHOLDER), re.IGNORECASE
+)
 
 
 def _strict_sql_text(text, upper):

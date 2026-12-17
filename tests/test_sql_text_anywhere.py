@@ -104,6 +104,28 @@ class StatementTests(unittest.TestCase):
         # Without a FROM of its own, a fragment-built query names no table.
         self.assertIsNone(self.tables(f"select count(*) as count {unfixed}"))
 
+    def test_pieces_joined_in_after_a_word_or_bracket_are_fragments(self):
+        # An optional filter or ordering the code joins in at the end of a
+        # line: the SQL reads with the pieces left out.
+        unfixed = PLACEHOLDER
+        text = (
+            "\nSELECT o.id, jsonb_agg(items" + unfixed + ") AS items\n"
+            "FROM orders o\n  JOIN order_items items ON items.order_id = o.id\n"
+            "WHERE (o.paid OR o.shipped)" + unfixed + "\nGROUP BY o.id\n"
+        )
+        self.assertEqual(self.tables(text), (("orders", "order_items"), ()))
+        # A piece that is a value leaves SQL without it broken: no table.
+        self.assertIsNone(self.tables(f"select * from {unfixed}"))
+        # Nor does a piece that names the table: the next word is not one.
+        self.assertIsNone(
+            self.tables(
+                f"select count(*) from (select * from {unfixed} limit {unfixed})"
+            )
+        )
+        self.assertIsNone(
+            self.tables(f"select * from {unfixed} limit 5 order by id{unfixed}")
+        )
+
     def test_sentences_and_messages_are_not_sql(self):
         for text in (
             "Delete from list",
