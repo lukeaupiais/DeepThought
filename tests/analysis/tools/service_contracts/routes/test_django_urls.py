@@ -437,3 +437,97 @@ class ViewSetActionsTest(unittest.TestCase):
         self.assertEqual(
             HANDLERS, ["Base.post", "Boards", "Boards.list", "Boards.mark"]
         )
+
+
+# The settings name the root URLconf; the API's URLconf is included
+# nowhere the code fixes (a module imported by a computed name), and its
+# list goes through a helper returning a sorted copy.
+MOUNTED = {
+    "site/__init__.py": "",
+    "site/settings.py": 'ROOT_URLCONF = "site.urls"\n',
+    "site/util.py": """def sort_hot(patterns: list) -> list:
+    return sorted(patterns, key=lambda pattern: 0)
+""",
+    "site/views.py": """def home(request):
+    pass
+
+def items(request):
+    pass
+""",
+    "site/urls.py": """from django.urls import include, path
+from site import views
+
+urlpatterns = [path("", views.home)]
+urlpatterns.append(path("shop/", include("site.shop")))
+""",
+    "site/shop.py": """from django.urls import path
+from site import views
+
+urlpatterns = [path("cart/", views.items)]
+""",
+    "site/api.py": """from django.urls import path
+from site import views
+from site.util import sort_hot
+
+urlpatterns = sort_hot([path("items/", views.items)])
+""",
+}
+SITE = APP + "`site.views`/"
+SORTED = "scip-python python python-stdlib 3.11 builtins/sorted()."
+MOUNTED_OCCURRENCES = {
+    "site/__init__.py": [],
+    "site/settings.py": [],
+    "site/util.py": [
+        (0, "sort_hot", 0, APP + "`site.util`/sort_hot().", True),
+        (1, "sorted", 0, SORTED, False),
+    ],
+    "site/views.py": [
+        (0, "home", 0, SITE + "home().", True),
+        (3, "items", 0, SITE + "items().", True),
+    ],
+    "site/urls.py": [
+        (3, "path", 0, DJANGO + "path.", False),
+        (3, "home", 0, SITE + "home().", False),
+        (4, "path", 0, DJANGO + "path.", False),
+        (4, "include", 0, DJANGO + "include().", False),
+    ],
+    "site/shop.py": [
+        (3, "path", 0, DJANGO + "path.", False),
+        (3, "items", 0, SITE + "items().", False),
+    ],
+    "site/api.py": [
+        (4, "sort_hot", 0, APP + "`site.util`/sort_hot().", False),
+        (4, "path", 0, DJANGO + "path.", False),
+        (4, "items", 1, SITE + "items().", False),
+    ],
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
+class MountedUrlconfTest(unittest.TestCase):
+    def test_only_the_root_urlconf_is_mounted_at_the_root(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            for path, text in MOUNTED.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(text)
+            tool = ServiceContractTool(Path(directory))
+            asyncio.run(
+                tool.analyze(
+                    "r",
+                    languages={"python"},
+                    scip_indexes=[scip_index(scratch, MOUNTED, MOUNTED_OCCURRENCES)],
+                )
+            )
+            _, routes, _, _, _ = tool.last_facts
+        self.assertEqual(
+            sorted((r.file, r.path, r.base_unknown) for r in routes),
+            [
+                ("site/api.py", "/items", True),
+                # Appended to the root URLconf's list.
+                ("site/shop.py", "/shop/cart", False),
+                ("site/urls.py", "/", False),
+            ],
+        )
