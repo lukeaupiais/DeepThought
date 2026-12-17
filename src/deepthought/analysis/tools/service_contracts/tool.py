@@ -5507,7 +5507,7 @@ def _carry_field_types(
         if members_of is None or definition is None:
             return None
         sending = (direction == "response") == (side is None)
-        found = members_of(definition, sending, bases_of)
+        found = members_of(definition, sending, bases_of, side == "client")
         if found is None:
             return None
         members, fold_case = found
@@ -5704,6 +5704,25 @@ def _typed_call_start(tree, request, at):
         if len(inner) == 1:
             return inner[0].start_byte
     return at
+
+
+def _function_around(source, line):
+    """(start byte, end byte) of the innermost function holding the end
+    of ``line`` of ``source`` ((language, content, tree)), or None."""
+    if source is None:
+        return None
+    _, content, tree = source
+    span = _line_span(content, line)
+    if span is None:
+        return None
+    column = max(len(content[span[0] : span[1]].rstrip()) - 1, 0)
+    function = _innermost(
+        tree,
+        line,
+        column,
+        tuple(k for kinds in _FUNCTION_NODES.values() for k in kinds),
+    )
+    return None if function is None else (function.start_byte, function.end_byte)
 
 
 def _line_span(content, line):
@@ -10934,7 +10953,76 @@ class ServiceContractTool(AnalysisTool):
         parsed = {c.file: (c.language, content, tree) for c, content, tree in sources}
         wire_index = []
 
-        def members_of(definition, sending, bases_of):
+        def resolver(file):
+            def resolve(node):
+                """(file, tree, content, line, resolve) of each
+                declaration of the repository the name ``node`` of
+                ``file`` stands for, as the index resolves it."""
+                if not wire_index:
+                    wire_index.append(ScipReferences(result, scip_indexes, root))
+                declared = wire_index[0].declarations(
+                    file,
+                    node.start_point.row + 1,
+                    node.start_point.column,
+                    node.text.decode(errors="replace"),
+                )
+                return [
+                    (d.file, parsed[d.file][2], parsed[d.file][1], d.line)
+                    + (resolver(d.file),)
+                    for d in declared or ()
+                    if d.file in parsed
+                ]
+
+            return resolve
+
+        def mapped():
+            """{(file, line, sending): {member: name}} of the functions
+            that map documents to types where a request's function names
+            them (wire_fields.mapped_names)."""
+            if mapping:
+                return mapping[0]
+            found = [
+                (file, *m)
+                for file, (language, content, tree) in parsed.items()
+                for languages, names in readers
+                if language in languages and names.mappers is not None
+                for m in names.mappers(tree, content, resolver(file))
+            ]
+            starts = set()
+            for resolution in resolutions if found else ():
+                if resolution.status != "linked":
+                    continue
+                request = by_id[resolution.request_id]
+                places = [(request.file, request.line)]
+                for site in request.argument_from:
+                    for call in (*getattr(site, "through", ()), site):
+                        file, _, line = call.rpartition(":")
+                        if line.isdigit():
+                            places.append((file, int(line)))
+                for file, line in places:
+                    span = _function_around(parsed.get(file), line)
+                    if span is not None:
+                        starts.add((file, *span))
+
+            def declarations(file, line, column, name):
+                if not wire_index:
+                    wire_index.append(ScipReferences(result, scip_indexes, root))
+                declared = wire_index[0].declarations(file, line, column, name)
+                return [(d.file, d.line) for d in declared or ()]
+
+            mapping.append(
+                wire_fields.mapped_names(
+                    found,
+                    starts,
+                    {file: content for file, (_, content, _) in parsed.items()},
+                    declarations,
+                )
+            )
+            return mapping[0]
+
+        mapping = []
+
+        def members_of(definition, sending, bases_of, client=False):
             language, content, tree = parsed.get(definition.file, (None, None, None))
 
             def place(d, seen):
@@ -10951,29 +11039,7 @@ class ServiceContractTool(AnalysisTool):
                     ],
                 )
 
-            def resolver(file):
-                def resolve(node):
-                    """(file, tree, content, line, resolve) of each
-                    declaration of the repository the name ``node`` of
-                    ``file`` stands for, as the index resolves it."""
-                    if not wire_index:
-                        wire_index.append(ScipReferences(result, scip_indexes, root))
-                    declared = wire_index[0].declarations(
-                        file,
-                        node.start_point.row + 1,
-                        node.start_point.column,
-                        node.text.decode(errors="replace"),
-                    )
-                    return [
-                        (d.file, parsed[d.file][2], parsed[d.file][1], d.line)
-                        + (resolver(d.file),)
-                        for d in declared or ()
-                        if d.file in parsed
-                    ]
-
-                return resolve
-
-            return wire_fields.members_for(
+            found = wire_fields.members_for(
                 readers,
                 language,
                 tree,
@@ -10983,6 +11049,14 @@ class ServiceContractTool(AnalysisTool):
                 place(definition, (definition.id,))[3] if tree is not None else None,
                 resolver(definition.file),
             )
+            names = (
+                mapped().get((definition.file, definition.line, sending))
+                if client and found is not None
+                else None
+            )
+            if names:
+                found = (wire_fields.renamed(found[0], names), found[1])
+            return found
 
         field_carried, field_unresolved, wire_marked = _carry_field_types(
             carried_roots,
@@ -11281,6 +11355,9 @@ class ServiceContractTool(AnalysisTool):
                 "payload_types_unresolved": payload_unresolved,
                 "payload_field_types": field_carried,
                 "payload_types_wire_marked": wire_marked,
+                # Types whose wire names a mapping function a request's
+                # function uses gives (wire_fields.mapped_names).
+                "payload_types_wire_mapped": len(mapping[0]) if mapping else 0,
                 "payload_field_types_unresolved": field_unresolved,
                 "message_endpoints": len(endpoints),
                 **(
