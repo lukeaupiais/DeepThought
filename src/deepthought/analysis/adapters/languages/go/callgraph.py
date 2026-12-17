@@ -48,6 +48,8 @@ from .facts import (
 from deepthought.common.cache import cache_directory
 from deepthought.common.memory import (
     available_memory,
+    heavy_programs_directory,
+    heavy_programs_running,
     resident_bytes,
     swap_free,
     swapped_bytes,
@@ -440,13 +442,17 @@ def _dynamic_calls(
     def balance():
         """Stop the youngest of several running programs while free memory
         is under the reserve, and continue the oldest stopped one when no
-        other runs or memory holds it beside them. Called with the gate
-        held."""
+        other runs or memory holds it beside them. Other memory-heavy
+        programs of this process (``heavy_program``: the SCIP indexers the
+        call graph starts beside) count as running ones: a program is
+        stopped for them too, and continues once they are done. Called with
+        the gate held."""
         active = [
             pid for pid in running.values() if pid is not None and pid not in shed
         ]
         moving = [pid for pid in active if pid not in paused]
-        if len(moving) > 1:
+        others = heavy_programs_running()
+        if len(moving) > 1 or (moving and others):
             room = free()
             if room is not None and room < PAUSE_RESERVE_BYTES:
                 youngest = moving[-1]
@@ -469,7 +475,7 @@ def _dynamic_calls(
                     return
                 paused.append(youngest)
                 return
-        if paused and moving:
+        if paused and (moving or others):
             # The oldest stopped program continues beside the running ones
             # once free memory holds what it has swapped out and the room
             # each may still grow into, above the reserve: left stopped
@@ -494,8 +500,11 @@ def _dynamic_calls(
                 pass
 
     def admitted():
+        # A program waits while others run (call graph programs, or the
+        # heavy programs of ``heavy_program``) and free memory does not
+        # hold it beside them; with nothing else running one always starts.
         with gate:
-            while running and (
+            while (running or heavy_programs_running()) and (
                 paused
                 or not admits(
                     free(),
@@ -1281,6 +1290,8 @@ def start_early(root, include=("*",), exclude=(), scratch=None):
         prefix="deepthought-callgraph-", suffix=".json", dir=scratch
     )
     os.close(handle)
+    # The process sees the heavy programs this one runs beside it.
+    heavy_programs_directory()
     process = subprocess.Popen(
         [
             sys.executable,

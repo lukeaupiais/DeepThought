@@ -2,8 +2,13 @@
 read from the kernel (``/proc``) and the cgroup v1 or v2 memory limit of
 the container it runs in."""
 
+import atexit
+from contextlib import contextmanager
+import itertools
 import os
 from pathlib import Path
+import shutil
+import tempfile
 
 
 def available_memory(meminfo="/proc/meminfo", swap=True):
@@ -114,3 +119,61 @@ def resident_bytes(pid):
     except (OSError, ValueError, IndexError):
         return None
     return pages * os.sysconf("SC_PAGE_SIZE") + swapped_bytes(pid)
+
+
+# Programs that each hold gigabytes while they run (the SCIP indexers,
+# beside which the Go call graph's programs run in a process of their own):
+# each running one keeps a file in a directory the analysis process and the
+# processes it starts share through the environment. The call graph's
+# memory gate makes room for them.
+HEAVY_PROGRAMS_VARIABLE = "DEEPTHOUGHT_HEAVY_PROGRAMS"
+_HEAVY_COUNT = itertools.count()
+
+
+def heavy_programs_directory():
+    """The directory of running heavy programs: ``$DEEPTHOUGHT_HEAVY_
+    PROGRAMS``, else a new one it then names for this process and those it
+    starts (removed when this process ends)."""
+    directory = os.environ.get(HEAVY_PROGRAMS_VARIABLE)
+    if directory and Path(directory).is_dir():
+        return Path(directory)
+    directory = tempfile.mkdtemp(prefix="deepthought-heavy-")
+    os.environ[HEAVY_PROGRAMS_VARIABLE] = directory
+    atexit.register(_remove_heavy_directory, directory, os.getpid())
+    return Path(directory)
+
+
+def _remove_heavy_directory(directory, creator):
+    # Not from a forked process ending: the directory outlives it.
+    if os.getpid() == creator:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+@contextmanager
+def heavy_program():
+    """Count a memory-heavy program as running for the ``with`` block."""
+    marker = heavy_programs_directory() / f"{os.getpid()}-{next(_HEAVY_COUNT)}"
+    marker.touch()
+    try:
+        yield
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def heavy_programs_running():
+    """How many programs ``heavy_program`` counts run now, in this process
+    or another sharing its directory; those of a process that ended (killed
+    inside the block) are left out."""
+    directory = os.environ.get(HEAVY_PROGRAMS_VARIABLE)
+    if not directory:
+        return 0
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return 0
+    running = 0
+    for name in names:
+        pid = name.partition("-")[0]
+        if pid.isdigit() and Path(f"/proc/{pid}").exists():
+            running += 1
+    return running

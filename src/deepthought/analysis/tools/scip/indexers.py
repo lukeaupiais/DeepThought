@@ -33,6 +33,7 @@ import time
 
 from deepthought.common.path_patterns import matches_any
 from deepthought.common import scratch as scratch_directories
+from deepthought.common.memory import heavy_program
 from deepthought.common.walk import is_go_vendor
 from deepthought.analysis.adapters.languages.go.callgraph import (
     early_call_graph_running,
@@ -1377,7 +1378,10 @@ def run_indexer(
                     spec, root, before, _node_heap_limit_mb(env), running=True
                 )
             try:
-                with _running_alone() if alone else _running_beside_others():
+                with (
+                    _running_alone() if alone else _running_beside_others(),
+                    heavy_program(),
+                ):
                     result = subprocess.run(
                         [str(executable), *argv],
                         cwd=cwd,
