@@ -5657,6 +5657,37 @@ def _class_argument(compiler, file, cls, holder, index, depth=0):
     return found
 
 
+_CLASS_NODES = ("class_declaration", "abstract_class_declaration", "class")
+
+
+def _classes_declared_on(classes, tree, first, end):
+    """The class spans (as the compiler gives them) declared on the line
+    spanning ``first`` to ``end``: starting on it, or named on it after
+    decorators written on lines before (``@Injectable()`` above ``export
+    class X``), whose span the compiler starts at the decorators."""
+    found = [cls for cls in classes if first <= cls[0] < end]
+    if found or tree is None:
+        return found
+    node = tree.root_node.descendant_for_byte_range(first, end - 1)
+    while node is not None:
+        for declared in (node, node.child_by_field_name("declaration")):
+            if declared is None:
+                continue
+            name = declared.child_by_field_name("name")
+            if (
+                declared.type in _CLASS_NODES
+                and name is not None
+                and first <= name.start_byte < end
+            ):
+                return [
+                    cls
+                    for cls in classes
+                    if cls[0] <= name.start_byte and cls[1] == declared.end_byte
+                ]
+        node = node.parent
+    return []
+
+
 def _substituted(compiler, trees, holder, index, chain, depth=0):
     """The declarations the type parameter ``index`` of ``holder`` (file,
     span of a function or class) stands for, followed out through
@@ -5677,9 +5708,9 @@ def _substituted(compiler, trees, holder, index, chain, depth=0):
         if span is None:
             return None
         first, end = span
-        classes = [
-            cls for cls in compiler.class_bases.get(file, {}) if first <= cls[0] < end
-        ]
+        classes = _classes_declared_on(
+            compiler.class_bases.get(file, {}), trees[file][0], first, end
+        )
         if len(classes) == 1:
             found = _class_argument(compiler, file, classes[0], holder, index)
             if found is None:
