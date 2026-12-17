@@ -5,6 +5,7 @@ import shutil
 import signal
 import stat
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -12,6 +13,7 @@ from unittest import mock
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
 from deepthought.analysis.tools.tree_sitter.tool import TreeSitterTool
 from deepthought.analysis.engine.orchestrator import analyze_repository
+from deepthought.common.memory import heavy_program
 from deepthought.analysis.adapters.languages.go.callgraph import (
     GO_CALL_VTA,
     GO_CALLGRAPH_ENVIRONMENT_VARIABLE,
@@ -453,6 +455,127 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(failures, {})
         # Continued while the other still ran: before either finished.
         self.assertEqual(signals, [(signal.SIGSTOP, False), (signal.SIGCONT, False)])
+
+    @unittest.skipUnless(Path("/proc/self/statm").exists(), "Linux only")
+    def test_a_program_out_of_room_beside_a_heavy_program_waits_for_it(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        # Memory runs out while another heavy program of the process (an
+        # indexer) runs beside the only call graph program: it is stopped
+        # until the indexer is done, then completes.
+        binary.write_text(
+            f'#!/bin/sh\nsleep 2\necho "$2" >> "{root}/ends"\n'
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/b.go\\t3\\t4\\tM\\n"\n'
+        )
+        binary.chmod(0o755)
+        signals = []
+        kill = os.kill
+        heavy_done = threading.Event()
+
+        def spy(pid, number):
+            signals.append((number, heavy_done.is_set()))
+            kill(pid, number)
+
+        def indexer():
+            with heavy_program():
+                time.sleep(2)
+            heavy_done.set()
+
+        beside = threading.Thread(target=indexer)
+        beside.start()
+        self.addCleanup(beside.join)
+        with (
+            mock.patch.object(go_callgraph, "admits", return_value=True),
+            mock.patch.object(go_callgraph, "available_memory", return_value=0),
+            mock.patch.object(go_callgraph, "swap_free", return_value=10**13),
+            mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
+        ):
+            calls, failures = dynamic_calls(root, {"": ["."]}, binary, timeout=60)
+        self.assertEqual(failures, {})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(signals, [(signal.SIGSTOP, False), (signal.SIGCONT, True)])
+
+    @unittest.skipUnless(GO_READY, "Provision Go")
+    def test_a_batch_ended_beside_a_heavy_program_runs_again_whole_after_it(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/m\n\ngo 1.21\n",
+                "a/a.go": "package a\n",
+                "b/b.go": "package b\n",
+                "c/c.go": "package c\n",
+            },
+        )
+        binary = Path(root) / "gocallgraph"
+        binary.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$0.runs"\n'
+            "sleep 2\n"
+            'for p in "$@"; do case $p in ./*)\n'
+            '  echo "## $p"; n=${p#./}\n'
+            f'  printf "{root}/$n/$n.go\\t1\\t2\\t{root}/$n/$n.go\\t3\\t4\\tM\\n";;\n'
+            "esac; done\n"
+        )
+        binary.chmod(0o755)
+        environ = {"DEEPTHOUGHT_CACHE": tempfile.mkdtemp()}
+        self.addCleanup(shutil.rmtree, environ["DEEPTHOUGHT_CACHE"])
+        holding = threading.Event()
+
+        def indexer():
+            with heavy_program():
+                holding.set()
+                time.sleep(3)
+
+        beside = threading.Thread(target=indexer)
+        beside.start()
+        self.addCleanup(beside.join)
+        holding.wait()
+        # Memory runs out beside the indexer with no swap: the gate ends the
+        # batch, which runs again whole once the indexer is done, neither
+        # ended again nor split into runs of one program.
+        with (
+            mock.patch.dict(os.environ, environ),
+            mock.patch.object(go_callgraph, "callgraph_workers", return_value=1),
+            mock.patch.object(go_callgraph, "admits", return_value=True),
+            mock.patch.object(go_callgraph, "available_memory", return_value=0),
+            mock.patch.object(go_callgraph, "swap_free", return_value=0),
+        ):
+            calls, failures = dynamic_calls(root, {"": ["a", "b", "c"]}, binary)
+        self.assertEqual(failures, {})
+        self.assertEqual(len(calls), 3)
+        runs = Path(str(binary) + ".runs").read_text().splitlines()
+        self.assertEqual([run.split()[1:] for run in runs], [["./a", "./b", "./c"]] * 2)
+
+    def test_a_program_waits_to_start_while_a_heavy_program_fills_memory(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        binary.write_text(f'#!/bin/sh\necho x >> "{root}/starts"\n')
+        binary.chmod(0o755)
+        heavy_done, holding = threading.Event(), threading.Event()
+        started = []
+
+        def indexer():
+            with heavy_program():
+                holding.set()
+                time.sleep(1.5)
+                started.append((Path(root) / "starts").exists())
+            heavy_done.set()
+
+        beside = threading.Thread(target=indexer)
+        beside.start()
+        self.addCleanup(beside.join)
+        holding.wait()
+        # Memory never holds a program beside the indexer: it starts once
+        # the indexer is done, as one always may with nothing else running.
+        with mock.patch.object(go_callgraph, "admits", return_value=False):
+            calls, failures = dynamic_calls(root, {"": ["."]}, binary, timeout=60)
+        self.assertTrue(heavy_done.is_set())
+        self.assertEqual(started, [False])
+        self.assertTrue((Path(root) / "starts").exists())
 
     @unittest.skipUnless(Path("/proc/self/statm").exists(), "Linux only")
     def test_without_swap_the_younger_program_ends_and_runs_again(self):
