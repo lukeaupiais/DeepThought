@@ -664,7 +664,8 @@ def create_server(instructions=None):
           work), covered (a step handles it; ``covered_by`` names the
           step), or not_same with a reason, only for a place listed as
           "same change here?" (code elsewhere doing the same work, which
-          no link from the change reaches). There is no not_affected
+          no link from the change reaches) or in will_use (code already
+          using a piece new code will use). There is no not_affected
           verdict: other places leave the plan only when its steps no
           longer reach them. Several decisions go
           in one call as ``{"places": [...], "reason": ...}`` items

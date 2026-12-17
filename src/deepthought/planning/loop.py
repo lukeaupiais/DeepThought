@@ -53,6 +53,15 @@ from ..analysis.tools.tree_sitter import result_use as result_use_mod
 from ..analysis.tools.tree_sitter.result_use import result_use, value_flow
 
 VERDICTS = ("change", "covered", "not_same")
+# The most places outside the plan that may already use a piece new code
+# will use for those places to be asked about before green: one answer per
+# piece (its group), change them, reuse it, or rule it out. Replayed on the
+# functions 59 commits of four untuned projects (Python, Go, TypeScript) add,
+# taking every existing function each calls as what it uses: pieces with
+# at most 10 users held code the same commit also changed in 45 of 86
+# (52%), at most 33 pieces in one plan; with no limit, 58 of 139 (42%)
+# with up to 1,509 places behind them. Past 10 they stay listed, unasked.
+PEERS_ASKED = 10
 BRANCHES = ("draft", "main")
 MAX_PLANS = 64
 
@@ -240,8 +249,12 @@ def _reached(plan):
                 row.get("tier") != "exact" or tier == "exact"
             )
         ):
+            peers = r["statement"]["kind"] == "peers"
             gkey = json.dumps(
-                [r["step"], r["statement"]["kind"], r.get("via") or "", _area(place)]
+                # What new code will use is one question per piece, wherever
+                # its users are.
+                [r["step"], r["statement"]["kind"], r.get("via") or ""]
+                + ([] if peers else [_area(place)])
                 # Calls that give the part and calls that leave it out are
                 # decided apart.
                 + ([r["gives"]] if r.get("gives") else [])
@@ -251,10 +264,11 @@ def _reached(plan):
             )
             row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
             row["tier"] = tier
+            row["asked"] = bool(peers and r.get("asked"))
             row["group_label"] = (
                 f"{row['tier']}: step {r['step']} {_statement_words(r['statement'])}"
                 + (f", via {r['via']}" if r.get("via") else "")
-                + f", in {_area(place)}"
+                + ("" if peers else f", in {_area(place)}")
                 + (f", calls that {r['gives']}" if r.get("gives") else "")
                 + (f": {r['use']}" if r.get("origin") else "")
             )
@@ -715,6 +729,14 @@ async def _refresh_stated(plan):
             found = entries + found
         except Exception:  # noqa: BLE001 - a statement's reach, never a failure
             continue
+        # What the new code will use is asked about only where few other
+        # places use it: a piece used everywhere is a hub, and its users say
+        # nothing about this change (``PEERS_ASKED``).
+        users_of = {}
+        if x["kind"] == "peers":
+            for r in found:
+                if r.get("file") and not ps._is_test(r["file"]):
+                    users_of.setdefault(r.get("via"), set()).add(r["id"])
         for r in found:
             if not r.get("file") or r["id"] in ids:
                 continue
@@ -735,6 +757,8 @@ async def _refresh_stated(plan):
             }
             if given:
                 r["gives"] = f"{given} {str(x['part']).rsplit('.', 1)[-1]}"
+            if x["kind"] == "peers" and not ps._is_test(r["file"]):
+                r["asked"] = len(users_of.get(r.get("via"), ())) <= PEERS_ASKED
             rows.append(
                 {**r, "step": ident, "statement": x, "tier": st.tier(x["kind"])}
             )
@@ -2076,6 +2100,24 @@ def _not_green(reached, decided):
             f"{len(siblings)} place(s) doing the same work with no decision "
             "on whether the same change belongs there"
         )
+    will_use = _will_use(open_.values())
+    if will_use:
+        out.append(
+            f"{len(will_use)} piece(s) new code will use that other places "
+            "already use, with no answer on those places: change them, reuse "
+            "the piece, or rule them out"
+        )
+    return out
+
+
+def _will_use(rows):
+    """``{group: [row, ...]}``: open places that already use a piece the
+    new code will use, where few do (``PEERS_ASKED``), by group: one
+    answer each before green."""
+    out = {}
+    for r in rows:
+        if r["kind"] == "stated" and r.get("asked") and r.get("group"):
+            out.setdefault(r["group"], []).append(r)
     return out
 
 
@@ -3499,6 +3541,18 @@ def _next(open_rows, contradicted, before=None):
             'reason=...), or rule it out with why (verdict="not_same", '
             "reason=...)."
         )
+    will_use = _will_use(rows)
+    if will_use:
+        first = min(will_use)
+        return (
+            f"{len(will_use)} piece(s) the new code will use are already used "
+            "by a few other places (listed in will_use). For each piece, one "
+            "answer: change those places too (a step, or editPlan "
+            f'decide=[{{"places": ["{first}"], "verdict": "change", '
+            '"reason": ...}]), reuse it as they do (verdict="covered"), or '
+            'rule them out with why (verdict="not_same", reason=...). The '
+            "group's id answers for all its places."
+        )
     stated = [r for r in rows if r["kind"] == "stated"]
     if stated:
         groups = sorted({r.get("group") or "" for r in stated})
@@ -4570,14 +4624,19 @@ async def _edit_plan(
         if verdict == "not_same":
             # Only a place no link ties to the change (one doing the same
             # work) can be ruled out on the agent's word, and only with why.
-            linked = [a for a in anchors if before[a]["kind"] != "sibling"]
+            linked = [
+                a
+                for a in anchors
+                if before[a]["kind"] != "sibling" and not before[a].get("asked")
+            ]
             if linked or not (reason or "").strip():
                 return {
                     "plan": plan,
                     "not_decided": (
                         "not_same is for places doing the same work as the "
-                        "change (listed as 'same change here?'), with a "
-                        "reason saying why the change does not belong there"
+                        "change (listed as 'same change here?') or already "
+                        "using a piece the new code will use, with a reason "
+                        "saying why the change does not belong there"
                         + (
                             ": " + ", ".join(linked[:5]) + " are reached by "
                             "the change itself"
@@ -4989,6 +5048,18 @@ async def _check_plan(
                 "not change code only to clear this list, and do not wait on "
                 "it to write the code."
             )
+        will_use = _will_use(open_rows)
+        if will_use:
+            # One question per piece, few by construction: in every report.
+            out["will_use"] = _stated_lines([r for rs in will_use.values() for r in rs])
+            out["will_use_read"] = (
+                "Pieces the new code will use that a few other places already "
+                "use, one group each. Answer each group once by its id: those "
+                "places change too (verdict change), they and the new code "
+                "share the piece as it is (covered), or the change does not "
+                "belong there (not_same, with why). Ruling one out is a "
+                "normal answer."
+            )
         if not missing:
             try:
                 refactored, covered = await _refactored(record)
@@ -5060,6 +5131,8 @@ _REPORT_ALWAYS = (
     "phase",
     "same_work",
     "same_work_read",
+    "will_use",
+    "will_use_read",
     "blind_spots",
     "intent",
     "proposed_code",
