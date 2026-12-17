@@ -1,9 +1,9 @@
 """A URL builder of the repository, called from another module, folds to
 the path it builds: ``new URL(prefix + path, host)`` with query parameters
 appended in a loop, the host then stripped. Statements before the
-``return`` that only run calls, also inside a condition or a ``for ... of``
-loop of its own names, change nothing the returned expression reads; one
-that assigns a name keeps the call unknown."""
+``return`` are read as the folder reads any function body: a name the
+returned expression reads holds what its writes before the ``return``
+give it, and one a loop writes is unknown."""
 
 import importlib.util
 import unittest
@@ -36,10 +36,18 @@ export function assigning(rest: string, params: string[]) {
   }
   return rest;
 }
+export function looping(rest: string, params: string[]) {
+  let path = rest;
+  for (path of params) {
+    log(path);
+  }
+  return path;
+}
 """
-CALLER = """import { route, assigning } from "./helper";
+CALLER = """import { route, assigning, looping } from "./helper";
 const a = route("/api/items", { page: "1" });
 const b = assigning("/api/items", []);
+const c = looping("/api/items", []);
 """
 
 
@@ -89,8 +97,10 @@ class UrlBuilderTests(unittest.TestCase):
                 )
         # The prefix is set elsewhere: unknown, before the known path.
         self.assertEqual(found["a"], PLACEHOLDER + "/api/items")
-        # A loop assigning a name of the function: not followed.
-        self.assertEqual(found["b"], PLACEHOLDER)
+        # A loop assigning another name: the returned one is the caller's.
+        self.assertEqual(found["b"], "/api/items")
+        # The returned name is assigned in a loop: not known.
+        self.assertEqual(found["c"], PLACEHOLDER)
 
 
 if __name__ == "__main__":

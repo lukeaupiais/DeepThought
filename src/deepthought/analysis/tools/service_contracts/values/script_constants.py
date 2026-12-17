@@ -1798,8 +1798,33 @@ def fold_through_calls(folder, compute, calls_of, unknown=None):
     if not found:
         return [(value, ())]
     values = {}
+    method = others[0] if function in classes and len(others) == 1 else None
+    method_calls = None
+    given = {}
     for arguments, call in found:
-        passed = compute(folder.with_arguments(function, arguments))
+        held = folder.with_arguments(function, arguments)
+        passed = compute(held)
+        if method is not None and unknown(passed):
+            # The instance gives its members (a base address) and the
+            # method's own callers give its parameters (the path): both.
+            if method_calls is None:
+                method_calls = _found_calls(folder, method, calls_of) or []
+            # Instances constructed alike give the base once.
+            key = (
+                repr(sorted(arguments.items(), key=repr))
+                if isinstance(arguments, dict)
+                else id(arguments)
+            )
+            if key in given:
+                continue
+            given[key] = True
+            for passes, site in method_calls:
+                both = compute(held.with_arguments(method, passes))
+                values.setdefault(both, [])
+                if both != value:
+                    values[both].append(site)
+            if method_calls:
+                continue
         # A call that leaves the value as it was does not give it.
         values.setdefault(passed, [])
         if passed != value:
