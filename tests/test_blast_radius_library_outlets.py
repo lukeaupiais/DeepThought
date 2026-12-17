@@ -187,6 +187,10 @@ class SamePatternTests(unittest.TestCase):
             # the same work.
             row("b", "x/b.py", "m.LABEL", 2, ["READS_VALUE"], ["READS_VALUE"]),
             row("b", "x/b.py", "m.Request", 4, ["USES_TYPE"], ["USES_TYPE"]),
+            # Picks a class into a variable and calls it through that (a
+            # type use), and calls the other piece: the same work.
+            row("e", "x/e.py", "m.Serializer", 5, ["USES_TYPE"]),
+            row("e", "x/e.py", "m.paginate", 7, ["CALLS"]),
             # Only one piece in common.
             row("c", "x/c.py", "m.serialize", 3, ["CALLS"]),
             # A test file is never a peer.
@@ -201,8 +205,12 @@ class SamePatternTests(unittest.TestCase):
 
         with mock.patch.object(blast_radius, "_rows", rows_):
             found = asyncio.run(blast_radius._same_pattern(None, ["s"], "r", "s"))
-        self.assertEqual([p["file"] for p in found], ["x/a.py"])
+        self.assertEqual([p["file"] for p in found], ["x/a.py", "x/e.py"])
         self.assertEqual(
             blast_radius._same_pattern_lines(found),
-            ["x/a.py:3 a does the same work: calls serialize, paginate; reads LIMIT"],
+            [
+                "x/a.py:3 a does the same work: calls serialize, paginate; "
+                "reads LIMIT",
+                "x/e.py:3 e does the same work: calls Serializer, paginate",
+            ],
         )

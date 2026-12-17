@@ -4688,9 +4688,10 @@ _PEER_USES = (
     "mine, theirs, COUNT { MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|"
     "USES_TYPE]->(x:Symbol) RETURN DISTINCT x } AS uses"
 )
-_PEER_WIDEST = 30
+_PEER_WIDEST = 50
 _PEER_SHARED = 2
 _RUNS = {"CALLS", "REFERENCES_FUNCTION"}
+_RUNS_OR_TYPE = _RUNS | {"USES_TYPE"}
 _PEER_HOW = {"READS_VALUE": "reads", "USES_TYPE": "takes or gives"}
 _PEER_LIMIT = 5
 
@@ -4724,7 +4725,13 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
             },
         )
         both = set(r["mine"]) & set(r["theirs"])
-        run = bool(_RUNS & set(r["mine"]) and _RUNS & set(r["theirs"]))
+        # Run on both sides: called on one, and called or named as a type
+        # on the other (a class picked into a variable, then called through
+        # it, is linked as a type use).
+        run = bool(
+            (_RUNS & set(r["mine"]) and _RUNS_OR_TYPE & set(r["theirs"]))
+            or (_RUNS_OR_TYPE & set(r["mine"]) and _RUNS & set(r["theirs"]))
+        )
         how = "calls" if run else _PEER_HOW.get(min(both or r["theirs"]), "uses")
         peer["shared"][r["piece"]] = (r["piece_name"], r["n"], run, how)
     rows = []
