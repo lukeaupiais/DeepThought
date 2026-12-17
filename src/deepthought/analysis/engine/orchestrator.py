@@ -1257,8 +1257,11 @@ def _kept_analysis_path(kept_as):
 
 def _kept_analysis(kept_as):
     """(The analysis an earlier run kept with the same arguments, the
-    declarations' sources it read or None) when this engine's code is the
-    same as that run's, else (None, None).
+    declarations' sources it read or None) when the code that read it is
+    still the same, else (None, None). That code is named by what the run
+    had run when it kept the analysis (``code_trace.so_far``), so a change
+    to code that runs only later (linking rules, the tools after this one)
+    keeps it; without such a record, by this whole engine's code.
 
     It stands in like ``previous``: a file whose bytes are unchanged keeps
     its facts, every other file is parsed, so a run after a small change to
@@ -1268,11 +1271,11 @@ def _kept_analysis(kept_as):
     path = _kept_analysis_path(kept_as)
     try:
         with path.open("rb") as stream:
-            digest, analysis, sources = pickle.load(stream)
+            made_by, analysis, sources = pickle.load(stream)
     except Exception:
         return None, None
     if (
-        digest != source_digest()
+        not _same_code(made_by)
         or not isinstance(analysis, AnalysisResult)
         or not isinstance(sources, (dict, type(None)))
     ):
@@ -1281,7 +1284,42 @@ def _kept_analysis(kept_as):
         os.utime(path)
     except OSError:
         pass
+    # Files this run does not read again keep the facts that code read.
+    _KEPT_MADE_BY[kept_as] = made_by
     return analysis, sources
+
+
+# kept_as -> what named the code of the kept analysis this run reused.
+_KEPT_MADE_BY = {}
+
+
+def _code_so_far(kept_as):
+    """What names the code that made the analysis kept as ``kept_as`` now:
+    the fingerprint of what this process has run so far, with that of the
+    kept analysis it reused facts from, when both are complete records;
+    else the digest of the whole engine."""
+    from . import code_trace
+
+    recorded = code_trace.so_far()
+    earlier = _KEPT_MADE_BY.get(kept_as, {"code": None})
+    if not recorded.complete or "code" not in earlier:
+        return {"source": source_digest()}
+    code = code_trace.fingerprint(recorded)
+    if earlier["code"] is not None:
+        code["functions"] = {**earlier["code"]["functions"], **code["functions"]}
+        code["programs"] = {**earlier["code"]["programs"], **code["programs"]}
+    return {"code": code}
+
+
+def _same_code(made_by):
+    """Whether the code ``made_by`` (``_code_so_far``) names is unchanged."""
+    from . import code_trace
+
+    if not isinstance(made_by, dict):
+        return False
+    if "code" in made_by:
+        return code_trace.unchanged(made_by["code"])
+    return made_by.get("source") == source_digest()
 
 
 def _keep_analysis(kept_as, analysis, sources):
@@ -1295,7 +1333,7 @@ def _keep_analysis(kept_as, analysis, sources):
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
         with temporary.open("wb") as stream:
-            pickle.dump((source_digest(), analysis, sources), stream, protocol=5)
+            pickle.dump((_code_so_far(kept_as), analysis, sources), stream, protocol=5)
         os.replace(temporary, path)
     except OSError:
         return

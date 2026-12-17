@@ -312,6 +312,17 @@ class FingerprintTests(unittest.TestCase):
             ("analysis/engine/code_trace.py", "package_digest"), later.functions
         )
 
+    def test_so_far_names_what_ran_before_now_inside_a_trace(self):
+        code_trace.record_process()
+        self.assertFalse(code_trace.so_far().complete)
+        with code_trace.trace():
+            code_trace.package_digest()
+            now = code_trace.so_far()
+        self.assertTrue(now.complete)
+        self.assertIn(
+            ("analysis/engine/code_trace.py", "package_digest"), now.functions
+        )
+
     def test_a_killed_child_process_has_recorded_what_it_ran(self):
         import signal
         import sys
