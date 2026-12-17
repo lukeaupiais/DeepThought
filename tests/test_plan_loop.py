@@ -3591,6 +3591,64 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_code_doing_the_same_work_is_a_place_to_decide(self):
+        repo, snapshot, names = await self.write(
+            {
+                "lib.py": "def load(q):\n    return [q]\n\n"
+                "def render(rows):\n    return list(rows)\n",
+                "events.py": "from lib import load, render\n\n"
+                "def list_events(q):\n    return render(load(q))\n",
+                "hashes.py": "from lib import load, render\n\n"
+                "def list_hashes(q):\n    return render(load(q))\n",
+                "other.py": "from lib import render\n\n"
+                "def show(rows):\n    return render(rows)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Cap pages", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["list_events"],
+                    "signature": "def list_events(q)",
+                    "uses": [],
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        # Nothing links list_hashes to the change, but it does the same
+        # work: whether the same change belongs there is open, and keeps
+        # the plan from green. show shares one piece only.
+        same = report["same_work"]
+        self.assertEqual(len(same), 1, same)
+        self.assertIn("list_hashes", same[0])
+        self.assertIn("calls load, render", same[0])
+        self.assertIn("doing the same work", report["green"])
+        anchor = same[0].split(" ", 1)[0]
+        refused = await plan_loop.edit_plan(
+            self.service, plan=plan, decide=[anchor], verdict="not_same"
+        )
+        self.assertIn("not_decided", refused, refused)
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="not_same",
+            reason="lists hashes, which have no pages",
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertEqual(report["green"], "yes", report)
+
     async def test_the_graph_lists_who_uses_the_shared_code_a_step_changes(self):
         plan, names = await self.open()
         answer = await self.step(plan, names)

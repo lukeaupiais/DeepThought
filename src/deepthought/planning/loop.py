@@ -52,7 +52,7 @@ from . import session as ps
 from ..analysis.tools.tree_sitter import result_use as result_use_mod
 from ..analysis.tools.tree_sitter.result_use import result_use, value_flow
 
-VERDICTS = ("change", "covered")
+VERDICTS = ("change", "covered", "not_same")
 BRANCHES = ("draft", "main")
 MAX_PLANS = 64
 
@@ -280,6 +280,21 @@ def _reached(plan):
                 + ", ".join(found[:_TESTS_SHOWN])
                 + (" ..." if len(found) > _TESTS_SHOWN else "")
             )
+    for r in (plan.get("siblings") or {}).get("rows") or ():
+        row = put(
+            r["id"],
+            fmt.Place(
+                file=r["file"],
+                line=r["line"],
+                name=r["name"],
+                mechanism="",
+                test=ps._is_test(r["file"]),
+            ),
+            "sibling",
+            r["steps"],
+        )
+        if row is not None and row["kind"] == "sibling":
+            row["why"] = r["why"]
     for h in plan.get("holds", {}).get("rows") or ():
         put(
             h["id"],
@@ -473,6 +488,7 @@ async def _refresh_holds(plan):
     """What the proposed code makes change through what classes hold
     (``plan_overlay.holds``), read again only when the overlay or the
     snapshot changes."""
+    await _refresh_siblings(plan)
     items = _overlay(plan)
     key = _overlay_key(plan, items)
     cached = plan.get("holds") or {}
@@ -488,6 +504,45 @@ async def _refresh_holds(plan):
             rows = []
     plan["holds"] = {"key": key, "rows": rows}
     await _refresh_stated(plan)
+
+
+async def _refresh_siblings(plan):
+    """Code in other files doing the same work as the code the steps
+    change (``blast_radius._same_pattern``): no link from the change
+    reaches it, so the graph cannot say whether the same change belongs
+    there. Each is a place to decide (``"sibling"``). Read again only when
+    the steps' code or the snapshot changes."""
+    if "session_id" not in plan:
+        return
+    session = ps._session(plan["service"], plan["session_id"])
+    seeds = {}
+    for ident, state in session["edits"].items():
+        if state["edit"]["op"] == "add":
+            continue
+        for node in state.get("seeds") or ():
+            seeds.setdefault(node, set()).add(ident)
+    key = f"{plan['snapshot_id']}|{','.join(sorted(seeds))}"
+    if (plan.get("siblings") or {}).get("key") == key:
+        return
+    rows = []
+    if seeds:
+        try:
+            async with plan["service"].driver.session(
+                database=plan["service"].database, default_access_mode="READ"
+            ) as s:
+                rows = await br._same_pattern(
+                    s, set(seeds), plan["repo_url"], plan["snapshot_id"]
+                )
+        except Exception:  # noqa: BLE001 - an addition to the plan, never a failure
+            rows = []
+    steps = sorted({i for idents in seeds.values() for i in idents})
+    plan["siblings"] = {
+        "key": key,
+        "rows": [
+            {**r, "steps": steps, "why": "does the same work: " + br.same_work(r)}
+            for r in rows
+        ],
+    }
 
 
 def _statement_words(x):
@@ -1138,10 +1193,7 @@ async def _blind_spots(plan):
             listed, listed_more = await suspects.belongs_in(
                 s, ids, plan["repo_url"], plan["snapshot_id"]
             )
-            _, shared = await br._shared_pieces(
-                s, ids, plan["repo_url"], plan["snapshot_id"]
-            )
-            peers = await br._same_pattern(
+            shared, _ = await br._shared_pieces(
                 s, ids, plan["repo_url"], plan["snapshot_id"]
             )
             starts, reached = set(), {}
@@ -1158,10 +1210,9 @@ async def _blind_spots(plan):
                 starts,
                 reached,
                 listed,
-                shared,
+                (),
                 plan["repo_url"],
                 plan["snapshot_id"],
-                peers,
             )
     except Exception:  # noqa: BLE001 - a note on the report, never a failure
         return None
@@ -1170,10 +1221,17 @@ async def _blind_spots(plan):
         out["likely_fix_places"] = likely
         out["likely_fix_places_read"] = (
             "Where a fix for this plan most likely goes, at most one place per "
-            "file: lists that hold its siblings but not it, code elsewhere "
-            "doing the same, shared code it uses, then reached files history most often changed together with "
-            "the files the steps change. Read these first; each that needs work "
-            "goes in the plan (editPlan add a step on it)."
+            "file: lists that hold its siblings but not it, then reached files "
+            "history most often changed together with the files the steps "
+            "change. Read these first; each that needs work goes in the plan "
+            "(editPlan add a step on it)."
+        )
+    if shared:
+        out["shared_code"] = shared
+        out["shared_code_read"] = (
+            "Shared code the planned code uses, the least widely used first: "
+            "a fix may belong there instead of in each user. Code elsewhere "
+            "doing the same work is not here: it is listed as places to decide."
         )
     if listed:
         out["belongs_in"] = suspects.belongs_in_lines(listed, listed_more)
@@ -1995,6 +2053,12 @@ def _not_green(reached, decided):
     out = []
     if must:
         out.append(f"{len(must)} must-change place(s) with no step or decision")
+    siblings = [r for r in open_.values() if r["kind"] == "sibling"]
+    if siblings:
+        out.append(
+            f"{len(siblings)} place(s) doing the same work with no decision "
+            "on whether the same change belongs there"
+        )
     return out
 
 
@@ -2082,7 +2146,15 @@ def _adds_beside(state):
     return state["edit"]["op"] == "add" and bool(state["root"].get("file_node"))
 
 
-_STRENGTH = {"step": 0, "forced": 1, "member": 2, "stated": 2.5, "exit": 3, "retest": 4}
+_STRENGTH = {
+    "step": 0,
+    "forced": 1,
+    "member": 2,
+    "stated": 2.5,
+    "exit": 3,
+    "retest": 4,
+    "sibling": 5,
+}
 
 
 def _one_each(rows):
@@ -2477,6 +2549,7 @@ def _tag(row):
         "retest": "re-test",
         "stated": "must decide",
         "exit": "skips the changed check",
+        "sibling": "same change here?",
     }.get(row["kind"], row["kind"])
     if row.get("inside"):
         tag = ("planned in " if row.get("named") else "inside step ") + ", ".join(
@@ -2638,7 +2711,14 @@ def _reach(rows):
             "check (checkPlan(report=true) lists all)"
         )
     out += _stated_lines([r for r in hand if r["kind"] == "stated"])
-    rest = [r for r in hand if r["kind"] not in _MUST + ("exit", "stated")]
+    out += [
+        _evidence(r)
+        for r in sorted(
+            (r for r in hand if r["kind"] == "sibling"),
+            key=lambda r: (r["place"].file or "", r["place"].line or 0),
+        )
+    ]
+    rest = [r for r in hand if r["kind"] not in _MUST + ("exit", "stated", "sibling")]
     out += _group_lines([r for r in rest if r.get("group")])
     out += _areas([r for r in rest if not r.get("group")])
     return out
@@ -3345,6 +3425,19 @@ def _next(open_rows, contradicted, before=None):
             "out). Add a step where one needs the check, or decide it change "
             f'(editPlan decide=["{_anchor(exits[0]["place"])}"], '
             'verdict="change", reason=...).'
+        )
+    siblings = [r for r in rows if r["kind"] == "sibling"]
+    if siblings:
+        first = _anchor(siblings[0]["place"])
+        return (
+            f"{len(siblings)} place(s) in other files do the same work as the "
+            "code your steps change (each listed with what it shares: the "
+            "same calls, reads and types), and no link from the change "
+            "reaches them, so only you can say whether the same change "
+            "belongs there. Read each, then add a step for it, decide it "
+            f'change (editPlan decide=["{first}"], verdict="change", '
+            'reason=...), or rule it out with why (verdict="not_same", '
+            "reason=...)."
         )
     stated = [r for r in rows if r["kind"] == "stated"]
     if stated:
@@ -4414,6 +4507,25 @@ async def _edit_plan(
                 anchors.extend(a for a in hit if a not in anchors)
             else:
                 unknown.append(spec)
+        if verdict == "not_same":
+            # Only a place no link ties to the change (one doing the same
+            # work) can be ruled out on the agent's word, and only with why.
+            linked = [a for a in anchors if before[a]["kind"] != "sibling"]
+            if linked or not (reason or "").strip():
+                return {
+                    "plan": plan,
+                    "not_decided": (
+                        "not_same is for places doing the same work as the "
+                        "change (listed as 'same change here?'), with a "
+                        "reason saying why the change does not belong there"
+                        + (
+                            ": " + ", ".join(linked[:5]) + " are reached by "
+                            "the change itself"
+                            if linked
+                            else ""
+                        )
+                    ),
+                }
         commit = None
         if anchors:
             code = await _prints(record, {a: before[a] for a in anchors})
@@ -4797,6 +4909,13 @@ async def _check_plan(
         else:
             out["phase"] = {"now": "green" if not missing else "decide"}
         out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
+        same = sorted(
+            (r for r in open_rows if r["kind"] == "sibling"),
+            key=lambda r: (r["place"].file or "", r["place"].line or 0),
+        )
+        if same:
+            # Few and each owed a decision: listed in every report.
+            out["same_work"] = [_evidence(r) for r in same]
         if not missing:
             try:
                 refactored, covered = await _refactored(record)
@@ -4866,6 +4985,7 @@ _REPORT_ALWAYS = (
     "summary",
     "green",
     "phase",
+    "same_work",
     "blind_spots",
     "intent",
     "proposed_code",

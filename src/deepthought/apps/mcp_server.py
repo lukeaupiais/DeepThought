@@ -531,7 +531,7 @@ def create_server(instructions=None):
         remove_step: str | list[str] | None = None,
         decide: list[str | dict] | None = None,
         steps: list[dict] | None = None,
-        verdict: Literal["change", "covered"] | None = None,
+        verdict: Literal["change", "covered", "not_same"] | None = None,
         reason: str | None = None,
         covered_by: str | None = None,
         revert: str | None = None,
@@ -653,8 +653,11 @@ def create_server(instructions=None):
         - a decision: ``decide`` (places as ``file:line``, whole files,
           impact group ids, areas or component names), ``verdict`` change (needs its own
           work), covered (a step handles it; ``covered_by`` names the
-          step). There is no not_affected verdict: places leave the plan
-          only when its steps no longer reach them. Several decisions go
+          step), or not_same with a reason, only for a place listed as
+          "same change here?" (code elsewhere doing the same work, which
+          no link from the change reaches). There is no not_affected
+          verdict: other places leave the plan only when its steps no
+          longer reach them. Several decisions go
           in one call as ``{"places": [...], "reason": ...}`` items
           (``verdict`` and ``covered_by`` too, else the call's);
           ``{"place", "reason"}`` gives one place a reason of its own.
