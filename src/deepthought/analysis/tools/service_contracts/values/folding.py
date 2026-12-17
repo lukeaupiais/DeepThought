@@ -1756,6 +1756,9 @@ class Folder:
     def _name(self, node, depth):
         found = self.binding(node)
         if found is None:
+            value = self._destructured(node, depth)
+            if value is not None:
+                return value
             name = text(node, self.content)
             if name in self.externals and not self._bound(node):
                 return self.externals[name]
@@ -1773,6 +1776,51 @@ class Folder:
             value = self._passed(node, depth)
             return PLACEHOLDER if value is None or isinstance(value, Fields) else value
         return self._fold(found[0].id, found[1], depth)
+
+    def _destructured(self, node, depth):
+        """The value of a JavaScript/TypeScript name an object pattern
+        declares once (``const { url, init } = value``, also ``{ url: u =
+        fallback }``): the property of the value it takes, read as
+        ``object_field`` reads one (object literals, names bound to them,
+        parameters given them, ``this`` methods returning one, awaited).
+        None when this does not apply or the value is not known."""
+        if self.language not in ("javascript", "typescript"):
+            return None
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        bindings = self._collect(scope).get(name, [])
+        if len(bindings) != 1 or self._assigned_elsewhere(name, scope):
+            return None
+        declarator, value = bindings[0]
+        if declarator.type != "variable_declarator" or value is not None:
+            return None
+        if scope is not self.root and declarator.start_byte > node.start_byte:
+            return None
+        pattern = declarator.child_by_field_name("name")
+        given = declarator.child_by_field_name("value")
+        if pattern is None or pattern.type != "object_pattern" or given is None:
+            return None
+        for key, local, default in _pattern_entries(pattern, self.content):
+            if text(local, self.content) != name:
+                continue
+            found = self.object_field(given, key, depth + 1)
+            if found is _MISSING:
+                return PLACEHOLDER if default is None else self.evaluate(default, depth)
+            return found if isinstance(found, str) else None
+        return None
+
+    def _bound_to_call(self, node):
+        """Whether the identifier ``node`` is bound once to what a call, or
+        an awaited call, returns."""
+        found = self.binding(node)
+        if found is None:
+            return False
+        value = found[1]
+        while value.type in ("await_expression", "parenthesized_expression"):
+            value = next((c for c in value.named_children if c.type != "comment"), None)
+            if value is None:
+                return False
+        return value.type == "call_expression"
 
     def _reassigned(self, node, depth):
         """The value of a function's local variable written more than once
@@ -2730,7 +2778,9 @@ class Folder:
             "as_expression",
             "satisfies_expression",
             "non_null_expression",
+            "await_expression",
         ):
+            # ``await this.params()``: what an async method resolves to.
             inner = next((c for c in node.named_children if c.type != "comment"), None)
             return self.object_field(inner, key, depth + 1)
         if node.type == "object":
@@ -3819,6 +3869,21 @@ class Folder:
                 value = self._field(node, depth)
                 if value is not None:
                     return PLACEHOLDER if value is _MISSING else value
+                owner = node.child_by_field_name("object")
+                key = node.child_by_field_name("property")
+                if (
+                    owner.type == "identifier"
+                    and key is not None
+                    and key.type == "property_identifier"
+                    and self._bound_to_call(owner)
+                ):
+                    # A name bound to an object some call returns
+                    # (``const p = this.params(); p.url``); a literal
+                    # object stays with ``_field``, which sees members
+                    # written elsewhere.
+                    value = self.object_field(owner, text(key, content), depth + 1)
+                    if isinstance(value, str):
+                        return value
             if (
                 kind == "member_expression"
                 and node.child_by_field_name("object").type == "this"
