@@ -21,7 +21,12 @@ from deepthought.common.path_patterns import matches_any
 from deepthought._version import __version__
 from deepthought.analysis.engine.composition import compose_graph
 from .ingest import ingest_scip
-from .indexers import INDEXERS, LANGUAGE_SUFFIXES, validate_receipt
+from .indexers import (
+    INDEXERS,
+    LANGUAGE_INDEXERS,
+    LANGUAGE_SUFFIXES,
+    validate_receipt,
+)
 from .indexing import validate_index
 from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
 from deepthought.core.tools.contracts import (
@@ -441,9 +446,15 @@ class ScipAnalysisTool(AnalysisTool):
             if record.coordinate_encoding == "unspecified":
                 return None
             if record.file not in source_lines:
+                # Lines as the file's indexer counts them.
+                indexer = LANGUAGE_INDEXERS.get(_language(record.file))
                 source_lines[record.file] = re.split(
-                    r"\r\n|[\r\n\u2028\u2029]",
-                    (self.repo_path / record.file).read_text(),
+                    indexer.line_breaks
+                    if indexer is not None
+                    else r"\r\n|[\r\n\u2028\u2029]",
+                    # Newlines kept as written: universal newlines would
+                    # turn a lone CR into a line break.
+                    (self.repo_path / record.file).read_text(newline=""),
                 )
             lines = source_lines[record.file]
             if record.end_line > len(lines):
