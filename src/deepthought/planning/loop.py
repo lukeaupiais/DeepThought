@@ -260,6 +260,7 @@ def _reached(plan):
             )
             if r.get("origin"):
                 row["origin_rank"] = r.get("origin_rank", 0)
+                row["changed_with"] = r.get("changed_with", 0)
     # A grouped group names the tests that run its places.
     tests = {}
     for r in (plan.get("stated") or {}).get("rows") or ():
@@ -560,6 +561,9 @@ async def _refresh_stated(plan):
     # step says (then who calls it is decided by where those values start,
     # not call by call).
     checked, check_only, guards = {}, set(), {}
+    # Code any step changes: where history ties a traced entry's file to
+    # it, that entry comes first within its rank (``_CHANGED_WITH_FROM``).
+    edited = set()
     # Callers a check step's trace decided, by step: its re-test list of
     # callers adds nothing to where their values start.
     traced = {}
@@ -569,6 +573,7 @@ async def _refresh_stated(plan):
         except ValueError:
             continue
         stated[c["id"]] = [x["kind"] for x in said]
+        edited |= set((session["edits"].get(c["id"]) or {}).get("seeds") or ())
         checks = [x for x in said if x["kind"] == "failure" and x.get("part")]
         if checks:
             checked[c["id"]] = str(checks[0]["part"])
@@ -617,7 +622,7 @@ async def _refresh_stated(plan):
             )
             if part:
                 entries, settled, callers = await _check_origins(
-                    plan, ids, str(part), guards
+                    plan, ids, str(part), guards, edited
                 )
                 traced.setdefault(ident, set()).update(callers)
                 if x["kind"] == "users":
@@ -687,7 +692,20 @@ async def _refresh_stated(plan):
     }
 
 
-async def _check_origins(plan, ids, part, guards):
+# How often history changed each file in the same commits as the code the
+# plan's steps change (CHANGED_WITH, written at index time). It only orders
+# entries; graphs without history give every file 0.
+_CHANGED_WITH_FROM = """
+UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id AND d.file_path IS NOT NULL
+WITH collect(DISTINCT d.file_path) AS starts
+MATCH (s:File {repo_url: $repo_url, snapshot_id: $snapshot_id})
+WHERE s.path IN starts
+MATCH (s)-[c:CHANGED_WITH]->(f:File) WHERE f.path IN $files
+RETURN f.path AS file, sum(c.weight) AS weight
+"""
+
+
+async def _check_origins(plan, ids, part, guards, edited=()):
     """The places where outside input comes in and reaches a check a step
     changes in ``ids`` on its parameter ``part`` (``statements.origins``),
     as rows of the statement, the unguarded first; and the callers that
@@ -711,6 +729,17 @@ async def _check_origins(plan, ids, part, guards):
             plan["snapshot_id"],
             guards={k: v for k, v in guards.items() if k not in ids},
         )
+        files = sorted({e["file"] for e in traced["entries"] if e.get("file")})
+        weight = {}
+        if edited and files:
+            result = await s.run(
+                _CHANGED_WITH_FROM,
+                ids=sorted(edited),
+                files=files,
+                repo_url=plan["repo_url"],
+                snapshot_id=plan["snapshot_id"],
+            )
+            weight = {r["file"]: r["weight"] async for r in result}
     check = next((f["name"] for f in facts if f.get("name")), part)
     rows = [
         {
@@ -718,6 +747,7 @@ async def _check_origins(plan, ids, part, guards):
             "use": st.origin_words(e, check),
             "origin": e["origin"],
             "origin_rank": 1 if e.get("guarded") else 0,
+            "changed_with": weight.get(e.get("file"), 0),
         }
         for e in traced["entries"]
     ]
@@ -2595,10 +2625,13 @@ def _stated_lines(rows):
     out = []
     # Where outside input reaches a changed check unguarded comes first,
     # then where it passes a planned check on the way, then the rest.
+    # Within a rank, entries history changed most often together with the
+    # plan's code come first.
     for gid, rs in sorted(
         by.items(),
         key=lambda kv: (
             min(r.get("origin_rank", 9) for r in kv[1]),
+            -max(r.get("changed_with", 0) for r in kv[1]),
             -len(kv[1]),
             kv[0],
         ),
