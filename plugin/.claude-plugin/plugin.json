@@ -2,5 +2,32 @@
   "name": "deepthought",
   "description": "Ask DeepThought's code graph what code calls, uses or reaches, and plan changes from it.",
   "repository": "https://github.com/lukeaupiais/deepthought",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "extensions": {
+    "dev.convoy": {
+      "code": {
+        "views": [
+          {
+            "id": "system",
+            "title": "System",
+            "command": [
+              "${DEEPTHOUGHT_GRAPH:-deepthought-graph}",
+              "view",
+              "--port",
+              "${port}",
+              "--workspaces",
+              "${workspaceFolder}"
+            ],
+            "path": "/embedded/index.html",
+            "env": {
+              "DEEPTHOUGHT_NEO4J_URI": "${DEEPTHOUGHT_NEO4J_URI}",
+              "DEEPTHOUGHT_NEO4J_PASSWORD": "${DEEPTHOUGHT_NEO4J_PASSWORD}",
+              "DEEPTHOUGHT_NEO4J_USER": "${DEEPTHOUGHT_NEO4J_USER:-neo4j}",
+              "DEEPTHOUGHT_NEO4J_DATABASE": "${DEEPTHOUGHT_NEO4J_DATABASE:-neo4j}"
+            }
+          }
+        ]
+      }
+    }
+  }
 }
