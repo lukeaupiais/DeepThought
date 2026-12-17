@@ -291,3 +291,33 @@ class OriginsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EntryOrderTest(unittest.TestCase):
+    """Entry lines of a changed check: unguarded before guarded, and within
+    a rank the entries history changed with the plan's code first."""
+
+    def test_history_orders_entries_only_within_a_rank(self):
+        from types import SimpleNamespace
+
+        from deepthought.planning.loop import _stated_lines
+
+        def row(group, file, rank, weight):
+            return {
+                "group": group,
+                "group_label": group,
+                "origin_rank": rank,
+                "changed_with": weight,
+                "place": SimpleNamespace(file=file, line=1, name="h"),
+            }
+
+        lines = _stated_lines(
+            [
+                row("cold", "a.py", 0, 0),
+                row("warm", "b.py", 0, 0.5),
+                row("guarded", "c.py", 1, 3.0),
+            ]
+        )
+        self.assertEqual(
+            [line.split(":")[0] for line in lines], ["warm", "cold", "guarded"]
+        )
