@@ -262,8 +262,15 @@ def _reached(plan):
                 # decided apart.
                 + ([r["gives"]] if r.get("gives") else [])
                 # Each place outside input comes in at is its own question,
-                # and so is each caller that does not pass a new input.
-                + ([r["id"]] if r.get("origin") or own else []),
+                # and so is each caller that does not pass a new input, or
+                # each piece of code the callers take that value from.
+                + (
+                    ["from", r["source"]]
+                    if r.get("source")
+                    else [r["id"]]
+                    if r.get("origin") or own
+                    else []
+                ),
                 default=str,
             )
             row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
@@ -763,9 +770,12 @@ async def _refresh_stated(plan):
             }
             if given:
                 r["gives"] = f"{given} {str(x['part']).rsplit('.', 1)[-1]}"
-            if x["kind"] == "peers" and not ps._is_test(r["file"]):
-                if len(users_of.get(r.get("via"), ())) <= PEERS_ASKED:
-                    r["asked"] = "uses"
+            if (
+                x["kind"] == "peers"
+                and not ps._is_test(r["file"])
+                and len(users_of.get(r.get("via"), ())) <= PEERS_ASKED
+            ):
+                r["asked"] = "uses"
             rows.append(
                 {**r, "step": ident, "statement": x, "tier": st.tier(x["kind"])}
             )
@@ -864,6 +874,9 @@ async def _missing_inputs_of(plan, session):
     for step, name, at in wanted:
         statement = {"kind": "input", "part": name, "engine": True}
         asked, listed, seen, frontier = [], [], set(at), dict(at)
+        # Callers that hand the value on, and those some caller above gives
+        # it to: a chain that ends at one is where the value comes in.
+        forwarders, above = {}, set()
         for _ in range(st._INPUT_DEPTH):
             found = await _read(
                 plan["service"],
@@ -874,7 +887,10 @@ async def _missing_inputs_of(plan, session):
             )
             nxt = {}
             for r in found:
-                if not r.get("file") or r["id"] in seen or ps._is_test(r["file"]):
+                if not r.get("file") or ps._is_test(r["file"]):
+                    continue
+                above.add(r["callee"])
+                if r["id"] in seen:
                     continue
                 seen.add(r["id"])
                 if st.gives(r.get("passes"), name) == "passes":
@@ -885,17 +901,76 @@ async def _missing_inputs_of(plan, session):
                 base |= {"step": step, "statement": statement, "tier": "exact"}
                 if handed is not None:
                     nxt[r["id"]] = handed
-                    listed.append(
-                        base | {"hands_on": True, "gives": f"hand on what gives {name}"}
-                    )
+                    forwarders[r["id"]] = base
                 else:
-                    asked.append(base | {"gives": f"pass no {name}"})
+                    asked.append(
+                        base
+                        | {
+                            "gives": f"pass no {name}",
+                            "lines": st.value_lines(r.get("value_from"), position),
+                            "callee": r["callee"],
+                        }
+                    )
             frontier = nxt
             if not frontier:
                 break
+        for ident, base in forwarders.items():
+            if ident in above:
+                listed.append(
+                    base | {"hands_on": True, "gives": f"hand on what gives {name}"}
+                )
+            else:
+                asked.append(
+                    base
+                    | {"gives": f"hand on what gives {name}, which no caller gives"}
+                )
+        # A value that comes from a call is built there: the code it comes
+        # from answers for every caller taking it, and code a step changes
+        # already gives the input.
+        sources = {}
+        for row in await _read(
+            plan["service"],
+            st.VALUE_SOURCES,
+            rows=[
+                {"id": a["id"], "lines": a["lines"], "callee": a["callee"]}
+                for a in asked
+                if a.get("lines")
+            ],
+            function_kinds=list(st.FUNCTION_KINDS),
+        ):
+            sources.setdefault(row["id"], []).append(row)
+        kept = []
+        for a in asked:
+            a.pop("lines", None)
+            a.pop("callee", None)
+            src = sources.get(a["id"])
+            if not src:
+                kept.append(a)
+            elif any(x["source"] in changed for x in src):
+                given = next(x for x in src if x["source"] in changed)
+                listed.append(
+                    a
+                    | {
+                        "hands_on": True,
+                        "gives": f"take what gives {name} from {given['name']}, "
+                        "which a step changes",
+                    }
+                )
+            else:
+                kept.append(
+                    a
+                    | {
+                        "source": src[0]["source"],
+                        "gives": f"take what gives {name} from {src[0]['name']}, "
+                        f"which gives no {name}",
+                    }
+                )
+        asked = kept
         # A new input every caller of widely used code would have to give is
-        # listed, not asked one by one (``PEERS_ASKED``).
-        flag = "input" if len(asked) <= PEERS_ASKED else None
+        # listed, not asked one by one (``PEERS_ASKED``): counted by the
+        # questions they make.
+        questions = {a.get("source") or a["id"] for a in asked}
+        flag = "input" if len(questions) <= PEERS_ASKED else None
         rows += [r | {"asked": flag} for r in asked] + listed
     return rows
 

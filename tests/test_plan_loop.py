@@ -4152,6 +4152,23 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 "\n"
                 "def nightly():\n"
                 "    return run_job('x', Deps())\n",
+                "relay.py": "from build import build\n"
+                "\n"
+                "def relay(q, deps):\n"
+                "    return build(q, deps)\n",
+                "settings.py": "from deps import Deps\n"
+                "\n"
+                "def current_deps():\n"
+                "    return Deps()\n",
+                "page.py": "from build import build\n"
+                "from settings import current_deps\n"
+                "\n"
+                "def page(q):\n"
+                "    deps = current_deps()\n"
+                "    return build(q, deps)\n"
+                "\n"
+                "def card(q):\n"
+                "    return build(q, current_deps())\n",
             }
         )
 
@@ -4192,6 +4209,14 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nightly", asked, report)
         self.assertNotIn("jobs.py:4 run_job", asked, report)
         self.assertIn("pass no resolve", asked, report)
+        # A caller handing on what nothing above it gives is asked itself.
+        self.assertIn("relay.py:4 relay", asked, report)
+        # Callers taking the value from one piece of code are one question,
+        # about where it comes from.
+        sourced = [x for x in report["no_input"] if "from current_deps" in x]
+        self.assertEqual(len(sourced), 1, report["no_input"])
+        self.assertIn("page", sourced[0])
+        self.assertIn("card", sourced[0])
         self.assertIn("pass no input", report["green"], report["green"])
         for line in report["no_input"]:
             group = line.split(":", 1)[0]
@@ -4205,6 +4230,32 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("not_decided", ruled, ruled)
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("no_input", report, report.get("no_input"))
+        # Where a step changes the code the value comes from, it gives the
+        # input: its takers are not asked.
+        plan = await opened()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["build"],
+                    "signature": "def build(query: str, deps: Deps) -> str",
+                    "uses": [],
+                },
+                {"op": "add", "target": names["Deps"], "name": "resolve", "uses": []},
+                {
+                    "op": "change_behaviour",
+                    "target": names["current_deps"],
+                    "signature": "def current_deps()",
+                    "uses": [],
+                },
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = " ".join(report.get("no_input") or [])
+        self.assertNotIn("current_deps", asked, report.get("no_input"))
+        self.assertIn("web_view", asked, report.get("no_input"))
         # A parameter the new header adds: every direct caller is asked.
         plan = await opened()
         await plan_loop.edit_plan(

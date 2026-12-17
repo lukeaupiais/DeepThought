@@ -578,6 +578,27 @@ INPUT_CALLERS = (
 )
 
 
+# The code a caller's argument comes from: calls to functions on the lines
+# its value is made on (constructing a record there builds it in place).
+VALUE_SOURCES = (
+    "UNWIND $rows AS r MATCH (d) WHERE elementId(d) = r.id "
+    "MATCH (d)-[k:CALLS]->(s) WHERE k.line IN r.lines AND elementId(s) <> r.callee "
+    "AND s.file_path IS NOT NULL AND s.kind IN $function_kinds "
+    "RETURN r.id AS id, elementId(s) AS source, s.name AS name ORDER BY k.line"
+)
+
+
+def value_lines(value_from, position):
+    """The lines a call's argument at ``position`` is made on."""
+    if position is None:
+        return []
+    for entry in value_from or ():
+        at, _, sources = str(entry).partition(":")
+        if at == str(position):
+            return [int(t) for t in sources.split(",") if t.isdigit()]
+    return []
+
+
 def hands_on(value_from, position):
     """The caller's own parameter (its position) a call's argument at
     ``position`` comes from: the caller hands the value on, so its callers
