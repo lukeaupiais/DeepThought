@@ -56,7 +56,6 @@ PLUGINS_BEFORE_TEMPLATE = frozenset(
     frameworks/aws_cdk
     frameworks/aws_sdk
     frameworks/connect
-    frameworks/django_rest_framework
     frameworks/fastify
     frameworks/gorm
     frameworks/laravel
