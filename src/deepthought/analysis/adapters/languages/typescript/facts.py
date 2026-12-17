@@ -211,12 +211,24 @@ def typescript(timeout=600):
     return package
 
 
-def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=None):
+def collect(
+    root,
+    files,
+    defines=(),
+    *,
+    timeout=1800,
+    unbuilt=None,
+    stand_ins=None,
+    sent_members=None,
+):
     """TsFacts of the JavaScript/TypeScript ``files`` (relative paths) of
     ``root``; ``defines`` is [(directory, {global: string value})] of the
     globals a build defines (``script_constants.angular_defines``);
     ``stand_ins`` is {relative path: configuration} read in place of
-    missing configurations the repository's configs extend."""
+    missing configurations the repository's configs extend;
+    ``sent_members`` is {"methods": [...], "properties": [...]} of the
+    members whose first argument, or assigned value, is typed as a value
+    sent (a router library's reply object's ``json(body)``)."""
     facts = TsFacts()
     files = sorted(files)
     if not files:
@@ -232,6 +244,7 @@ def collect(root, files, defines=(), *, timeout=1800, unbuilt=None, stand_ins=No
                 json.dumps([[d, dict(v)] for d, v in defines]),
                 json.dumps(unbuilt or {}),
                 json.dumps(stand_ins or {}),
+                json.dumps(sent_members or {}),
             ],
             input="\n".join(files) + "\n",
             capture_output=True,

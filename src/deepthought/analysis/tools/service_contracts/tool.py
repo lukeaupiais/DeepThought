@@ -59,6 +59,7 @@ from .contributions import (
     project_route_readers,
     field_types,
     route_payloads as route_payload_readers,
+    script_reply_objects,
     wire_names,
 )
 from .rpc import grpc as grpc_contracts
@@ -262,6 +263,25 @@ PAYLOAD_RULES = {
             "of the repository; Promise<T>, Observable<T>, arrays, unions "
             "and Partial<T> carry the types inside them. An inferred return "
             "type is not read.",
+        )
+    ),
+}
+
+# What a JavaScript or TypeScript handler sends through the reply object
+# its router library gives it (routes.script_replies).
+SCRIPT_REPLY_RULES = {
+    "response": register_rule(
+        EvidenceRule(
+            "service-contracts.script-reply-sent",
+            "resolved",
+            "An inline route handler sends this value as its reply body "
+            "through the reply object its router library gives it (the "
+            "library's plugin names the parameter and the methods or "
+            "property that send the body, such as Express's res.json, "
+            "Hono's c.json and koa's ctx.body), and the TypeScript compiler "
+            "resolves the value's type to this declaration of the "
+            "repository: a written type, an inferred type, or the types "
+            "an object literal's values carry.",
         )
     ),
 }
@@ -4014,8 +4034,20 @@ def _script_constants(root, sources):
         defines,
         unbuilt=js_dependencies.unbuilt_entries(root, built_too=True),
         stand_ins=stand_in_configs(root),
+        sent_members=_reply_members(),
     )
     return ScriptConstants(scripts, facts, defines)
+
+
+def _reply_members():
+    """{"methods": [...], "properties": [...]}: the members of router
+    libraries' reply objects that send a reply body (``script_reply_objects``),
+    whose values the TypeScript compiler types."""
+    objects = script_reply_objects().values()
+    return {
+        "methods": sorted({m for o in objects for m in o.methods}),
+        "properties": sorted({o.property for o in objects if o.property}),
+    }
 
 
 # Build manifests: the nearest directory above a file with one of them is
@@ -9795,7 +9827,9 @@ class ServiceContractTool(AnalysisTool):
                     ["HttpRoute", "Contract"],
                     f"{repo_url}::{route.file}::http-route::{route.id}",
                     route.line,
-                    PAYLOAD_RULES,
+                    PAYLOAD_RULES
+                    if route.framework == "nestjs"
+                    else SCRIPT_REPLY_RULES,
                 )
         by_id = {r.id: r for r in requests}
         client_replies_found = _client_reply_types(

@@ -122,6 +122,14 @@ TypeScript HTTP client whose request method is called with fetch's shape
 pattern of the SCIP symbol the index resolves the called name to, and
 the ``client`` name the requests are recorded under.
 
+``SCRIPT_REPLY_OBJECTS``: a ``ScriptReplyObject`` for a JavaScript or
+TypeScript router library whose handlers are given a reply object and send
+the reply body through it: the ``framework`` its routes are recorded
+under, the position of the handler ``parameter`` holding the reply object,
+the ``methods`` of that object whose first argument is the body
+(``res.json(body)``, also on a chain such as ``res.status(201).json``),
+and the ``property`` assigned the body (``ctx.body = body``), or None.
+
 ``NAME_CONVERTERS``: a ``NameConverters`` for a library of functions that
 convert a name from one spelling to another (snake case to camel case and
 the like), which a serializer may be told to call on every field name:
@@ -149,6 +157,7 @@ ROUTE_PAYLOADS = "service_contracts.route_payloads"
 GO_ROUTERS = "service_contracts.go_routers"
 GO_HANDLER_BODIES = "service_contracts.go_handler_bodies"
 SCRIPT_CLIENT_METHODS = "service_contracts.script_client_methods"
+SCRIPT_REPLY_OBJECTS = "service_contracts.script_reply_objects"
 NAME_CONVERTERS = "service_contracts.name_converters"
 FIELD_TYPES = "service_contracts.field_types"
 
@@ -196,6 +205,14 @@ class ScriptClientMethod:
 
 
 @dataclass(frozen=True)
+class ScriptReplyObject:
+    framework: str
+    parameter: int
+    methods: tuple[str, ...] = ()
+    property: str | None = None
+
+
+@dataclass(frozen=True)
 class NameConverters:
     package: str
     functions: tuple[str, ...]
@@ -220,6 +237,11 @@ def go_handler_bodies():
 
 def script_client_methods():
     return _values(SCRIPT_CLIENT_METHODS)
+
+
+def script_reply_objects():
+    """{framework: ScriptReplyObject} of the ``SCRIPT_REPLY_OBJECTS``."""
+    return {c.framework: c for c in _values(SCRIPT_REPLY_OBJECTS)}
 
 
 def _attribute(path):
