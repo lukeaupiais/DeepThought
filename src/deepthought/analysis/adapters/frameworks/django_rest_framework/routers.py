@@ -14,7 +14,7 @@ the ViewSet has one of its actions, as DRF's ``get_method_map`` does.
 The ViewSet's actions are read from its class: methods it or a repository
 base class defines, and the actions of DRF's own ViewSet and mixin classes
 among its bases (``ModelViewSet``, ``ListModelMixin``, ...), as the index
-resolves each base. A ViewSet with a base the index resolves to neither is
+resolves each base; Python's ``object`` adds none. A ViewSet with a base the index resolves to neither is
 not read (``viewset_base_not_resolved``): its actions are not known.
 
 The routes join the patterns of the URLconf entries that include
@@ -48,6 +48,10 @@ _LIBRARY_CLASS = re.compile(
     r"^scip-python python djangorestframework \S+ "
     r"`rest_framework\.(?:viewsets|mixins|generics|views)`/(\w+)#$"
 )
+
+# Python's ``object``, the root of every class: it has no actions or
+# handlers.
+_OBJECT = re.compile(r"^scip-python python python-stdlib \S+ builtins/object#$")
 
 _ALL = frozenset(("list", "create", "retrieve", "update", "partial_update", "destroy"))
 # Actions of DRF's own classes. Classes with none (GenericViewSet,
@@ -390,8 +394,11 @@ class DrfRouters:
             name = _base_name_node(base)
             if name is None:
                 return None
+            symbols = _symbols(self.references, file, name)
+            if any(_OBJECT.match(s) for s in symbols):
+                continue
             library = None
-            for symbol in _symbols(self.references, file, name):
+            for symbol in symbols:
                 match = _LIBRARY_CLASS.match(symbol)
                 if match and match.group(1) in _LIBRARY_ACTIONS:
                     library = _LIBRARY_ACTIONS[match.group(1)]
@@ -515,8 +522,11 @@ class DrfRouters:
             name = _base_name_node(base)
             if name is None:
                 return None
+            symbols = _symbols(self.references, file, name)
+            if any(_OBJECT.match(s) for s in symbols):
+                continue
             library = None
-            for symbol in _symbols(self.references, file, name):
+            for symbol in symbols:
                 match = _DRF_VIEW.match(symbol)
                 if match and match.group(1) in _GENERIC_VIEWS:
                     library = ("drf", _GENERIC_VIEWS[match.group(1)])
