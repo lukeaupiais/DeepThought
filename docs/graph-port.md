@@ -1203,12 +1203,16 @@ the chat model. The port answers from stored edges only:
   no process: the message travels, so its readers anywhere are reached.
 
   A protobuf message field is one field in every language's generated
-  code: protoc-gen-js's getX/setX accessors (in the module's .d.ts) and
-  protobuf-es's and ts-proto's properties are GENERATED_FROM the
-  ProtoField (`service-contracts.generated-proto-field`), and the
-  ProtoField's `go_name` is the Go field protoc-gen-go generates in the Go
-  type GENERATED_FROM its message (Go fields come from SCIP, after the
-  contracts tool). A value passed to a generated setter is stored in that
+  code: protoc-gen-js's getX/setX accessors (in the module's .d.ts),
+  protobuf-es's and ts-proto's properties and protoc-gen-go's struct
+  fields are GENERATED_FROM the ProtoField
+  (`service-contracts.generated-proto-field`). Members other than the
+  accessors are matched by the wire name their language plugin reads (the
+  property, the json struct tag) against the field's name or JSON name;
+  the generated type's GENERATED_FROM edge lists them, and the member
+  edges are bound once every tool's Field nodes are in
+  (`rpc/generated_fields.py`, metric `generated_fields`). The
+  ProtoField's `go_name` is the Go field protoc-gen-go generates. A value passed to a generated setter is stored in that
   field (SAME_FIELD, then STORES_VALUE), so the readers of the Go field in
   the service receiving the message are reached; such a field holds no
   process either.
