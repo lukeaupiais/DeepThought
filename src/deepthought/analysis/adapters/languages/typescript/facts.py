@@ -138,6 +138,13 @@ class TsFacts:
     # {file: {(start byte, end byte): Shape}}: the object literal a value
     # sent or read is written as, where no written type names it.
     shapes: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte) of a call: Shape}}: the fields code
+    # reads off the value of a call the compiler types as any (an untyped
+    # reply), each key at its first read.
+    read_shapes: dict = field(default_factory=dict)
+    # {(file, line, column) of a function's name: [Shape]}: those reads
+    # at the calls of the function the compiler resolves.
+    read_callees: dict = field(default_factory=dict)
     # {file: {(start byte, end byte) of a function: ((file, name, line,
     # column), ...)}}: the repository's declarations of the named types a
     # function returns, by its written return type, else the types its
@@ -338,6 +345,15 @@ def collect(
                 )
                 for f in item["fields"]
             )
+        elif "read_shape" in item:
+            facts.read_shapes.setdefault(item["file"], {})[
+                (item["read_shape"]["start"], item["read_shape"]["end"])
+            ] = _shape(item["shape"])
+            callee = item["shape"].get("callee")
+            if callee:
+                facts.read_callees.setdefault(
+                    (callee["file"], callee["line"], callee["column"]), []
+                ).append(_shape(item["shape"]))
         elif "typed_call" in item:
             facts.typed_calls.setdefault(item["file"], {})[
                 (item["typed_call"]["start"], item["typed_call"]["end"])
