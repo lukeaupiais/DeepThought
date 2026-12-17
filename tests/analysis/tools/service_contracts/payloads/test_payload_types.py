@@ -503,6 +503,9 @@ INLINE = {
         "  const r: Report = { count: 1 };\n"
         "  res.json({ ...r, extra: true });\n"
         "});\n"
+        "app.get('/labels', (req, res) => {\n"
+        "  res.json(['a'].map((label) => ({ label })));\n"
+        "});\n"
     ),
 }
 
@@ -547,6 +550,9 @@ class InlineTypeTests(unittest.TestCase):
             found,
             [
                 ("/count", "9:14", (), ("total",), inline),
+                # An array of literals the compiler types (a callback's
+                # returned literal): its elements' keys.
+                ("/labels", "17:33", (), ("label",), inline),
                 ("/report", "14:11", (), ("extra",), inline),
                 ("/report", "Report", (), ("count",), sent),
                 ("/users", "3:28", ("owner",), ("name",), inline),
@@ -572,5 +578,6 @@ class InlineTypeTests(unittest.TestCase):
                 ("src/present.ts", 3, "tags"),
                 ("src/server.ts", 9, "total"),
                 ("src/server.ts", 14, "extra"),
+                ("src/server.ts", 17, "label"),
             ],
         )
