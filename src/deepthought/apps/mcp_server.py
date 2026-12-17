@@ -99,6 +99,8 @@ _STEP_FIELDS = (
     "reason",
     "uses",
     "exactly",
+    "without",
+    "replaces",
 )
 
 
@@ -537,6 +539,7 @@ def create_server(instructions=None):
         arguments: dict[str, str | dict[str, str]] | None = None,
         uses: list[str] | None = None,
         exactly: list[str | dict] | None = None,
+        without: str | None = None,
         remove_step: str | list[str] | None = None,
         decide: list[str | dict] | None = None,
         steps: list[dict] | None = None,
@@ -597,6 +600,12 @@ def create_server(instructions=None):
           behaviour uses that it does not use today (names, or names the
           plan adds; [] when nothing new). Without the headers and
           ``uses`` the step is refused, with the current headers listed.
+          A step whose code takes a new input (a parameter callers may
+          leave out, or a member added to a record its code takes) gives
+          ``without``: what its code does when a caller passes no such
+          input (for example "drops the filter", "uses the default
+          zone"). Every question about a caller that passes none shows
+          it, and the plan is not green until each such step says it.
           An add step gives ``uses`` too: the existing code, data or
           contracts the new code will use ([] when none). The code that
           already uses them is reached, as peers of the step: each is
@@ -728,6 +737,7 @@ def create_server(instructions=None):
                 arguments=arguments,
                 uses=uses,
                 exactly=exactly,
+                without=without,
                 reason=reason if op else None,
             )
         except ValueError as error:
@@ -737,9 +747,10 @@ def create_server(instructions=None):
         try:
             if intent and not plan and not repository_id:
                 # One repository in the database: open the plan on it.
-                repository_id, newest = (
-                    await ctx.request_context.lifespan_context.sole_snapshot()
-                )
+                (
+                    repository_id,
+                    newest,
+                ) = await ctx.request_context.lifespan_context.sole_snapshot()
                 snapshot_id = snapshot_id or newest
             reply = await plan_loop.edit_plan(
                 ctx.request_context.lifespan_context,
