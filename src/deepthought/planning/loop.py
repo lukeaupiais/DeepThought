@@ -4184,7 +4184,19 @@ def _answer(plan, reached, decided, before=None, says=""):
             out["overlay_conflicts"] = clash
     out["open_count"] = len(open_rows)
     out["next"] = _next(open_rows, contradicted, before=before)
+    # Where the plan stands after this change, as checkPlan would say it,
+    # so the agent need not call checkPlan only to learn it.
+    out["green"] = _green(plan, reached, decided)
     return out
+
+
+def _green(plan, reached, decided):
+    """``yes``, or what keeps the plan from green."""
+    missing = _not_green(reached, decided)
+    waiting = plan.get("refused") or {}
+    if waiting:
+        missing = [f"{len(waiting)} refused step(s) wait for an answer"] + missing
+    return "yes" if not missing else "not yet: " + "; ".join(missing)
 
 
 # Items with their own reason that repeat it word for word, from which an
@@ -4513,6 +4525,7 @@ async def _edit_plan(
             out["not_added"] = refused
         if waiting:
             out["phase"] = _phase_refine(waiting)
+        out["green"] = _green(record, reached, decided)
         if added:
             ids = {c["id"] for c in added}
             broken = [
