@@ -675,9 +675,22 @@ class SystemViews:
             from ..changes.plan import one_change_each
 
             if report.get("from_layer"):
-                # The layer holds the places decided to change: draw them
-                # from there, once.
-                places = [p for p in places if p["role"] != "change"]
+                # The layer holds the places decided to change: draw those
+                # from there, once. A place a step forces to change that
+                # nobody decided yet is not in the layer, so it is drawn
+                # from the plan's places.
+                held = set()
+                for p in planned:
+                    if p.get("role") == "change" and p.get("file"):
+                        held.add((p["file"], p.get("line")))
+                        held.add((p["file"], _tail(p.get("name"))))
+                places = [
+                    p
+                    for p in places
+                    if p["role"] != "change"
+                    or (p.get("file"), p.get("line")) not in held
+                    and (p.get("file"), _tail(p.get("name"))) not in held
+                ]
             return report["summary"], one_change_each(places, planned), lines
         return plan_summary(name, report, review), places, []
 
@@ -2305,6 +2318,11 @@ class SystemViews:
             },
             **sides,
         }
+
+
+def _tail(name):
+    """The last part of a dotted or slashed name."""
+    return (name or "").replace("/", ".").split(".")[-1]
 
 
 def _place_new_code(planned, overlay):
