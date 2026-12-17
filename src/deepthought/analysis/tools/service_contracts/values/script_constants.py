@@ -1809,7 +1809,12 @@ def fold_through_calls(folder, compute, calls_of, unknown=None):
             # method's own callers give its parameters (the path): both.
             if method_calls is None:
                 method_calls = _found_calls(folder, method, calls_of) or []
-            key = repr(sorted(arguments.items()))
+            # Instances constructed alike give the base once.
+            key = (
+                repr(sorted(arguments.items(), key=repr))
+                if isinstance(arguments, dict)
+                else id(arguments)
+            )
             if key in given:
                 continue
             given[key] = True
