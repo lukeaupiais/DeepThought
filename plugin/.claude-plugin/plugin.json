@@ -1,0 +1,6 @@
+{
+  "name": "deepthought",
+  "description": "Ask DeepThought's code graph what code calls, uses or reaches, and plan changes from it.",
+  "repository": "https://github.com/lukeaupiais/deepthought",
+  "license": "Apache-2.0"
+}
