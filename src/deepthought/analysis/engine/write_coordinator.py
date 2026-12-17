@@ -17,6 +17,7 @@ from deepthought.analysis.engine.post_processing.declaration_binding import (
 )
 from deepthought.analysis.tools.components.tool import (
     CHANGED_WITH,
+    SHARES_CODE,
     bind_components,
     bind_contract_users,
     bind_table_hosts,
@@ -152,13 +153,18 @@ def _own_containers(relationship):
     return rel
 
 
+# Ties between files read from history or text: kept only between files
+# another tool puts in the graph.
+_FILE_TIES = frozenset({CHANGED_WITH, SHARES_CODE})
+
+
 def _history_on_present(output):
     """``output`` without the history ties to files it holds no node for."""
     present = {node.properties.get("qualified_name") for node in output.nodes}
     kept = [
         rel
         for rel in output.relationships
-        if rel.type != CHANGED_WITH
+        if rel.type not in _FILE_TIES
         or (
             rel.source_match["qualified_name"] in present
             and rel.target_match["qualified_name"] in present
@@ -297,12 +303,12 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools, releas
         if release:
             outputs[number] = StandardizedOutput([], [], output.metadata)
             node = relationship = rel = output = None
-    # History ties only order files the graph holds: a file no tool put in
-    # the graph keeps none.
+    # History and shared-code ties only join files the graph holds: a file
+    # no tool put in the graph keeps none.
     edges = {
         key: rel
         for key, rel in edges.items()
-        if rel.type != CHANGED_WITH
+        if rel.type not in _FILE_TIES
         or (
             rel.source_match["qualified_name"] in nodes
             and rel.target_match["qualified_name"] in nodes
