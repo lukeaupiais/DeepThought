@@ -115,6 +115,9 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
                 verified=before,
             )
             extras = []
+            # The scenario's tool's records wait on disk while the others
+            # run: the largest output of all, needed again only to combine.
+            spilled = _spill(kept, prepared) if additional_tools and kept else None
             for name in additional_tools:
                 found = forked[name].result() if name in forked else None
                 if found is None:
@@ -124,12 +127,48 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
                 else:
                     extras.append(found[0])
                     kept.append(found[1])
+            if spilled is not None:
+                kept[0], prepared["private_tool_output"] = spilled.load()
             if _verify_source(scenario, workspace) != before:
                 raise ValueError("Source changed during tool preparation")
         finally:
             for child in forked.values():
                 child.stop()
     return prepared, extras, kept
+
+
+class _Spilled:
+    def __init__(self, output):
+        import pickle
+        import tempfile
+
+        from ..common.cache import cache_directory
+
+        # On disk, never the temporary directory: that may be held in memory.
+        parent = cache_directory() / "spilled-outputs"
+        parent.mkdir(parents=True, exist_ok=True)
+        handle, name = tempfile.mkstemp(dir=parent, suffix=".pickle")
+        self.path = Path(name)
+        with open(handle, "wb") as stream:
+            pickle.dump(output, stream, protocol=pickle.HIGHEST_PROTOCOL)
+
+    def load(self):
+        import pickle
+
+        try:
+            with open(self.path, "rb") as stream:
+                return pickle.load(stream)
+        finally:
+            self.path.unlink(missing_ok=True)
+
+
+def _spill(kept, prepared):
+    """Write the first tool's output, and the records ``prepared`` shares
+    with it, to disk and let go of them; the returned handle loads both
+    (sharing their records again)."""
+    spilled = _Spilled((kept[0], prepared["private_tool_output"]))
+    kept[0] = prepared["private_tool_output"] = None
+    return spilled
 
 
 def prepare_neo4j(
@@ -215,18 +254,24 @@ def prepare_neo4j(
             revision,
             WriteCoordinatorConfig(),
         )
+        # Combined into copies: the tools' own records are let go of before
+        # the write prepares its own.
+        contributing = [
+            {
+                "name": item.metadata.tool_name,
+                "version": item.metadata.tool_version,
+                "source_snapshot_id": item.metadata.custom_metrics["snapshot_id"],
+            }
+            for item in outputs
+        ]
+        outputs.clear()
+        for extra in extras:
+            extra["private_tool_output"] = None
         prepared["private_tool_output"] = _shared_dict(output)
         prepared["provenance"].update(
             tool_output_sha256=_digest(prepared["private_tool_output"]),
             tool_status=output.metadata.custom_metrics["analysis_status"],
-            contributing_tools=[
-                {
-                    "name": item.metadata.tool_name,
-                    "version": item.metadata.tool_version,
-                    "source_snapshot_id": item.metadata.custom_metrics["snapshot_id"],
-                }
-                for item in outputs
-            ],
+            contributing_tools=contributing,
         )
         prepared["preparation"]["model_tokens"] = output.metadata.custom_metrics[
             "model_tokens"
