@@ -96,6 +96,23 @@ class ClientBodyTests(unittest.TestCase):
             ],
         )
 
+    def test_a_value_mapped_into_a_document_before_the_parameters(self):
+        create = function_span(b"create")
+        found = _client_body_types(
+            [(request(2, "POST"), "route"), (request(5, "PUT"), "route")],
+            self.trees,
+            self.scripts,
+            lambda file, name, line: name,
+            lambda file, start, end: ["Mapped"] if (start, end) == create else [],
+        )
+        self.assertEqual(
+            [(r.line, i, rule.rule_id) for _, r, i, rule in found["links"]],
+            [
+                (2, "Mapped", "service-contracts.client-body-mapped"),
+                (5, "Wire", "service-contracts.client-body-sent"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

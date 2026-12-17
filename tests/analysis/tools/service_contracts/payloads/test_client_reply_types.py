@@ -722,3 +722,70 @@ class PythonClientReplyTests(unittest.TestCase):
             "def annotated(base) -> Optional[list[ItemView]]:", "def annotated(base):"
         )
         self.assertEqual(self.carried(files), [("ItemView", 9)])
+
+
+# A generated client: one method describes the request (its URL and
+# method), another sends it and takes the reply.
+BUILDER = b"""export class Api {
+  async listOpts(): Promise<Opts> {
+    const urlPath = `/items/`;
+    return { path: urlPath, method: "GET" };
+  }
+  async listRaw(): Promise<ApiResponse<Item[]>> {
+    const opts = await this.listOpts();
+    return new JSONApiResponse(await this.request(opts));
+  }
+  async inline(): Promise<Item> {
+    return fetch(`/items/`).then((r) => r.json());
+  }
+}
+"""
+
+
+class RequestBuilderTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
+
+        self.tree = make_parser("typescript", "").parse(BUILDER)
+
+    def request(self, line, text):
+        from types import SimpleNamespace
+
+        column = BUILDER.split(b"\n")[line - 1].index(text)
+        return SimpleNamespace(file="src/api.ts", line=line, column=column)
+
+    def test_a_method_returning_the_requests_description_hands_it_on(self):
+        from deepthought.analysis.tools.service_contracts.tool import (
+            _FUNCTION_NODES,
+            _callers,
+            _describing_request,
+            _innermost,
+        )
+
+        request = self.request(3, b"`/items/`")
+        function = _innermost(self.tree, 3, request.column, _FUNCTION_NODES["script"])
+        name = _describing_request(function, self.tree, request, BUILDER)
+        self.assertEqual(name.text, b"listOpts")
+
+        class Index:
+            def references_to(self, sites):
+                assert sites == [("src/api.ts", 2, 8)]
+                return [("src/api.ts", 7, 29, sites[0])]
+
+        callers = _callers(
+            Index(), {"src/api.ts": (self.tree, BUILDER)}, "src/api.ts", name
+        )
+        self.assertEqual(
+            [f.child_by_field_name("name").text for _, f in callers], [b"listRaw"]
+        )
+
+    def test_a_method_sending_the_request_takes_the_reply_itself(self):
+        from deepthought.analysis.tools.service_contracts.tool import (
+            _FUNCTION_NODES,
+            _describing_request,
+            _innermost,
+        )
+
+        request = self.request(11, b"`/items/`")
+        function = _innermost(self.tree, 11, request.column, _FUNCTION_NODES["script"])
+        self.assertIsNone(_describing_request(function, self.tree, request, BUILDER))
