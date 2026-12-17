@@ -1,5 +1,6 @@
 """Requests sent through a repository's own client wrapper: a fetch made by
-a function given fetch (``withRetries(fetch)``), URL objects
+a function given fetch (``withRetries(fetch)``), a call falling back to
+fetch (``(configured || fetch)(url)``), URL objects
 (``new URL(path, base)``), helpers with several returns, and request
 configs passed on through object spreads and rest patterns."""
 
@@ -131,6 +132,54 @@ class ClientWrapperTests(unittest.TestCase):
         )
         # Calls through a wrapper of fetch carry their own client name.
         self.assertEqual({q.client for q in requests}, {"fetch-wrapper"})
+
+
+FALLBACK_FILES = {
+    "web/src/runtime.ts": (
+        "export interface Settings { fetchApi?: typeof fetch }\n"
+        "export class Api {\n"
+        "  constructor(private settings: Settings) {}\n"
+        "  list() {\n"
+        "    return (this.settings.fetchApi || fetch)('/api/items', { method: 'GET' });\n"
+        "  }\n"
+        "  remove(id: string) {\n"
+        "    return (this.settings.fetchApi ?? fetch)(`/api/items/${id}`, {\n"
+        "      method: 'DELETE',\n"
+        "    });\n"
+        "  }\n"
+        "}\n"
+    ),
+    "api/src/server.ts": FILES["api/src/server.ts"],
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class FetchFallbackTests(unittest.TestCase):
+    def test_a_call_falling_back_to_fetch_is_a_fetch(self):
+        # (configured || fetch)(url, init): fetch unless the code is given
+        # a function to call in its place, called the same way.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in FALLBACK_FILES.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+        _, routes, requests, _, resolutions = tool.last_facts
+        status = {r.request_id: r for r in resolutions}
+        by_id = {r.id: r for r in routes}
+        self.assertEqual(
+            sorted(
+                (q.method, q.client, by_id[status[q.id].route_id].path)
+                for q in requests
+            ),
+            [
+                ("DELETE", "fetch", "/api/items/{var}"),
+                ("GET", "fetch", "/api/items"),
+            ],
+        )
 
 
 if __name__ == "__main__":
