@@ -2031,6 +2031,137 @@ function declaredTypes(program, checker, file, offset, out) {
     }
     return undefined;
   }
+  // The object literal an expression's value is written as, where no
+  // type is written for it: the literal itself, the initializer of a
+  // variable declared without a type, or what a function of the
+  // repository declared without a return type returns (each return
+  // statement's value, the first that is such a literal); else null.
+  function literalSource(node, depth, seen) {
+    if (!node || depth > 4) return null;
+    while (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAwaitExpression(node) ||
+      ts.isNonNullExpression(node)
+    ) {
+      node = node.expression;
+    }
+    if (ts.isObjectLiteralExpression(node)) return node;
+    if (ts.isIdentifier(node)) {
+      let symbol = checker.getSymbolAtLocation(node);
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      const declaration = symbol && symbol.valueDeclaration;
+      if (
+        declaration &&
+        ts.isVariableDeclaration(declaration) &&
+        !declaration.type &&
+        declaration.initializer &&
+        !seen.has(declaration)
+      ) {
+        seen.add(declaration);
+        return literalSource(declaration.initializer, depth + 1, seen);
+      }
+      return null;
+    }
+    if (ts.isCallExpression(node)) {
+      let symbol = checker.getSymbolAtLocation(node.expression);
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      let declaration = symbol && symbol.valueDeclaration;
+      if (
+        declaration &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer &&
+        (ts.isArrowFunction(declaration.initializer) ||
+          ts.isFunctionExpression(declaration.initializer))
+      ) {
+        declaration = declaration.initializer;
+      }
+      if (
+        !declaration ||
+        !(
+          ts.isFunctionDeclaration(declaration) ||
+          ts.isMethodDeclaration(declaration) ||
+          ts.isArrowFunction(declaration) ||
+          ts.isFunctionExpression(declaration)
+        ) ||
+        declaration.type ||
+        !declaration.body ||
+        seen.has(declaration)
+      ) {
+        return null;
+      }
+      const where = relative(declaration.getSourceFile().fileName);
+      if (where.startsWith("..") || where.split("/").includes("node_modules")) return null;
+      seen.add(declaration);
+      if (!ts.isBlock(declaration.body)) return literalSource(declaration.body, depth + 1, seen);
+      let found = null;
+      const visit = (child) => {
+        if (found) return;
+        if (ts.isFunctionLike(child)) return;
+        if (ts.isReturnStatement(child) && child.expression) {
+          found = literalSource(child.expression, depth + 1, seen);
+          return;
+        }
+        ts.forEachChild(child, visit);
+      };
+      ts.forEachChild(declaration.body, visit);
+      return found;
+    }
+    return null;
+  }
+  // An object literal's shape: {file, line, column, keys: [{name, line,
+  // column, shape | types}], spreads: [declarations]}, lines 1-based and
+  // columns in UTF-8 bytes. A key whose value is itself such a literal has
+  // its shape; any other key the types its value carries; a spread the
+  // types of what it spreads (their members travel beside the keys).
+  function shapeOf(literal, depth, seen) {
+    if (depth > 4 || seen.has(literal)) return null;
+    seen.add(literal);
+    const source = literal.getSourceFile();
+    const bytes = byteOffsets(source.text, source.fileName);
+    const place = (n) => {
+      const start = n.getStart(source);
+      const at = source.getLineAndCharacterOfPosition(start);
+      return {
+        line: at.line + 1,
+        column: bytes(start) - bytes(source.getPositionOfLineAndCharacter(at.line, 0)),
+      };
+    };
+    const keys = [];
+    const spreads = [];
+    for (const property of literal.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        try {
+          carried(property.expression, 0, spreads);
+        } catch (error) {
+          // not resolved: nothing spread is known
+        }
+        continue;
+      }
+      if (
+        !(ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) ||
+        !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+      ) {
+        continue;
+      }
+      const valueNode = ts.isPropertyAssignment(property) ? property.initializer : property.name;
+      const entry = { name: property.name.text, ...place(property.name) };
+      const inner = literalSource(valueNode, depth + 1, new Set());
+      const shape = inner ? shapeOf(inner, depth + 1, seen) : null;
+      if (shape) {
+        entry.shape = shape;
+      } else {
+        const types = [];
+        try {
+          carried(valueNode, 0, types);
+        } catch (error) {
+          // not resolved: the key carries nothing known
+        }
+        entry.types = types;
+      }
+      keys.push(entry);
+    }
+    return { file: relative(source.fileName), ...place(literal), keys, spreads };
+  }
   // A request body read through a member path of RECEIVED (`req.body`,
   // `c.req.valid("json")`): the expression typed for it, the read itself
   // or, where the code says what it is, the cast around it (`req.body as
@@ -2183,24 +2314,41 @@ function declaredTypes(program, checker, file, offset, out) {
     }
     // A value sent is typed at its own place; a request body read at the
     // read, typed as received() says.
+    // A value written as an object literal no written type names (in
+    // place, held by a variable, or returned by a function the repository
+    // declares without a return type) is carried as that literal's shape:
+    // its keys, and what each key's value carries, under the key.
     const value = sent(node);
     const read = value ? undefined : received(node);
     if (value || read) {
-      const found = [];
+      let found = [];
+      let shape = null;
       unresolved = 0;
       try {
-        carried(value || read, 0, found);
+        const literal = value ? literalSource(value, 0, new Set()) : null;
+        // A literal written where a declared type is expected of it is
+        // that type's value.
+        const expected = literal && checker.getContextualType(literal);
+        const typed = [];
+        if (expected && declared(expected.aliasSymbol || expected.getSymbol(), typed)) {
+          found = typed;
+        } else {
+          shape = literal ? shapeOf(literal, 0, new Set()) : null;
+          if (!shape) carried(value || read, 0, found);
+        }
       } catch (error) {
         unresolved += 1;
+        found = [];
       }
       const at = value || node;
-      if (found.length > 0 || unresolved > 0) {
+      if (found.length > 0 || unresolved > 0 || shape) {
         emit({
           file: out,
           start: offset(at.getStart(file)),
           end: offset(at.end),
           types: found,
           unresolved,
+          ...(shape ? { shape } : {}),
         });
       }
     }

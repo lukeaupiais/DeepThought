@@ -4419,18 +4419,23 @@ const maxMapDepth = 4
 // An entry of a map literal keyed by constant strings: its key, the named
 // type of its value (through pointers, slices and arrays), whether that
 // value's static type is an interface, and the entries of a value that is
-// itself such a map literal.
+// itself such a map literal; the file, line and column of its key, and the
+// line and column where its literal starts (columns 1-based bytes).
 type mapEntry struct {
 	Key       string     `json:"key"`
 	Type      *namedType `json:"type,omitempty"`
 	Interface bool       `json:"interface,omitempty"`
 	Entries   []mapEntry `json:"entries,omitempty"`
+	File      string     `json:"file,omitempty"`
+	Line      int        `json:"line,omitempty"`
+	Column    int        `json:"column,omitempty"`
+	At        [2]int     `json:"at"`
 }
 
 // The entries of a map literal keyed by constant strings that an
 // expression is (also through & and parentheses), up to depth maps deep;
 // nil for anything else, or when a key is not a constant string.
-func mapEntries(expr ast.Expr, info *types.Info, named func(types.Type) *namedType, depth int) []mapEntry {
+func mapEntries(expr ast.Expr, info *types.Info, named func(types.Type) *namedType, where func(token.Pos) (string, int, int), depth int) []mapEntry {
 	for {
 		switch e := expr.(type) {
 		case *ast.ParenExpr:
@@ -4470,7 +4475,9 @@ func mapEntries(expr ast.Expr, info *types.Info, named func(types.Type) *namedTy
 			return nil
 		}
 		entry := mapEntry{Key: constant.StringVal(value)}
-		entry.Entries = mapEntries(pair.Value, info, named, depth-1)
+		entry.File, entry.Line, entry.Column = where(pair.Key.Pos())
+		_, entry.At[0], entry.At[1] = where(literal.Pos())
+		entry.Entries = mapEntries(pair.Value, info, named, where, depth-1)
 		if entry.Entries == nil {
 			if vt := info.TypeOf(pair.Value); vt != nil {
 				entry.Type = named(vt)
@@ -5632,7 +5639,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 					a.Interface = true
 				}
 				a.TypeParameter = typeParameter(info.TypeOf(arg))
-				a.Entries = mapEntries(arg, info, named, maxMapDepth)
+				a.Entries = mapEntries(arg, info, named, where, maxMapDepth)
 			}
 			a.Ref = reference(arg)
 			a.Function = function(arg)
