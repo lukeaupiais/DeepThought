@@ -2,6 +2,7 @@ import importlib.util
 from contextlib import closing
 import json
 import os
+import shutil
 from pathlib import Path
 import stat
 import subprocess
@@ -218,6 +219,36 @@ class IndexersTest(unittest.TestCase):
         # Files inside a virtual environment are not workspace sources.
         self.assertNotIn("env/site.py", report["coverage"])
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_scip_python_runs_without_its_second_whole_program_check(self):
+        # The pinned bundle's statement that marks every project file dirty
+        # and checks the program again; the preload drops it as Node loads
+        # the bundle, and leaves every other file as it is.
+        bundle = Path(self.out) / "scip-python" / "dist" / "scip-python.js"
+        bundle.parent.mkdir(parents=True)
+        bundle.write_text(
+            'const o=[{markDirty(){console.log("dirty")}}],'
+            "w={withStatus(n){console.log(n)}},s=0;let x;x=1,"
+            "o.forEach((e=>{e.markDirty(!0)})),"
+            '(0,w.withStatus)("Analyze project and dependencies",s);'
+            'console.log("indexed");'
+        )
+        other = Path(self.out) / "other.js"
+        other.write_text(bundle.read_text())
+        env = indexers._environment(
+            indexers.INDEXERS["scip-python"], Path(self.root), dict(os.environ)
+        )
+
+        def output(path):
+            return subprocess.run(
+                ["node", str(path)], env=env, capture_output=True, text=True, check=True
+            ).stdout.splitlines()
+
+        self.assertEqual(output(bundle), ["indexed"])
+        self.assertEqual(
+            output(other), ["dirty", "Analyze project and dependencies", "indexed"]
+        )
+
     def test_an_indexer_out_of_node_heap_runs_again_alone_with_more(self):
         self.fake("scip-python")
         log = Path(self.out) / "heap"
@@ -237,7 +268,8 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(run["status"], "indexed", run)
         self.assertEqual(run["dependencies"]["rerun_with_heap_mb"], 9000)
         self.assertEqual(
-            log.read_text().split("\n")[0], "--x --max-old-space-size=9000"
+            log.read_text().split("\n")[0],
+            f'--x --require "{indexers.SCIP_PYTHON_PRELOAD}" --max-old-space-size=9000',
         )
         # No more memory free than the heap it had: it fails, saying so.
         (Path(self.out) / "again").mkdir()
