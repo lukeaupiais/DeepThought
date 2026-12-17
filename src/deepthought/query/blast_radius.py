@@ -4671,21 +4671,27 @@ _SHARED_PIECES = (
 # ``_PEER_WIDEST`` declarations use is too common to mark a pattern.
 _PEER_USES = (
     "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
-    "MATCH (d)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->"
+    "MATCH (d)-[du:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->"
     "(t:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-    "WITH t, collect(DISTINCT d.file_path) AS own "
+    "WITH t, collect(DISTINCT d.file_path) AS own, collect(DISTINCT type(du)) AS mine "
     "MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->(t) "
-    "WITH t, own, collect(DISTINCT o) AS users "
+    "WITH t, own, mine, collect(DISTINCT o) AS users "
     "WHERE size(users) <= $widest "
     "UNWIND users AS o "
-    "WITH t, own, size(users) AS n, o "
+    "WITH t, own, mine, size(users) AS n, o "
     "WHERE o.file_path IS NOT NULL AND NOT o.file_path IN own "
     "AND o.file_path <> t.file_path "
+    "MATCH (o)-[ou:CALLS|REFERENCES_FUNCTION|READS_VALUE|USES_TYPE]->(t) "
+    "WITH o, t, n, mine, collect(DISTINCT type(ou)) AS theirs "
     "RETURN elementId(o) AS id, o.name AS name, o.file_path AS file, "
-    "o.start_line AS line, t.qualified_name AS piece, t.name AS piece_name, n"
+    "o.start_line AS line, t.qualified_name AS piece, t.name AS piece_name, n, "
+    "mine, theirs, COUNT { MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|"
+    "USES_TYPE]->(x:Symbol) RETURN DISTINCT x } AS uses"
 )
 _PEER_WIDEST = 30
 _PEER_SHARED = 2
+_RUNS = {"CALLS", "REFERENCES_FUNCTION"}
+_PEER_HOW = {"READS_VALUE": "reads", "USES_TYPE": "takes or gives"}
 _PEER_LIMIT = 5
 
 
@@ -4708,28 +4714,55 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
             continue
         peer = peers.setdefault(
             r["id"],
-            {"name": r["name"], "file": r["file"], "line": r["line"], "shared": {}},
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "file": r["file"],
+                "line": r["line"],
+                "uses": r["uses"],
+                "shared": {},
+            },
         )
-        peer["shared"][r["piece"]] = (r["piece_name"], r["n"])
+        both = set(r["mine"]) & set(r["theirs"])
+        run = bool(_RUNS & set(r["mine"]) and _RUNS & set(r["theirs"]))
+        how = "calls" if run else _PEER_HOW.get(min(both or r["theirs"]), "uses")
+        peer["shared"][r["piece"]] = (r["piece_name"], r["n"], run, how)
     rows = []
     for peer in peers.values():
         if len(peer["shared"]) < _PEER_SHARED:
             continue
-        weight = sum(1 / math.log2(1 + n) for _, n in peer["shared"].values())
+        # Sharing only values and types (labels, constants, a request
+        # type) marks code of the same kind, not code doing the same work:
+        # at least one piece both run.
+        if not any(run for _, _, run, _ in peer["shared"].values()):
+            continue
+        weight = sum(1 / math.log2(1 + n) for _, n, *_ in peer["shared"].values())
+        # Code that uses a great many pieces shares two with almost
+        # anything: its weight falls with the square root of its breadth.
+        weight /= math.sqrt(max(peer["uses"] or 1, 1))
         rows.append({**peer, "weight": round(weight, 3)})
     rows.sort(key=lambda p: (-p["weight"], p["file"], p["line"] or 0))
     return rows[:_PEER_LIMIT]
 
 
-def _shared_names(peer, most=4):
-    """The pieces a peer shares with the change, the least used first."""
-    ranked = sorted(peer["shared"].values(), key=lambda s: (s[1], s[0] or ""))
-    return ", ".join(name for name, _ in ranked[:most])
+def same_work(peer, most=3):
+    """What a peer shares with the change, by how both use it, the least
+    used pieces first: ``calls A, B; reads C; takes or gives D``."""
+    by = {}
+    for name, n, _, how in sorted(
+        peer["shared"].values(), key=lambda s: (s[1], s[0] or "")
+    ):
+        by.setdefault(how, []).append(name)
+    return "; ".join(
+        f"{how} {', '.join(names[:most])}"
+        for how in ("calls", "reads", "takes or gives")
+        if (names := by.get(how))
+    )
 
 
 def _same_pattern_lines(rows):
     return [
-        f"{p['file']}:{p['line']} {p['name']} also uses {_shared_names(p)}"
+        f"{p['file']}:{p['line']} {p['name']} does the same work: {same_work(p)}"
         for p in rows
     ]
 
@@ -4795,12 +4828,11 @@ def reached_files(nodes, depth, seeds):
 
 
 async def likely_fix_places(
-    tx, starts, reached, listed, shared, repo_url, snapshot_id, peers=()
+    tx, starts, reached, listed, shared, repo_url, snapshot_id
 ):
     """At most ``_LIKELY_LIMIT`` places a fix for a change most likely
-    goes, one per file, in four tiers: lists that hold the change's
-    siblings but not it (``suspects.belongs_in``); code elsewhere doing
-    the same (``_same_pattern`` rows, ``peers``); shared code it uses,
+    goes, one per file, in three tiers: lists that hold the change's
+    siblings but not it (``suspects.belongs_in``); shared code it uses,
     least widely used first (``_shared_pieces`` rows); then the ``reached``
     files ({file: (line, name)}), those history most often changed together
     with the ``starts`` files first. Places with none of these signals are
@@ -4817,12 +4849,6 @@ async def likely_fix_places(
             r["file"],
             f"{r['file']}:{r['line']} lists {', '.join(r['siblings'][:3])} but not "
             f"{r['subject']}",
-        )
-    for p in peers:
-        add(
-            p["file"],
-            f"{p['file']}:{p['line']} {p['name']}: does the same, using "
-            + _shared_names(p, 3),
         )
     for r in shared:
         add(
@@ -4917,7 +4943,7 @@ async def _completeness(
     peers = await _same_pattern(tx, seeds, repo_url, snapshot_id)
     starts, reached = reached_files(nodes, depth, seeds)
     likely = await likely_fix_places(
-        tx, starts, reached, listed, shared_rows, repo_url, snapshot_id, peers
+        tx, starts, reached, listed, shared_rows, repo_url, snapshot_id
     )
     return {
         **({"likely_fix_places": likely} if likely else {}),
@@ -5507,9 +5533,9 @@ def _places(
     if completeness.get("same_pattern"):
         answer["same_pattern"] = completeness["same_pattern"]
         blind.append(
-            "code elsewhere uses the same uncommon pieces this does, though no "
-            "link leads there: read each line in same_pattern, it may need the "
-            "same change"
+            "code elsewhere does the same work (calls the same uncommon code), "
+            "though no link leads there: read each line in same_pattern and "
+            "decide whether the same change belongs there"
         )
     if completeness.get("belongs_in"):
         answer["belongs_in"] = completeness["belongs_in"]

@@ -95,7 +95,7 @@ class SharedPieceTests(unittest.TestCase):
 
 
 class LikelyFixPlaceTests(unittest.TestCase):
-    def test_lists_then_peers_then_shared_code_then_history_ties(self):
+    def test_lists_then_shared_code_then_reached_files_history_ties(self):
         nodes = {
             "s": {"file": "app/route.ts", "start_line": 3, "name": "route"},
             "a": {"file": "app/handler.ts", "start_line": 9, "name": "handle"},
@@ -113,14 +113,6 @@ class LikelyFixPlaceTests(unittest.TestCase):
             }
         ]
         shared = [{"file": "ui/cell.tsx", "line": 4, "name": "Cell", "users": 2}]
-        peers = [
-            {
-                "file": "app/twin.ts",
-                "line": 7,
-                "name": "twin",
-                "shared": {"m.page": ("page", 4), "m.Row": ("Row", 2)},
-            }
-        ]
         asked = {}
 
         async def rows(tx, query, **parameters):
@@ -145,7 +137,7 @@ class LikelyFixPlaceTests(unittest.TestCase):
             starts, reached = blast_radius.reached_files(nodes, depth, ["s"])
             found = asyncio.run(
                 blast_radius.likely_fix_places(
-                    None, starts, reached, listed, shared, "r", "s", peers
+                    None, starts, reached, listed, shared, "r", "s"
                 )
             )
         # History is asked only about files the walk reached, tests aside.
@@ -157,7 +149,6 @@ class LikelyFixPlaceTests(unittest.TestCase):
             found,
             [
                 "app/routes.ts:5 lists /a, /b but not /new",
-                "app/twin.ts:7 twin: does the same, using Row, page",
                 "ui/cell.tsx:4 Cell: shared code this uses, from 2 other files",
                 (
                     "app/other.ts:2 other: reached, and changed in the same "
@@ -172,8 +163,8 @@ class LikelyFixPlaceTests(unittest.TestCase):
 
 
 class SamePatternTests(unittest.TestCase):
-    def test_peers_use_two_of_the_same_pieces(self):
-        def row(id, file, piece, n):
+    def test_peers_share_two_pieces_and_run_one_of_them(self):
+        def row(id, file, piece, n, theirs, mine=("CALLS",)):
             return {
                 "id": id,
                 "name": id,
@@ -182,17 +173,25 @@ class SamePatternTests(unittest.TestCase):
                 "piece": piece,
                 "piece_name": piece.split(".")[-1],
                 "n": n,
+                "mine": list(mine),
+                "theirs": list(theirs),
+                "uses": 4,
             }
 
         rows = [
-            # Two of the same pieces: the rarer one is named first.
-            row("a", "x/a.py", "m.paginate", 7),
-            row("a", "x/a.py", "m.serialize", 3),
+            # Calls the same two functions and reads the same value.
+            row("a", "x/a.py", "m.paginate", 7, ["CALLS"]),
+            row("a", "x/a.py", "m.serialize", 3, ["CALLS"]),
+            row("a", "x/a.py", "m.LIMIT", 2, ["READS_VALUE"], ["READS_VALUE"]),
+            # Shares only a label and a type: the same kind of code, not
+            # the same work.
+            row("b", "x/b.py", "m.LABEL", 2, ["READS_VALUE"], ["READS_VALUE"]),
+            row("b", "x/b.py", "m.Request", 4, ["USES_TYPE"], ["USES_TYPE"]),
             # Only one piece in common.
-            row("b", "x/b.py", "m.serialize", 3),
+            row("c", "x/c.py", "m.serialize", 3, ["CALLS"]),
             # A test file is never a peer.
-            row("c", "x/test_c.py", "m.serialize", 3),
-            row("c", "x/test_c.py", "m.paginate", 7),
+            row("d", "x/test_d.py", "m.serialize", 3, ["CALLS"]),
+            row("d", "x/test_d.py", "m.paginate", 7, ["CALLS"]),
         ]
 
         async def rows_(tx, query, **parameters):
@@ -201,9 +200,9 @@ class SamePatternTests(unittest.TestCase):
             return rows
 
         with mock.patch.object(blast_radius, "_rows", rows_):
-            found = asyncio.run(blast_radius._same_pattern(None, ["d"], "r", "s"))
+            found = asyncio.run(blast_radius._same_pattern(None, ["s"], "r", "s"))
         self.assertEqual([p["file"] for p in found], ["x/a.py"])
         self.assertEqual(
             blast_radius._same_pattern_lines(found),
-            ["x/a.py:3 a also uses serialize, paginate"],
+            ["x/a.py:3 a does the same work: calls serialize, paginate; reads LIMIT"],
         )
