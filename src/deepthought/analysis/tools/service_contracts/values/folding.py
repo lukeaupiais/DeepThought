@@ -581,7 +581,11 @@ class Folder:
 
     def with_arguments(self, function, values):
         """A folder of the same file in which the parameters of ``function``
-        take ``values`` ({index: text})."""
+        take ``values`` ({index: text}). A plain dict becomes ``Arguments``
+        with nothing undefined, null or spread, so every reader of the
+        substitutions finds the same type."""
+        if type(values) is dict:
+            values = Arguments(values)
         folder = Folder(self.language, self.root, self.content, self.externals)
         folder._bindings = self._bindings
         folder._function_assigned = self._function_assigned
