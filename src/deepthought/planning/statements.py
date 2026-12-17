@@ -574,8 +574,54 @@ INPUT_CALLERS = (
     "AND d.file_path IS NOT NULL AND d.kind IS NOT NULL "
     "RETURN DISTINCT elementId(x) AS callee, x.name AS via, k.line AS line, "
     "k.value_from AS value_from, k.passes AS passes, d.signature AS signature, "
+    "d.source_code AS code, d.start_line AS start, "
     "type(k) AS link, " + _NODE
 )
+
+# The member names of record types.
+MEMBERS = (
+    "UNWIND $types AS t MATCH (x)-[:CONTAINS|HAS_FIELD]->(m) "
+    "WHERE elementId(x) = t AND m.name IS NOT NULL "
+    "RETURN DISTINCT m.name AS name"
+)
+
+# One record value written out member by member: a TS/JS object literal
+# (``{a: x, b}``), a Python call or dict with keys (``R(a=x, b=y)``,
+# ``{"a": x}``), a Go composite literal (``R{A: x, B: y}``).
+_KEYED = re.compile(
+    r"""(?:^|[\s,({\[])["']?([A-Za-z_$][\w$]*)["']?\s*(?::(?!:)|=(?![=>]))"""
+)
+_SHORTHAND = re.compile(r"(?:^|[{,])\s*([A-Za-z_$][\w$]*)\s*(?=,|}|$)")
+
+
+def _groups(text):
+    """The text inside each bracket pair (``{}``, ``()``), innermost first."""
+    stack, out = [], []
+    for i, ch in enumerate(text):
+        if ch in "{(":
+            stack.append(i)
+        elif ch in "})" and stack:
+            j = stack.pop()
+            out.append(text[j + 1 : i])
+    return out
+
+
+def rebuilt_without(text, name, members):
+    """Whether ``text`` builds a new value of a record type, listing its
+    members one by one (at least two of ``members``), without ``name`` and
+    without spreading or unpacking another value into it (``...x``,
+    ``**x``): the new member is dropped there. A value passed on whole, or
+    copied with a spread, keeps it. Read from the text alone, the same in
+    Python, Go, TypeScript and JavaScript."""
+    members = set(members or ())
+    for group in _groups(text or ""):
+        if re.search(r"\.\.\.|\*\*", group):
+            continue
+        keys = {m.group(1) for m in _KEYED.finditer(group)}
+        keys |= {m.group(1) for m in _SHORTHAND.finditer(group)}
+        if len(keys & members) >= 2 and name not in keys:
+            return True
+    return False
 
 
 # The code a caller's argument comes from: calls to functions on the lines

@@ -845,7 +845,7 @@ async def _missing_inputs_of(plan, session):
                     if n not in old
                 ]
                 for name in new:
-                    wanted.append((c, name, {i: None}))
+                    wanted.append((c, name, {i: None}, ()))
         if c.get("op") == "add" and c.get("name") and c.get("target"):
             _, found = await ov.lookup(
                 plan["service"], str(c["target"]), plan["repo_url"], plan["snapshot_id"]
@@ -874,9 +874,13 @@ async def _missing_inputs_of(plan, session):
                 }
                 at[t["id"]] = st.carrying_position(t["signature"], t["kind"], names)
             if at:
-                wanted.append((c, str(c["name"]), at))
+                members = [
+                    str(m["name"]).rsplit(".", 1)[-1]
+                    for m in await _read(plan["service"], st.MEMBERS, types=types)
+                ]
+                wanted.append((c, str(c["name"]), at, members))
     rows, unsaid = [], []
-    for c, name, at in wanted:
+    for c, name, at, members in wanted:
         step = c["id"]
         said = str(c.get("without") or "").strip()
         if said:
@@ -913,7 +917,17 @@ async def _missing_inputs_of(plan, session):
                 handed = _handed(r.get("value_from"), position)
                 base = {k: r[k] for k in ("id", "file", "line", "name", "kind", "via")}
                 base |= {"step": step, "statement": statement, "tier": "exact"}
-                if handed is not None:
+                if handed is not None and _rebuilds(r, position, name, members):
+                    # It writes a new record out member by member: what it
+                    # was handed stops here, without the new member.
+                    asked.append(
+                        base
+                        | {
+                            "gives": f"build a new record without {name}: "
+                            "the member is dropped here",
+                        }
+                    )
+                elif handed is not None:
                     nxt[r["id"]] = handed
                     forwarders[r["id"]] = base
                 else:
@@ -1043,6 +1057,31 @@ async def _when_absent(plan, facts, at, name):
             where = f"{file}:{line}" if workspace else file
             return f"without it, {words} at {where}"
     return None
+
+
+def _rebuilds(row, position, name, members):
+    """Whether a caller makes the argument it passes at ``position`` by
+    writing a new record out member by member, leaving ``name`` out,
+    between the first line that argument is made on and the call
+    (``st.rebuilt_without``)."""
+    if not members or not row.get("code") or row.get("start") is None:
+        return False
+    lines = [
+        n
+        for n in st.value_lines(row.get("value_from"), position)
+        if row.get("line") is None or n < row["line"]
+    ]
+    if not lines:
+        return False
+    code = row["code"].splitlines()
+    # From the first line the argument is made on up to the call: a record
+    # written out over several lines ends after the line that starts it.
+    first = min(lines) - row["start"]
+    last = (row["line"] if row.get("line") is not None else max(lines) + 1) - row[
+        "start"
+    ]
+    window = "\n".join(code[max(first, 0) : max(last, first + 1)])
+    return st.rebuilt_without(window, name, members)
 
 
 def _handed(value_from, position):
