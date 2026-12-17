@@ -269,7 +269,8 @@ _USERS_OF = (
 # only the code the agent named. Four kinds of shared thing, each read from
 # link types alone:
 # - data: other code that writes the field, column, table or configuration
-#   key it writes, and other code that reads a table or column it reads;
+#   key it writes, other callers of a function through which it writes
+#   stored data, and other code that reads a table or column it reads;
 # - an interface: the member it implements and that member's other
 #   implementations;
 # - a contract it serves or publishes: other code serving or publishing it;
@@ -287,6 +288,14 @@ _SEAM = (
     "WHERE (x)-[:CALLS]->(g) AND (d)-[:CALLS]->(g) AND NOT EXISTS { "
     "MATCH (r)-[:READS_FIELD]->(v) WHERE NOT (r)-[:SIGNATURE_USES]->(o) } } "
     "RETURN d, v, k, 'writes the same data' AS seam "
+    "UNION "
+    # Writing stored data through a function that writes it (a data-access
+    # method, a query helper): other callers of that function write the
+    # same rows. The function is the shared thing, so one called by many is
+    # a hub like any other.
+    "MATCH (x)-[:CALLS]->(v) WHERE EXISTS { MATCH (v)-[:WRITES|WRITES_COLUMN]->() } "
+    "WITH DISTINCT x, v MATCH (d)-[k:CALLS]->(v) WHERE d <> x "
+    "RETURN d, v, k, 'writes the same data through the same call' AS seam "
     "UNION "
     "MATCH (v)-[:DISPATCHES_TO]->(x) MATCH (v)-[k:DISPATCHES_TO]->(d) "
     "RETURN d, v, k, 'implements the same interface member' AS seam "
