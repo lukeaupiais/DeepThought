@@ -4188,7 +4188,21 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             )
             return plan
 
-        # A member added to the record the changed code takes.
+        # A member added to the record the changed code takes. The code being
+        # written (the server's working copy) says what happens without it.
+        work = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
+        Path(work, "build.py").write_text(
+            "from deps import Deps\n"
+            "\n"
+            "def build(query: str, deps: Deps) -> str:\n"
+            "    if deps.resolve is None:\n"
+            "        return query\n"
+            "    return deps.resolve(query) + deps.zone\n"
+        )
+        kept = getattr(self.service, "workspace", None)
+        self.service.workspace = work
+        self.addCleanup(setattr, self.service, "workspace", kept)
         plan = await opened()
         await plan_loop.edit_plan(
             self.service,
@@ -4209,6 +4223,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nightly", asked, report)
         self.assertNotIn("jobs.py:4 run_job", asked, report)
         self.assertIn("pass no resolve", asked, report)
+        self.assertIn("without it, it returns query at build.py:4", asked, report)
         # A caller handing on what nothing above it gives is asked itself.
         self.assertIn("relay.py:4 relay", asked, report)
         # Callers taking the value from one piece of code are one question,

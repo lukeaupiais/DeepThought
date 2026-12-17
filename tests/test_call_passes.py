@@ -3,7 +3,7 @@ parameter or request field a plan statement names (``plan_statements.gives``).""
 
 import unittest
 
-from deepthought.planning.statements import gives
+from deepthought.planning.statements import gives, when_absent
 from deepthought.analysis.tools.tree_sitter.syntax import (
     extract,
     extract_call_sites,
@@ -108,3 +108,69 @@ class GivesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhenAbsentTests(unittest.TestCase):
+    def test_what_code_does_without_an_input(self):
+        cases = [
+            (
+                "if (!isDefined(filter.target)) {\n  return turnLeaf(filter);\n}",
+                "target",
+                (1, "it returns turnLeaf(filter)"),
+            ),
+            (
+                "for (const f of all) {\n  if (f.target === undefined) continue;\n}",
+                "target",
+                (2, "it skips to the next item"),
+            ),
+            (
+                "const t = deps.resolve?.(id);",
+                "resolve",
+                (1, "the call to resolve is skipped"),
+            ),
+            ("const zone = opts.zone ?? 'UTC';", "zone", (1, "it falls back to 'UTC'")),
+            (
+                "lang: string;\nconst ok = lang && lang !== 'en';",
+                "lang",
+                (2, "what follows lang && is skipped"),
+            ),
+            (
+                "def pick(required: bool = True):\n    return a if required else b\n",
+                "required",
+                (2, "it falls back to b"),
+            ),
+            (
+                "const tags = account?.tags?.length;",
+                "account",
+                (1, "account?.tags?.length gives nothing"),
+            ),
+            (
+                "if (opts.v2) {\n  mount(v2);\n}",
+                "v2",
+                (1, "the branch at line 1 is skipped"),
+            ),
+            (
+                "def f(a, strict=False):\n    if not strict:\n        return a\n",
+                "strict",
+                (2, "it returns a"),
+            ),
+            (
+                "if x is None:\n    raise ValueError('x')\n",
+                "x",
+                (1, "it fails: raise ValueError('x')"),
+            ),
+            (
+                "if o.Limit == nil {\n\treturn nil, errNoLimit\n}",
+                "Limit",
+                (1, "it returns nil, errNoLimit"),
+            ),
+            ("return a + b", "limit", None),
+            (
+                "x = deps.lookup(id)",
+                "lookup",
+                (1, "it uses lookup with no check: x = deps.lookup(id)"),
+            ),
+        ]
+        for text, name, want in cases:
+            with self.subTest(name=name, text=text):
+                self.assertEqual(when_absent(text, name), want)

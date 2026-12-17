@@ -613,6 +613,116 @@ def hands_on(value_from, position):
     return None
 
 
+_ABSENT_TEST = (
+    r"!\s*(?:[\w$]+(?:\?\.|\.))*{x}\b(?!\s*[(\[.?])"
+    r"|\bnot\s+(?:[\w$]+\.)*{x}\b"
+    r"|(?:!|\bnot\s+)[\w$.]+\(\s*(?:[\w$]+(?:\?\.|\.))*{x}\s*\)"
+    r"|\b{x}\s*(?:===?|==|\bis\b)\s*(?:undefined|null|None|nil)\b"
+)
+_PRESENT_TEST = r"\b{x}\s*(?:!==?|!=|\bis\s+not\b)\s*(?:undefined|null|None|nil)\b"
+_BRANCH = re.compile(r"^\s*(?:}\s*)?(?:else\s+)?(?:if|elif|unless|when)\b")
+_TERNARY = r"\b{x}\s*\?(?![.?])\s*[^:]+:\s*(?P<other>[^,;)]+)"
+_FALLBACK = r"\b{x}\s*(?:\?\?|\|\||\bor\b)\s*(?P<other>[^,;)\n]+)"
+_OPTIONAL_CALL = r"\b{x}\s*\?\.\s*\("
+_GUARD = (
+    r"(?:^|[(=!,?:\s])(?:typeof\s+)?(?:[\w$]+(?:\?\.|\.))*{x}"
+    r"(?:\s*(?:===?|!==?|==|!=)\s*[^&|]+?)?\s*(?P<op>&&|\band\b)"
+)
+_PY_TERNARY = r"\bif\s+(?:[\w$]+\.)*{x}\s+else\s+(?P<other>[^,;)\n]+)"
+_DECLARES = (
+    r"^\s*(?:(?:readonly|public|private|protected|static|const|let|var)\s+)*"
+    r"{x}\s*\??\s*:(?!:)"
+)
+_OPTIONAL_READ = r"\b{x}\s*\?\.\s*[\w$]+(?:\s*\?\.\s*[\w$]+)*"
+
+
+def when_absent(text, name, first_line=1):
+    """What code does when the input ``name`` is not given, read from the
+    first place its text tests or uses it: ``(line, words)`` or None. A
+    test for its absence gives what that branch does (returns, skips,
+    fails, or its first statement); a test for its presence skips that
+    branch; a fallback (``??``, ``||``, ``or``, a conditional) takes the
+    other value; a guard (``x &&``, ``x and``) skips what follows; an optional call
+    does nothing and an optional read gives nothing; else the first line that
+    uses it, unchecked, is named. Read from the text alone,
+    the same in Python, Go, TypeScript and JavaScript."""
+    x = re.escape(name)
+    lines = (text or "").splitlines()
+    for i, line in enumerate(lines):
+        if not re.search(rf"\b{x}\b", line):
+            continue
+        at = first_line + i
+        if _BRANCH.match(line) or re.search(r"\bif\b", line):
+            if re.search(_ABSENT_TEST.format(x=x), line):
+                return at, _branch_body(lines, i)
+            if re.search(_PRESENT_TEST.format(x=x), line) or re.search(
+                rf"\bif\b\s*\(?\s*(?:[\w$.]+\(\s*)?(?:[\w$]+(?:\?\.|\.))*{x}"
+                rf"\s*(?:\)|:|\{{|&&|\band\b)",
+                line,
+            ):
+                return at, f"the branch at line {at} is skipped"
+        found = re.search(_OPTIONAL_CALL.format(x=x), line)
+        if found:
+            return at, f"the call to {name} is skipped"
+        found = re.search(_OPTIONAL_READ.format(x=x), line)
+        if found:
+            read = re.sub(r"\s+", "", found.group(0))
+            return at, f"{read} gives nothing"
+        found = (
+            re.search(_FALLBACK.format(x=x), line)
+            or re.search(_TERNARY.format(x=x), line)
+            or re.search(_PY_TERNARY.format(x=x), line)
+        )
+        if found:
+            return at, f"it falls back to {found.group('other').strip()[:80]}"
+        found = re.search(_GUARD.format(x=x), line)
+        if found:
+            return at, f"what follows {name} {found.group('op')} is skipped"
+    first = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if re.search(rf"\b{x}\b", line)
+            and not re.search(_DECLARES.format(x=x), line)
+        ),
+        None,
+    )
+    if first is not None:
+        return (
+            first_line + first,
+            f"it uses {name} with no check: {lines[first].strip()[:80]}",
+        )
+    return None
+
+
+def _branch_body(lines, i):
+    """What the branch opened on line ``i`` does first."""
+    line = lines[i]
+    head = line.rstrip()
+    if head.endswith(("{", ":")) or re.search(r"\bthen\s*$", head):
+        body = ""
+    elif ")" in head:
+        body = head.rsplit(")", 1)[1].lstrip(" {")
+    else:
+        body = ""
+    if not body or body in ("{", "}"):
+        body = next(
+            (ln.strip() for ln in lines[i + 1 : i + 6] if ln.strip() not in ("", "{")),
+            "",
+        )
+    body = body.split(";")[0].rstrip("{} ").strip()
+    if re.match(r"(return|yield)\b", body):
+        rest = re.sub(r"^(return|yield)\s*", "", body).strip()
+        return f"it returns {rest[:80]}" if rest else "it returns early"
+    if re.match(r"continue\b", body):
+        return "it skips to the next item"
+    if re.match(r"break\b", body):
+        return "it stops the loop"
+    if re.match(r"(throw|raise|panic)\b", body):
+        return f"it fails: {body[:80]}"
+    return f"it runs {body[:80]}" if body else "it takes another branch"
+
+
 def gives(passes, part, signature=None, kind=None):
     """Whether a call that gives ``passes`` (``CallSite.passes``) gives
     ``part``: a parameter of the callee's header ``signature`` (by its
