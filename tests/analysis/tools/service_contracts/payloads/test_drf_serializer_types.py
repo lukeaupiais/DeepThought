@@ -51,6 +51,7 @@ class Other:
 """,
     "shop/views.py": """from rest_framework import viewsets
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
 from .serializers import TagSerializer, Other
 
 class Tags(viewsets.ModelViewSet):
@@ -75,6 +76,18 @@ class Picked(viewsets.ModelViewSet):
 
 class Plain(viewsets.ReadOnlyModelViewSet):
     serializer_class = Other
+
+class Built(viewsets.ViewSet):
+    def list(self, request):  # built list
+        page = self.paginate_queryset([])
+        listed = TagSerializer(page, many=True)
+        return self.get_paginated_response(listed.data)
+
+    def create(self, request):  # built create
+        serializer = TagSerializer(data=request.data)
+        if serializer.is_valid():
+            return Response(serializer.data, status=201)
+        return Response(serializer.errors, status=400)
 """,
     "shop/urls.py": """from django.urls import include, path
 from rest_framework.routers import SimpleRouter
@@ -85,6 +98,7 @@ router.register("tags", views.Tags)
 router.register("custom", views.Custom)
 router.register("picked", views.Picked)
 router.register("plain", views.Plain)
+router.register("built", views.Built)
 
 urlpatterns = [path("api/", include(router.urls))]
 """,
@@ -97,6 +111,7 @@ VIEWS = APP + "`shop.views`/"
 SERIALIZERS = APP + "`shop.serializers`/"
 ROUTER = APP + "`shop.urls`/router."
 REGISTER = DRF + "`rest_framework.routers`/BaseRouter#register()."
+RESPONSE = DRF + "`rest_framework.response`/Response#"
 MODEL_VIEWSET = DRF + "`rest_framework.viewsets`/ModelViewSet#"
 
 MODELS = APP + "`shop.models`/"
@@ -224,6 +239,30 @@ OCCURRENCES = [
         SERIALIZERS + "Other#",
         False,
     ),
+    ("shop/views.py", "class Built(", "Built", VIEWS + "Built#", True),
+    (
+        "shop/views.py",
+        "class Built(",
+        "ViewSet",
+        DRF + "`rest_framework.viewsets`/ViewSet#",
+        False,
+    ),
+    ("shop/views.py", "# built list", "list", VIEWS + "Built#list().", True),
+    ("shop/views.py", "# built create", "create", VIEWS + "Built#create().", True),
+    *(
+        (
+            "shop/views.py",
+            marker,
+            "TagSerializer",
+            SERIALIZERS + "TagSerializer#",
+            False,
+        )
+        for marker in ("listed = ", "serializer = TagSerializer")
+    ),
+    *(
+        ("shop/views.py", marker, "Response", RESPONSE, False)
+        for marker in ("import Response", "Response(serializer.data")
+    ),
     ("shop/urls.py", "router = ", "router", ROUTER, True),
     (
         "shop/urls.py",
@@ -234,7 +273,7 @@ OCCURRENCES = [
     ),
     *(
         occurrence
-        for view in ("Tags", "Custom", "Picked", "Plain")
+        for view in ("Tags", "Custom", "Picked", "Plain", "Built")
         for occurrence in (
             ("shop/urls.py", f"views.{view})", "router", ROUTER, False),
             ("shop/urls.py", f"views.{view})", "register", REGISTER, False),
@@ -375,6 +414,10 @@ class DrfSerializerTypesTest(unittest.TestCase):
                     # hands on; the serializer is the base view's.
                     ("/api/custom", ("POST",), "response", tag, (), REPLY),
                     ("/api/custom", ("POST",), "request", tag, (), BODY),
+                    # Built: serializers its own bodies build.
+                    ("/api/built", ("GET",), "response", tag, ("results",), REPLY),
+                    ("/api/built", ("POST",), "response", tag, (), REPLY),
+                    ("/api/built", ("POST",), "request", tag, (), BODY),
                     ("/api/custom/{var}", ("GET",), "response", tag, (), REPLY),
                     (
                         "/api/custom/{var}",
