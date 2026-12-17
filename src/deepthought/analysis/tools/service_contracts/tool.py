@@ -4103,6 +4103,76 @@ def _repository_paths(root):
     return found
 
 
+# The language family each build manifest builds, and that of each source
+# file (``_programs``).
+_MANIFEST_FAMILIES = {
+    "package.json": "javascript",
+    "composer.json": "php",
+    "pom.xml": "jvm",
+    "build.gradle": "jvm",
+    "build.gradle.kts": "jvm",
+    "go.mod": "go",
+    "pyproject.toml": "python",
+    "setup.py": "python",
+    "requirements.txt": "python",
+    "Cargo.toml": "rust",
+    "Gemfile": "ruby",
+}
+_FILE_FAMILIES = {
+    **dict.fromkeys(
+        (
+            ".js",
+            ".jsx",
+            ".mjs",
+            ".cjs",
+            ".ts",
+            ".tsx",
+            ".mts",
+            ".cts",
+            ".vue",
+            ".svelte",
+        ),
+        "javascript",
+    ),
+    ".py": "python",
+    ".go": "go",
+    ".php": "php",
+    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".groovy"), "jvm"),
+    ".rs": "rust",
+    ".rb": "ruby",
+}
+
+
+def _programs(root, sources=()):
+    """file -> the program it is part of, for telling a request's program
+    from a route's: its project (``_projects``), and where that directory
+    holds build manifests of more than one language family (a browser
+    front end's package.json beside a Python server's pyproject.toml), the
+    family of the file too, since code of two languages runs in two
+    programs. A file of no family the directory builds keeps the project.
+    The keys are compared, never read as paths."""
+    project = _projects(root, sources)
+    families = {}
+
+    def program(file):
+        key = project(file)
+        if key is None:
+            return None
+        if key not in families:
+            directory = root / PurePosixPath(key)
+            families[key] = {
+                family
+                for manifest, family in _MANIFEST_FAMILIES.items()
+                if (directory / manifest).is_file()
+            }
+        own = _FILE_FAMILIES.get(PurePosixPath(file).suffix.lower())
+        if len(families[key]) > 1 and own in families[key]:
+            return f"{key}#{own}"
+        return key
+
+    return program
+
+
 def _projects(root, sources=()):
     """file -> the nearest directory above it with a build manifest (or a
     .csproj); None when there is none, or when it is a Go module holding
@@ -9116,7 +9186,7 @@ class ServiceContractTool(AnalysisTool):
             requests,
             gateways,
             deployments.hosts(),
-            _projects(root, sources),
+            _programs(root, sources),
             ports=listeners.merge_ports(
                 listeners.program_ports(
                     _listen_sites(sources, scripts, go_listens, environment_scope),
@@ -9137,7 +9207,7 @@ class ServiceContractTool(AnalysisTool):
                     if scripts is not None
                     else None,
                 ),
-                _projects(root, sources),
+                _programs(root, sources),
             ),
         )
         # A NATS subscription with wildcards receives each subject published
