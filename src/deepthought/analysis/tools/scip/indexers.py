@@ -920,6 +920,8 @@ class IndexRun:
     # Node's heap limit stopped it, with no room for a larger one: the
     # workspace-wide run is then indexed in parts (``_index_in_parts``).
     heap_exhausted: bool = False
+    # A part of a workspace-wide run (_index_in_parts): the files it was given.
+    part_files: tuple = ()
     # Only these files were indexed again; the rest is the kept index's
     # (``_index_changed``).
     changed_only: tuple = ()
@@ -2908,6 +2910,7 @@ def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **opt
             **options,
         )
         runs.append(extra)
+        extra.part_files = tuple(chosen)
         if extra.heap_exhausted and len(chosen) > 1 and depth < PART_DEPTH:
             runs += _index_in_parts(
                 spec,
@@ -3265,6 +3268,9 @@ def _index_workspace(
     passes = {}
     # Files an indexer crashed on in a part, left to the parser.
     crashed_in_parts = set()
+    # The part run each file of a workspace-wide run indexed in parts was
+    # given to (the smallest, when a part was split again).
+    part_of = {}
     # A workspace-wide run Node's heap could not hold, with no room for a
     # larger heap, is indexed in parts instead.
     for run in [r for r in runs if r.module is None and r.heap_exhausted]:
@@ -3296,6 +3302,8 @@ def _index_workspace(
             ):
                 runs.append(extra)
                 crashed_in_parts.update(extra.crashed)
+                for path in extra.part_files:
+                    part_of[path] = extra
                 for path in extra.documents:
                     passes[path] = (extra, {"pass": "part"})
     # Files outside every tsconfig of the workspace get a scip-typescript
@@ -3561,6 +3569,9 @@ def _index_workspace(
                 **passes[path][1],
             }
         else:
+            # A file a part left out: why that part did, not why the
+            # workspace-wide run before the parts failed.
+            run = part_of.get(path, run)
             reason = run.reason if run.status != "indexed" else "not_in_index"
             if (
                 run.status == "indexed" and path in run.crashed

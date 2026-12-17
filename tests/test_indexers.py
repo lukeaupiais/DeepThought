@@ -71,6 +71,9 @@ FAKE = textwrap.dedent(
         with open(argv[-1]) as config:
             project = json.load(config)
         documents = [os.path.relpath(f) for f in project.get("files", [])] + documents
+    if os.environ.get("FAKE_SKIP_HIDDEN"):
+        # As pyright: no file under a directory whose name starts with a dot.
+        documents = [p for p in documents if not any(c.startswith(".") for c in p.split("/")[:-1])]
     # Only files under the directory it runs in, as a real indexer.
     documents = [path for path in documents if os.path.isfile(path)]
     if "--target-only" in argv:
@@ -454,6 +457,32 @@ class IndexersTest(unittest.TestCase):
                     indexers.INDEXERS["scip-python"], self.root, ["x"] * 99
                 )
             )
+
+    def test_a_file_every_part_leaves_out_is_not_a_failure_of_the_whole_run(self):
+        self.fake("scip-python")
+        (self.root / ".github").mkdir()
+        (self.root / ".github" / "script.py").write_text("x = 1\n")
+        with (
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
+            mock.patch.object(indexers, "PART_FLOOR", 1),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("python",),
+                environ=self.environ(
+                    FAKE_HEAP_WHOLE="1",
+                    FAKE_SKIP_HIDDEN="1",
+                    FAKE_DOCUMENTS="src/pkg/a.py,src/pkg/b.py,.github/script.py",
+                ),
+            )
+        self.assertTrue(report["runs"][0]["heap_exhausted"])
+        # Left out by its part, as the whole run would have: not the heap.
+        self.assertEqual(
+            report["coverage"][".github/script.py"]["reason"], "not_in_index"
+        )
+        self.assertEqual(indexers.failed_files(report), {})
 
     def test_heap_limit_set_replaces_one_already_given(self):
         env = indexers._with_heap({"NODE_OPTIONS": "--a --max-old-space-size=100"}, 7)
