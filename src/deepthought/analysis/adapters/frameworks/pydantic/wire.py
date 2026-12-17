@@ -317,9 +317,9 @@ def rename(tree, content, line, members, sending, bases=lambda: []):
         if statement.type == "expression_statement" and statement.named_children:
             statements[statement.start_point[0] + 1] = statement
     renamed = []
-    for member, at, name in members:
+    for member, at, name, *where in members:
         if name is None or member is None:
-            renamed.append((member, at, name))
+            renamed.append((member, at, name, *where))
             continue
         given = None
         statement = statements.get(at)
@@ -330,13 +330,13 @@ def rename(tree, content, line, members, sending, bases=lambda: []):
             for key in _ALIASES[sending]:
                 given = given or _string(keywords.get(key), content)
         if given is not None:
-            renamed.append((member, at, given))
+            renamed.append((member, at, given, *where))
         elif generator is _UNKNOWN:
             continue
         elif generator is not None:
-            renamed.append((member, at, generator(member)))
+            renamed.append((member, at, generator(member), *where))
         else:
-            renamed.append((member, at, name))
+            renamed.append((member, at, name, *where))
     return renamed
 
 

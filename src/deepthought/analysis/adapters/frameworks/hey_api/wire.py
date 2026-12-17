@@ -46,9 +46,13 @@ def rename(tree, content, line, members, sending, bases=lambda: []):
     declaration = _declaration(tree.root_node, line - 1)
     if declaration is None or not _literal_url(declaration, content):
         return members
-    if not any(member == "body" for member, _, _ in members):
+    if not any(member == "body" for member, *_ in members):
         return members
-    return [(member, at, None) for member, at, _ in members if member == "body"]
+    return [
+        (member, at, None, *where)
+        for member, at, _, *where in members
+        if member == "body"
+    ]
 
 
 WIRE_NAMES = WireNames(rename=rename)

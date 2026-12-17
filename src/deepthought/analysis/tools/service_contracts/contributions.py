@@ -61,7 +61,8 @@ reads a document. A framework plugin that renames fields gives
 declaration of the repository the type extends, as the index resolves
 them): it returns the members the language plugin read, with the names
 the framework's serializer gives them (leaving out one whose name it
-cannot tell); renames apply in the order the plugins loaded. A framework
+cannot tell), each entry keeping whatever follows its name (the file a
+``declare`` entry carries); renames apply in the order the plugins loaded. A framework
 plugin whose serializer builds fields the language does not declare as
 fields gives ``declare(tree, content, line, sending, resolve)``,
 returning more ``[(member, line, name, file)]``, where ``file`` is the

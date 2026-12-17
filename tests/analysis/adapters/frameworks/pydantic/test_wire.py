@@ -98,6 +98,18 @@ class PydanticWireTests(unittest.TestCase):
             ],
         )
 
+    def test_members_another_plugin_declares_keep_their_file(self):
+        # A declare contribution adds (member, line, name, file) entries.
+        tree = make_parser("python", "").parse(SOURCE)
+        found = members(tree, SOURCE, 18, True)
+        found = [*found, ("extra_field", 3, "extra_field", "other.py")]
+        renamed = rename(tree, SOURCE, 18, found, True)
+        self.assertEqual(renamed[-1], ("extra_field", 3, "extraField", "other.py"))
+        self.assertEqual(
+            [entry[:3] for entry in renamed[:2]],
+            [("order_id", 19, "orderId"), ("created_at", 20, "when")],
+        )
+
     def test_a_generator_on_a_base_model_of_the_file(self):
         self.assertEqual(
             names(SOURCE, 18, True), [("order_id", "orderId"), ("created_at", "when")]
