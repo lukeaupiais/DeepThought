@@ -338,6 +338,33 @@ class DeclarationTests(unittest.TestCase):
                 ],
             )
 
+    def test_python_lazy_imports_parse_as_imports(self):
+        # PEP 810 lazy imports, which the grammar has no rule for: the soft
+        # keyword is read as blanks, and a name `lazy` stays a name.
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "app.py").write_text(
+                "lazy import json\n"
+                "lazy from os import path as p, sep\n"
+                "import lazy\n"
+                "lazy = 1\n"
+                "def run():\n"
+                "    lazy import re\n"
+                "    return re, json, p\n"
+            )
+            result = analyze_repository(
+                directory, repository_id="fixture", languages=("python",)
+            )
+            self.assertEqual(result.status, "succeeded", result.diagnostics)
+            self.assertEqual(
+                [(i.specifier, i.line, i.local_names) for i in result.imports],
+                [
+                    ("json", 1, ("json",)),
+                    ("os", 2, ("p", "sep")),
+                    ("lazy", 3, ("lazy",)),
+                    ("re", 6, ("re",)),
+                ],
+            )
+
 
 class ModuleScopeTests(unittest.TestCase):
     def test_ambient_modules_preserve_owners_in_definitions_and_queries(self):
