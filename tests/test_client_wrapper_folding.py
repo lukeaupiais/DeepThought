@@ -57,6 +57,42 @@ class UrlObjectTests(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class ReturnedObjectTests(unittest.TestCase):
+    def test_destructured_names(self):
+        source = (
+            "const { url, init: options, path = '/fallback' } = {\n"
+            "  url: '/api/items',\n"
+            "  init: {},\n"
+            "};\n"
+            "x(url, path);\n"
+        )
+        self.assertEqual(_value(source, "url"), "/api/items")
+        self.assertEqual(_value(source, "path"), "/fallback")
+
+    def test_an_object_a_method_returns(self):
+        source = (
+            "class Client {\n"
+            "  base = '/api';\n"
+            "  async params(path) {\n"
+            "    return { url: this.base + path, method: 'GET' };\n"
+            "  }\n"
+            "  async send() {\n"
+            "    const { url: items } = await this.params('/items');\n"
+            "    const p = await this.params('/tags');\n"
+            "    x(items, p.url);\n"
+            "  }\n"
+            "}\n"
+        )
+        self.assertEqual(_value(source, "items"), "/api/items")
+        self.assertEqual(_value(source, "p.url"), "/api/tags")
+        # A name written again is not fixed by its declaration.
+        self.assertEqual(
+            _value("let { url } = { url: '/a' };\nurl = other;\nx(url);\n", "url"),
+            PLACEHOLDER,
+        )
+
+
 FILES = {
     "web/src/http.ts": (
         "import withRetries from './retry';\n"
