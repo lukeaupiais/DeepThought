@@ -17,6 +17,13 @@ among its bases (``ModelViewSet``, ``ListModelMixin``, ...), as the index
 resolves each base; Python's ``object`` adds none. A ViewSet with a base the index resolves to neither is
 not read (``viewset_base_not_resolved``): its actions are not known.
 
+A registration that spreads a loop variable (``router.register(*entry)``)
+registers each (prefix, viewset, basename) tuple of the list the loop
+walks: a list a module binds at its top level, the module being one the
+index resolves or one an ``import_module`` call imports by a computed name
+(``import_module(f"{app.name}.urls")``), which may be any repository
+module whose dotted name fits.
+
 The routes join the patterns of the URLconf entries that include
 ``router.urls``. ``trailing_slash=False`` given to the router's
 constructor drops the trailing slash. DefaultRouter's API root view and
@@ -183,6 +190,97 @@ def _arguments(call):
     return positional, keywords
 
 
+# The standard library's importlib.import_module, as scip-python names it.
+_IMPORT_MODULE = re.compile(
+    r"^scip-python python python-stdlib \S+ importlib/import_module\(\)\.$"
+)
+
+
+def _loop_iterable(node, name, content):
+    """What the innermost for loop around ``node`` binding ``name``
+    walks, or None."""
+    loop = node.parent
+    while loop is not None:
+        if loop.type == "for_statement":
+            left = loop.child_by_field_name("left")
+            if (
+                left is not None
+                and left.type == "identifier"
+                and text(left, content) == name
+            ):
+                return loop.child_by_field_name("right")
+        loop = loop.parent
+    return None
+
+
+def _bound_before(node, name, content):
+    """The value ``name`` was last assigned before ``node`` in the blocks
+    around it, also inside the statements before it (``try:`` bodies), as
+    in ``urls: list = module.patterns``; None when none is."""
+    holder = node.parent
+    while holder is not None:
+        if holder.type in ("block", "module"):
+            value = None
+            for statement in holder.named_children:
+                if statement.start_byte >= node.start_byte:
+                    break
+                for assignment in _assignments(statement):
+                    left = assignment.child_by_field_name("left")
+                    if (
+                        left is not None
+                        and left.type == "identifier"
+                        and text(left, content) == name
+                        and assignment.end_byte <= node.start_byte
+                    ):
+                        value = assignment.child_by_field_name("right")
+            if value is not None:
+                return value
+        holder = holder.parent
+    return None
+
+
+def _assignments(statement):
+    """The assignments in ``statement``, in order, outside the functions
+    and classes it defines."""
+    stack = [statement]
+    while stack:
+        current = stack.pop()
+        if current.type in ("function_definition", "class_definition", "lambda"):
+            continue
+        if current.type == "assignment":
+            yield current
+        stack.extend(reversed(current.named_children))
+
+
+def _top_level_bindings(tree, name, content):
+    """The values a module binds ``name`` to at its top level."""
+    for statement in tree.root_node.named_children:
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        assignment = statement.named_children[0]
+        left = assignment.child_by_field_name("left")
+        if (
+            assignment.type == "assignment"
+            and left is not None
+            and left.type == "identifier"
+            and text(left, content) == name
+        ):
+            value = assignment.child_by_field_name("right")
+            if value is not None:
+                yield value
+
+
+def _module_fits(file, fits):
+    """Whether a dotted name of the Python ``file`` (its path from the
+    repository root or from any folder below it) matches ``fits``."""
+    if not file.endswith(".py"):
+        return False
+    parts = file[: -len(".py")].split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return any(fits.fullmatch(".".join(parts[i:])) for i in range(len(parts)))
+
+
 def _walk(node):
     stack = [node]
     while stack:
@@ -313,6 +411,88 @@ class DrfRouters:
 
     def _registered(self, file, call, trailing):
         positional, keywords = _arguments(call)
+        if positional and positional[0].type == "list_splat":
+            # ``router.register(*entry)`` in a loop over a list of
+            # (prefix, viewset, basename) tuples: each tuple registers.
+            found = []
+            for entry_file, entry in self._spread(file, call, positional[0]):
+                found.extend(
+                    self._registered_routes(
+                        entry_file,
+                        entry,
+                        [c for c in entry.named_children if c.type != "comment"],
+                        {},
+                        trailing,
+                    )
+                )
+            return found
+        return self._registered_routes(file, call, positional, keywords, trailing)
+
+    def _spread(self, file, call, splat):
+        """(file, tuple) of each entry the loop variable spread into
+        ``call`` (``*entry``) takes: the loop walks a list a module binds
+        at its top level (``for entry in urls.api_urlpatterns``, or a name
+        bound to that), and the module is a repository module or one
+        imported by a computed name (``import_module(f"{app}.urls")``),
+        which may be any repository module whose dotted name fits."""
+        name = splat.named_children[0] if splat.named_children else None
+        if name is None or name.type != "identifier":
+            return []
+        content, _ = self.sources[file]
+        iterable = _loop_iterable(call, text(name, content), content)
+        if iterable is not None and iterable.type == "identifier":
+            iterable = _bound_before(iterable, text(iterable, content), content)
+        if iterable is None or iterable.type != "attribute":
+            return []
+        holder = iterable.child_by_field_name("object")
+        attribute = text(iterable.child_by_field_name("attribute"), content)
+        if holder is None or holder.type != "identifier":
+            return []
+        found = []
+        for module in self._modules(file, holder):
+            content, tree = self.sources[module]
+            for value in _top_level_bindings(tree, attribute, content):
+                if value.type == "list":
+                    found.extend(
+                        (module, element)
+                        for element in value.named_children
+                        if element.type == "tuple"
+                    )
+        return found
+
+    def _modules(self, file, holder):
+        """The repository modules the name ``holder`` stands for: the one
+        the index resolves it to, else those an ``import_module`` call it
+        is bound to may import."""
+        content, _ = self.sources[file]
+        sites = self.references.definition_sites(
+            file, holder.start_point.row + 1, holder.start_point.column
+        )
+        modules = sorted(
+            {site[0] for site in sites or () if site[0] != file} & set(self.sources)
+        )
+        if modules:
+            return modules
+        value = _bound_before(holder, text(holder, content), content)
+        if value is None or value.type != "call":
+            return []
+        function = _name_node(value.child_by_field_name("function"))
+        if function is None or not any(
+            _IMPORT_MODULE.match(s) for s in _symbols(self.references, file, function)
+        ):
+            return []
+        positional, _ = _arguments(value)
+        if not positional:
+            return []
+        name = self._folder(file).evaluate(positional[0])
+        if not name.replace(PLACEHOLDER, ""):
+            return []
+        fits = re.compile(
+            r"[\w.]+".join(re.escape(part) for part in name.split(PLACEHOLDER))
+        )
+        return [m for m in sorted(self.sources) if _module_fits(m, fits)]
+
+    def _registered_routes(self, file, call, positional, keywords, trailing):
         prefix_node = positional[0] if positional else keywords.get("prefix")
         viewset_node = positional[1] if len(positional) > 1 else keywords.get("viewset")
         line = call.start_point.row + 1

@@ -66,6 +66,32 @@ urlpatterns = [path("api/", include(router.urls))]
 from . import routes as api_routes
 from .views import health as health_view
 urlpatterns += [path("v2/", include(api_routes.extra.urls)), path("up", health_view)]
+from . import api
+urlpatterns += [path("v3/", include(api.loop.urls))]
+""",
+    # Each installed app's URL module, imported by a computed name, lists
+    # (prefix, viewset, basename) tuples the loop registers.
+    "shop/api.py": """from importlib import import_module
+from django.apps import apps
+from rest_framework.routers import SimpleRouter
+
+loop = SimpleRouter()
+for app in apps.get_app_configs():
+    try:
+        module = import_module(f"{app.name}.urls")
+    except ModuleNotFoundError:
+        continue
+    entries: list = module.api_urlpatterns
+    for entry in entries:
+        loop.register(*entry)
+""",
+    "shop/orders/__init__.py": "",
+    "shop/orders/urls.py": """from shop import views
+
+api_urlpatterns = [
+    ("orders", views.Tags),
+    ("all-items", views.Items, "all-items"),
+]
 """,
 }
 
@@ -76,6 +102,8 @@ OBJECT = "scip-python python python-stdlib 3.11 builtins/object#"
 VIEWS = APP + "`shop.views`/"
 ROUTER = APP + "`shop.urls`/router."
 EXTRA = APP + "`shop.routes`/extra."
+LOOP = APP + "`shop.api`/loop."
+IMPORT_MODULE = "scip-python python python-stdlib 3.11 importlib/import_module()."
 REGISTER = DRF + "`rest_framework.routers`/BaseRouter#register()."
 URLS = DRF + "`rest_framework.routers`/BaseRouter#urls()."
 
@@ -176,7 +204,23 @@ OCCURRENCES = {
         (12, "urls", 0, URLS, False),
         (12, "path", 1, DJANGO + "path.", False),
         (12, "health_view", 0, VIEWS + "health().", False),
+        (14, "path", 0, DJANGO + "path.", False),
+        (14, "include", 0, DJANGO + "include().", False),
+        (14, "loop", 0, LOOP, False),
+        (14, "urls", 0, URLS, False),
     ],
+    "shop/api.py": [
+        (4, "loop", 0, LOOP, True),
+        (4, "SimpleRouter", 0, DRF + "`rest_framework.routers`/SimpleRouter#", False),
+        (7, "import_module", 0, IMPORT_MODULE, False),
+        (12, "loop", 0, LOOP, False),
+        (12, "register", 0, REGISTER, False),
+    ],
+    "shop/orders/urls.py": [
+        (3, "Tags", 0, VIEWS + "Tags#", False),
+        (4, "Items", 0, VIEWS + "Items#", False),
+    ],
+    "shop/orders/__init__.py": [],
     "shop/__init__.py": [],
 }
 
@@ -251,6 +295,12 @@ class DrfRouterTest(unittest.TestCase):
                 # A router another module defines.
                 ("/v2/extras", ("GET",), "Tags"),
                 ("/v2/typed", ("GET",), "Typed"),
+                # Registered in a loop from each app's URL module.
+                ("/v3/all-items", ("GET", "POST"), "Items"),
+                ("/v3/all-items/{var}", ("GET",), "retrieve"),
+                ("/v3/all-items/{var}", ("PUT", "PATCH", "DELETE"), "Items"),
+                ("/v3/all-items/{var}/upload-image", ("POST",), "upload"),
+                ("/v3/orders", ("GET",), "Tags"),
             ],
         )
         self.assertIn(("shop/urls.py", 8, "viewset_base_not_resolved"), unread)
