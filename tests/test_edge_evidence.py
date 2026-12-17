@@ -126,6 +126,20 @@ class EvidenceContractTests(unittest.TestCase):
             register_rule(EvidenceRule(NAME_RULE.rule_id, "resolved", "changed"))
         self.assertEqual(get_rule(NAME_RULE.rule_id), NAME_RULE)
 
+    def test_a_rule_a_plugin_declares_is_found_before_any_plugin_was_read(self):
+        # A run that reuses every tool's kept output loads no plugin before
+        # its records are stored; their rules are found all the same.
+        from unittest import mock
+
+        from deepthought.core.plugins import ContributionRegistry
+
+        rule = EvidenceRule("test.declared-by-plugin", "resolved", "x")
+        registry = ContributionRegistry(discover=lambda: register_rule(rule))
+        with mock.patch("deepthought.core.plugins.plugin_registry", registry):
+            self.assertEqual(get_rule(rule.rule_id), rule)
+            with self.assertRaisesRegex(ValueError, "Unknown evidence rule"):
+                get_rule("test.never-declared")
+
     def test_storage_boundary_rechecks_records_mutated_after_construction(self):
         repo = "https://github.com/example/public"
         for change, message in (

@@ -70,10 +70,22 @@ def get_rule(rule_id: str) -> EvidenceRule:
     try:
         return _RULES[rule_id]
     except (KeyError, TypeError):
+        pass
+    # Plugins register their rules as they load, which a process that
+    # reuses every tool's kept output never needed until now.
+    from ..plugins import plugin_registry
+
+    plugin_registry.discover_once()
+    try:
+        return _RULES[rule_id]
+    except (KeyError, TypeError):
         raise ValueError("Unknown evidence rule: " + repr(rule_id)) from None
 
 
 def registered_rules() -> dict[str, EvidenceRule]:
+    from ..plugins import plugin_registry
+
+    plugin_registry.discover_once()
     return dict(sorted(_RULES.items()))
 
 
