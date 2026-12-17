@@ -982,6 +982,12 @@ async def _execute(args, scip_report, scip_indexes, packages=None):
                 # The source analysis names the revision every tool's facts
                 # belong to.
                 snapshot = outputs[0].metadata.custom_metrics["snapshot_id"]
+            files = {
+                node.properties["path"]
+                for output in outputs
+                for node in output.nodes
+                if "File" in node.labels and "path" in node.properties
+            }
             if len(outputs) == 1 and not args.snapshot and not failed_tools:
                 result = await coordinator.write_tool_output(
                     names[0], outputs[0], args.repository_id
@@ -997,17 +1003,14 @@ async def _execute(args, scip_report, scip_indexes, packages=None):
                     distinct_on_conflict=args.snapshot is None,
                     on_prepared=keep_keys if args.record_keys is not None else None,
                     replace=replace,
+                    # Combined, the outputs are not needed here again: their
+                    # memory serves the write.
+                    release=True,
                 )
             if not result.success:
                 raise ValueError(
                     "Graph import did not complete: " + "; ".join(result.errors)
                 )
-            files = {
-                node.properties["path"]
-                for output in outputs
-                for node in output.nodes
-                if "File" in node.labels and "path" in node.properties
-            }
             partial = any(
                 run.get("changed_only") for run in (scip_report or {"runs": []})["runs"]
             )
