@@ -210,6 +210,7 @@ from .routes.web import (
     typed_python_routers,
     python_router_parameters,
 )
+from ..tree_sitter.held_trees import HeldTrees
 from ..tree_sitter.syntax import identifier, make_parser, script_source
 from deepthought.core.tools.base import AnalysisTool, ToolCapability, ToolMetadata
 from deepthought.core.tools.contracts import (
@@ -7497,6 +7498,9 @@ class ServiceContractTool(AnalysisTool):
         changed = []
         config = SpringConfig(root)
         parsers = {}
+        # Every reader below goes over these trees: those memory cannot
+        # hold are parsed again when read.
+        held = HeldTrees()
         packages = _go_packages(result.definitions)
         test_files = 0
         grpc_sources = []
@@ -7539,7 +7543,11 @@ class ServiceContractTool(AnalysisTool):
             if key not in parsers:
                 parsers[key] = make_parser(coverage.language, suffix)
             (test_sources if test else sources).append(
-                (coverage, content, parsers[key].parse(content))
+                (
+                    coverage,
+                    content,
+                    held.parse(parsers[key], coverage.language, key[1], content),
+                )
             )
         # The TypeScript compiler's facts and Jelly's client calls need only
         # the sources: their programs run while the readers below go on.
