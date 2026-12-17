@@ -140,6 +140,21 @@ class WhenAbsentTests(unittest.TestCase):
                 (2, "it falls back to b"),
             ),
             (
+                "import { type Field } from './f';\nlet a: Array<Field> = [];",
+                "Field",
+                None,
+            ),
+            (
+                "import {\n  Field,\n} from './f';\nclass A {\n  f: Field;\n}",
+                "Field",
+                None,
+            ),
+            (
+                "from x import limit\nrun(limit)",
+                "limit",
+                (2, "it uses limit with no check: run(limit)"),
+            ),
+            (
                 "const tags = account?.tags?.length;",
                 "account",
                 (1, "account?.tags?.length gives nothing"),
