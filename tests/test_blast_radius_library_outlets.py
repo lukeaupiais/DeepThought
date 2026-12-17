@@ -83,12 +83,80 @@ class SharedPieceTests(unittest.TestCase):
             ]
 
         with mock.patch.object(blast_radius, "_rows", rows):
-            shown = asyncio.run(blast_radius._shared_pieces(None, ["d"], "r", "s"))
+            shown, _ = asyncio.run(blast_radius._shared_pieces(None, ["d"], "r", "s"))
         # Tests are left out.
         self.assertEqual(
             shown,
             [
                 "ui/rows.ts:7 rowClass (used from 1 other file)",
                 "ui/table.tsx:4 TableCell (used from 9 other files)",
+            ],
+        )
+
+
+class LikelyFixPlaceTests(unittest.TestCase):
+    def test_lists_then_shared_code_then_reached_files_history_ties(self):
+        nodes = {
+            "s": {"file": "app/route.ts", "start_line": 3, "name": "route"},
+            "a": {"file": "app/handler.ts", "start_line": 9, "name": "handle"},
+            "b": {"file": "app/other.ts", "start_line": 2, "name": "other"},
+            "c": {"file": "app/handler.test.ts", "start_line": 1, "name": "t"},
+            "d": {"file": "app/cold.ts", "start_line": 4, "name": "cold"},
+        }
+        depth = {"s": 0, "a": 1, "b": 2, "c": 1, "d": 3}
+        listed = [
+            {
+                "file": "app/routes.ts",
+                "line": 5,
+                "subject": "/new",
+                "siblings": ["/a", "/b"],
+            }
+        ]
+        shared = [{"file": "ui/cell.tsx", "line": 4, "name": "Cell", "users": 2}]
+        asked = {}
+
+        async def rows(tx, query, **parameters):
+            self.assertIs(query, blast_radius._CHANGED_WITH_REACHED)
+            asked.update(parameters)
+            return [
+                {
+                    "file": "app/other.ts",
+                    "weight": 2.5,
+                    "commits": 4,
+                    "with": ["app/route.ts"],
+                },
+                {
+                    "file": "app/handler.ts",
+                    "weight": 0.5,
+                    "commits": 1,
+                    "with": ["app/route.ts"],
+                },
+            ]
+
+        with mock.patch.object(blast_radius, "_rows", rows):
+            starts, reached = blast_radius.reached_files(nodes, depth, ["s"])
+            found = asyncio.run(
+                blast_radius.likely_fix_places(
+                    None, starts, reached, listed, shared, "r", "s"
+                )
+            )
+        # History is asked only about files the walk reached, tests aside.
+        self.assertEqual(asked["starts"], ["app/route.ts"])
+        self.assertEqual(
+            asked["reached"], ["app/cold.ts", "app/handler.ts", "app/other.ts"]
+        )
+        self.assertEqual(
+            found,
+            [
+                "app/routes.ts:5 lists /a, /b but not /new",
+                "ui/cell.tsx:4 Cell: shared code this uses, from 2 other files",
+                (
+                    "app/other.ts:2 other: reached, and changed in the same "
+                    "commits as app/route.ts (4 commits)"
+                ),
+                (
+                    "app/handler.ts:9 handle: reached, and changed in the same "
+                    "commits as app/route.ts (1 commit)"
+                ),
             ],
         )
