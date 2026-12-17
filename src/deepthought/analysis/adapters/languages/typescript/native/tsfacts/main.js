@@ -2037,6 +2037,32 @@ function declaredTypes(program, checker, file, offset, out) {
   // repository declared without a return type returns (each return
   // statement's value, the first that is such a literal); else null.
   function literalSource(node, depth, seen) {
+    return writtenLiteral(node, depth, seen) || typedLiteral(node);
+  }
+  // The object literal of the repository the compiler types an
+  // expression (or the elements of the array it is) as, where that type
+  // is the literal's own anonymous type: what `rows.map((r) => ({...}))`
+  // gives, or a function's inferred return.
+  function typedLiteral(node) {
+    if (!node) return null;
+    let type;
+    try {
+      type = checker.getTypeAtLocation(node);
+    } catch (error) {
+      return null;
+    }
+    if (type && checker.isArrayType && checker.isArrayType(type)) {
+      type = checker.getTypeArguments(type)[0];
+    }
+    const symbol = type && type.getSymbol();
+    if (!symbol || !(symbol.flags & ts.SymbolFlags.ObjectLiteral)) return null;
+    const declaration = (symbol.declarations || [])[0];
+    if (!declaration || !ts.isObjectLiteralExpression(declaration)) return null;
+    const where = relative(declaration.getSourceFile().fileName);
+    if (where.startsWith("..") || where.split("/").includes("node_modules")) return null;
+    return declaration;
+  }
+  function writtenLiteral(node, depth, seen) {
     if (!node || depth > 4) return null;
     while (
       ts.isParenthesizedExpression(node) ||
