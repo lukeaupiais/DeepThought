@@ -491,6 +491,107 @@ def _parameter_position(signature, kind, name):
     return None
 
 
+def parameter_names(signature, kind=None):
+    """The names a header's callers give values for: each parameter's name
+    (a Python method's instance left out), and the keys a destructured
+    object parameter takes (``{ a, b }: P`` gives ``a`` and ``b``)."""
+    from .shape import _header, _split_top
+
+    header = _header(signature)
+    if header is None:
+        return []
+    params = _split_top(header[1])
+    if kind == "Method" and re.search(r"(^|\s)def\s", " " + header[0]):
+        params = params[1:]
+    out = []
+    for p in params:
+        p = p.strip()
+        if p.startswith("{"):
+            inner = p[1 : _closing(p)]
+            for key in _split_top(inner):
+                found = re.match(r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)", key)
+                if found:
+                    out.append(found.group(1))
+            continue
+        found = re.match(r"[*.&\s]*([A-Za-z_$][\w$]*)", p)
+        if found and found.group(1) not in ("self", "cls"):
+            out.append(found.group(1))
+    return out
+
+
+def _closing(text):
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch in "{([":
+            depth += 1
+        elif ch in "})]":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text)
+
+
+def carrying_position(signature, kind, type_names):
+    """The position of the parameter whose written type names one of
+    ``type_names`` (a type or the type holding it), or None."""
+    from .shape import _header, _split_top
+
+    header = _header(signature)
+    if header is None:
+        return None
+    params = _split_top(header[1])
+    if kind == "Method" and re.search(r"(^|\s)def\s", " " + header[0]):
+        params = params[1:]
+    for i, p in enumerate(params):
+        if any(re.search(rf"(?<![\w$]){re.escape(n)}(?![\w$])", p) for n in type_names):
+            return i
+    return None
+
+
+# Code the plan changes that takes a record type: directly in its header,
+# or through a type its header takes that has a member of that type.
+TAKERS = (
+    "UNWIND $types AS id MATCH (t) WHERE elementId(t) = id "
+    "CALL (t) { "
+    "MATCH (f)-[k:SIGNATURE_USES]->(t) WHERE 'takes' IN coalesce(k.roles, []) "
+    "RETURN f, t.name AS through "
+    "UNION "
+    "MATCH (m)-[:USES_TYPE|SIGNATURE_USES]->(t) "
+    "MATCH (p)-[:CONTAINS|HAS_FIELD|DEFINES]->(m) "
+    "MATCH (f)-[k:SIGNATURE_USES]->(p) WHERE 'takes' IN coalesce(k.roles, []) "
+    "RETURN f, p.name AS through } "
+    "WITH f, t, through WHERE elementId(f) IN $changed "
+    "RETURN DISTINCT elementId(f) AS id, f.name AS name, f.kind AS kind, "
+    "f.signature AS signature, elementId(t) AS type, t.name AS type_name, through"
+)
+
+# Who calls code whose new behaviour needs an input: with what each call
+# passes and where each argument's value comes from.
+INPUT_CALLERS = (
+    "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
+    "MATCH (d)-[k:CALLS|REFERENCES_FUNCTION]->(x) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "AND d.file_path IS NOT NULL AND d.kind IS NOT NULL "
+    "RETURN DISTINCT elementId(x) AS callee, x.name AS via, k.line AS line, "
+    "k.value_from AS value_from, k.passes AS passes, d.signature AS signature, "
+    "type(k) AS link, " + _NODE
+)
+
+
+def hands_on(value_from, position):
+    """The caller's own parameter (its position) a call's argument at
+    ``position`` comes from: the caller hands the value on, so its callers
+    give it. None when the argument comes from no parameter of the caller."""
+    for entry in value_from or ():
+        at, _, sources = str(entry).partition(":")
+        if at != str(position):
+            continue
+        for token in sources.split(","):
+            if re.fullmatch(r"p\d+", token):
+                return int(token[1:])
+    return None
+
+
 def gives(passes, part, signature=None, kind=None):
     """Whether a call that gives ``passes`` (``CallSite.passes``) gives
     ``part``: a parameter of the callee's header ``signature`` (by its

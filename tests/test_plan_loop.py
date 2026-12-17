@@ -4112,6 +4112,106 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("will use", report["green"], report["green"])
         self.assertNotIn("will_use", report, report.get("will_use"))
 
+    async def test_callers_that_pass_no_new_input_are_asked(self):
+        # New behaviour that depends on a new input (a parameter, or a
+        # member of a record the code takes) reaches no caller that does
+        # not pass it: each keeps the old behaviour, and each is asked. A
+        # caller that only hands its own parameter on is not asked; its
+        # callers are.
+        repo, snapshot, names = await self.write(
+            {
+                "deps.py": "class Deps:\n    zone: str = 'UTC'\n",
+                "build.py": "from deps import Deps\n"
+                "\n"
+                "def build(query: str, deps: Deps) -> str:\n"
+                "    return query + deps.zone\n",
+                "web.py": "from build import build\n"
+                "from deps import Deps\n"
+                "\n"
+                "def web_view(q):\n"
+                "    return build(q, Deps())\n",
+                "jobs.py": "from build import build\n"
+                "\n"
+                "def run_job(q, deps):\n"
+                "    return build(q, deps)\n",
+                "cron.py": "from jobs import run_job\n"
+                "from deps import Deps\n"
+                "\n"
+                "def nightly():\n"
+                "    return run_job('x', Deps())\n",
+            }
+        )
+
+        async def opened():
+            plan = (
+                await plan_loop.edit_plan(
+                    self.service,
+                    intent="Filter by related fields",
+                    repo_url=repo,
+                    snapshot_id=snapshot,
+                )
+            )["plan"]
+            self.addAsyncCleanup(
+                self.plan_nodes,
+                plan,
+                "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+            )
+            return plan
+
+        # A member added to the record the changed code takes.
+        plan = await opened()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["build"],
+                    "signature": "def build(query: str, deps: Deps) -> str",
+                    "uses": [],
+                },
+                {"op": "add", "target": names["Deps"], "name": "resolve", "uses": []},
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = " ".join(report.get("no_input") or [])
+        self.assertIn("web_view", asked, report)
+        self.assertIn("nightly", asked, report)
+        self.assertNotIn("jobs.py:4 run_job", asked, report)
+        self.assertIn("pass no resolve", asked, report)
+        self.assertIn("pass no input", report["green"], report["green"])
+        for line in report["no_input"]:
+            group = line.split(":", 1)[0]
+            ruled = await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                decide=[group],
+                verdict="not_same",
+                reason=f"{line.split()[-1]} has no related fields to resolve.",
+            )
+            self.assertNotIn("not_decided", ruled, ruled)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("no_input", report, report.get("no_input"))
+        # A parameter the new header adds: every direct caller is asked.
+        plan = await opened()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["build"],
+                    "signature": "def build(query: str, deps: Deps, strict=False) -> str",
+                    "uses": [],
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = " ".join(report.get("no_input") or [])
+        self.assertIn("web_view", asked, report)
+        self.assertIn("run_job", asked, report)
+        self.assertIn("pass no strict", asked, report)
+
     async def test_a_function_is_one_place_and_tests_that_run_it_are_apart(self):
         # A function reached on several lines is one place to decide, and a
         # test that only runs the changed code is listed with the tests,
