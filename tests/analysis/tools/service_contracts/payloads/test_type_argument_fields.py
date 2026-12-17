@@ -83,7 +83,6 @@ class ScriptTypeArgumentFieldTests(unittest.TestCase):
             ],
         )
 
-
     def test_a_helper_handing_on_part_of_the_reply_is_read_as_requested(self):
         # get<T> returns only the envelope's data, but the request is for
         # the whole envelope: that is what travels.

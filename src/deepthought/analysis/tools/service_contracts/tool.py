@@ -5451,13 +5451,13 @@ def _carry_field_types(
             if i in definitions
         ]
 
-    def wire_hop(members, field, line, embedded):
+    def wire_hop(members, field, file, line, embedded):
         """(name, flattened) the field followed travels under in its
         holder; None when it is not sent or not known."""
         if members is None:
             return None
-        for member, at, name in members:
-            if at != line:
+        for member, at, name, *where in members:
+            if at != line or (where and where[0] is not None and where[0] != file):
                 continue
             if member == field or (member is None and embedded):
                 return name, name is None
@@ -5516,7 +5516,7 @@ def _carry_field_types(
                     travels = (
                         None
                         if wire_via is None
-                        else wire_hop(holder, field, line, embedded)
+                        else wire_hop(holder, field, file, line, embedded)
                     )
                     wire_path = (
                         None
@@ -10796,6 +10796,7 @@ class ServiceContractTool(AnalysisTool):
         nodes.extend(stores[k] for k in sorted(stores))
         readers = wire_names()
         parsed = {c.file: (c.language, content, tree) for c, content, tree in sources}
+        wire_index = []
 
         def members_of(definition, sending, bases_of):
             language, content, tree = parsed.get(definition.file, (None, None, None))
@@ -10814,6 +10815,28 @@ class ServiceContractTool(AnalysisTool):
                     ],
                 )
 
+            def resolver(file):
+                def resolve(node):
+                    """(file, tree, content, line, resolve) of each
+                    declaration of the repository the name ``node`` of
+                    ``file`` stands for, as the index resolves it."""
+                    if not wire_index:
+                        wire_index.append(ScipReferences(result, scip_indexes, root))
+                    declared = wire_index[0].declarations(
+                        file,
+                        node.start_point.row + 1,
+                        node.start_point.column,
+                        node.text.decode(errors="replace"),
+                    )
+                    return [
+                        (d.file, parsed[d.file][2], parsed[d.file][1], d.line)
+                        + (resolver(d.file),)
+                        for d in declared or ()
+                        if d.file in parsed
+                    ]
+
+                return resolve
+
             return wire_fields.members_for(
                 readers,
                 language,
@@ -10822,6 +10845,7 @@ class ServiceContractTool(AnalysisTool):
                 definition.line,
                 sending,
                 place(definition, (definition.id,))[3] if tree is not None else None,
+                resolver(definition.file),
             )
 
         field_carried, field_unresolved, wire_marked = _carry_field_types(

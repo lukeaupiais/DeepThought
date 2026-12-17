@@ -5,15 +5,20 @@ request into and replies with. Its router and view reading
 (``routers.py``) is used by the Django plugin's URLconf reader.
 """
 
-from deepthought.analysis.tools.service_contracts.contributions import ROUTE_PAYLOADS
+from deepthought.analysis.tools.service_contracts.contributions import (
+    ROUTE_PAYLOADS,
+    WIRE_NAMES,
+)
 from deepthought.core.plugins import Plugin
 
 from .service_contracts import PAYLOADS
+from .wire import WIRE_NAMES as SERIALIZER_FIELDS
 
 
 def register(registry):
     for payloads in PAYLOADS:
         registry.contribute(ROUTE_PAYLOADS, payloads)
+    registry.contribute(WIRE_NAMES, SERIALIZER_FIELDS)
 
 
 PLUGIN = Plugin(

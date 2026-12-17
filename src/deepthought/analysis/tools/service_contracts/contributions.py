@@ -61,7 +61,15 @@ reads a document. A framework plugin that renames fields gives
 declaration of the repository the type extends, as the index resolves
 them): it returns the members the language plugin read, with the names
 the framework's serializer gives them (leaving out one whose name it
-cannot tell); renames apply in the order the plugins loaded.
+cannot tell); renames apply in the order the plugins loaded. A framework
+plugin whose serializer builds fields the language does not declare as
+fields gives ``declare(tree, content, line, sending, resolve)``,
+returning more ``[(member, line, name, file)]``, where ``file`` is the
+file declaring the member when that is not the type's own (a field
+another class declares), else None. ``resolve(node)``, for a name node
+of the type's file, gives ``(file, tree, content, line, resolve)`` of
+each declaration of the repository the index resolves it to (with the
+same function for that declaration's file).
 
 ``ROUTE_PAYLOADS``: a ``RoutePayloads`` for a framework whose routes say
 the types of their request body and reply in code: ``framework``, the
@@ -138,6 +146,7 @@ class WireNames:
     members: Callable | None = None
     fold_case: bool = False
     rename: Callable | None = None
+    declare: Callable | None = None
 
 
 @dataclass(frozen=True)
