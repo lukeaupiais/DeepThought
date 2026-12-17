@@ -10,6 +10,7 @@ from copy import deepcopy
 import json
 import logging
 import math
+import os
 import re
 from pathlib import Path
 from threading import Lock
@@ -69,29 +70,49 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
             verified=before,
         )
 
+    def in_child(name):
+        """Start ``supplemental(name)`` in a forked child of its own."""
+        from ..common.tool_processes import fork_analysis
+
+        async def run():
+            from ..analysis.engine import code_trace
+
+            code_trace.forked()
+            own = []
+            extra = await asyncio.to_thread(supplemental, name, own)
+            return extra, own[0]
+
+        return fork_analysis(run)
+
     def start_others():
         import gc
 
-        from ..common.tool_processes import (
-            affordable_children,
-            fork_analysis,
-            tool_processes,
-        )
+        from ..common.tool_processes import affordable_children, tool_processes
 
         later = list(additional_tools[: max(0, tool_processes() - 1)])
         for name in later[: affordable_children(len(later))]:
-
-            async def run(name=name):
-                from ..analysis.engine import code_trace
-
-                code_trace.forked()
-                own = []
-                extra = await asyncio.to_thread(supplemental, name, own)
-                return extra, own[0]
-
-            forked[name] = fork_analysis(run)
+            forked[name] = in_child(name)
         if forked:
             gc.unfreeze()
+
+    def alone(name):
+        """(preparation, output) of a tool the others did not start, made
+        in a child of its own when outputs are kept: the code a tool runs
+        here would count for every tool after it (the process's history,
+        ``code_trace``), so a change to one tool's code would run every later
+        one again. None when the child was stopped by a signal."""
+        import gc
+
+        from . import REUSE_VARIABLE
+
+        if os.environ.get(REUSE_VARIABLE, "1") == "0":
+            return None
+        child = in_child(name)
+        gc.unfreeze()
+        try:
+            return child.result()
+        finally:
+            child.stop()
 
     from ..analysis.adapters.languages.typescript import modules as ts_modules
 
@@ -123,7 +144,10 @@ def _prepare_tools(scenario, workspace, registry, access, additional_tools):
             # one is needed at once).
             held = []
             for name in additional_tools:
-                found = forked[name].result() if name in forked else None
+                if name in forked:
+                    found = forked[name].result()
+                else:
+                    found = alone(name)
                 if found is None:
                     # Not forked, or stopped by a signal (most likely the
                     # kernel, for memory): run here, alone.

@@ -6,6 +6,7 @@ from hashlib import sha256
 import importlib.util
 import json
 import os
+import tempfile
 from pathlib import Path
 import sys
 import unittest
@@ -258,7 +259,7 @@ class SideBySideToolTests(unittest.TestCase):
         access = reference_tool_access("tree")
         tools = ("data-contracts", "components")
 
-        def outputs(processes):
+        def outputs(processes, reuse="0"):
             forks = []
             fork = tool_processes.fork_analysis
 
@@ -268,7 +269,15 @@ class SideBySideToolTests(unittest.TestCase):
                 return fork(analyze)
 
             with (
-                patch.dict(os.environ, {"DEEPTHOUGHT_TOOL_PROCESSES": processes}),
+                tempfile.TemporaryDirectory() as cache,
+                patch.dict(
+                    os.environ,
+                    {
+                        "DEEPTHOUGHT_TOOL_PROCESSES": processes,
+                        "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS": reuse,
+                        "DEEPTHOUGHT_CACHE": cache,
+                    },
+                ),
                 patch.object(tool_processes, "fork_analysis", counted),
                 # Room for every child, whatever this machine has free.
                 patch.object(
@@ -292,8 +301,14 @@ class SideBySideToolTests(unittest.TestCase):
 
         serial, serial_names, serial_forks = outputs("1")
         side_by_side, names, forks = outputs("3")
+        # With outputs kept, each later tool runs in a child of its own even
+        # one at a time: what one runs must not count for the next.
+        alone, alone_names, alone_forks = outputs("1", reuse="1")
         self.assertEqual((serial_forks, forks), ([], [True, True]))
+        self.assertEqual(alone_forks, [True, True])
         self.assertEqual(names, serial_names)
+        self.assertEqual(alone_names, serial_names)
+        self.assertEqual(serial, alone)
         self.assertEqual(
             [p["provenance"]["tool"]["name"] for p in side_by_side],
             ["tree-sitter", "data-contracts", "components"],
