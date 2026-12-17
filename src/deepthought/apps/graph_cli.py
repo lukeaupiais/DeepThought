@@ -647,7 +647,7 @@ def parser():
     return p
 
 
-def index_scip(args, directory):
+def index_scip(args, directory, packages=None):
     """Run the pinned SCIP indexers over an ``index`` run's files.
 
     Every run does this, whatever its tools. Returns the ``index_workspace``
@@ -674,6 +674,7 @@ def index_scip(args, directory):
             include=args.include,
             exclude=args.exclude,
             timeout=getattr(args, "indexer_timeout", None),
+            packages_directory=packages,
         )
     except IndexerFailure as failure:
         _report_coverage(failure.report)
@@ -742,7 +743,7 @@ def _report_coverage(report):
 
 async def execute(args):
 
-    scip_report, scip_indexes, scratch = None, [], None
+    scip_report, scip_indexes, scratch, packages = None, [], None, None
     if args.command == "index":
         from ..common.scratch import make_directory, remove_abandoned
 
@@ -752,15 +753,19 @@ async def execute(args):
         directory = args.scip_output_dir
         if directory is None:
             directory = scratch = make_directory("deepthought-scip-")
+        # The packages the indexers install serve the run's other tools.
+        packages = make_directory("deepthought-packages-")
         try:
-            scip_report, scip_indexes = index_scip(args, directory)
+            scip_report, scip_indexes = index_scip(args, directory, packages)
         except BaseException:
             _remove(scratch)
+            _remove(packages)
             raise
     try:
-        return await _execute(args, scip_report, scip_indexes)
+        return await _execute(args, scip_report, scip_indexes, packages)
     finally:
         _remove(scratch)
+        _remove(packages)
 
 
 class _Spilled:
@@ -789,7 +794,7 @@ def _remove(directory):
         shutil.rmtree(directory, ignore_errors=True)
 
 
-async def _execute(args, scip_report, scip_indexes):
+async def _execute(args, scip_report, scip_indexes, packages=None):
     from ..storage.graph.connection import Neo4jConnectionManager
 
     config = connection_settings()
@@ -878,8 +883,10 @@ async def _execute(args, scip_report, scip_indexes):
                 options = (
                     {"previous": earlier, "scip_indexes": scip_indexes}
                     if name == "tree-sitter"
+                    else {"scip_indexes": scip_indexes, "packages_directory": packages}
+                    if name == "service-contracts"
                     else {"scip_indexes": scip_indexes}
-                    if name in ("data-contracts", "service-contracts")
+                    if name == "data-contracts"
                     else {}
                 )
                 try:

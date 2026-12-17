@@ -2357,16 +2357,11 @@ def _prepared_packages(root, directory, environ, timeout):
     """The workspace's packages for scip-typescript, installed once per
     ``directory`` (see
     ``deepthought.analysis.adapters.languages.typescript.dependencies``)."""
-    from deepthought.analysis.adapters.languages.typescript.dependencies import prepare
+    from deepthought.analysis.adapters.languages.typescript.dependencies import (
+        prepare_once,
+    )
 
-    record = directory / "typescript-packages.json"
-    if record.is_file():
-        return json.loads(record.read_text())
-    target = directory / "typescript-packages"
-    target.mkdir(parents=True, exist_ok=True)
-    prepared = prepare(root, target, environ=environ, timeout=timeout)
-    record.write_text(json.dumps(prepared))
-    return prepared
+    return prepare_once(root, directory, environ=environ, timeout=timeout)
 
 
 def _prepared_python(root, directory, environ, timeout):
@@ -3157,6 +3152,7 @@ def index_workspace(
     project_name=None,
     timeout=None,
     environ=None,
+    packages_directory=None,
 ):
     """Run every pinned indexer the languages need; report coverage per file.
 
@@ -3181,6 +3177,18 @@ def index_workspace(
     present = {language for language in sources.values()}
     if timeout is None:
         timeout = indexer_timeout(len(sources), environ)
+    if packages_directory is not None:
+        # The caller keeps the installed packages for its other tools.
+        return _index_workspace(
+            root,
+            directory,
+            sources,
+            present,
+            project_name,
+            timeout,
+            environ,
+            str(packages_directory),
+        )
     with scratch_directories.temporary_directory("deepthought-packages-") as packages:
         return _index_workspace(
             root, directory, sources, present, project_name, timeout, environ, packages
@@ -3999,6 +4007,7 @@ def index_for_analysis(
     exclude=None,
     environ=None,
     timeout=None,
+    packages_directory=None,
 ):
     """Run the pinned indexers for one analysis and ingest what they wrote.
 
@@ -4014,7 +4023,12 @@ def index_for_analysis(
     if not chosen:
         return None, []
     report = index_workspace(
-        workspace, output_directory, languages=chosen, environ=environ, timeout=timeout
+        workspace,
+        output_directory,
+        languages=chosen,
+        environ=environ,
+        timeout=timeout,
+        packages_directory=packages_directory,
     )
     # A Go call graph started early runs in the room this process leaves
     # it: it finishes before the ingest below grows the process.

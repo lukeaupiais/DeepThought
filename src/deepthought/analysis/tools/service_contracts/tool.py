@@ -4010,10 +4010,14 @@ def _config_paths(root, names):
     return found
 
 
-def _script_constants(root, sources):
+def _script_constants(root, sources, packages_directory=None):
     """The repository's scripts with the TypeScript compiler's facts about
     them (``ts_facts``: string values of names, and how imports resolve)
-    and the globals angular.json defines for them."""
+    and the globals angular.json defines for them. With a
+    ``packages_directory``, the facts are read in the copy of the workspace
+    its packages are installed into (``prepare_once``), so the compiler
+    types what library declarations give; the copy's files are the
+    workspace's, at the same relative paths."""
     scripts = {
         coverage.file: (tree, content, coverage.language)
         for coverage, content, tree in sources
@@ -4028,11 +4032,16 @@ def _script_constants(root, sources):
         except OSError:
             continue
         defines.extend(angular_defines(path, content))
+    facts_root = root
+    if packages_directory is not None:
+        prepared = js_dependencies.prepare_once(root, packages_directory)
+        if prepared["status"] in ("installed", "partial"):
+            facts_root = Path(prepared["root"])
     facts = ts_facts.collect(
-        root,
+        facts_root,
         list(scripts),
         defines,
-        unbuilt=js_dependencies.unbuilt_entries(root, built_too=True),
+        unbuilt=js_dependencies.unbuilt_entries(facts_root, built_too=True),
         stand_ins=stand_in_configs(root),
         sent_members=_reply_members(),
     )
@@ -7374,11 +7383,16 @@ class ServiceContractTool(AnalysisTool):
         file_patterns=None,
         skip_patterns=None,
         scip_indexes=(),
+        packages_directory=None,
     ):
         """``scip_indexes`` are pairs of an ingested SCIP index and its
         receipt digest, as the tree-sitter tool takes them: the names in a
         FastAPI handler's annotations resolve through them to the types its
-        route carries."""
+        route carries. ``packages_directory`` is where the run installs the
+        workspace's JavaScript and TypeScript packages once (the SCIP
+        indexers' install, ``dependencies.prepare_once``): the TypeScript
+        compiler's facts are read with them installed."""
+        self._packages_directory = packages_directory
         # The TypeScript compiler's values serve the folders of this run.
         with contextlib.ExitStack() as stack:
             self._compiler_stack = stack
@@ -7488,7 +7502,12 @@ class ServiceContractTool(AnalysisTool):
             )
         # The TypeScript compiler's facts and Jelly's client calls need only
         # the sources: their programs run while the readers below go on.
-        scripts_early = Background(_script_constants, root, sources)
+        scripts_early = Background(
+            _script_constants,
+            root,
+            sources,
+            getattr(self, "_packages_directory", None),
+        )
         library_calls_early = Background(_library_calls, root, result, sources)
         # Java constants other classes name (Queues.NAME), by qualified class;
         # a class declared in two files gives none.
