@@ -734,6 +734,12 @@ def create_server(instructions=None):
         from ..planning import loop as plan_loop
 
         try:
+            if intent and not plan and not repository_id:
+                # One repository in the database: open the plan on it.
+                repository_id, newest = (
+                    await ctx.request_context.lifespan_context.sole_snapshot()
+                )
+                snapshot_id = snapshot_id or newest
             reply = await plan_loop.edit_plan(
                 ctx.request_context.lifespan_context,
                 plan=plan,
@@ -1435,9 +1441,9 @@ def create_server(instructions=None):
 
         @server.tool(description=GUIDE)
         async def queryGraph(
-            repository_id: str,
-            snapshot_id: str,
             ctx: Context,
+            repository_id: str | None = None,
+            snapshot_id: str | None = None,
             query: str = "",
             parameters: dict | None = None,
             max_elements: Annotated[int, Field(ge=1, le=100)] = 20,
@@ -1474,9 +1480,20 @@ def create_server(instructions=None):
             writes the rows as short sentences with a closing coverage line;
             "json" returns status, items, returned and truncated. ``outline``
             and ``uses`` answer the two navigation questions as text
-            (``navigation``), without a query.
+            (``navigation``), without a query. ``snapshot_id`` left out
+            reads the repository's newest complete snapshot, and
+            ``repository_id`` may be left out too when the database holds
+            one repository.
             """
             service = ctx.request_context.lifespan_context
+            if not repository_id:
+                repository_id, newest = await service.sole_snapshot()
+                snapshot_id = snapshot_id or newest
+            elif not snapshot_id:
+                listed = await service.list_snapshots(repository_id, limit=1)
+                if not listed["items"]:
+                    raise ValueError(f"no complete snapshot of {repository_id}")
+                snapshot_id = listed["items"][0]["snapshot_id"]
             if outline or uses:
                 from ..query import navigation
 

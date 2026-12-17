@@ -19,7 +19,6 @@ from uuid import uuid4
 
 import deepthought
 
-
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "evals/fixtures/tree_sitter_declarations"
 PACK = ROOT / "evals/scenarios/tree_sitter/declarations.json"
@@ -403,6 +402,20 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             # JSON rows keep their structured content.
                             self.assertEqual(
                                 rows.structuredContent["items"],
+                                [{"count": len(self.expected)}],
+                            )
+                            # Without a snapshot id, the repository's newest
+                            # complete snapshot is read.
+                            newest = await session.call_tool(
+                                "queryGraph",
+                                {
+                                    "repository_id": self.repo,
+                                    "query": "MATCH (n:Symbol) RETURN count(n) AS count",
+                                    "parameters": {},
+                                },
+                            )
+                            self.assertEqual(
+                                newest.structuredContent["items"],
                                 [{"count": len(self.expected)}],
                             )
                             spoken = await session.call_tool(

@@ -993,6 +993,39 @@ class GraphQueryService:
             freshness["files_listed_truncated"] = True
         return freshness
 
+    async def sole_snapshot(self, timeout=5):
+        """The repository and newest complete snapshot when the database
+        holds complete snapshots of exactly one repository, so callers can
+        leave both out. With none or several, a ``ValueError`` says which
+        repositories there are to choose from."""
+        from neo4j import Query
+
+        async with self.driver.session(
+            database=self.database, default_access_mode="READ"
+        ) as session:
+            result = await session.run(
+                Query(
+                    "MATCH (s:AnalysisSnapshot {status:'complete'}) "
+                    "WITH s.repo_url AS repo, s ORDER BY s.completed_at DESC, "
+                    "s.snapshot_id "
+                    "RETURN repo, collect(s.snapshot_id)[0] AS snapshot "
+                    "ORDER BY repo LIMIT 6",
+                    timeout=timeout,
+                )
+            )
+            rows = [(r["repo"], r["snapshot"]) async for r in result]
+        if len(rows) == 1:
+            return rows[0]
+        if not rows:
+            raise ValueError("the database holds no complete snapshot")
+        raise ValueError(
+            "the database holds several repositories; give repository_id and "
+            "snapshot_id (one of: "
+            + ", ".join(f"{repo} {snap}" for repo, snap in rows[:5])
+            + (", ..." if len(rows) > 5 else "")
+            + ")"
+        )
+
     async def list_snapshots(
         self,
         repo_url,
