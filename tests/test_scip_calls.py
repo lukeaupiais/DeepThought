@@ -1148,6 +1148,45 @@ class ScipCallTests(unittest.TestCase):
             ("ambiguous", "multiple_declarations", 2),
         )
 
+    def test_a_property_written_as_shorthand_runs_the_name_it_holds(self):
+        # A factory returns { end }: the index defines the property where
+        # the same text also uses the local const, and a caller elsewhere
+        # resolves to the property. The call runs the const's function.
+        (self.root / "dal.ts").write_text(
+            "export const dal = () => {\n"
+            "  const end = () => 1;\n"
+            "  return { end };\n"
+            "};\n"
+        )
+        (self.root / "use.ts").write_text(
+            'import { dal } from "./dal";\nexport const run = () => dal().end();\n'
+        )
+        prop = "scip-typescript npm demo 1 `dal.ts`/end0:"
+        ingested = self.index(
+            "shorthand",
+            "scip-typescript",
+            [
+                (
+                    "dal.ts",
+                    [
+                        (1, "end", "local 1", True, 0),
+                        (2, "end", prop, True, 0),
+                        (2, "end", "local 1", False, 0),
+                    ],
+                ),
+                ("use.ts", [(1, "end", prop, False, 0)]),
+            ],
+            2,
+        )
+        result = analyze_repository(
+            self.root, repository_id="r", languages=("typescript",)
+        )
+        binding = scip_calls.bind_calls(result, [ingested], self.root)
+        rows = [r for r in self.targets(result, binding) if r[1] == "dal().end"]
+        self.assertEqual(
+            [r[:4] for r in rows], [("use.ts", "dal().end", "linked", ("dal.end", 2))]
+        )
+
     def test_pyright_external_and_non_declaration_answers(self):
         (self.root / "m.py").write_text(PY_MODULE)
         (self.root / "c.py").write_text(

@@ -7239,15 +7239,73 @@ def _script_module_constants(result, script_trees):
         for file, content, tree in script_trees
     }
     found = {file: dict(values) for file, values in declared.items() if values}
+    stars = _script_star_exports(script_trees)
+
+    def exported(file, seen=()):
+        """A module's constants with those of the modules it re-exports
+        whole (``export * from "./m"``)."""
+        values = dict(declared.get(file, {}))
+        for target in stars.get(file, ()):
+            if target not in seen and len(seen) < 8:
+                for key, text in exported(target, (*seen, file)).items():
+                    values.setdefault(key, text)
+        return values
+
     for (file, local), entries in name_bindings(result).names.items():
         if file not in declared or local in declared[file] or len(entries) != 1:
             continue
         name, targets = entries[0]
         if name is None or len(targets) != 1:
             continue
-        text = declared.get(targets[0], {}).get(name)
+        source = exported(targets[0])
+        text = source.get(name)
         if text is not None:
             found.setdefault(file, {})[local] = text
+        # An imported enum brings its string members.
+        for key, text in source.items():
+            if key.startswith(name + "."):
+                found.setdefault(file, {})[local + key[len(name) :]] = text
+    return found
+
+
+def _script_star_exports(script_trees):
+    """{file: [file]}: the project modules each script module re-exports
+    whole with ``export * from "./relative"``."""
+    files = {file for file, _, _ in script_trees}
+    found = {}
+    for file, content, tree in script_trees:
+        if b"export *" not in content:
+            continue
+        for node in tree.root_node.named_children:
+            if node.type != "export_statement" or node.child_by_field_name(
+                "declaration"
+            ):
+                continue
+            if any(
+                c.type in ("export_clause", "namespace_export")
+                for c in node.named_children
+            ):
+                continue
+            source = node.child_by_field_name("source")
+            spec = (
+                content[source.start_byte + 1 : source.end_byte - 1].decode(
+                    "utf-8", "replace"
+                )
+                if source is not None
+                else ""
+            )
+            if not spec.startswith("."):
+                continue
+            base = posixpath.normpath(posixpath.join(posixpath.dirname(file), spec))
+            stem = re.sub(r"\.(?:js|mjs|cjs|jsx)$", "", base)
+            for candidate in (
+                base,
+                *(stem + ext for ext in (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs")),
+                *(f"{base}/index{ext}" for ext in (".ts", ".tsx", ".js", ".jsx")),
+            ):
+                if candidate in files:
+                    found.setdefault(file, []).append(candidate)
+                    break
     return found
 
 

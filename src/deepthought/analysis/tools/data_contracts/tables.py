@@ -13822,6 +13822,26 @@ def script_string_constants(root, content):
     for node in root.named_children:
         if node.type == "export_statement":
             node = node.child_by_field_name("declaration") or node
+        if node.type == "enum_declaration":
+            # The string members of a top-level enum, as "Enum.Member".
+            enum = node.child_by_field_name("name")
+            body = node.child_by_field_name("body")
+            if enum is None or body is None:
+                continue
+            for member in body.named_children:
+                if member.type != "enum_assignment":
+                    continue
+                key = member.child_by_field_name("name")
+                text = _script_string(member.child_by_field_name("value"), content)
+                if key is None or not text:
+                    continue
+                name = f"{_text(enum, content)}.{_text(key, content).strip(chr(34) + chr(39))}"
+                if name in seen:
+                    found.pop(name, None)
+                else:
+                    found[name] = text
+                seen.add(name)
+            continue
         if node.type != "lexical_declaration" or not any(
             c.type == "const" for c in node.children
         ):
@@ -13885,11 +13905,23 @@ def _script_declares(scope, name, content):
 
 def _script_constant(node, content, constants):
     """The text of the module-level string constant an identifier names,
-    when no function or class around it declares that name too."""
-    if not constants or node is None or node.type != "identifier":
+    or of the string member of a module-level enum (``Enum.Member``), when
+    no function or class around it declares that name too."""
+    if not constants or node is None:
         return None
-    name = _text(node, content)
-    text = constants.get(name)
+    if node.type == "member_expression":
+        obj = node.child_by_field_name("object")
+        prop = node.child_by_field_name("property")
+        if obj is None or prop is None or obj.type != "identifier":
+            return None
+        text = constants.get(f"{_text(obj, content)}.{_text(prop, content)}")
+        node = obj
+        name = _text(obj, content)
+    elif node.type == "identifier":
+        name = _text(node, content)
+        text = constants.get(name)
+    else:
+        return None
     if text is None:
         return None
     up = node.parent
@@ -14038,6 +14070,13 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
         if node.type == "member_expression":
             prop = _text(node.child_by_field_name("property"), content)
             return prop in ("knex", "#knex") or prop in fields
+        if node.type == "binary_expression" and _text(
+            node.child_by_field_name("operator"), content
+        ) in ("||", "??"):
+            # (trx || db): either side is what the query runs on.
+            return instance(node.child_by_field_name("left")) or instance(
+                node.child_by_field_name("right")
+            )
         return False
 
     # Parameters of callbacks passed to K.transaction(...).
