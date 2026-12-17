@@ -21,8 +21,18 @@ method name, or, when the class handles the route (the action is DRF's
 own), the one the HTTP method and path give (``GET`` on a path ending in a
 placeholder is ``retrieve``, else ``list``; ``POST`` create; ``PUT``
 update; ``PATCH`` partial_update). An action the view overrides is read
-only when the override hands on to its base's (``super().list(...)``),
-since another body may reply with anything; other methods are not read.
+this way when the override hands on to its base's (``super().list(...)``).
+
+Any other handler method (an override with a body of its own, an
+``APIView``'s ``get``/``post``, a custom action) is read from that body
+(https://www.django-rest-framework.org/api-guide/serializers/): a
+serializer built with the request's data (``S(data=request.data)``,
+``S(instance, data=request.data)``) reads the request, and one whose
+``.data`` the method returns in a ``rest_framework.response.Response``
+replies with it; handed to ``self.get_paginated_response(s.data)``, the
+page holds it under ``results``. ``self.get_serializer(...)`` builds the
+``serializer_class``. A name counts when the method binds it only to
+such calls.
 
 A ``list`` reply is paginated when the view's ``pagination_class`` (or a
 base's) names a class, else when the settings' ``REST_FRAMEWORK`` dict
@@ -273,8 +283,9 @@ def _payloads(references, trees, route, definitions):
     }
     if method is not None:
         name = text(method.child_by_field_name("name"), content)
-        if name in actions and not _hands_on(method, name, content):
-            return [], 0
+        if name not in actions or not _hands_on(method, name, content):
+            # A body of its own: the serializers it builds.
+            return _built(_View(references, trees), file, view_node, method), 0
     actions &= _REPLIES
     if not actions:
         return [], 0
@@ -308,6 +319,135 @@ def _payloads(references, trees, route, definitions):
             if action in _READS:
                 found.append(("request", serializer, None, None, None))
     return list(dict.fromkeys(found)), 0
+
+
+def _built(view, file, view_node, method):
+    """The payloads a handler method's own body gives: a serializer built
+    with the request's data (``S(data=request.data)``, also with an
+    instance first) reads the request; one whose ``.data`` the method
+    returns in a ``Response`` replies with it, and one handed to
+    ``self.get_paginated_response`` replies under ``results``.
+    ``self.get_serializer(...)`` builds the view's ``serializer_class``."""
+    content = view.trees[file][0]
+    parameters = [
+        p
+        for p in method.child_by_field_name("parameters").named_children
+        if p.type in ("identifier", "typed_parameter", "default_parameter")
+    ]
+    request = None
+    if len(parameters) > 1:
+        first = parameters[1]
+        if first.type != "identifier":
+            first = next(
+                (c for c in first.named_children if c.type == "identifier"), None
+            )
+        request = None if first is None else text(first, content)
+    calls, bound, returns = [], {}, []
+    stack = [method.child_by_field_name("body")]
+    while stack:
+        node = stack.pop()
+        if node is None or node.type in (
+            "function_definition",
+            "class_definition",
+            "lambda",
+        ):
+            continue
+        if node.type == "call":
+            calls.append(node)
+        elif node.type == "return_statement" and node.named_children:
+            returns.append(node.named_children[0])
+        elif node.type == "assignment":
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if left is not None and left.type == "identifier" and right is not None:
+                bound.setdefault(text(left, content), []).append(right)
+        stack.extend(node.named_children)
+
+    def serializers(call):
+        """The serializer classes the call ``call`` builds."""
+        if call is None or call.type != "call":
+            return ()
+        function = call.child_by_field_name("function")
+        if function is None:
+            return ()
+        if (
+            function.type == "attribute"
+            and text(function.child_by_field_name("object"), content) == "self"
+            and text(function.child_by_field_name("attribute"), content)
+            == "get_serializer"
+        ):
+            where = view.lookup(
+                file, view_node, "serializer_class", "get_serializer_class"
+            )
+            if where is None or where[1] is None:
+                return ()
+            where_file, value = where
+            if value.type not in ("identifier", "attribute"):
+                return ()
+            classes = view.reader.classes(where_file, value) or ()
+        elif function.type in ("identifier", "attribute"):
+            classes = view.reader.classes(file, function) or ()
+        else:
+            return ()
+        return tuple(c for c in classes if view.is_serializer(c))
+
+    def built(node):
+        """The serializer classes the expression ``node`` holds: a call
+        building one, or a name the method binds only to such calls."""
+        if node is None:
+            return ()
+        if node.type == "identifier":
+            values = bound.get(text(node, content), ())
+            found = [serializers(v) for v in values]
+            return () if not all(found) else tuple(c for f in found for c in f)
+        return serializers(node)
+
+    def data_of(node):
+        """The serializers whose ``.data`` the expression ``node`` is."""
+        if node is None or node.type != "attribute":
+            return ()
+        if text(node.child_by_field_name("attribute"), content) != "data":
+            return ()
+        return built(node.child_by_field_name("object"))
+
+    found = []
+    for call in calls:
+        keywords = _keywords(call, content)
+        given = keywords.get("data")
+        if (
+            request is not None
+            and given is not None
+            and given.type == "attribute"
+            and text(given, content) == request + ".data"
+        ):
+            found += [("request", c, None, None, None) for c in serializers(call)]
+    for value in returns:
+        if value.type != "call":
+            continue
+        function = value.child_by_field_name("function")
+        arguments = value.child_by_field_name("arguments")
+        first = next(
+            (
+                a
+                for a in (arguments.named_children if arguments else ())
+                if a.type not in ("comment", "keyword_argument")
+            ),
+            None,
+        )
+        if function is None or first is None:
+            continue
+        if (
+            function.type == "attribute"
+            and text(function.child_by_field_name("object"), content) == "self"
+            and text(function.child_by_field_name("attribute"), content)
+            == "get_paginated_response"
+        ):
+            found += [("response", c, None, None, (_PAGE,)) for c in data_of(first)]
+            continue
+        symbols = _symbols_at(view.references, file, function) or ()
+        if ("rest_framework.response", "Response") in symbols:
+            found += [("response", c, None, None, None) for c in data_of(first)]
+    return list(dict.fromkeys(found))
 
 
 def _paginated(view, file, view_node, method, content):
@@ -374,8 +514,10 @@ RULES = {
             "A Django REST framework view's create, update or partial_update "
             "action reads the request into this serializer: the class its "
             "serializer_class (or its @action's, or a base view's) names, "
-            "deriving from rest_framework.serializers; a scip-python index "
-            "resolves each name and base.",
+            "or, in a handler's own body, the class it builds with the "
+            "request's data (S(data=request.data)); the class derives from "
+            "rest_framework.serializers; a scip-python index resolves each "
+            "name and base.",
         )
     ),
     "response": register_rule(
@@ -385,8 +527,10 @@ RULES = {
             "A Django REST framework view's list, retrieve, create, update or "
             "partial_update action replies with this serializer's data "
             "(a paginated list under results): the class its "
-            "serializer_class names; a scip-python index resolves each name "
-            "and base.",
+            "serializer_class names, or, in a handler's own body, the class "
+            "whose .data it returns in a rest_framework Response (or hands "
+            "to get_paginated_response); a scip-python index resolves each "
+            "name and base.",
         )
     ),
 }
