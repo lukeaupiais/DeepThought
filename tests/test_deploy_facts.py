@@ -336,6 +336,77 @@ class DeployFactsTests(unittest.TestCase):
         # Next to a kustomization that does not list it: its own manifest.
         self.assertFalse(facts.tool_input("k8s/base/job.yaml"))
 
+    def test_kustomization_reading_files_its_user_creates_renders(self):
+        # The generators read files kept out of the repository: they read
+        # as empty, and the replacement copying a value out of one is left
+        # out, so the objects still render.
+        _write(
+            self.root,
+            {
+                "k8s/kustomization.yaml": (
+                    "resources: [deployment.yaml]\n"
+                    "configMapGenerator:\n- name: settings\n  envs: [.env]\n"
+                    "secretGenerator:\n- name: secrets\n  envs: [.secrets]\n"
+                    "replacements:\n- source:\n    kind: ConfigMap\n"
+                    "    name: settings\n    fieldPath: data.VERSION\n"
+                    "  targets:\n  - select: {kind: Deployment, name: web}\n"
+                    "    fieldPaths: [spec.template.spec.containers.0.image]\n"
+                    "    options: {delimiter: ':', index: 1}\n"
+                ),
+                "k8s/deployment.yaml": (
+                    "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n"
+                    "  name: web\nspec:\n  template:\n    spec:\n"
+                    "      containers:\n      - name: web\n"
+                    "        image: registry.example/web:latest\n"
+                ),
+            },
+        )
+        facts = deploy_facts.collect(self.root)
+        self.assertEqual(facts.errors, [])
+        (rendering,) = facts.renderings
+        self.assertEqual(rendering.stand_ins, ("k8s/.env", "k8s/.secrets"))
+        self.assertTrue(rendering.dropped_replacements)
+        kinds = sorted(d["kind"] for d in rendering.documents)
+        self.assertEqual(kinds, ["ConfigMap", "Deployment", "Secret"])
+        self.assertTrue(facts.tool_input("k8s/deployment.yaml"))
+
+    def test_kustomization_missing_a_file_keeps_replacements_it_can_apply(self):
+        _write(
+            self.root,
+            {
+                "k8s/kustomization.yaml": (
+                    "resources: [deployment.yaml]\n"
+                    "configMapGenerator:\n- name: settings\n  envs: [.env]\n"
+                    "  literals: [VERSION=2]\n"
+                    "replacements:\n- source:\n    kind: ConfigMap\n"
+                    "    name: settings\n    fieldPath: data.VERSION\n"
+                    "  targets:\n  - select: {kind: Deployment, name: web}\n"
+                    "    fieldPaths: [spec.template.spec.containers.0.image]\n"
+                    "    options: {delimiter: ':', index: 1}\n"
+                ),
+                "k8s/deployment.yaml": (
+                    "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n"
+                    "  name: web\nspec:\n  template:\n    spec:\n"
+                    "      containers:\n      - name: web\n"
+                    "        image: registry.example/web:latest\n"
+                ),
+            },
+        )
+        facts = deploy_facts.collect(self.root)
+        (rendering,) = facts.renderings
+        self.assertEqual(rendering.stand_ins, ("k8s/.env",))
+        self.assertFalse(rendering.dropped_replacements)
+        (deployment,) = [d for d in rendering.documents if d["kind"] == "Deployment"]
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(container["image"], "registry.example/web:2")
+
+    def test_kustomization_missing_a_resource_outside_stand_ins_is_reported(self):
+        # Only files under the repository stand in: a resource above it
+        # still fails.
+        _write(self.root, {"k8s/kustomization.yaml": "resources: [../../x.yaml]\n"})
+        facts = deploy_facts.collect(self.root)
+        self.assertEqual([(d, t) for d, t, _ in facts.errors], [("k8s", "kustomize")])
+
     def test_unrenderable_descriptions_are_reported(self):
         _write(
             self.root,

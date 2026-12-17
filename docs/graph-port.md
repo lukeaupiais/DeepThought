@@ -2777,6 +2777,19 @@ objects, templates and traced fields are read as usual; the values the user
 would give are empty. It is not a diagnostic, since no values exist to
 render it with.
 
+A kustomization that does not render from the checkout because a file it
+reads is missing (a generator's `envs` or `files` its user creates and
+keeps out of the repository, such as `.env`, `.secrets` or TLS keys) is
+rendered again with each file missing under the repository, in a directory
+that exists, read as empty. When a replacement then fails because the value
+it copies was in such a file, it is rendered once more with its
+replacements left out (the fields they would set keep their committed
+values). The rendering records `stand_ins` and `dropped_replacements`, and
+the scan names the kustomization under `stand_in_rendered`; like
+`lint_rendered`, it is not a diagnostic, since the files exist only where
+the user deploys. A kustomization that still fails (a resource outside the
+repository, a missing directory) stays unrendered with its diagnostic.
+
 A chart is rendered for Helm's default Kubernetes release (v1.20.0 in a
 library build), unless its `kubeVersion` excludes that release: then for
 the first later minor release it accepts, as `helm template --kube-version`
