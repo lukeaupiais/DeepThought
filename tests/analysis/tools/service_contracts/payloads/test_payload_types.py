@@ -150,3 +150,69 @@ class PayloadTypeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+EXPRESS = {
+    "package.json": json.dumps({"dependencies": {"express": "4"}}),
+    "tsconfig.json": json.dumps({"compilerOptions": {"strict": True}}),
+    "src/types.ts": (
+        "export interface Item { id: string; name: string; }\n"
+        "export interface Report { count: number; }\n"
+    ),
+    "src/items.ts": "import { Item } from './types';\n"
+    "export async function loadItems(): Promise<Item[]> { return []; }\n",
+    "src/server.ts": (
+        "import express from 'express';\n"
+        "import { Item, Report } from './types';\n"
+        "import { loadItems } from './items';\n"
+        "const app = express();\n"
+        "app.get('/items', async (req, res) => {\n"
+        "  const items = await loadItems();\n"
+        "  res.json(items);\n"
+        "});\n"
+        "app.get('/report', (req, res) => {\n"
+        "  const report: Report = { count: 1 };\n"
+        "  res.status(200).send(report);\n"
+        "});\n"
+        "app.get('/text', (req, res) => {\n"
+        "  const res2 = { json: (x: Item) => x };\n"
+        "  res2.json({ id: '1', name: 'a' });\n"
+        "  res.send('ok');\n"
+        "});\n"
+        "app.listen(3000);\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class ScriptReplyTests(unittest.TestCase):
+    def test_inline_handlers_carry_what_their_reply_object_sends(self):
+        # The value a handler sends through the reply object its router
+        # library gives it, typed by the compiler (a written type, or one
+        # inferred through an awaited call); another object's json() and a
+        # plain string carry nothing.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in EXPRESS.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        found = sorted(
+            (
+                r.properties["line"],
+                r.target_match["qualified_name"].split("::")[2],
+                r.properties["direction"],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "CARRIES" and "via" not in r.properties
+        )
+        self.assertEqual(
+            found,
+            [
+                (5, "Item", "response", "service-contracts.script-reply-sent"),
+                (9, "Report", "response", "service-contracts.script-reply-sent"),
+            ],
+        )

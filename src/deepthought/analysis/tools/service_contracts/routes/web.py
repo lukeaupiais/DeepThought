@@ -32,6 +32,7 @@ from ..values.folding import (
     text,
 )
 from ..contributions import script_client_methods
+from .script_replies import reply_payloads
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
 from ..model import HttpRequest, HttpRoute, Unread
@@ -261,6 +262,10 @@ class _Context:
             self.unread.append(Unread(self.file, line, "route", "path_not_literal"))
             return
         full = join_paths(path)
+        if not payloads and handler_node is not None:
+            # An inline handler sending its reply through the reply object
+            # its router library gives it.
+            payloads = reply_payloads(handler_node, framework, self.content)
         site = (line, node.start_point.column, tuple(sorted(set(methods))), full)
         same = next(
             (

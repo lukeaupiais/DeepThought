@@ -50,7 +50,7 @@
 // `declare const NAME` without initializer takes the value the innermost
 // project around the file using it defines.
 //
-// Usage: node main.js TYPESCRIPT_MODULE ROOT DEFINES UNBUILT STAND_INS < files (one relative
+// Usage: node main.js TYPESCRIPT_MODULE ROOT DEFINES UNBUILT STAND_INS SENT < files (one relative
 // path a line)
 "use strict";
 
@@ -184,6 +184,13 @@ function configs() {
   walk(root);
   return found;
 }
+
+// Members whose value is sent (a router library's reply object's
+// json(body), or its body property assigned), as JSON {"methods": [...],
+// "properties": [...]}: argv[7]. Their values are typed as sent() reads.
+const sentMembers = JSON.parse(process.argv[7] || "{}");
+const SENT_METHODS = new Set(sentMembers.methods || []);
+const SENT_PROPERTIES = new Set(sentMembers.properties || []);
 
 // Only names resolve; nothing is emitted or type-checked in full, and no
 // @types package is loaded. Of the default library only ES5 and promises
@@ -1867,15 +1874,30 @@ function declaredTypes(checker, file, offset, out) {
   }
   // What a call sends: the data of `.emit(pattern, data)` and
   // `.send(pattern, data)` (a NestJS ClientProxy's), and what
-  // `JSON.stringify(value)` serializes (a kafkajs message's value). Which
-  // calls are a broker's is told where the sites are read (messaging.py).
+  // `JSON.stringify(value)` serializes (a kafkajs message's value), and the
+  // body a router library's reply object sends (SENT_METHODS,
+  // SENT_PROPERTIES). Which calls are a broker's, or a handler's reply
+  // object's, is told where the sites are read (messaging.py,
+  // script_replies.py).
   function sent(node) {
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) &&
+      SENT_PROPERTIES.has(node.left.name.text)
+    ) {
+      return node.right;
+    }
     if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) {
       return undefined;
     }
     const name = node.expression.name.text;
     if ((name === "emit" || name === "send") && node.arguments.length >= 2) {
       return node.arguments[1];
+    }
+    if (SENT_METHODS.has(name) && node.arguments.length >= 1) {
+      // A reply object's method sending its first argument: res.json(body).
+      return node.arguments[0];
     }
     const owner = node.expression.expression;
     if (
