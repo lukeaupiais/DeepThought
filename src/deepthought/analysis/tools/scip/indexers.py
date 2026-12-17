@@ -65,6 +65,9 @@ class IndexerSpec:
     # Dependency directories this language reads as inputs (TypeScript reads
     # installed types from node_modules); others skip them.
     reads_node_modules: bool = False
+    # The characters that end a line where the indexer counts lines, as a
+    # regular expression: its occurrence lines are counted the same way.
+    line_breaks: str = r"\r\n|[\r\n]"
 
     @property
     def profile(self):
@@ -95,6 +98,9 @@ INDEXERS = {
                 }
             ),
             reads_node_modules=True,
+            # The TypeScript scanner ends lines at the ECMAScript line
+            # terminators: CR, LF, CRLF, U+2028 and U+2029.
+            line_breaks=r"\r\n|[\r\n\u2028\u2029]",
         ),
         IndexerSpec(
             "scip-python",
@@ -122,6 +128,9 @@ INDEXERS = {
             "utf-8",
             frozenset({".go"}),
             frozenset({"go.mod", "go.sum", "go.work", "go.work.sum"}),
+            # go/token starts a line after each LF only; a CR or U+2028
+            # (inside a string literal) is a character of the line.
+            line_breaks=r"\n",
         ),
     )
 }
