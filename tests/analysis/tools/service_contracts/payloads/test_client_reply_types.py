@@ -211,6 +211,53 @@ class ScriptClientReplyTests(unittest.TestCase):
         )
 
 
+HANDLE_FILES = {
+    **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
+    "src/api.ts": (
+        "export interface Item { name: string; }\n"
+        "export interface Handle<T> { raw: Response; value(): Promise<T>; }\n"
+        "export interface Envelope<T> { data: T; status: number; }\n"
+        "export async function load(base: string): Promise<Handle<Item>> {\n"
+        "  const raw = await fetch(`${base}/items`);\n"
+        "  return { raw, value: () => raw.json() };\n"
+        "}\n"
+        "export async function wrapped(base: string): Promise<Envelope<Item>> {\n"
+        "  const res = await fetch(`${base}/items`);\n"
+        "  return res.json();\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    _ready("tree_sitter_go", "tree_sitter_typescript"), "grammars are not installed"
+)
+@needs_go
+@needs_typescript
+class HandleReplyTests(unittest.TestCase):
+    def test_a_handle_on_the_reply_yields_its_type_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, HANDLE_FILES)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        rule = "service-contracts.client-reply-return-type"
+        found = set(client_side(output))
+        # Handle holds T in no field (only value() returns it): the
+        # document is Item. Envelope holds T under data: Item stays there.
+        self.assertIn(("src/api.ts", "Handle", "response", None, rule), found)
+        self.assertIn(("src/api.ts", "Item", "response", None, rule), found)
+        self.assertIn(("src/api.ts", "Envelope", "response", None, rule), found)
+        self.assertIn(
+            (
+                "src/api.ts",
+                "Item",
+                "response",
+                "Envelope.data",
+                "service-contracts.ts-field-type",
+            ),
+            found,
+        )
+
+
 AWAITED_FILES = {
     **{k: v for k, v in TS_FILES.items() if not k.startswith("src/")},
     "src/api.ts": (
