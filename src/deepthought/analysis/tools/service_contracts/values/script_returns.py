@@ -169,6 +169,20 @@ def _runs_calls_only(statement):
     return True
 
 
+def _returns_early(statement):
+    """Whether a statement before the last one may ``return`` from the
+    function (a nested function's own ``return`` aside)."""
+    stack = [statement]
+    while stack:
+        node = stack.pop()
+        if node.type == "return_statement":
+            return True
+        if node.type in _FUNCTIONS + ("function_declaration", "class_declaration"):
+            continue
+        stack.extend(node.named_children)
+    return False
+
+
 def _returned(function):
     """The expression a function returns: its expression body, or the
     ``return`` ending a block in which only ``const`` declarations and
@@ -182,7 +196,7 @@ def _returned(function):
     statements = [c for c in body.named_children if c.type != "comment"]
     if not statements or statements[-1].type != "return_statement":
         return None
-    if not all(_runs_calls_only(statement) for statement in statements[:-1]):
+    if any(_returns_early(statement) for statement in statements[:-1]):
         return None
     values = [c for c in statements[-1].named_children if c.type != "comment"]
     return values[0] if len(values) == 1 else None

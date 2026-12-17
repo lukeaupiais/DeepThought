@@ -763,16 +763,18 @@ class Folder:
                 return None
             scope = self._scope_of(scope)
 
-    def parameter(self, node):
+    def parameter(self, node, reassigned=False):
         """(function, index, key) when the JavaScript/TypeScript identifier
         ``node`` names a parameter of its function that nothing in the
         function assigns again, else None. ``key`` is the property a
         destructured object parameter (``{ method, path }``) takes the name
-        from, None for a plain parameter."""
+        from, None for a plain parameter. With ``reassigned``, a parameter
+        the function writes again also counts (what it holds before the
+        writes: ``_parameter_start``)."""
         if self.language == "python":
-            return self._python_parameter(node)
+            return self._python_parameter(node, reassigned)
         if self.language == "go":
-            return self._go_parameter(node)
+            return self._go_parameter(node, reassigned)
         if self.language not in ("javascript", "typescript"):
             return None
         name = text(node, self.content)
@@ -780,6 +782,8 @@ class Folder:
         if scope is self.root:
             return None
         bindings = self._collect(scope).get(name)
+        if bindings and reassigned:
+            bindings = [b for b in bindings if b[0].type == "formal_parameters"]
         if (
             bindings
             and len(bindings) > 1
@@ -1014,7 +1018,7 @@ class Folder:
             return equal if operator in ("===", "==") else not equal
         return False if shape else None
 
-    def _python_parameter(self, node):
+    def _python_parameter(self, node, reassigned=False):
         """(function, index, None) when the Python identifier ``node`` names
         a positional parameter of the ``def`` around it that nothing in the
         function assigns again (index counted from the first parameter,
@@ -1024,6 +1028,8 @@ class Folder:
         if scope is self.root or scope.type != "function_definition":
             return None
         bindings = self._collect(scope).get(name)
+        if bindings and reassigned:
+            bindings = [b for b in bindings if b[0].type == "parameters"]
         if not bindings or len(bindings) != 1 or bindings[0][0].type != "parameters":
             return None
         for index, parameter in enumerate(python_parameters(scope, self.content)):
@@ -1033,7 +1039,7 @@ class Folder:
                 return scope, index, None
         return None
 
-    def _go_parameter(self, node):
+    def _go_parameter(self, node, reassigned=False):
         """(function, index, None) when the Go identifier ``node`` names a
         parameter (not the receiver or a result) of the function or method
         declaration around it, or of a function literal a function binds to
@@ -1048,6 +1054,8 @@ class Folder:
             return None
         bindings = self._collect(scope).get(name)
         parameters = scope.child_by_field_name("parameters")
+        if bindings and reassigned and parameters is not None:
+            bindings = [b for b in bindings if b[0].id == parameters.id]
         if (
             not bindings
             or len(bindings) != 1
@@ -1083,10 +1091,10 @@ class Folder:
             return pattern.child_by_field_name("right")
         return parameter.child_by_field_name("value")
 
-    def _passed(self, node, depth):
+    def _passed(self, node, depth, reassigned=False):
         """The value a call passes to the parameter ``node`` names: text,
         ``Fields`` for an object literal, None when not known."""
-        parameter = self.parameter(node)
+        parameter = self.parameter(node, reassigned)
         if parameter is None:
             return None
         function, index, key = parameter
@@ -2033,7 +2041,7 @@ class Folder:
         """The text one write of ``name`` gives it, None when unreadable."""
         kind = binding.type
         if kind in ("formal_parameters", "parameters", "parameter_list"):
-            return None
+            return self._parameter_start(name, scope, depth)
         if value is not None:
             return self.evaluate(value, depth + 1)
         if kind == "assignment_expression":
@@ -2059,6 +2067,48 @@ class Folder:
             if before is None:
                 return None
             return self.concat([before, self.evaluate(right, depth + 1)])
+        return None
+
+    def _parameter_start(self, name, scope, depth):
+        """What the parameter ``name`` of ``scope`` holds before the function
+        writes it again (``path = `${host}${path}```): the value the call
+        passes, PLACEHOLDER (noted for ``fold_through_calls``) when no call
+        is folded; None for an object, and where the writes only fill in
+        what a call leaves out (``_guards``, ``_self_default``: those
+        parameters are read by ``_passed``)."""
+        if self.language in ("javascript", "typescript") and (
+            self._guards(scope, name) is not None
+            or self._self_default(scope, name) is not None
+        ):
+            return None
+        declared = self._parameter_name(scope, name)
+        if declared is None:
+            return None
+        value = self._passed(declared, depth, reassigned=True)
+        if isinstance(value, Fields):
+            return None
+        if value is None:
+            return PLACEHOLDER if self.parameter(declared, True) else None
+        return value
+
+    def _parameter_name(self, scope, name):
+        """The identifier declaring the parameter ``name`` of ``scope``."""
+        parameters = scope.child_by_field_name("parameters")
+        if parameters is None:
+            single = _single_parameter(scope)
+            return (
+                single
+                if single is not None and text(single, self.content) == name
+                else None
+            )
+        stack = [parameters]
+        while stack:
+            node = stack.pop()
+            if node.type == "identifier" and text(node, self.content) == name:
+                return node
+            if node.type in ("type_annotation", "type"):
+                continue
+            stack.extend(node.named_children)
         return None
 
     _STATEMENT_WRAPPERS = (
@@ -2673,15 +2723,26 @@ class Folder:
         if written not in count_of or arguments is None:
             return None
         given = [c for c in arguments.named_children if c.type != "comment"]
-        if len(given) != 2 or given[1].type != "string":
+        if len(given) != 2:
+            return None
+        if given[0].type == "identifier" and self.language != "python":
+            # A name bound once to a regular expression literal.
+            bound = self.binding(given[0])
+            if bound is not None and bound[1] is not None and bound[1].type == "regex":
+                given = [bound[1], given[1]]
+        literal = given[1].type == "string"
+        if not literal and (given[0].type != "regex" or self.language == "python"):
             return None
         count = count_of[written]
         if given[0].type == "regex" and self.language != "python":
             # A regular expression literal: its matches, the first or (with
             # the g flag) every one; a replacement with $ patterns, or a
             # pattern Python's engine reads differently, is not followed.
+            # A replacement the source does not fix (a function computing
+            # each one: ``path.replace(/\$(\w+)/g, (_, k) => params[k])``)
+            # puts unknown text where each match was.
             old = _script_regex(given[0], self.content)
-            new = self.evaluate(given[1], depth)
+            new = self.evaluate(given[1], depth) if literal else PLACEHOLDER
             if old is None or not isinstance(new, str) or "$" in new:
                 return None
             old, every = old
@@ -3811,10 +3872,12 @@ class Folder:
                 # `${path}?${q}` : path``) address the same resource.
                 return _shared_resource(first, second)
             if _CHOICES.get() and all(
-                isinstance(v, str) and v and PLACEHOLDER not in v and ITEMS not in v
+                isinstance(v, str) and v.strip(PLACEHOLDER) and ITEMS not in v
                 for v in (first, second)
             ):
-                # Where a value is used one at a time: either branch's.
+                # Where a value is used one at a time: either branch's, also
+                # a branch with unknown parts beside its literal text (``base
+                # + path``), as a variable written in a branch is.
                 return ALTERNATIVES.join(
                     dict.fromkeys(alternatives(first) + alternatives(second))
                 )
@@ -4434,7 +4497,7 @@ def one_of(values):
         if resource and ITEMS not in resource:
             return resource
     if _CHOICES.get() and all(
-        v and PLACEHOLDER not in v and ITEMS not in v for v in distinct
+        v.strip(PLACEHOLDER) and ITEMS not in v for v in distinct
     ):
         return ALTERNATIVES.join(
             dict.fromkeys(a for v in distinct for a in alternatives(v))

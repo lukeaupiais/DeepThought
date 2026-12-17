@@ -31,7 +31,7 @@ export async function listen(kafka: Kafka, topic = 'unused') {
   await consumer.subscribe({ topic: topic });
 }
 
-// Assigned again inside the function: not the caller's value.
+// Assigned again inside the function: what it builds from the caller's.
 export const rewritten = async (kafka: Kafka, topic: string) => {
   topic = topic + '.v2';
   const producer = kafka.producer();
@@ -101,6 +101,7 @@ class TopicArgumentTests(unittest.TestCase):
             [
                 ("orders", "CONSUMES", 13, rule, ("svc/src/broker.ts:23",)),
                 ("orders", "PUBLISHES", 9, rule, ("svc/src/api.ts:9",)),
+                ("orders.v2", "PUBLISHES", 12, rule, ("svc/src/api.ts:12",)),
                 ("payments", "PUBLISHES", 10, rule, ("svc/src/api.ts:10",)),
             ],
         )
@@ -115,10 +116,10 @@ class TopicArgumentTests(unittest.TestCase):
         )
 
     def test_unread(self):
-        # The name parameter of run, and the rewritten topic.
+        # The name parameter of run.
         self.assertEqual(
             self.output.metadata.custom_metrics["unread"],
-            {"publish:destination_not_literal": 2},
+            {"publish:destination_not_literal": 1},
         )
 
     def test_rule(self):
