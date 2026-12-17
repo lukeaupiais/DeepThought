@@ -349,6 +349,21 @@ def pnpm_workspace(directory):
     return any(re.match(r"packages\s*:", line) for line in text.splitlines())
 
 
+def prepare_once(root, directory, *, environ=None, timeout=600):
+    """``prepare`` the workspace's packages into ``directory`` once: a later
+    call with the same directory (another tool of the same run) gets what
+    the first installed."""
+    directory = Path(directory)
+    record = directory / "typescript-packages.json"
+    if record.is_file():
+        return json.loads(record.read_text())
+    target = directory / "typescript-packages"
+    target.mkdir(parents=True, exist_ok=True)
+    prepared = prepare(root, target, environ=environ, timeout=timeout)
+    record.write_text(json.dumps(prepared))
+    return prepared
+
+
 def prepare(root, scratch, *, environ=None, timeout=600):
     """The directory scip-typescript should index, and what was installed.
 

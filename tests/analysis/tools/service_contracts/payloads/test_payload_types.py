@@ -5,6 +5,7 @@ compiler resolves the written type to."""
 import asyncio
 import importlib.util
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -237,3 +238,59 @@ class ScriptReplyTests(unittest.TestCase):
         self.assertEqual(
             nested, [("Cast", ("credits", "cast")), ("Crew", ("credits", "crew"))]
         )
+
+
+INSTALLED = {
+    "package.json": json.dumps(
+        {
+            "name": "app",
+            "private": True,
+            "dependencies": {"boxlib": "file:./vendor/boxlib"},
+        }
+    ),
+    "tsconfig.json": json.dumps({"compilerOptions": {"strict": True}}),
+    "vendor/boxlib/package.json": json.dumps(
+        {"name": "boxlib", "version": "1.0.0", "types": "index.d.ts"}
+    ),
+    "vendor/boxlib/index.d.ts": (
+        "export declare function unbox<T>(box: { value: T }): T;\n"
+    ),
+    "src/server.ts": (
+        "import express from 'express';\n"
+        "import { unbox } from 'boxlib';\n"
+        "export interface Item { id: string; }\n"
+        "const app = express();\n"
+        "app.get('/item', (req, res) => {\n"
+        "  const item: Item = { id: 'a' };\n"
+        "  res.json(unbox({ value: item }));\n"
+        "});\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY and shutil.which("npm"), "Install the grammars and npm")
+@needs_typescript
+class InstalledPackageReplyTests(unittest.TestCase):
+    def test_a_type_inferred_through_an_installed_package_is_carried(self):
+        # The compiler infers the reply's type through a declared package's
+        # generic function only once the package is installed: the run's
+        # shared install (the one SCIP indexed) gives the facts checker it.
+        with tempfile.TemporaryDirectory() as directory:
+            root, packages = Path(directory) / "work", Path(directory) / "packages"
+            for name, text in INSTALLED.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            packages.mkdir()
+            found = {}
+            for label, given in (("bare", None), ("installed", packages)):
+                output = asyncio.run(
+                    ServiceContractTool(root).analyze("r", packages_directory=given)
+                )
+                found[label] = [
+                    r.target_match["qualified_name"].split("::")[2]
+                    for r in output.relationships
+                    if r.type == "CARRIES"
+                ]
+            self.assertFalse((root / "node_modules").exists())
+        self.assertEqual(found, {"bare": [], "installed": ["Item"]})

@@ -6877,7 +6877,14 @@ a constant another module exports (`deepthought.analysis.tools.service_contracts
   references, as Nx, Angular CLI and Vite write) holds no file itself, and
   its `tsconfig.app.json` holds the paths imports resolve through. Before,
   such files fell to the inferred program without those paths (ghostfolio:
-  `@ghostfolio/common/config` unresolved, its queue names unread). It asks
+  `@ghostfolio/common/config` unresolved, its queue names unread). The
+  programs read the workspace with its declared packages installed: the
+  graph import hands service-contracts the directory the SCIP step installed
+  them into (`dependencies.prepare_once`, one install per run), so a type
+  the compiler infers through a library (an awaited client call, a
+  schema library's inferred type) resolves instead of being `any`
+  (karakeep: unresolved reply types 51 -> 0). Without that directory the
+  repository is read as it is. It asks
   the checker what each
   name or member access refers to, through imports, re-exports, aliases,
   namespace imports and path aliases. Its value is the constant of a string
