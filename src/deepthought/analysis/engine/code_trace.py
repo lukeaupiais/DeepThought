@@ -226,6 +226,25 @@ def trace():
         _LOCK.release()
 
 
+def so_far():
+    """A ``Trace`` of every package function and program this process has
+    run so far, and the processes it started under the open trace: what a
+    value computed now can depend on. Complete only inside an open trace of
+    a process that recorded from import, so that the processes it started
+    recorded too."""
+    recorded = Trace()
+    recorded.functions |= _HISTORY["functions"]
+    recorded.programs |= _HISTORY["programs"]
+    directory = _ACTIVE["directory"]
+    recorded.complete = bool(
+        directory
+        and _HISTORY["since_import"]
+        and _HISTORY["complete"]
+        and _read_children(directory, recorded.functions, recorded.programs)
+    )
+    return recorded
+
+
 def _read_children(directory, functions, programs):
     """Add what the traced child processes recorded (``trace_child``);
     False when a record cannot be read."""
