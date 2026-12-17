@@ -1112,9 +1112,14 @@ def _repaired(parser, language, suffix, tree, source):
         return candidate if _error_rows(candidate)[0] < _error_rows(tree)[0] else tree
     if language == "python":
         # The grammar has no type-parameter defaults (PEP 696:
-        # ``class C[T, D = Any]``). Each default is read as blanks, which
-        # keeps every offset; that tree is used when it has fewer errors.
-        repaired = _python_type_parameter_defaults(source)
+        # ``class C[T, D = Any]``) and no lazy imports (PEP 810: ``lazy
+        # import x``, ``lazy from x import y``). Each default and each
+        # ``lazy`` keyword is read as blanks, which keeps every offset (a
+        # lazy import is then an ordinary import); that tree is used when
+        # it has fewer errors.
+        repaired = _PYTHON_LAZY_IMPORT.sub(
+            rb"\1    ", _python_type_parameter_defaults(source)
+        )
         if repaired == source:
             return tree
         candidate = parser.parse(repaired)
@@ -1137,6 +1142,8 @@ def _repaired(parser, language, suffix, tree, source):
     return candidate if _error_rows(candidate)[0] < errors[0] else tree
 
 
+# The soft keyword of a lazy import statement, at the start of a line.
+_PYTHON_LAZY_IMPORT = re.compile(rb"(?m)^([ \t]*)lazy(?=[ \t]+(?:import|from)[ \t])")
 _PYTHON_TYPE_PARAMETERS = re.compile(rb"\b(?:class|def|type)[ \t]+\w+[ \t]*\[")
 
 
