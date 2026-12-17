@@ -10114,11 +10114,11 @@ class ServiceContractTool(AnalysisTool):
                     },
                 )
             )
-            for resolver in resolving:
-                if resolver.handler_id is None:
-                    labels, source = file_node(resolver.file)
+            for field_resolver in resolving:
+                if field_resolver.handler_id is None:
+                    labels, source = file_node(field_resolver.file)
                 else:
-                    labels, source = symbol_node(resolver.handler_id)
+                    labels, source = symbol_node(field_resolver.handler_id)
                 relationships.append(
                     RelationshipData(
                         "HANDLES",
@@ -10127,9 +10127,11 @@ class ServiceContractTool(AnalysisTool):
                         ["GraphqlField", "Contract"],
                         {"qualified_name": name, "repo_url": repo_url},
                         {
-                            "line": resolver.line,
-                            "column": resolver.column,
-                            **_evidence(GRAPHQL_RESOLVER_RULES[resolver.framework]),
+                            "line": field_resolver.line,
+                            "column": field_resolver.column,
+                            **_evidence(
+                                GRAPHQL_RESOLVER_RULES[field_resolver.framework]
+                            ),
                         },
                     )
                 )

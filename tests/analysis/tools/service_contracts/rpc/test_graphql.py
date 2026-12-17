@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from go_stubs import needs_go
 from typescript_ready import needs_typescript
 
 from deepthought.analysis.tools.service_contracts.rpc.graphql import schema_fields
@@ -565,3 +566,52 @@ class ClientTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A repository with GraphQL resolvers and an HTTP route whose reply both
+# sides type: the route's payload members are read after the resolvers.
+RESOLVERS_AND_ROUTES = {
+    **APOLLO,
+    "server/go.mod": "module example.com/svc\n\ngo 1.22\n",
+    "server/main.go": """package main
+
+import (
+\t"encoding/json"
+\t"net/http"
+)
+
+type Item struct {
+\tName string `json:"name"`
+}
+
+func items(w http.ResponseWriter, r *http.Request) {
+\tjson.NewEncoder(w).Encode(Item{})
+}
+
+func main() {
+\thttp.HandleFunc("/items", items)
+\thttp.ListenAndServe(":8080", nil)
+}
+""",
+    "web/src/api.ts": (
+        "export interface Item { name: string; }\n"
+        "export async function fetchItem(base: string): Promise<Item> {\n"
+        "  const res = await fetch(`${base}/items`);\n"
+        "  return res.json();\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+@needs_typescript
+class ResolversBesideRoutesTests(unittest.TestCase):
+    def test_route_payloads_are_read_beside_resolvers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write(root, RESOLVERS_AND_ROUTES)
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        kinds = {r.type for r in output.relationships}
+        self.assertIn("HANDLES", kinds)
+        self.assertIn("CARRIES", kinds)
