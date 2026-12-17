@@ -215,6 +215,43 @@ class KeptToolOutputTests(unittest.TestCase):
         self.assertEqual(len(CALLS), 2)
 
 
+class EngineFolderTests(KeptToolOutputTests.__base__):
+    setUp = KeptToolOutputTests.setUp
+
+    def test_the_engine_folder_and_running_programs_do_not_decide_reuse(self):
+        from deepthought.evaluation import _kept_key
+
+        engine = Path(code_trace.PACKAGE).parent
+        with tempfile.TemporaryDirectory() as other:
+            link = Path(other) / "checkout"
+            link.symlink_to(engine)
+            keys = []
+            for path, heavy in ((str(engine), "/tmp/a"), (str(link), "/tmp/b")):
+                with patch.dict(
+                    os.environ,
+                    {
+                        "PYTHONPATH": path,
+                        "DEEPTHOUGHT_HEAVY_PROGRAMS": heavy,
+                        "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS": "1",
+                    },
+                ):
+                    keys.append(_kept_key(*self.inputs()))
+            with patch.dict(
+                os.environ,
+                {"PYTHONPATH": other, "DEEPTHOUGHT_REUSE_TOOL_OUTPUTS": "1"},
+            ):
+                keys.append(_kept_key(*self.inputs()))
+        self.assertIsNotNone(keys[0])
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[0], keys[2])
+
+    def inputs(self):
+        from types import SimpleNamespace
+
+        tool = SimpleNamespace(metadata=SimpleNamespace(name="t", version="1"))
+        return {"id": "s"}, {"revision": "r", "workspace": str(self.workspace)}, tool
+
+
 class VerifiedSourceTests(KeptToolOutputTests.__base__):
     setUp = KeptToolOutputTests.setUp
     scenario = KeptToolOutputTests.scenario

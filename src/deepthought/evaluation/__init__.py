@@ -674,8 +674,13 @@ _DECIDING = (
     "LC_",
     "TZ",
 )
-# Engine settings that do not change what a tool produces.
-_UNDECIDING = ("DEEPTHOUGHT_CODE_TRACE", "DEEPTHOUGHT_NEO4J_")
+# Engine settings that do not change what a tool produces (the directory
+# of running heavy programs is new in every process that indexes).
+_UNDECIDING = (
+    "DEEPTHOUGHT_CODE_TRACE",
+    "DEEPTHOUGHT_NEO4J_",
+    "DEEPTHOUGHT_HEAVY_PROGRAMS",
+)
 
 
 def _kept_key(scenario, before, tool):
@@ -716,7 +721,7 @@ def _kept_key(scenario, before, tool):
                 content = None
             local.append([os.fsdecode(entry), content])
     environment = sorted(
-        [name, value]
+        [name, _without_engine(name, value)]
         for name, value in os.environ.items()
         if name.upper().startswith(_DECIDING) and not name.startswith(_UNDECIDING)
     )
@@ -729,6 +734,21 @@ def _kept_key(scenario, before, tool):
             "tool": [tool.metadata.name, tool.metadata.version],
             "environment": _digest(environment),
         }
+    )
+
+
+def _without_engine(name, value):
+    """``value`` of a search path variable with the folder this engine is
+    loaded from named by a placeholder: which engine code ran is recorded
+    with the code (``code_trace``), whatever folder it was checked out in."""
+    import os
+
+    if name.upper() != "PYTHONPATH":
+        return value
+    engine = Path(__file__).resolve().parents[2]
+    return os.pathsep.join(
+        "<engine>" if entry and Path(entry).resolve() == engine else entry
+        for entry in value.split(os.pathsep)
     )
 
 
