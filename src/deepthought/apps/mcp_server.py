@@ -635,7 +635,14 @@ def create_server(instructions=None):
           whose callers act on its answer) lists, past the check's
           direct users, the callers that hand it what it decides on,
           nearest levels first; ``reach`` (a number of caller levels)
-          widens or narrows how many levels it lists. ``links`` lists the links new or changed
+          widens or narrows how many levels it lists. ``part`` on
+          failure names the parameter the check decides on: the graph
+          then traces each value reaching it back to where it starts.
+          Callers that build that value themselves are proven safe;
+          each outside input (a route, consumer, command or function
+          handed on as a value) that reaches the check comes as one
+          line with its path, those that skip the plan's other checks
+          first. ``links`` lists the links new or changed
           code makes ("CALLS Store.save", "IMPLEMENTS Reader"), to code or
           to names the plan adds. ``targets`` applies one move to
           several targets; ``steps`` adds several steps in one call,

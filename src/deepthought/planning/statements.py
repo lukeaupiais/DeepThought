@@ -67,6 +67,9 @@ from __future__ import annotations
 
 import re
 
+from ..analysis.tools.tree_sitter.syntax import argument_parameters
+from ..query.blast_radius import _is_test
+
 # What a step can state changes, as one precise rule each:
 # - shape: a field, parameter or member is added, removed or retyped;
 # - range: what it returns or holds covers more or less (a cap, can now be
@@ -590,3 +593,419 @@ async def blind(tx, ids, repo_url, snapshot_id, external):
         languages=languages(files),
     )
     return {"calls": calls, "coverage": coverage}
+
+
+# Where the values a changed check is given come from. A step that adds or
+# changes a check on what code is given (``failure`` with ``part`` naming
+# the parameter it checks) changes nothing for callers that hand it values
+# their own code builds: only values that come in from outside the code can
+# now be refused. Each call's ``value_from`` says, per argument, which lines
+# of the caller and which of its own parameters (``pN``) the value comes
+# from; a value from a parameter comes from the caller's callers, followed
+# up until it starts. It starts outside where the code is entered: a
+# function that serves a contract (a route, an RPC method, a message it
+# consumes, or middleware run before a route's handler), code nothing in
+# the graph calls (a program's start, a script, a framework callback, an
+# export), or a function handed on as a value. Read only from CALLS,
+# REFERENCES_FUNCTION, DISPATCHES_TO and HANDLES/CONSUMES links, the same in
+# every language.
+ORIGIN_DEPTH = 6
+
+_ORIGIN_CALLERS = (
+    "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
+    "CALL (x) { "
+    "MATCH (d)-[k:CALLS|REFERENCES_FUNCTION]->(x) RETURN d, k "
+    "UNION "
+    "MATCH (d)-[k:CALLS]->(:Symbol)-[:DISPATCHES_TO]->(x) RETURN d, k } "
+    "WITH x, d, k WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    # A function declared inside another reads that one's names too.
+    "OPTIONAL MATCH (o)-[:CONTAINS]->(d) WHERE o.kind IN $function_kinds "
+    "RETURN DISTINCT elementId(x) AS callee, x.name AS via, k.line AS line, "
+    "elementId(o) AS outer, o.name AS outer_name, "
+    "coalesce(x.file_path, x.path) AS callee_file, x.kind AS callee_kind, "
+    "x.start_line AS callee_line, "
+    "k.value_from AS value_from, type(k) AS link, d.signature AS signature, "
+    "d.source_code AS code, coalesce(d.source_start_line, d.start_line) AS start, "
+    "d:File AS top_level, " + _NODE
+)
+
+# Where code is entered from outside: the contracts it serves (a handler,
+# a consumer, middleware run before a route's handler) and whether any
+# code in the graph calls it or hands it on.
+_ORIGIN_ENTRY = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "OPTIONAL MATCH (d)-[:HANDLES|CONSUMES]->(c:Contract) "
+    "WITH d, collect(DISTINCT c.name) AS serves "
+    "OPTIONAL MATCH (m:Contract)<-[g:HANDLES]-() "
+    "WHERE d.qualified_name IS NOT NULL AND d.qualified_name IN g.middleware "
+    "AND m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
+    "WITH d, serves, collect(DISTINCT m.name) AS guards "
+    "RETURN elementId(d) AS id, serves, guards, "
+    "EXISTS { MATCH (u)-[:CALLS|REFERENCES_FUNCTION]->(d) "
+    "WHERE u.repo_url = $repo_url AND u.snapshot_id = $snapshot_id } "
+    "OR EXISTS { MATCH (u)-[:CALLS]->(:Symbol)-[:DISPATCHES_TO]->(d) "
+    "WHERE u.repo_url = $repo_url AND u.snapshot_id = $snapshot_id } AS called"
+)
+
+ORIGIN_SERVES = "serves"
+ORIGIN_UNCALLED = "uncalled"
+ORIGIN_HANDED = "handed"
+ORIGIN_HELD = "held"
+ORIGIN_DEEP = "deep"
+
+
+def _argument_sources(value_from, positions):
+    """(parameters, lines, given) of the arguments a call gives at
+    ``positions`` (None: every argument), from its ``value_from``: the
+    caller's own parameters (``pN``) and lines their values come from, and
+    whether the call gives any of them. A keyword or spread argument may be
+    any position."""
+    params, lines, given = set(), set(), False
+    for entry in value_from or ():
+        position, _, tokens = str(entry).partition(":")
+        if (
+            positions is not None
+            and position != "*"
+            and (not position.isdigit() or int(position) not in positions)
+        ):
+            continue
+        given = True
+        for token in tokens.split(","):
+            if token.startswith("p") and token[1:].isdigit():
+                params.add(int(token[1:]))
+            elif token.isdigit():
+                lines.add(int(token))
+    return params, lines, given
+
+
+# Names that read the code's own object: what it holds was put there by
+# whatever made it, which may be outside input.
+_RECEIVERS = re.compile(r"\b(self|cls|this)\s*(\.|\[)")
+
+
+def _receiver(signature):
+    """A Go method's receiver name (``s`` of ``func (s *Store) Get()``)."""
+    found = re.match(r"\s*func\s*\(\s*([A-Za-z_]\w*)\s+[*\w.\[\]]", signature or "")
+    return found.group(1) if found else None
+
+
+def _takes_parameters(signature):
+    """Whether a header declares parameters (a method's ``self`` aside)."""
+    from .shape import _header, _split_top
+
+    header = _header(signature or "")
+    if header is None:
+        return False
+    params = [p.strip() for p in _split_top(header[1]) if p.strip()]
+    return any(p not in ("self", "cls", "*", "/") for p in params)
+
+
+def _built_here(row, lines):
+    """Whether the values a call gives that come from no parameter are
+    built by the caller's own code: none of the lines they come from reads
+    the code's own object, the caller takes no parameter by pattern, and
+    the lines are all known."""
+    code, start = row.get("code"), row.get("start")
+    if not lines:
+        return True
+    if not code or not isinstance(start, int):
+        return False
+    text = code.splitlines()
+    receiver = _receiver(row.get("signature"))
+    mine = re.compile(rf"\b{re.escape(receiver)}\s*\.") if receiver else None
+    for line in lines:
+        i = line - start
+        if not 0 <= i < len(text):
+            return False
+        if _RECEIVERS.search(text[i]) or (mine and mine.search(text[i])):
+            return False
+    return True
+
+
+_BUILT = (
+    "hands {via} only values its own code builds; no outside input reaches "
+    "the check from here"
+)
+
+# The calls a function makes, with what each callee's answers come from:
+# a callee that reads stored data or configuration (itself or within two
+# calls) answers with what is stored, and one whose return statements give
+# none of its parameters with values it builds; neither hands back what it
+# was given.
+_ANSWERS = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (d)-[k:CALLS]->(t) "
+    "RETURN id, k.line AS line, t.return_sources AS returns, "
+    "EXISTS { MATCH (t)-[:CALLS*0..2]->()-[:READS|READS_COLUMN|READS_CONFIG]->(v) "
+    "WHERE v:DbTable OR v:DbColumn OR v:Datastore OR v:ConfigKey "
+    "OR v:EnvironmentVariable } AS stored"
+)
+
+
+async def _answering_rows(tx, rows, scope):
+    """{caller: rows of its text whose calls all answer with values of
+    their own}: every call on the line goes to code of the graph whose
+    return statements give none of its parameters."""
+    starts = {r["id"]: r.get("start") for r in rows if r.get("code")}
+    if not starts:
+        return {}
+    lines = {}
+    for got in await _rows(tx, _ANSWERS, ids=sorted(starts), **scope):
+        start, line = starts.get(got["id"]), got.get("line")
+        if not isinstance(start, int) or not isinstance(line, int):
+            continue
+        returns = got.get("returns")
+        own = bool(got.get("stored")) or (
+            returns is not None
+            and not any(re.search(r"(^|[:,])p\d", str(entry)) for entry in returns)
+        )
+        key = (got["id"], line - start)
+        lines[key] = lines.get(key, True) and own
+    out = {}
+    for (ident, row), own in lines.items():
+        if own:
+            out.setdefault(ident, set()).add(row)
+    return out
+
+
+def _read_arguments(row, positions, params, lines, given, answering):
+    """(parameters, held, built) of the arguments a call gives: read from
+    the caller's own text (``argument_parameters``), so a value taken from
+    what a call answers with values of its own is not the parameters that
+    call was handed, and a value read from the code's own object is told
+    apart; from ``value_from`` alone when the text cannot be read."""
+    code, start, line = row.get("code"), row.get("start"), row.get("line")
+    if given and code and isinstance(start, int) and isinstance(line, int):
+        found = argument_parameters(
+            row["file"],
+            code,
+            line - start,
+            row.get("via") or "",
+            positions,
+            answering.get(row["id"], ()),
+        )
+        if found is not None:
+            held = "R" in found
+            params = {p for p in found if isinstance(p, int)}
+            # A name from around a function declared inside another may be
+            # what the outer one was given; around a top-level function it
+            # is the module's own.
+            outer = "F" in found and bool(row.get("outer"))
+            return params, held, not params and not held and not outer
+    built = not params and (not given or _built_here(row, lines))
+    return params, not params and not built, built
+
+
+async def origins(
+    tx, ids, positions, repo_url, snapshot_id, guards=None, depth=ORIGIN_DEPTH
+):
+    """Where the values a changed check in ``ids`` is given at
+    ``positions`` (None: every argument) start. Returns
+    ``{"entries": [...], "settled": [...]}``: each entry a place where
+    outside input comes in and reaches the check (``origin`` one of
+    ``ORIGIN_*``, ``serves`` the contracts it serves, ``path`` the
+    functions from it to the check, ``guarded`` the first function of
+    ``guards`` {id: name} the value passes on the way); each settled row a
+    caller that hands the check only values its own code builds."""
+    scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+    guards = guards or {}
+    entries, settled = {}, []
+    # (function, positions wanted there, path from it to the check, guard)
+    frontier = [(i, positions, [], None) for i in sorted(ids)]
+    seen = set()
+    entry_facts = {}
+    outers = {}
+    # Every caller the trace passes: decided by where its values start.
+    visited = set()
+    for level in range(depth + 1):
+        if not frontier:
+            break
+        wanted = {}
+        for ident, pos, path, guard in frontier:
+            key = (ident, None if pos is None else tuple(sorted(pos)))
+            if key in seen:
+                continue
+            seen.add(key)
+            wanted.setdefault(ident, []).append((pos, path, guard))
+        if not wanted:
+            break
+        rows = await _rows(
+            tx,
+            _ORIGIN_CALLERS,
+            ids=sorted(wanted),
+            function_kinds=list(FUNCTION_KINDS),
+            **scope,
+        )
+        answering = await _answering_rows(tx, rows, scope)
+        callers = sorted({r["id"] for r in rows if r["id"] not in entry_facts})
+        if callers:
+            for f in await _rows(tx, _ORIGIN_ENTRY, ids=callers, **scope):
+                entry_facts[f["id"]] = f
+        nxt = []
+        for ident, items in wanted.items():
+            if ident in outers and not any(r["callee"] == ident for r in rows):
+                # An outer function nothing calls: what it was given comes
+                # from outside.
+                for _pos, path, guard in items:
+                    got = entries.setdefault(
+                        (ident, ORIGIN_UNCALLED),
+                        {
+                            **outers[ident],
+                            "origin": ORIGIN_UNCALLED,
+                            "serves": [],
+                            "path": path,
+                            "guarded": guard,
+                        },
+                    )
+                    if not guard:
+                        got["guarded"] = None
+        for r in rows:
+            if not r.get("file") or r["id"] in ids:
+                continue
+            if _is_test(r["file"]):
+                continue
+            facts = entry_facts.get(r["id"]) or {}
+            for pos, path, guard in wanted.get(r["callee"], ()):
+                here = [r.get("name") or r["file"], *path]
+                passed = guard or (guards.get(r["id"]) and r.get("name"))
+                place = {
+                    k: r.get(k) for k in ("id", "file", "name", "kind", "line", "via")
+                }
+
+                def enter(origin, serves=(), place=place, here=here, passed=passed):
+                    got = entries.setdefault(
+                        (place["id"], origin),
+                        {
+                            **place,
+                            "origin": origin,
+                            "serves": sorted(serves),
+                            "path": here,
+                            "guarded": passed,
+                        },
+                    )
+                    if not passed:
+                        got["guarded"] = None
+                    if len(here) < len(got["path"]):
+                        got["path"] = here
+
+                if r["link"] == "REFERENCES_FUNCTION":
+                    # Handed on as a value: whoever runs it (a framework, a
+                    # callback's caller) gives it its arguments, from
+                    # wherever they come. The code handed on is where they
+                    # come in, however many places hand it on.
+                    if r["callee"] in ids:
+                        enter(ORIGIN_HANDED)
+                    else:
+                        enter(
+                            ORIGIN_HANDED,
+                            place={
+                                "id": r["callee"],
+                                "file": r.get("callee_file"),
+                                "name": r.get("via"),
+                                "kind": r.get("callee_kind"),
+                                "line": r.get("callee_line"),
+                                "via": path[0] if path else r.get("via"),
+                            },
+                            here=path,
+                        )
+                    continue
+                params, lines, given = _argument_sources(r.get("value_from"), pos)
+                if r.get("top_level"):
+                    enter(ORIGIN_UNCALLED)
+                    continue
+                visited.add(r["id"])
+                params, held, built = _read_arguments(
+                    r, pos, params, lines, given, answering
+                )
+                serves = list(facts.get("serves") or ()) + list(
+                    facts.get("guards") or ()
+                )
+                if serves or not facts.get("called"):
+                    if built and (not given or _takes_parameters(r.get("signature"))):
+                        # Where outside input comes in through parameters,
+                        # values built from none of them are the code's own.
+                        settled.append(
+                            {**place, "proven": _BUILT.format(via=r.get("via"))}
+                        )
+                    elif serves:
+                        enter(ORIGIN_SERVES, serves)
+                    else:
+                        enter(ORIGIN_UNCALLED)
+                elif params:
+                    if level >= depth:
+                        enter(ORIGIN_DEEP)
+                    else:
+                        nxt.append((r["id"], params, here, passed))
+                elif given and r.get("outer") and not built:
+                    # A function declared inside another may hand on what
+                    # that one was given: where its values start is where
+                    # the outer function's do.
+                    if level >= depth:
+                        enter(ORIGIN_DEEP)
+                    else:
+                        nxt.append(
+                            (r["outer"], None, [r.get("outer_name"), *here], passed)
+                        )
+                        outers[r["outer"]] = {
+                            "id": r["outer"],
+                            "file": r["file"],
+                            "name": r.get("outer_name"),
+                            "kind": None,
+                            "line": r.get("line"),
+                            "via": r.get("name"),
+                        }
+                elif built:
+                    settled.append({**place, "proven": _BUILT.format(via=r.get("via"))})
+                else:
+                    # A value from the code's own object: where it starts
+                    # is not followed.
+                    enter(ORIGIN_HELD)
+                if serves and params and facts.get("called") and level < depth:
+                    # A handler other code calls too: its callers' values
+                    # reach the check as well.
+                    nxt.append((r["id"], params, here, passed))
+        frontier = nxt
+    out = sorted(
+        entries.values(),
+        key=lambda e: (
+            bool(e["guarded"]),
+            _ORIGIN_ORDER.get(e["origin"], 9),
+            len(e["path"]),
+            e["file"] or "",
+            e.get("line") or 0,
+        ),
+    )
+    entered = {e["id"] for e in out}
+    kept, once = [], set()
+    for row in settled:
+        if row["id"] in entered or (row["id"], row.get("line")) in once:
+            continue
+        once.add((row["id"], row.get("line")))
+        kept.append(row)
+    return {"entries": out, "settled": kept, "callers": visited}
+
+
+_ORIGIN_ORDER = {
+    ORIGIN_SERVES: 0,
+    ORIGIN_HANDED: 1,
+    ORIGIN_UNCALLED: 2,
+    ORIGIN_HELD: 3,
+    ORIGIN_DEEP: 4,
+}
+
+
+def origin_words(entry, check):
+    """``outside input reaches Check from POST /x: handler -> svc -> Check``."""
+    where = {
+        ORIGIN_SERVES: f"from {', '.join(entry['serves'][:3])}"
+        + (f" and {len(entry['serves']) - 3} more" if len(entry["serves"]) > 3 else ""),
+        ORIGIN_UNCALLED: "from code nothing in the graph calls (a start, a script, a callback or an export)",
+        ORIGIN_HANDED: "from whatever runs this code, which is handed on as a value",
+        ORIGIN_HELD: "from what this code's object holds or a parameter it takes apart",
+        ORIGIN_DEEP: f"from further up than {ORIGIN_DEPTH} calls",
+    }[entry["origin"]]
+    path = " -> ".join([*entry["path"], check][:8])
+    said = f"outside input reaches {check} {where}: {path}"
+    if entry.get("guarded"):
+        said += f"; it passes the check the plan changes in {entry['guarded']} first"
+    return said

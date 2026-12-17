@@ -97,6 +97,7 @@ def _reached(plan):
     session = ps._session(plan["service"], plan["session_id"])
     forced = ps._state(session)
     out = {}
+    traced = (plan.get("stated") or {}).get("traced") or {}
 
     # A function a step reaches at several lines is one place to decide:
     # the lines a statement or a use reaches it at are kept on the row.
@@ -160,8 +161,10 @@ def _reached(plan):
                     "member",
                     [ident],
                 )
+        decided = set(traced.get(ident) or ())
         for node, site in (state.get("retest") or {}).items():
-            put(node, ps._place(site), "retest", [ident], site=site)
+            if node not in decided:
+                put(node, ps._place(site), "retest", [ident], site=site)
         for users in (state.get("retest_parts") or {}).values():
             for node, site in users.items():
                 put(node, ps._place(site), "retest", [ident], site=site)
@@ -241,7 +244,9 @@ def _reached(plan):
                 [r["step"], r["statement"]["kind"], r.get("via") or "", _area(place)]
                 # Calls that give the part and calls that leave it out are
                 # decided apart.
-                + ([r["gives"]] if r.get("gives") else []),
+                + ([r["gives"]] if r.get("gives") else [])
+                # Each place outside input comes in at is its own question.
+                + ([r["id"]] if r.get("origin") else []),
                 default=str,
             )
             row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
@@ -251,7 +256,10 @@ def _reached(plan):
                 + (f", via {r['via']}" if r.get("via") else "")
                 + f", in {_area(place)}"
                 + (f", calls that {r['gives']}" if r.get("gives") else "")
+                + (f": {r['use']}" if r.get("origin") else "")
             )
+            if r.get("origin"):
+                row["origin_rank"] = r.get("origin_rank", 0)
     # A grouped group names the tests that run its places.
     tests = {}
     for r in (plan.get("stated") or {}).get("rows") or ():
@@ -547,11 +555,29 @@ async def _refresh_stated(plan):
     # What each step says changes besides who uses it: the users the value
     # flow proves see none of that are left out (``_sorted_users``).
     stated = {}
+    # Steps that change a check on what their code is given (``failure``
+    # with ``part``): the parameter it checks, and whether that is all the
+    # step says (then who calls it is decided by where those values start,
+    # not call by call).
+    checked, check_only, guards = {}, set(), {}
+    # Callers a check step's trace decided, by step: its re-test list of
+    # callers adds nothing to where their values start.
+    traced = {}
     for c in _changes(plan):
         try:
-            stated[c["id"]] = [x["kind"] for x in st.parse(c.get("exactly"))]
+            said = st.parse(c.get("exactly"))
         except ValueError:
             continue
+        stated[c["id"]] = [x["kind"] for x in said]
+        checks = [x for x in said if x["kind"] == "failure" and x.get("part")]
+        if checks:
+            checked[c["id"]] = str(checks[0]["part"])
+            if len(checks) == len(said):
+                check_only.add(c["id"])
+        if any(x["kind"] == "failure" for x in said):
+            state = session["edits"].get(c["id"]) or {}
+            for seed in state.get("seeds") or ():
+                guards[seed] = c.get("target") or c["id"]
     service, repo, snap = plan["service"], plan["repo_url"], plan["snapshot_id"]
     for ident, x, ids in wanted:
         try:
@@ -581,6 +607,29 @@ async def _refresh_stated(plan):
                 outside = []
                 found = await st.reached(s, x, ids, of_ids, repo, snap, outside)
             proven += [{**r, "step": ident, "statement": x} for r in outside]
+            entries = []
+            part = (
+                x.get("part")
+                if x["kind"] == "failure"
+                else checked.get(ident)
+                if x["kind"] == "users" and ident in check_only
+                else None
+            )
+            if part:
+                entries, settled, callers = await _check_origins(
+                    plan, ids, str(part), guards
+                )
+                traced.setdefault(ident, set()).update(callers)
+                if x["kind"] == "users":
+                    # The step's failure statement lists where the values
+                    # come in; its users add nothing to that.
+                    entries = []
+                proven += [{**r, "step": ident, "statement": x} for r in settled]
+                found = [
+                    r
+                    for r in found
+                    if r.get("link") not in ("CALLS", "REFERENCES_FUNCTION")
+                ]
             if x["kind"] in ("users", "range", "failure"):
                 # Who uses the changed code, and the callers a changed
                 # answer or check reaches, are sorted by what each does
@@ -599,6 +648,7 @@ async def _refresh_stated(plan):
                     answer=x.get("answer") if x["kind"] == "range" else None,
                 )
                 proven += [{**r, "step": ident, "statement": x} for r in cleared]
+            found = entries + found
         except Exception:  # noqa: BLE001 - a statement's reach, never a failure
             continue
         for r in found:
@@ -629,7 +679,49 @@ async def _refresh_stated(plan):
     reached_by = {(r["step"], r["id"]) for r in rows}
     proven = [r for r in proven if (r["step"], r["id"]) not in reached_by]
     await _covering_tests(plan, rows)
-    plan["stated"] = {"key": key, "rows": rows, "proven": proven}
+    plan["stated"] = {
+        "key": key,
+        "rows": rows,
+        "proven": proven,
+        "traced": {k: sorted(v) for k, v in traced.items()},
+    }
+
+
+async def _check_origins(plan, ids, part, guards):
+    """The places where outside input comes in and reaches a check a step
+    changes in ``ids`` on its parameter ``part`` (``statements.origins``),
+    as rows of the statement, the unguarded first; and the callers that
+    hand it only values their own code builds, as proven rows."""
+    facts = await _seam_facts(plan, ids)
+    name = part.rsplit(".", 1)[-1]
+    positions = None
+    for f in facts:
+        at = st._parameter_position(f.get("signature"), f.get("kind"), name)
+        if at is not None:
+            positions = (positions or set()) | {at}
+    service = plan["service"]
+    async with service.driver.session(
+        database=service.database, default_access_mode="READ"
+    ) as s:
+        traced = await st.origins(
+            s,
+            ids,
+            positions,
+            plan["repo_url"],
+            plan["snapshot_id"],
+            guards={k: v for k, v in guards.items() if k not in ids},
+        )
+    check = next((f["name"] for f in facts if f.get("name")), part)
+    rows = [
+        {
+            **{k: e.get(k) for k in ("id", "file", "name", "kind", "line", "via")},
+            "use": st.origin_words(e, check),
+            "origin": e["origin"],
+            "origin_rank": 1 if e.get("guarded") else 0,
+        }
+        for e in traced["entries"]
+    ]
+    return rows, traced["settled"], traced["callers"]
 
 
 # Tests that run a place, within three calls: a grouped place is decided by
@@ -2501,7 +2593,16 @@ def _stated_lines(rows):
     for r in rows:
         by.setdefault(r.get("group") or "", []).append(r)
     out = []
-    for gid, rs in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+    # Where outside input reaches a changed check unguarded comes first,
+    # then where it passes a planned check on the way, then the rest.
+    for gid, rs in sorted(
+        by.items(),
+        key=lambda kv: (
+            min(r.get("origin_rank", 9) for r in kv[1]),
+            -len(kv[1]),
+            kv[0],
+        ),
+    ):
         rs = sorted(rs, key=lambda r: (r["place"].file or "", r["place"].line or 0))
         more = len(rs) - _STATED_SHOWN
         out.append(
