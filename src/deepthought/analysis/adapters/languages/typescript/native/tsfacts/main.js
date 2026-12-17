@@ -1529,9 +1529,9 @@ const WRAPPERS = new Set([
 // For each property of an object literal in the repository that a
 // class, interface or type alias of the repository takes as a member (its
 // type is inferred from the literal, as schema libraries infer types from
-// schema objects), the first such type by file and position, as
-// {file, name, line, column}: the type the literal-members index pass
-// names the property under.
+// schema objects), the type the literal-members index pass names the
+// property under, as {file, name, line, column}: the first such type of
+// the property's own module, else the first by file and position.
 const LITERAL_OWNERS = new WeakMap();
 function literalOwners(program, checker) {
   let owners = LITERAL_OWNERS.get(program);
@@ -1575,7 +1575,9 @@ function literalOwners(program, checker) {
               ts.isShorthandPropertyAssignment(declaration)
             ) ||
             !ts.isObjectLiteralExpression(declaration.parent) ||
-            owners.has(declaration) ||
+            (owners.has(declaration) &&
+              (owners.get(declaration).file === relative(declaration.getSourceFile().fileName) ||
+                relative(source.fileName) !== relative(declaration.getSourceFile().fileName))) ||
             !inRepository(declaration.getSourceFile().fileName)
           ) {
             continue;

@@ -199,3 +199,44 @@ class DerivedMembersTest(unittest.TestCase):
         self.assertEqual(
             (counts["derived_members"], counts["derived_occurrences"]), (3, 4)
         )
+
+
+# A schema shared with another module: a form type elsewhere reuses it.
+SHARED_FILES = {
+    "tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["*.ts"]}',
+    "form.ts": """import { schema } from "./schema";
+type Infer<S> = { [K in keyof S]: S[K] };
+export type Form = Infer<typeof schema>;
+""",
+    "schema.ts": """type Infer<S> = { [K in keyof S]: S[K] };
+export const schema = {
+  ids: [] as string[],
+};
+export type Row = Infer<typeof schema>;
+""",
+}
+
+
+@needs_typescript
+class SharedSchemaTest(unittest.TestCase):
+    def test_the_schemas_own_module_names_its_properties(self):
+        # form.ts sorts first, but the property is named under the type
+        # built from it in the schema's own module.
+        form = PREFIX + "`form.ts`/"
+        built = scip_pb2.Index()
+        schema = built.documents.add(relative_path="schema.ts")
+        schema.occurrences.add(symbol=SCHEMA + "ids0:", range=[2, 2, 5], symbol_roles=1)
+        schema.occurrences.add(
+            symbol=SCHEMA + "Row#", range=[4, 12, 15], symbol_roles=1
+        )
+        schema.symbols.add(symbol=SCHEMA + "ids0:")
+        other = built.documents.add(relative_path="form.ts")
+        other.occurrences.add(symbol=form + "Form#", range=[2, 12, 16], symbol_roles=1)
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in SHARED_FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            name_members(built, directory, "")
+        self.assertEqual(
+            [o.symbol for o in schema.occurrences if o.symbol.endswith(".")],
+            [SCHEMA + "Row#ids."],
+        )

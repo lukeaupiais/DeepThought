@@ -603,7 +603,9 @@ properties, and every name it resolves to one; those occurrences take the
 symbol the property has as a member of the type (`D#ids.`), by place,
 since scip-typescript may give same-named properties of several literals
 in a file one symbol. A property several types take from one schema is
-named under the first of them by file and line. The field's owner is the
+named under the one declared in the schema's own module, else the first of
+them by file and line (a form type in a web app that reuses a shared
+schema does not take its members' names). The field's owner is the
 type its symbol names when the property sits outside the type's own
 declaration. A type that writes no members of its own travels under the
 names of the members the index gives it. On an untuned NestJS
