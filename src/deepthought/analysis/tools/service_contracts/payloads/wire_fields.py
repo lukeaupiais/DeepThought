@@ -37,12 +37,16 @@ WIRE_FIELD_RULE = register_rule(
 )
 
 
-def members_for(readers, language, tree, content, line, sending, bases=None):
+def members_for(
+    readers, language, tree, content, line, sending, bases=None, resolve=None
+):
     """(members, fold case) of the type named on ``line``, read by the
-    first plugin of the language that reads members and renamed by every
-    plugin that renames them; None when no plugin reads the language.
-    ``bases()`` gives (tree, content, line, bases) of each declaration of
-    the repository the type extends."""
+    first plugin of the language that reads members, with the members
+    every plugin that declares more adds, and renamed by every plugin that
+    renames them; None when no plugin reads the language. ``bases()``
+    gives (tree, content, line, bases) of each declaration of the
+    repository the type extends; ``resolve(node)`` the declarations a name
+    of the type's file stands for (``WIRE_NAMES``)."""
     found, fold_case = None, False
     for languages, names in readers:
         if language not in languages or names.members is None or found is not None:
@@ -52,6 +56,13 @@ def members_for(readers, language, tree, content, line, sending, bases=None):
     if found is None:
         return None
     for languages, names in readers:
+        if language in languages and names.declare is not None:
+            found = found + list(
+                names.declare(
+                    tree, content, line, sending, resolve or (lambda node: [])
+                )
+            )
+    for languages, names in readers:
         if language in languages and names.rename is not None:
             found = names.rename(
                 tree, content, line, found, sending, bases or (lambda: [])
@@ -60,14 +71,25 @@ def members_for(readers, language, tree, content, line, sending, bases=None):
 
 
 def edge_properties(file, members, path, fold_case):
-    """The properties marking a CARRIES edge with the fields of its type."""
-    named = [(name, line, member) for member, line, name in members if name]
+    """The properties marking a CARRIES edge with the fields of its type;
+    ``wire_files`` names the file of each field when one is declared in
+    another file than the type."""
+    named = [
+        (name, line, member, (where or [None])[0] or file)
+        for member, line, name, *where in members
+        if name
+    ]
     return {
         "wire_path": list(path),
         "wire_file": file,
-        "wire_names": [n for n, _, _ in named],
-        "wire_lines": [line for _, line, _ in named],
-        "wire_members": [m for _, _, m in named],
+        "wire_names": [n for n, _, _, _ in named],
+        "wire_lines": [line for _, line, _, _ in named],
+        "wire_members": [m for _, _, m, _ in named],
+        **(
+            {"wire_files": [f for _, _, _, f in named]}
+            if any(f != file for _, _, _, f in named)
+            else {}
+        ),
         **({"wire_fold_case": True} if fold_case else {}),
     }
 
@@ -100,10 +122,11 @@ def bind_wire_fields(nodes, relationships, repo_url):
         if rel.type != "CARRIES" or "wire_path" not in p:
             continue
         members = []
-        for name, line, member in zip(
-            p["wire_names"], p["wire_lines"], p["wire_members"], strict=True
+        files = p.get("wire_files") or [p["wire_file"]] * len(p["wire_names"])
+        for name, line, member, file in zip(
+            p["wire_names"], p["wire_lines"], p["wire_members"], files, strict=True
         ):
-            node = field_node(p["wire_file"], line, member)
+            node = field_node(file, line, member)
             unplaced += node is None
             if node is not None:
                 members.append((name, node))

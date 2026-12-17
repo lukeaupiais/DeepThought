@@ -86,6 +86,27 @@ class WireFieldTests(unittest.TestCase):
         )
         self.assertEqual(counts, {"fields_linked": 2, "fields_unplaced": 0})
 
+    def test_a_field_declared_in_another_file_is_found_there(self):
+        # The server type's "unit_price" is a field of another class (a
+        # serializer taking a model's field), declared in its own file.
+        server = [("ID", 3, "id", None), ("UnitPrice", 4, "unit_price", "api/model.go")]
+        edges, counts = bind_wire_fields(
+            [*NODES, field("api/model.go", 4, "Model.UnitPrice")],
+            [
+                carries("api/main.go", server),
+                carries("web/api.ts", CLIENT, side="client"),
+            ],
+            "r",
+        )
+        self.assertEqual(
+            links(edges),
+            [
+                ("Item.ID", "Item.id", ("id",)),
+                ("Model.UnitPrice", "Item.unit_price", ("unit_price",)),
+            ],
+        )
+        self.assertEqual(counts, {"fields_linked": 2, "fields_unplaced": 0})
+
     def test_a_request_body_goes_from_the_client_to_the_server(self):
         edges, _ = bind_wire_fields(
             NODES,

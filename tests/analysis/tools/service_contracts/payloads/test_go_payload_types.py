@@ -345,9 +345,9 @@ class GoPayloadTypeTests(unittest.TestCase):
     def test_a_page_field_holds_the_type_of_the_value_written_there(self):
         # The handler builds a page whose any field holds its order list.
         handler = (
-            "type Page struct {\n\tList  any   `json:\"list\"`\n\tTotal int64 `json:\"total\"`\n}\n\n"
+            'type Page struct {\n\tList  any   `json:"list"`\n\tTotal int64 `json:"total"`\n}\n\n'
             "func create(c *gin.Context) {\n"
-            "\torders := []api.Order{{ID: \"1\"}}\n"
+            '\torders := []api.Order{{ID: "1"}}\n'
             "\tSuccess(c, Page{List: orders, Total: 1})\n"
             "}\n"
         )

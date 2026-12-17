@@ -19,13 +19,27 @@ READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
 
 FILES = {
     "shop/__init__.py": "",
+    "shop/models.py": """from django.db import models
+
+class Tag(models.Model):
+    name = models.CharField(max_length=10)
+    color = models.CharField(max_length=7)
+    secret = models.CharField(max_length=20)
+""",
     "shop/serializers.py": """from rest_framework import serializers
+from .models import Tag
 
 class Base(serializers.ModelSerializer):
     pass
 
 class TagSerializer(Base):
     name = serializers.CharField()
+    count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Tag
+        fields = ("id", "name", "color", "count", "secret")
+        extra_kwargs = {"secret": {"write_only": True}}
 
 class Other:
     pass
@@ -80,8 +94,29 @@ ROUTER = APP + "`shop.urls`/router."
 REGISTER = DRF + "`rest_framework.routers`/BaseRouter#register()."
 MODEL_VIEWSET = DRF + "`rest_framework.viewsets`/ModelViewSet#"
 
+MODELS = APP + "`shop.models`/"
+
 # (file, text of the line, name, symbol, is definition)
 OCCURRENCES = [
+    ("shop/models.py", "class Tag(", "Tag", MODELS + "Tag#", True),
+    ("shop/models.py", "name = ", "name", MODELS + "Tag#name.", True),
+    ("shop/models.py", "color = ", "color", MODELS + "Tag#color.", True),
+    ("shop/models.py", "secret = ", "secret", MODELS + "Tag#secret.", True),
+    ("shop/serializers.py", "model = Tag", "Tag", MODELS + "Tag#", False),
+    (
+        "shop/serializers.py",
+        "name = serializers",
+        "name",
+        SERIALIZERS + "TagSerializer#name.",
+        True,
+    ),
+    (
+        "shop/serializers.py",
+        "count = serializers",
+        "count",
+        SERIALIZERS + "TagSerializer#count.",
+        True,
+    ),
     ("shop/serializers.py", "class Base(", "Base", SERIALIZERS + "Base#", True),
     (
         "shop/serializers.py",
@@ -226,7 +261,7 @@ def analyze():
         )
         _, routes, _, _, _ = tool.last_facts
         by_id = {r.id: r for r in routes}
-        carried = set()
+        carried, wire = set(), {}
         for relationship in output.relationships:
             p = relationship.properties
             if relationship.type != "CARRIES" or "via_field" in p:
@@ -234,6 +269,11 @@ def analyze():
             route = by_id[
                 relationship.source_match["qualified_name"].rsplit("::", 1)[1]
             ]
+            if "wire_names" in p and not p.get("document_path"):
+                files = p.get("wire_files") or [p["wire_file"]] * len(p["wire_names"])
+                wire[(route.path, route.methods, p["direction"])] = sorted(
+                    zip(p["wire_names"], files, strict=True)
+                )
             carried.add(
                 (
                     route.path,
@@ -244,7 +284,7 @@ def analyze():
                     p["rule_id"],
                 )
             )
-        return carried
+        return carried, wire
 
 
 REPLY = "service-contracts.drf-response-serializer"
@@ -258,7 +298,7 @@ class DrfSerializerTypesTest(unittest.TestCase):
     def test_views_carry_their_serializer(self):
         tag = "TagSerializer"
         self.assertEqual(
-            sorted(analyze()),
+            sorted(analyze()[0]),
             sorted(
                 [
                     # list (paginated) and create
@@ -313,6 +353,29 @@ class DrfSerializerTypesTest(unittest.TestCase):
                     ),
                 ]
             ),
+        )
+
+    def test_serializer_fields_travel_under_their_names(self):
+        wire = analyze()[1]
+        detail = ("/api/tags/{var}", ("PUT", "PATCH", "DELETE"))
+        # Declared fields and the model's fields Meta names; a write-only
+        # field is not written, a read-only one not read; "id" is no
+        # attribute of the model.
+        self.assertEqual(
+            wire[(*detail, "response")],
+            [
+                ("color", "shop/models.py"),
+                ("count", "shop/serializers.py"),
+                ("name", "shop/serializers.py"),
+            ],
+        )
+        self.assertEqual(
+            wire[(*detail, "request")],
+            [
+                ("color", "shop/models.py"),
+                ("name", "shop/serializers.py"),
+                ("secret", "shop/models.py"),
+            ],
         )
 
 
