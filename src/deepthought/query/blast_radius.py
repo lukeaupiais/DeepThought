@@ -4690,29 +4690,60 @@ _PEER_USES = (
     "mine, theirs, COUNT { MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|"
     "USES_TYPE]->(x:Symbol) RETURN DISTINCT x } AS uses"
 )
+# Code elsewhere that reads or writes the stored data (tables, collections,
+# system catalogs) the change's declarations read or write: two queries over
+# the same tables do the same work whoever runs them, a driver, a helper or
+# another service. Each table is one piece, weighed by how few use it.
+_PEER_DATA = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (d)-[du:READS|WRITES]->(t:DbTable "
+    "{repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WITH t, collect(DISTINCT coalesce(d.file_path, d.path)) AS own, "
+    "collect([type(du), null, null, null]) AS mine "
+    "MATCH (o)-[:READS|WRITES]->(t) "
+    "WITH t, own, mine, collect(DISTINCT o) AS users "
+    "WHERE size(users) <= $widest "
+    "UNWIND users AS o "
+    "WITH t, own, mine, size(users) AS n, o, coalesce(o.file_path, o.path) AS file "
+    "WHERE file IS NOT NULL AND NOT file IN own "
+    "MATCH (o)-[ou:READS|WRITES]->(t) "
+    "WITH o, t, n, mine, file, collect([type(ou), null, null, null]) AS theirs "
+    "RETURN elementId(o) AS id, o.name AS name, file, "
+    "o.start_line AS line, t.qualified_name AS piece, t.name AS piece_name, n, "
+    "mine, theirs, COUNT { MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|"
+    "USES_TYPE|READS|WRITES]->(x) RETURN DISTINCT x } AS uses"
+)
+_DATA = {"READS", "WRITES"}
 _PEER_WIDEST = 50
 _PEER_SHARED = 2
 _PEER_RARE = 15
 _RUNS = {"CALLS", "REFERENCES_FUNCTION"}
 _RUNS_OR_TYPE = _RUNS | {"USES_TYPE"}
-_PEER_HOW = {"READS_VALUE": "reads", "USES_TYPE": "takes or gives"}
+_PEER_HOW = {
+    "READS_VALUE": "reads",
+    "USES_TYPE": "takes or gives",
+    "READS": "reads",
+    "WRITES": "writes",
+}
 _PEER_LIMIT = 5
 
 
 async def _same_pattern(tx, ids, repo_url, snapshot_id):
     """Declarations in other files doing what the change's declarations
     do: they use at least ``_PEER_SHARED`` of the same pieces (functions,
-    classes, values, types), pieces few declarations use weighing most. A
+    classes, values, types, stored data they read or write), pieces few
+    declarations use weighing most. A
     place doing the same thing likely needs the same change, though no
     link from the change leads to it. Rows, best first."""
     peers = {}
-    for r in await _rows(
-        tx,
-        _PEER_USES,
-        ids=sorted(ids),
-        repo_url=repo_url,
-        snapshot_id=snapshot_id,
-        widest=_PEER_WIDEST,
+    scope = {
+        "ids": sorted(ids),
+        "repo_url": repo_url,
+        "snapshot_id": snapshot_id,
+        "widest": _PEER_WIDEST,
+    }
+    for r in await _rows(tx, _PEER_USES, **scope) + await _rows(
+        tx, _PEER_DATA, **scope
     ):
         if _is_test(r["file"] or ""):
             continue
@@ -4729,19 +4760,24 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
         )
         mine = {link[0] for link in r["mine"]}
         theirs = {link[0] for link in r["theirs"]}
+        peer["uses"] = max(peer["uses"] or 0, r["uses"] or 0)
         # Run on both sides: called on one, and called or named as a type
         # on the other (a class picked into a variable, then called through
-        # it, is linked as a type use).
+        # it, is linked as a type use). Querying the same stored data is
+        # work both do.
         run = bool(
             (_RUNS & mine and _RUNS_OR_TYPE & theirs)
             or (_RUNS_OR_TYPE & mine and _RUNS & theirs)
+            or (_DATA & mine and _DATA & theirs)
         )
         # What both do with it, from the facts of each call: return its
         # answer, branch on it, hand it their own input.
         alike = _call_roles(r["mine"]) & _call_roles(r["theirs"])
         how = next(
             (role for role in _ROLES if role in alike),
-            "calls" if run else _PEER_HOW.get(min((mine & theirs) or theirs), "uses"),
+            "calls"
+            if run and not mine <= _DATA
+            else _PEER_HOW.get(min((mine & theirs) or theirs), "uses"),
         )
         peer["shared"][r["piece"]] = (r["piece_name"], r["n"], run, how)
     rows = []
@@ -4796,6 +4832,7 @@ _SAME_WORK_WORDS = {
     "passes its input to": "passes its own input to {}",
     "calls": "calls {}",
     "reads": "reads {}",
+    "writes": "writes {}",
     "takes or gives": "takes or gives {}",
 }
 
