@@ -633,6 +633,23 @@ _DECLARES = (
     r"^\s*(?:(?:readonly|public|private|protected|static|const|let|var)\s+)*"
     r"{x}\s*\??\s*:(?!:)"
 )
+# Lines that name an input without running anything with it: an import, or
+# the name used as a type (``<T>``, ``A | T``, ``type T``, ``as T``).
+_IMPORTS = (
+    r"^\s*(?:import\b|from\s+\S+\s+import\b"
+    r"|export\s+(?:type\s+)?\{[^}]*\}\s*from\b)"
+    r"|\brequire\s*\("
+)
+_AS_TYPE = (
+    r"(?:(?:<|(?<!\|)\|(?!\|)|(?<!&)&(?!&))\s*"
+    r"|\b(?:type|interface|extends|implements|as)\s+)(?:[\w$]+\.)*{x}\b"
+)
+# A member or parameter declared with the name in its type and no value:
+# ``user: User;``, ``private svc: Service,``, ``rows: Row[]``.
+_TYPED_MEMBER = (
+    r"^\s*(?:(?:readonly|public|private|protected|static|declare)\s+)*"
+    r"[\w$]+\s*[?!]?\s*:\s*[^=(]*\b{x}\b[^=(]*$"
+)
 _OPTIONAL_READ = r"\b{x}\s*\?\.\s*[\w$]+(?:\s*\?\.\s*[\w$]+)*"
 
 
@@ -678,12 +695,17 @@ def when_absent(text, name, first_line=1):
         found = re.search(_GUARD.format(x=x), line)
         if found:
             return at, f"what follows {name} {found.group('op')} is skipped"
+    imported = _import_lines(text or "")
     first = next(
         (
             i
             for i, line in enumerate(lines)
             if re.search(rf"\b{x}\b", line)
             and not re.search(_DECLARES.format(x=x), line)
+            and i not in imported
+            and not re.search(_IMPORTS, line)
+            and not re.search(_AS_TYPE.format(x=x), line)
+            and not re.search(_TYPED_MEMBER.format(x=x), line)
         ),
         None,
     )
@@ -693,6 +715,20 @@ def when_absent(text, name, first_line=1):
             f"it uses {name} with no check: {lines[first].strip()[:80]}",
         )
     return None
+
+
+def _import_lines(text):
+    """Indexes of the lines inside import statements that span lines
+    (``import {\n a,\n} from 'x'``, ``from x import (\n a,\n)``)."""
+    found = set()
+    for m in re.finditer(
+        r"^[ \t]*(?:import\s*(?:type\s*)?\{[^}]*\}|from\s+\S+\s+import\s*\([^)]*\))",
+        text,
+        re.MULTILINE,
+    ):
+        start = text.count("\n", 0, m.start())
+        found.update(range(start, start + m.group(0).count("\n") + 1))
+    return found
 
 
 def _branch_body(lines, i):

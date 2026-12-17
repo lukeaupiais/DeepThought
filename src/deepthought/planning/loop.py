@@ -985,6 +985,9 @@ def _one_question_a_place(rows):
     """A caller missing several new inputs is one question naming them all."""
     first, out = {}, []
     for r in rows:
+        if r.get("absent"):
+            r["gives"] += f" ({r['absent']})"
+        r.pop("absent", None)
         if r.get("asked") != "input" or r.get("source"):
             out.append(r)
             continue
@@ -994,10 +997,6 @@ def _one_question_a_place(rows):
             out.append(r)
         elif r["statement"]["part"] not in kept["gives"]:
             kept["gives"] += f"; and {r['gives']}"
-    for r in out:
-        if r.get("absent"):
-            r["gives"] += f" ({r['absent']})"
-        r.pop("absent", None)
     return out
 
 
