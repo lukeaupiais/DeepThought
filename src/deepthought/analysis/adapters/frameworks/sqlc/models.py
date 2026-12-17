@@ -59,7 +59,7 @@ def read_config(path, text):
 
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return []
     if not isinstance(data, dict):
         return []

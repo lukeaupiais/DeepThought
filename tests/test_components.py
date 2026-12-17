@@ -161,6 +161,15 @@ class MembershipTests(unittest.TestCase):
             (("broken/package.json", "Manifest is not valid or declares no name"),),
         )
 
+    def test_yaml_with_a_value_its_tag_cannot_build_is_skipped(self):
+        # A fixture of invalid input: the YAML parses, but !!int cannot
+        # build an integer from "nope" (PyYAML raises ValueError).
+        write(self.root, {"testdata/invalid.yaml": "steps:\n  count: !!int nope\n"})
+        scan = scan_components(self.root)
+        self.assertFalse(
+            any(c.manifest == "testdata/invalid.yaml" for c in scan.components)
+        )
+
 
 class ToolTests(unittest.TestCase):
     def analyze(self, files, tool=ComponentsTool, **options):

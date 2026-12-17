@@ -216,7 +216,7 @@ def configured_plugins(text, requirements):
 
     try:
         config = yaml.safe_load(text) or {}
-    except yaml.YAMLError as error:
+    except (yaml.YAMLError, ValueError) as error:
         return [], {"buf.gen.yaml": f"unreadable: {error}"}
     plugins, skipped = [], {}
     for entry in config.get("plugins") or []:

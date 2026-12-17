@@ -61,7 +61,7 @@ def _buf(root):
         folder = Path(config).parent
         try:
             settings = yaml.safe_load((Path(root) / config).read_text()) or {}
-        except (OSError, yaml.YAMLError):
+        except (OSError, yaml.YAMLError, ValueError):
             continue
         inputs = []
         for item in settings.get("inputs") or ():

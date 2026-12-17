@@ -42,7 +42,7 @@ def kratos_ports(root):
             continue
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
             continue
         server = data.get("server") if isinstance(data, dict) else None
         http = server.get("http") if isinstance(server, dict) else None

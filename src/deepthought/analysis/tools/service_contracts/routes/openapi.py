@@ -260,7 +260,7 @@ def _settings_file(path, yaml):
     """The plain settings of a configurationFile (JSON or YAML), as text."""
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, yaml.YAMLError):
+    except (OSError, yaml.YAMLError, ValueError):
         return None
     if not isinstance(document, dict):
         return None
@@ -472,7 +472,7 @@ def _generate(
     text = path.read_text(encoding="utf-8", errors="replace")
     try:
         document = yaml.safe_load(text)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         document = None
     if not isinstance(document, dict) or not isinstance(document.get("paths"), dict):
         unread.append(OpenApiUnread(spec_file, 1, "spec_not_parsed"))
