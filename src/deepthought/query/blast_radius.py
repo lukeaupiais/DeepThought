@@ -4691,7 +4691,82 @@ async def _shared_pieces(tx, ids, repo_url, snapshot_id):
             f"and {len(rows) - _SHARED_PIECES_LIMIT} more used more widely: read "
             "them with queryGraph"
         )
-    return shown
+    return shown, rows[:_SHARED_PIECES_LIMIT]
+
+
+# Files the walk reached, weighed by how often history changed them in the
+# same commits as the files the change starts in (CHANGED_WITH, written at
+# index time). History only orders reached files; it adds none.
+_CHANGED_WITH_REACHED = (
+    "MATCH (s:File {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE s.path IN $starts "
+    "MATCH (s)-[c:CHANGED_WITH]->(f:File) WHERE f.path IN $reached "
+    "RETURN f.path AS file, sum(c.weight) AS weight, max(c.commits) AS commits, "
+    "collect(DISTINCT s.path) AS with ORDER BY weight DESC, file"
+)
+_LIKELY_LIMIT = 10
+
+
+async def _likely_fix_places(
+    tx, nodes, depth, seeds, listed, shared, repo_url, snapshot_id
+):
+    """At most ``_LIKELY_LIMIT`` places a fix for this change most likely
+    goes, one per file, in three tiers: lists that hold the change's
+    siblings but not it; shared code it uses, least widely used first; then
+    the files the walk reached, those history most often changed together
+    with the change's own files first. Places with none of these signals
+    are left to the full answer."""
+    starts = {nodes[n].get("file") for n in seeds if nodes.get(n, {}).get("file")}
+    out, seen = [], set(starts)
+
+    def add(file, line):
+        if file and file not in seen and not _is_test(file):
+            seen.add(file)
+            out.append(line)
+
+    for r in listed:
+        add(
+            r["file"],
+            f"{r['file']}:{r['line']} lists {', '.join(r['siblings'][:3])} but not "
+            f"{r['subject']}",
+        )
+    for r in shared:
+        add(
+            r["file"],
+            f"{r['file']}:{r['line']} {r['name']}: shared code this uses, from "
+            f"{r['users']} other file{'s' if r['users'] != 1 else ''}",
+        )
+    first = {}
+    for n, d in depth.items():
+        info = nodes[n]
+        file = info.get("file")
+        if d <= 0 or not file or _is_test(file) or info.get("contract"):
+            continue
+        if info.get("file_node"):
+            continue
+        line = info.get("start_line") or 0
+        if file not in first or line < first[file][0]:
+            first[file] = (line, _place_name(info))
+    reached = sorted(set(first) - seen)
+    if starts and reached and len(out) < _LIKELY_LIMIT:
+        for r in await _rows(
+            tx,
+            _CHANGED_WITH_REACHED,
+            starts=sorted(starts),
+            reached=reached,
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        ):
+            line, name = first[r["file"]]
+            add(
+                r["file"],
+                f"{r['file']}:{line} {name}: reached, and changed in the same "
+                f"commits as {', '.join(sorted(r['with'])[:2])} "
+                f"({r['commits']} commit{'s' if r['commits'] != 1 else ''})",
+            )
+            if len(out) >= _LIKELY_LIMIT:
+                break
+    return out[:_LIKELY_LIMIT]
 
 
 async def _completeness(
@@ -4755,8 +4830,12 @@ async def _completeness(
     listed, listed_more = await suspects.belongs_in(
         tx, list(depth), repo_url, snapshot_id, rows=_rows
     )
-    shared = await _shared_pieces(tx, seeds, repo_url, snapshot_id)
+    shared, shared_rows = await _shared_pieces(tx, seeds, repo_url, snapshot_id)
+    likely = await _likely_fix_places(
+        tx, nodes, depth, seeds, listed, shared_rows, repo_url, snapshot_id
+    )
     return {
+        **({"likely_fix_places": likely} if likely else {}),
         **({"look_here": suspects.lines(suspect, more)} if suspect else {}),
         **(
             {"belongs_in": suspects.belongs_in_lines(listed, listed_more)}
@@ -5335,6 +5414,8 @@ def _places(
             "places name what this reaches the way a link would, but the graph "
             "holds no link from them: read each line in look_here"
         )
+    if completeness.get("likely_fix_places"):
+        answer["likely_fix_places"] = completeness["likely_fix_places"]
     if completeness.get("shared_uses"):
         answer["shared_uses"] = completeness["shared_uses"]
     if completeness.get("belongs_in"):
