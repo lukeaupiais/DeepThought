@@ -6,12 +6,13 @@ request into and replies with. Its router and view reading
 """
 
 from deepthought.analysis.tools.service_contracts.contributions import (
+    FIELD_TYPES,
     ROUTE_PAYLOADS,
     WIRE_NAMES,
 )
 from deepthought.core.plugins import Plugin
 
-from .service_contracts import PAYLOADS
+from .service_contracts import PAYLOADS, nested_fields
 from .wire import WIRE_NAMES as SERIALIZER_FIELDS
 
 
@@ -19,6 +20,7 @@ def register(registry):
     for payloads in PAYLOADS:
         registry.contribute(ROUTE_PAYLOADS, payloads)
     registry.contribute(WIRE_NAMES, SERIALIZER_FIELDS)
+    registry.contribute(FIELD_TYPES, nested_fields)
 
 
 PLUGIN = Plugin(
