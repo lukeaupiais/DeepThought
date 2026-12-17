@@ -1809,6 +1809,12 @@ class Folder:
             return found if isinstance(found, str) else None
         return None
 
+    def _bound_locally(self, node):
+        """Whether the identifier ``node`` is bound once, in a function."""
+        return self.binding(node) is not None and (
+            self._binding_scope(node, text(node, self.content)) is not self.root
+        )
+
     def _bound_to_call(self, node):
         """Whether the identifier ``node`` is bound once to what a call, or
         an awaited call, returns."""
@@ -1821,6 +1827,79 @@ class Folder:
             if value is None:
                 return False
         return value.type == "call_expression"
+
+    def _kept_or_replaced(self, node):
+        """(first value, replacements) of the local variable ``node`` names
+        when a function gives it a value once and otherwise only writes it
+        as ``name = other || name`` (``?? name``, Python ``other or name``),
+        as hooks run in a loop do (``params = (await hook(params)) ||
+        params``): each such write keeps the value or replaces it with
+        ``other``, wherever it runs, so the variable holds the first value
+        or one of the replacements. None for any other name."""
+        if self.language not in ("javascript", "typescript", "python"):
+            return None
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        if scope is self.root:
+            return None
+        bindings = sorted(
+            self._collect(scope).get(name, []), key=lambda b: b[0].start_byte
+        )
+        if len(bindings) < 2:
+            return None
+        (first, value), rest = bindings[0], bindings[1:]
+        if value is None or self._in_loop(first, scope):
+            return None
+        if self._fallback_to(first, name) is not None:
+            return None
+        replacements = []
+        for binding, _ in rest:
+            other = self._fallback_to(binding, name)
+            if other is None:
+                return None
+            replacements.append(other)
+        return value, replacements
+
+    def _fallback_to(self, binding, name):
+        """``other`` when the write ``binding`` is ``name = other || name``
+        (``??``; Python ``other or name``), else None."""
+        if binding.type not in ("assignment_expression", "assignment"):
+            return None
+        right = binding.child_by_field_name("right")
+        while right is not None and right.type == "parenthesized_expression":
+            right = next((c for c in right.named_children if c.type != "comment"), None)
+        if right is None or right.type not in ("binary_expression", "boolean_operator"):
+            return None
+        operator = right.child_by_field_name("operator")
+        if operator is None or operator.type not in ("||", "??", "or"):
+            return None
+        kept = right.child_by_field_name("right")
+        if (
+            kept is None
+            or kept.type != "identifier"
+            or text(kept, self.content) != name
+        ):
+            return None
+        return right.child_by_field_name("left")
+
+    def _either_field(self, kept, key, depth):
+        """``key`` of a variable ``_kept_or_replaced`` reads: the first
+        value's, when every replacement gives the same; the alternatives,
+        unknown ones included, where alternatives fold; else None."""
+        first, replacements = kept
+        found = self.object_field(first, key, depth + 1)
+        if not isinstance(found, str):
+            return None
+        values = [found]
+        for other in replacements:
+            value = self.object_field(other, key, depth + 1)
+            values.append(value if isinstance(value, str) else PLACEHOLDER)
+        values = list(dict.fromkeys(v for value in values for v in alternatives(value)))
+        if len(values) == 1:
+            return values[0]
+        if _CHOICES.get() and all(v and ITEMS not in v for v in values):
+            return ALTERNATIVES.join(values)
+        return None
 
     def _reassigned(self, node, depth):
         """The value of a function's local variable written more than once
@@ -2825,6 +2904,11 @@ class Folder:
                 if self._key_written(node, key):
                     return None
                 return self.object_field(bound[1], key, depth + 1)
+            kept = self._kept_or_replaced(node)
+            if kept is not None:
+                if self._key_written(node, key):
+                    return None
+                return self._either_field(kept, key, depth)
             rest = self._rest_of(node)
             if rest is not None:
                 # ``const { headers, ...rest } = options``: the object without
@@ -3875,12 +3959,17 @@ class Folder:
                     owner.type == "identifier"
                     and key is not None
                     and key.type == "property_identifier"
-                    and self._bound_to_call(owner)
+                    and (
+                        self._bound_to_call(owner)
+                        or self._bound_locally(owner)
+                        or self._kept_or_replaced(owner) is not None
+                    )
                 ):
                     # A name bound to an object some call returns
-                    # (``const p = this.params(); p.url``); a literal
-                    # object stays with ``_field``, which sees members
-                    # written elsewhere.
+                    # (``const p = this.params(); p.url``), or a function's
+                    # own object (``const p = { url, init }``, also one
+                    # hooks may replace). A module-level object is left
+                    # alone: other functions may write its members.
                     value = self.object_field(owner, text(key, content), depth + 1)
                     if isinstance(value, str):
                         return value

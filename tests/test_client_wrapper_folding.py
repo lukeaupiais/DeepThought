@@ -11,7 +11,11 @@ import tempfile
 import unittest
 
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
-from deepthought.analysis.tools.service_contracts.values.folding import Folder
+from deepthought.analysis.tools.service_contracts.values.folding import (
+    ALTERNATIVES,
+    Folder,
+    alternatives_fold,
+)
 from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 from typescript_ready import needs_typescript
@@ -90,6 +94,40 @@ class ReturnedObjectTests(unittest.TestCase):
         self.assertEqual(
             _value("let { url } = { url: '/a' };\nurl = other;\nx(url);\n", "url"),
             PLACEHOLDER,
+        )
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class ReplaceableObjectTests(unittest.TestCase):
+    def test_a_function_s_own_object(self):
+        source = (
+            "function send() {\n"
+            "  const p = { url: '/api/items', init: {} };\n"
+            "  x(p.url);\n"
+            "}\n"
+        )
+        self.assertEqual(_value(source, "p.url"), "/api/items")
+
+    def test_hooks_may_replace_the_object(self):
+        source = (
+            "async function send(hooks) {\n"
+            "  let p = { url: '/api/items' };\n"
+            "  for (const hook of hooks) {\n"
+            "    p = (await hook.pre(p)) || p;\n"
+            "  }\n"
+            "  x(p.url);\n"
+            "}\n"
+        )
+        with alternatives_fold():
+            # The written URL, or whatever a hook returns.
+            self.assertEqual(
+                _value(source, "p.url"), "/api/items" + ALTERNATIVES + PLACEHOLDER
+            )
+        # Without alternatives, the URL is not known.
+        self.assertEqual(_value(source, "p.url"), PLACEHOLDER)
+        # Any other write keeps the object unknown.
+        self.assertEqual(
+            _value(source.replace("|| p;", "|| other;"), "p.url"), PLACEHOLDER
         )
 
 
