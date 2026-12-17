@@ -499,13 +499,16 @@ def _dynamic_calls(
             except OSError:
                 pass
 
-    def admitted():
+    def admitted(alone=False):
         # A program waits while others run (call graph programs, or the
         # heavy programs of ``heavy_program``) and free memory does not
         # hold it beside them; with nothing else running one always starts.
+        # ``alone``: a run the gate ended beside others waits until none
+        # runs, so it is not ended again.
         with gate:
             while (running or heavy_programs_running()) and (
-                paused
+                alone
+                or paused
                 or not admits(
                     free(),
                     [
@@ -517,10 +520,19 @@ def _dynamic_calls(
                 gate.wait(timeout=1)
             running[threading.get_ident()] = None
 
+    # The pid of each thread's latest program: whether the gate ended it.
+    latest = {}
+
     def started(pid):
         with gate:
+            latest[threading.get_ident()] = pid
             if threading.get_ident() in running:
                 running[threading.get_ident()] = pid
+
+    def crowded_out():
+        """Whether the gate ended this thread's latest program for others."""
+        with gate:
+            return latest.get(threading.get_ident()) in shed
 
     def finished():
         with gate:
@@ -708,18 +720,26 @@ def _dynamic_calls(
         return result
 
     def analyze(program):
-        admitted()
-        try:
-            return kept(program, run(program))
-        finally:
-            finished()
+        alone = False
+        while True:
+            admitted(alone)
+            try:
+                result = run(program)
+                crowded = crowded_out()
+            finally:
+                finished()
+            if not crowded:
+                return kept(program, result)
+            alone = True
 
-    def batched(batch):
+    def batched(batch, alone=False):
         """({program: result} for the programs of ``batch`` one run analyzed,
-        whether the kernel killed the run): the others run after it."""
-        admitted()
+        whether the run was killed, whether the gate ended it for others):
+        the others run after it."""
+        admitted(alone)
         try:
             status, found, errors, timed_out = run(batch[0], batch=batch)
+            crowded = crowded_out()
         finally:
             finished()
         last = found.pop("last", None)
@@ -728,7 +748,7 @@ def _dynamic_calls(
                 found.pop(last)
         elif last in found:
             kept(last, found[last])
-        return found, status < 0 and not timed_out
+        return found, status < 0 and not timed_out, crowded
 
     results = [_cached(keys.get(program)) for program in programs]
     pending = [n for n, result in enumerate(results) if result is None]
@@ -745,20 +765,28 @@ def _dynamic_calls(
     # whole: a program's edges come from the batch it is analyzed in (one
     # VTA over the batch's functions), so its unfinished programs get the
     # edges an unkilled run gives them, whatever memory the machine had.
+    # A run the gate ended for others (``balance``) is not a try: it runs
+    # again whole once nothing else runs.
     position = {programs[number]: number for number in pending}
-    attempts, first = [(batch, len(batch)) for batch in batches], True
+    attempts = [(batch, len(batch), True, False) for batch in batches]
     while attempts:
         again = []
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            tries = pool.map(batched, [batch for batch, _ in attempts])
-            for (batch, waiting), (done, killed) in zip(attempts, tries):
+            tries = pool.map(
+                lambda attempt: batched(attempt[0], alone=attempt[3]), attempts
+            )
+            for (batch, waiting, first, _), (done, killed, crowded) in zip(
+                attempts, tries
+            ):
                 for program, result in done.items():
                     if program in position and results[position[program]] is None:
                         results[position[program]] = result
                 left = [p for p in batch if results[position[p]] is None]
-                if killed and len(left) > 1 and (first or len(left) < waiting):
-                    again.append((batch, len(left)))
-        attempts, first = again, False
+                if crowded and len(left) > 1:
+                    again.append((batch, len(left), first, True))
+                elif killed and len(left) > 1 and (first or len(left) < waiting):
+                    again.append((batch, len(left), False, False))
+        attempts = again
     pending = [n for n, result in enumerate(results) if result is None]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for number, result in zip(

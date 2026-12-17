@@ -496,6 +496,59 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(signals, [(signal.SIGSTOP, False), (signal.SIGCONT, True)])
 
+    @unittest.skipUnless(GO_READY, "Provision Go")
+    def test_a_batch_ended_beside_a_heavy_program_runs_again_whole_after_it(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/m\n\ngo 1.21\n",
+                "a/a.go": "package a\n",
+                "b/b.go": "package b\n",
+                "c/c.go": "package c\n",
+            },
+        )
+        binary = Path(root) / "gocallgraph"
+        binary.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$0.runs"\n'
+            "sleep 2\n"
+            'for p in "$@"; do case $p in ./*)\n'
+            '  echo "## $p"; n=${p#./}\n'
+            f'  printf "{root}/$n/$n.go\\t1\\t2\\t{root}/$n/$n.go\\t3\\t4\\tM\\n";;\n'
+            "esac; done\n"
+        )
+        binary.chmod(0o755)
+        environ = {"DEEPTHOUGHT_CACHE": tempfile.mkdtemp()}
+        self.addCleanup(shutil.rmtree, environ["DEEPTHOUGHT_CACHE"])
+        holding = threading.Event()
+
+        def indexer():
+            with heavy_program():
+                holding.set()
+                time.sleep(3)
+
+        beside = threading.Thread(target=indexer)
+        beside.start()
+        self.addCleanup(beside.join)
+        holding.wait()
+        # Memory runs out beside the indexer with no swap: the gate ends the
+        # batch, which runs again whole once the indexer is done, neither
+        # ended again nor split into runs of one program.
+        with (
+            mock.patch.dict(os.environ, environ),
+            mock.patch.object(go_callgraph, "callgraph_workers", return_value=1),
+            mock.patch.object(go_callgraph, "admits", return_value=True),
+            mock.patch.object(go_callgraph, "available_memory", return_value=0),
+            mock.patch.object(go_callgraph, "swap_free", return_value=0),
+        ):
+            calls, failures = dynamic_calls(root, {"": ["a", "b", "c"]}, binary)
+        self.assertEqual(failures, {})
+        self.assertEqual(len(calls), 3)
+        runs = Path(str(binary) + ".runs").read_text().splitlines()
+        self.assertEqual([run.split()[1:] for run in runs], [["./a", "./b", "./c"]] * 2)
+
     def test_a_program_waits_to_start_while_a_heavy_program_fills_memory(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
