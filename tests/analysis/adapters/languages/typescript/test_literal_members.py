@@ -275,6 +275,25 @@ class SharedCheckerRunTest(unittest.TestCase):
         )
         self.assertTrue(any(shared["read.ts"]))
 
+    def test_files_outside_the_shared_ones_are_read_by_a_run_of_their_own(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            alone = facts.literal_members(directory, ["read.ts", "types.ts"])
+            runs = mock.Mock(wraps=facts._literal_members_run)
+            with (
+                mock.patch.object(facts, "_literal_members_run", runs),
+                facts.sharing_literal_members(["types.ts"]),
+            ):
+                shared = facts.literal_members(directory, ["read.ts", "types.ts"])
+        self.assertEqual(
+            [c.args[1] for c in runs.call_args_list], [["types.ts"], ["read.ts"]]
+        )
+        self.assertEqual(
+            [sorted(map(repr, v)) for v in shared],
+            [sorted(map(repr, v)) for v in alone],
+        )
+
     def test_each_part_runs_alone_when_the_shared_run_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             for name, text in FILES.items():
@@ -282,7 +301,7 @@ class SharedCheckerRunTest(unittest.TestCase):
             alone = facts.literal_members(directory, ["read.ts"])
             real = facts._literal_members_run
 
-            def run(root, files, timeout):
+            def run(root, files, timeout, environ=None):
                 if len(files) > 1:
                     raise subprocess.CalledProcessError(134, "node")
                 return real(root, files, timeout)
@@ -291,10 +310,12 @@ class SharedCheckerRunTest(unittest.TestCase):
             with (
                 mock.patch.object(facts, "_literal_members_run", runs),
                 facts.sharing_literal_members(["read.ts", "types.ts"]),
+                self.assertLogs(facts.__name__, "WARNING") as logged,
             ):
                 first = facts.literal_members(directory, ["read.ts"])
                 again = facts.literal_members(directory, ["read.ts"])
         self.assertEqual(first, alone)
         self.assertEqual(again, alone)
+        self.assertIn("all 2 files", logged.output[0])
         # The whole run is tried once; each part then runs over its own files.
         self.assertEqual([len(c.args[1]) for c in runs.call_args_list], [2, 1, 1])
