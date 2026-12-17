@@ -150,7 +150,9 @@ def _name_derived(documents, derived, reads, aliases):
     read of it names it. Occurrences are renamed by place: the indexer may
     give properties of one name in several literals of a file one symbol.
     A property several types take their members from is named under the
-    first of them, by file and line."""
+    one declared in the property's own module (the schema's), else the
+    first of them by file and line: a type built from the schema where it
+    is written, not a form or view elsewhere that reuses it."""
     owners = {}
     for item in derived:
         owner = item["owner"]
@@ -159,7 +161,7 @@ def _name_derived(documents, derived, reads, aliases):
         owners.setdefault(key, (item["name"], item["end"], set()))[2].add(place)
     symbols = {}
     for key, (name, end, places) in owners.items():
-        owner = aliases.get(min(places))
+        owner = aliases.get(min(places, key=lambda p: (p[0] != key[0], p)))
         if owner is not None:
             symbols[key] = (owner + _term(name), end)
     places = defaultdict(list)
@@ -212,4 +214,4 @@ def _run(index, directory, prefix, timeout):
 
 
 # Raise the version when the pass names more or other members.
-INDEX_PASS = IndexPass("typescript.literal_members", "scip-typescript", _run, 5)
+INDEX_PASS = IndexPass("typescript.literal_members", "scip-typescript", _run, 6)
