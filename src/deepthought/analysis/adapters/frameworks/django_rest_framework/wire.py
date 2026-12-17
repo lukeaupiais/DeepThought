@@ -8,8 +8,10 @@ the class attributes set to a field instance: a call of a class of
 or of another serializer (a nested one). A ``ModelSerializer`` also takes
 the fields its ``Meta`` class names from ``Meta.model``
 (https://www.django-rest-framework.org/api-guide/serializers/#modelserializer):
-each name of ``Meta.fields`` that is no declared field is the model's
-class attribute of that name (on the model or a repository base of it);
+each name of ``Meta.fields`` (string literals, lists joined with ``+``,
+another serializer's ``Base.Meta.fields``) that is no declared field is
+the model's class attribute of that name (on the model or a repository
+base of it);
 ``"__all__"`` takes every model attribute set to a call of
 ``django.db.models`` (a model field), less ``Meta.exclude``. Each field
 travels under its attribute name. A ``write_only`` field is not written
@@ -229,6 +231,61 @@ def _declared(place):
     return found
 
 
+def _names(place, value, depth=0):
+    """The strings a ``Meta`` option's value lists: a list or tuple of
+    string literals, lists joined with ``+``, or the same option of a
+    repository serializer's ``Meta`` (``Base.Meta.fields + ["x"]``).
+    None when any part is something else."""
+    if value is None:
+        return None
+    if value.type == "parenthesized_expression" and value.named_children:
+        return _names(place, value.named_children[0], depth)
+    if value.type == "binary_operator":
+        operator = value.child_by_field_name("operator")
+        left = _names(place, value.child_by_field_name("left"), depth)
+        right = _names(place, value.child_by_field_name("right"), depth)
+        if operator is None or operator.type != "+" or left is None or right is None:
+            return None
+        return left + right
+    if value.type == "attribute" and depth < _DEPTH:
+        meta = value.child_by_field_name("object")
+        key = value.child_by_field_name("attribute")
+        owner = None if meta is None else meta.child_by_field_name("object")
+        if (
+            meta is None
+            or meta.type != "attribute"
+            or _text(meta.child_by_field_name("attribute"), place.content) != "Meta"
+            or owner is None
+            or owner.type != "identifier"
+        ):
+            return None
+        found = [
+            _names(other, option, depth + 1)
+            for other in place.classes(owner)
+            for option in [_meta_option(other, _text(key, place.content))]
+        ]
+        return found[0] if len(found) == 1 else None
+    return _strings(value, place.content)
+
+
+def _meta_option(place, key):
+    """The value node of ``key = ...`` in the class's ``Meta``, or None."""
+    meta = _meta(place)
+    body = None if meta is None else meta.child_by_field_name("body")
+    for statement in [] if body is None else body.named_children:
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        assignment = statement.named_children[0]
+        left = assignment.child_by_field_name("left")
+        if (
+            assignment.type == "assignment"
+            and left is not None
+            and _text(left, place.content) == key
+        ):
+            return assignment.child_by_field_name("right")
+    return None
+
+
 def _meta(place):
     for statement in place.body():
         if statement.type == "class_definition":
@@ -292,12 +349,12 @@ def declare(tree, content, line, sending, resolve):
                 listed = (
                     "__all__"
                     if value.type == "string" and _string(value, content) == "__all__"
-                    else _strings(value, content)
+                    else _names(place, value)
                 )
             elif key == "exclude":
-                exclude = _strings(value, content) or []
+                exclude = _names(place, value) or []
             elif key == "read_only_fields":
-                read_only = set(_strings(value, content) or ())
+                read_only = set(_names(place, value) or ())
             elif key == "extra_kwargs" and value.type == "dictionary":
                 for pair in value.named_children:
                     name = pair.child_by_field_name("key")
