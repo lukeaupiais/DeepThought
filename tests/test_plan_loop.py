@@ -3105,6 +3105,8 @@ class OneCallTests(unittest.TestCase):
                     "signature": "def load(key):",
                     "uses": ["Audit.log"],
                     "callers": {"load": "beside"},
+                    "without": "reads every key",
+                    "replaces": ["e3"],
                 },
             ],
             signature="func Load(id int) int",
@@ -3124,6 +3126,9 @@ class OneCallTests(unittest.TestCase):
             steps[1]["signatures"], {"load": "function load(id: number): number"}
         )
         self.assertEqual(steps[2]["signature"], "def load(key):")
+        # What its code does without a new input, and the steps it rewords.
+        self.assertEqual(steps[2]["without"], "reads every key")
+        self.assertEqual(steps[2]["replaces"], ["e3"])
 
     def test_decisions_in_one_call_are_grouped_by_reason(self):
         import asyncio
@@ -4290,6 +4295,30 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("web_view", asked, report)
         self.assertIn("run_job", asked, report)
         self.assertIn("pass no strict", asked, report)
+        # The step owes what its code does without the input; once it says
+        # so, every question shows it.
+        self.assertIn("with no without", report["green"], report["green"])
+        step_id = report["green"].split("no without: ", 1)[1].split(" ", 1)[0]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["build"],
+                    "signature": "def build(query: str, deps: Deps, strict=False) -> str",
+                    "uses": [],
+                    "without": "keeps the lenient parse",
+                    "replaces": [step_id],
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = " ".join(report.get("no_input") or [])
+        self.assertIn(
+            "says without strict its code keeps the lenient parse", asked, report
+        )
+        self.assertNotIn("with no without", report["green"], report["green"])
 
     async def test_a_function_is_one_place_and_tests_that_run_it_are_apart(self):
         # A function reached on several lines is one place to decide, and a

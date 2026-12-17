@@ -845,7 +845,7 @@ async def _missing_inputs_of(plan, session):
                     if n not in old
                 ]
                 for name in new:
-                    wanted.append((c["id"], name, {i: None}))
+                    wanted.append((c, name, {i: None}))
         if c.get("op") == "add" and c.get("name") and c.get("target"):
             _, found = await ov.lookup(
                 plan["service"], str(c["target"]), plan["repo_url"], plan["snapshot_id"]
@@ -874,10 +874,18 @@ async def _missing_inputs_of(plan, session):
                 }
                 at[t["id"]] = st.carrying_position(t["signature"], t["kind"], names)
             if at:
-                wanted.append((c["id"], str(c["name"]), at))
-    rows = []
-    for step, name, at in wanted:
-        absent = await _when_absent(plan, facts, at, name)
+                wanted.append((c, str(c["name"]), at))
+    rows, unsaid = [], []
+    for c, name, at in wanted:
+        step = c["id"]
+        said = str(c.get("without") or "").strip()
+        if said:
+            absent = f"step {step} says without {name} its code {said}"
+        else:
+            # Every caller changing to pass it leaves no call without it.
+            if c.get("callers") != "change":
+                unsaid.append((step, name))
+            absent = await _when_absent(plan, facts, at, name)
         statement = {"kind": "input", "part": name, "engine": True}
         asked, listed, seen, frontier = [], [], set(at), dict(at)
         # Callers that hand the value on, and those some caller above gives
@@ -978,6 +986,9 @@ async def _missing_inputs_of(plan, session):
         questions = {a.get("source") or a["id"] for a in asked}
         flag = "input" if len(questions) <= PEERS_ASKED else None
         rows += [r | {"asked": flag, "absent": absent} for r in asked] + listed
+    # A step owes ``without`` only where some caller passes no such input.
+    asked_steps = {(r["step"], r["statement"]["part"]) for r in rows}
+    plan["unsaid"] = sorted({u for u in unsaid if u in asked_steps})
     return _one_question_a_place(rows)
 
 
@@ -4483,9 +4494,23 @@ def _answer(plan, reached, decided, before=None, says=""):
     return out
 
 
+def _unsaid(plan):
+    """What keeps a plan from green while a step whose code takes a new
+    input does not say what that code does without it (``without``)."""
+    unsaid = plan.get("unsaid") or []
+    if not unsaid:
+        return []
+    named = ", ".join(f"{step} ({name})" for step, name in unsaid[:6])
+    return [
+        f"{len(unsaid)} step(s) taking an input some callers do not pass, "
+        f"with no without: {named}. Give the step again with without= what "
+        "its code does when the input is missing"
+    ]
+
+
 def _green(plan, reached, decided):
     """``yes``, or what keeps the plan from green."""
-    missing = _not_green(reached, decided)
+    missing = _unsaid(plan) + _not_green(reached, decided)
     waiting = plan.get("refused") or {}
     if waiting:
         missing = [f"{len(waiting)} refused step(s) wait for an answer"] + missing
@@ -5359,7 +5384,7 @@ async def _check_plan(
         out["final_answer"] = final_answer(await export_plan(service, plan, branch))
         if not open_rows and not contradicted:
             out["next"] = _ANSWER_NEXT
-        missing = _not_green(reached, decided)
+        missing = _unsaid(record) + _not_green(reached, decided)
         waiting = record.get("refused") or {}
         if waiting:
             # Refine phase: the only next move is the refused steps; no
