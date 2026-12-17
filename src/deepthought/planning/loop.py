@@ -5228,9 +5228,9 @@ def _report_lines(value):
 
 # Parts of a report too short to be worth naming instead of repeating.
 _REPORT_SMALL = ("plan", "summary", "intent", "proposed_code")
-# Parts every report gives that list places: once given, a later report
-# gives only their new lines.
-_REPORT_LISTED = ("plan_places", "group_questions")
+# Parts every report gives that list places (and where the graph may be
+# blind): once given, a later report gives only their new lines.
+_REPORT_LISTED = ("plan_places", "group_questions", "blind_spots")
 
 
 def _report_parts(out, full, parts, record=None):

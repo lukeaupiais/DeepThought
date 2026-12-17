@@ -2844,6 +2844,16 @@ class OneCallTests(unittest.TestCase):
             "x/index.ts, y/index.ts", plan_loop._not_found("index.ts:5", reached)
         )
 
+    def test_later_reports_give_only_new_blind_spots(self):
+        record = {}
+        first = {f"a.ts:{i}": "named like the changed code" for i in range(10)}
+        shown = plan_loop._report_parts({"blind_spots": first}, False, None, record)
+        self.assertEqual(shown["blind_spots"], first)
+        later = {**first, "b.ts:3": "named like the changed code"}
+        shown = plan_loop._report_parts({"blind_spots": later}, False, None, record)
+        self.assertIn("b.ts:3", json.dumps(shown["blind_spots"]))
+        self.assertNotIn("a.ts:4", json.dumps(shown["blind_spots"]))
+
     def test_tests_name_each_file_once(self):
         found = [
             "t/a_test.go::TestOne",
