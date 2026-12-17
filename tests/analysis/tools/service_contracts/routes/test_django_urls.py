@@ -379,3 +379,61 @@ class DjangoUrlconfTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+VIEWSETS = {
+    "vs/__init__.py": "",
+    "vs/views.py": """class Base:
+    def post(self, request):
+        pass
+
+
+class Boards(Base):
+    def list(self, request):
+        pass
+
+    def mark(self, request, pk):
+        pass
+""",
+    "vs/urls.py": """from django.urls import path
+from .views import Boards
+
+urlpatterns = [
+    path("boards/", Boards.as_view({"get": "list", "post": "post", "patch": "partial_update"})),
+    path("boards/<int:pk>/mark/", Boards.as_view(actions={"post": "mark"})),
+]
+""",
+}
+VS = APP + "`vs.views`/"
+VIEWSET_OCCURRENCES = {
+    "vs/__init__.py": [],
+    "vs/views.py": [
+        (0, "Base", 0, VS + "Base#", True),
+        (5, "Boards", 0, VS + "Boards#", True),
+        (5, "Base", 0, VS + "Base#", False),
+    ],
+    "vs/urls.py": [
+        (line, name, 0, symbol, False)
+        for line in (4, 5)
+        for name, symbol in (("path", DJANGO + "path."), ("Boards", VS + "Boards#"))
+    ],
+}
+
+
+class ViewSetActionsTest(unittest.TestCase):
+    def test_as_view_binds_each_method_to_its_action(self):
+        routes, _, _ = analyze(True, VIEWSETS, VIEWSET_OCCURRENCES)
+        self.assertEqual(
+            [(methods, path) for _, methods, path in routes],
+            [
+                (("GET",), "/boards"),
+                (("PATCH",), "/boards"),
+                (("POST",), "/boards"),
+                (("POST",), "/boards/{var}/mark"),
+            ],
+        )
+        # The class's own action, one a repository base defines, and one
+        # only a library class could define (the class handles it).
+        self.assertEqual(
+            HANDLERS, ["Base.post", "Boards", "Boards.list", "Boards.mark"]
+        )

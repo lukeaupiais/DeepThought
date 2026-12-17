@@ -293,7 +293,13 @@ def django_routes(
             if view is None:
                 unread.append(Unread(file, line, "route", "view_not_resolved"))
                 return
-            handlers = drf.view_methods(view) if view.kind == "Class" else None
+            mapping = _viewset_actions(target, content)
+            if view.kind != "Class":
+                handlers = None
+            elif mapping:
+                handlers = drf.view_actions(view, mapping)
+            else:
+                handlers = drf.view_methods(view)
             if not handlers:
                 yield ("view", prefix + path, view, node, None, file, "django")
                 return
@@ -363,3 +369,50 @@ def django_routes(
         Unread(f, line, "route", reason) for f, line, reason in sorted(set(drf.unread))
     )
     return routes, unread
+
+
+def _viewset_actions(target, content):
+    """{HTTP method: action} of a ViewSet's ``as_view({"get": "list"})``
+    (the actions a DRF ViewSet binds each method to), when every key and
+    value is a plain string literal; None for any other view argument."""
+    if target.type != "call":
+        return None
+    arguments = target.child_by_field_name("arguments")
+    given = [
+        c
+        for c in (arguments.named_children if arguments else ())
+        if c.type != "comment"
+    ]
+    if len(given) != 1:
+        return None
+    actions = given[0]
+    if actions.type == "keyword_argument":
+        if text(actions.child_by_field_name("name"), content) != "actions":
+            return None
+        actions = actions.child_by_field_name("value")
+    if actions is None or actions.type != "dictionary":
+        return None
+    mapping = {}
+    for pair in actions.named_children:
+        if pair.type == "comment":
+            continue
+        if pair.type != "pair":
+            return None
+        key, value = (
+            _string(pair.child_by_field_name(side), content)
+            for side in ("key", "value")
+        )
+        if key is None or value is None:
+            return None
+        mapping[key.upper()] = value
+    return mapping or None
+
+
+def _string(node, content):
+    """The text of a plain string literal (no interpolation), or None."""
+    if node is None or node.type != "string":
+        return None
+    parts = [c for c in node.named_children if c.type == "string_content"]
+    if any(c.type == "interpolation" for c in node.named_children) or len(parts) > 1:
+        return None
+    return text(parts[0], content) if parts else ""

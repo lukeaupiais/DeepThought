@@ -447,13 +447,59 @@ class DrfRouters:
         extra = [e for e in extra if (e[0], e[1]) not in overridden] + own_extra
         return methods, extra
 
-    def view_methods(self, declaration):
+    def view_actions(self, declaration, mapping):
         """{HTTP method: handler declaration, or None for the class} of a
-        class-based view, or None when the class or one of its bases is not
-        known. Methods named after an HTTP method handle it; DRF's generic
-        views add their methods, handled by the class's action of that name;
-        Django's generic views add theirs. Classes nearer the view win, as
-        in the MRO."""
+        ViewSet given ``as_view({"get": "list", ...})``: DRF binds each
+        HTTP method to the class's method named by the action. The method
+        is the class's own or a repository base's, nearer first; an action
+        only a DRF class defines is handled by the class. None when the
+        class is not found."""
+        view = self._view_class(declaration)
+        if view is None:
+            return None
+        named = self._named_methods(view, 0)
+        return {http: named.get(action) for http, action in mapping.items()}
+
+    def _named_methods(self, view, depth):
+        """{method name: declaration} of a class and its repository bases,
+        the class's own first; bases outside the repository add none."""
+        if depth > _DEPTH:
+            return {}
+        file, node, _ = view
+        content = self.sources[file][0]
+        named = {}
+        body = node.child_by_field_name("body")
+        for statement in body.named_children if body else ():
+            definition = statement
+            if statement.type == "decorated_definition":
+                definition = statement.child_by_field_name("definition")
+            if definition is None or definition.type != "function_definition":
+                continue
+            written = definition.child_by_field_name("name")
+            method = text(written, content)
+            found = [
+                d
+                for d in self.by_line.get((file, written.start_point.row + 1), ())
+                if d.symbol == method or d.symbol.endswith("." + method)
+            ]
+            if len(found) == 1:
+                named[method] = found[0]
+        superclasses = node.child_by_field_name("superclasses")
+        for base in superclasses.named_children if superclasses else ():
+            if base.type in ("keyword_argument", "comment"):
+                continue
+            name = _base_name_node(base)
+            site = None if name is None else self._site(file, name)
+            parent = None if site is None else self._class(site)
+            if parent is None:
+                continue
+            for method, found in self._named_methods(parent, depth + 1).items():
+                named.setdefault(method, found)
+        return named
+
+    def _view_class(self, declaration):
+        """The class node (as ``_class`` gives it) a view declaration
+        names, or None."""
         file = declaration.file
         if file not in self.sources:
             return None
@@ -466,12 +512,19 @@ class DrfRouters:
             if written is not None and written.start_point.row + 1 == declaration.line:
                 if text(written, content) != name:
                     return None
-                view = self._class(
+                return self._class(
                     (file, written.start_point.row + 1, written.start_point.column)
                 )
-                break
-        else:
-            return None
+        return None
+
+    def view_methods(self, declaration):
+        """{HTTP method: handler declaration, or None for the class} of a
+        class-based view, or None when the class or one of its bases is not
+        known. Methods named after an HTTP method handle it; DRF's generic
+        views add their methods, handled by the class's action of that name;
+        Django's generic views add theirs. Classes nearer the view win, as
+        in the MRO."""
+        view = self._view_class(declaration)
         if view is None:
             return None
         found = self._view_methods(view, 0)
