@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 import posixpath
 from pathlib import PurePosixPath
+import contextvars
 import re
 import threading
 
@@ -3544,13 +3545,43 @@ def _value_targets(node, content, scope=None):
     return found
 
 
+# Rows (of the parsed text) whose calls answer with values of their own:
+# a value taken from such a call's result is not what it was handed
+# (``argument_parameters``). Empty while indexing.
+_ANSWERING_ROWS = contextvars.ContextVar("answering_rows", default=frozenset())
+# Names that stand for the code's own object (``self``, ``this``, a Go
+# receiver), each read as the pseudo-parameter ``pR`` (``argument_parameters``).
+_OWN_OBJECT = contextvars.ContextVar("own_object", default=())
+
+
 def _value_names(node, content, scope=None):
     """The names an expression ``node`` reads (not a field's or a keyword
     argument's own name, nor a Go composite literal's keys): ``x`` for a
     name read whole, ``x.f`` for a field of it."""
     found, stack = set(), [node]
+    answering = _ANSWERING_ROWS.get()
     while stack:
         current = stack.pop()
+        if (
+            answering
+            and current.type in _CALL_NODES
+            and current.start_point.row in answering
+        ):
+            # What the call answers is its own value, not what it reads.
+            continue
+        if _OWN_OBJECT.get() and current.type in _CALL_NODES:
+            # A call reads what it is given and what it is called on, not
+            # the name of the function it runs.
+            arguments = current.child_by_field_name("arguments")
+            if arguments is not None:
+                stack.append(arguments)
+            receiver = _call_receiver(current)
+            if receiver is not None:
+                stack.append(receiver)
+            continue
+        if current.type == "this" and _OWN_OBJECT.get():
+            found.add("this")
+            continue
         # ``{team}`` reads the name ``team`` too.
         if current.type in ("identifier", "shorthand_property_identifier"):
             found.add(_key(current, content, scope))
@@ -3761,6 +3792,8 @@ def _value_sources(function, content):
         for index, name in enumerate(_parameter_list(function, content))
         if name is not None
     }
+    for name in _OWN_OBJECT.get():
+        sources.setdefault(name, {"pR"})
     for index, names in _parameter_patterns(function, content):
         for name in names:
             sources.setdefault(name, set()).add(f"p{index}")
@@ -4611,6 +4644,125 @@ def _value_from(node, content, caller_line, cache):
         if not keyword:
             position += 1
     return tuple(found)
+
+
+def argument_parameters(
+    path, source_code, call_row, callee, positions, answering_rows=()
+):
+    """Where the arguments a function's call gives come from, read from its
+    own text ``source_code`` (``path`` names its language): of the call to
+    ``callee`` (its last name) on ``call_row`` (0-based in the text), the
+    arguments at ``positions`` (None: all; keyword and spread arguments
+    always), as the function's own parameters they take values from (their
+    indexes, as ``CallSite.value_from`` numbers them), ``"R"`` when they
+    read the function's own object (``self``, ``this``, a Go receiver) and
+    ``"F"`` when they read a name from around the function (an outer
+    function's, a module's).
+    Values taken from the result of a call on ``answering_rows`` (code that
+    answers with values of its own, not what it is handed) are not
+    followed into what that call was given. None when the call or the
+    function is not found."""
+    from ..scip.indexers import LANGUAGE_SUFFIXES
+    from .text_check import _parser
+
+    suffix = "." + path.rpartition(".")[2] if "." in (path or "") else ""
+    language = LANGUAGE_SUFFIXES.get(suffix)
+    parser = _parser(language, suffix) if language else None
+    if parser is None or not source_code:
+        return None
+    import textwrap
+
+    function = None
+    # A method's text alone is not a whole file in every language: it is
+    # read again inside a class when it does not parse as one.
+    for before, text in (("", textwrap.dedent(source_code)), ("class _ {\n", None)):
+        if text is None:
+            text = before + textwrap.dedent(source_code) + "\n}"
+        content = text.encode()
+        tree = parse_source(parser, language, suffix, content)
+        function = next(
+            (
+                n
+                for n in _walk_down(tree.root_node)
+                if n.type in _FUNCTION_NODES and not n.has_error
+            ),
+            None,
+        )
+        if function is not None:
+            shift = before.count("\n")
+            call_row += shift
+            answering_rows = {r + shift for r in answering_rows}
+            break
+    if function is None:
+        return None
+    short = callee.rsplit(".", 1)[-1]
+    call = None
+    for node in _walk_down(function):
+        if (
+            node.type in _CALL_NODES
+            and node.start_point.row <= call_row <= node.end_point.row
+        ):
+            called = _call_function(node)
+            text = _text(called, content) if called is not None else ""
+            if re.search(rf"(^|[.\s]){re.escape(short)}\s*$", text or ""):
+                if call is None or node.start_point.row >= call.start_point.row:
+                    call = node
+    if call is None:
+        return None
+    own = ["self", "cls", "this"]
+    receiver = function.child_by_field_name("receiver")
+    if receiver is not None:
+        own += [
+            m for m in re.findall(r"\(\s*([A-Za-z_]\w*)\s", _text(receiver, content))
+        ]
+    rows = _ANSWERING_ROWS.set(frozenset(answering_rows))
+    names = _OWN_OBJECT.set(tuple(own))
+    try:
+        sources = _value_sources(function, content)
+        arguments = call.child_by_field_name("arguments")
+        items = [
+            a
+            for a in (arguments.named_children if arguments is not None else ())
+            if a.type not in {"comment", "type_arguments"}
+        ]
+        found, position = set(), 0
+        for item in items:
+            keyword = item.type in {
+                "keyword_argument",
+                "spread_element",
+                "list_splat",
+                "dictionary_splat",
+                "variadic_argument",
+            }
+            if keyword or positions is None or position in positions:
+                for name in _value_names(item, content, sources.scope):
+                    base = name.split(".")[0]
+                    if base in own:
+                        found.add("R")
+                        continue
+                    held = sources.of(name)
+                    if base not in sources and not held:
+                        # Neither a parameter nor a name the function
+                        # assigns: one from around it (an outer function's,
+                        # a module's).
+                        found.add("F")
+                    for token in held:
+                        if isinstance(token, str) and token.startswith("p"):
+                            found.add(token[1:])
+            if not keyword:
+                position += 1
+        return {int(t) if t.isdigit() else t for t in found}
+    finally:
+        _ANSWERING_ROWS.reset(rows)
+        _OWN_OBJECT.reset(names)
+
+
+def _walk_down(node):
+    stack = [node]
+    while stack:
+        current = stack.pop(0)
+        yield current
+        stack[0:0] = current.children
 
 
 # How deep ``CallSite.passes`` lists the keys of nested literals, and how
