@@ -57,6 +57,7 @@ from .contributions import (
     message_readers,
     indexed_route_readers,
     project_route_readers,
+    route_payloads as route_payload_readers,
     wire_names,
 )
 from .rpc import grpc as grpc_contracts
@@ -9461,7 +9462,8 @@ class ServiceContractTool(AnalysisTool):
                 arguments=route_fills.get(route.id) or None,
             )
 
-        python_routes = [r for r in routes if r.payloads and r.framework == "fastapi"]
+        payload_readers = route_payload_readers()
+        python_routes = [r for r in routes if r.framework in payload_readers]
         if python_routes:
             references = ScipReferences(result, scip_indexes, root)
             python_trees = {
@@ -9470,12 +9472,8 @@ class ServiceContractTool(AnalysisTool):
                 if c.language == "python"
             }
             for route in python_routes:
-                found, unresolved = python_payloads.route_payloads(
-                    references,
-                    python_trees,
-                    route.file,
-                    route.payloads,
-                    set(re.findall(r"\{(\w+)(?::\w+)?\}", route.path)),
+                found, unresolved = payload_readers[route.framework](
+                    references, python_trees, route, definitions
                 )
                 payload_unresolved += unresolved
                 grouped = defaultdict(list)
@@ -9497,7 +9495,7 @@ class ServiceContractTool(AnalysisTool):
                         )
 
         for route in routes:
-            if route.payloads and route.framework != "fastapi":
+            if route.payloads and route.framework not in payload_readers:
                 carries(
                     route.file,
                     route.payloads,

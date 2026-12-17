@@ -63,6 +63,17 @@ them): it returns the members the language plugin read, with the names
 the framework's serializer gives them (leaving out one whose name it
 cannot tell); renames apply in the order the plugins loaded.
 
+``ROUTE_PAYLOADS``: a ``RoutePayloads`` for a framework whose routes say
+the types of their request body and reply in code: ``framework``, the
+name the framework's routes are recorded under (``Route.framework``), and
+``read(references, trees, route, definitions)``, given the scip-python
+references, ``{file: (content, tree)}`` of the Python sources, the route
+and ``{id: Definition}``, returning ``(found, unresolved)``: for each type,
+(direction, "request" or "response", its class ``Definition``, the body
+key or None, and ``of``, (id of the repository's generic class, position)
+whose type argument it is written as, else None), and the count of names
+the index could not resolve.
+
 ``GO_ROUTERS``: a ``GoRouter`` for a Go HTTP router library: the import
 ``packages`` declaring its router types, the ``model`` of its API
 (``go_routes.RouterModel``: the methods registering routes, where the path
@@ -106,6 +117,7 @@ PROJECT_ROUTE_READERS = "service_contracts.project_route_readers"
 MESSAGE_READERS = "service_contracts.message_readers"
 GENERATED_CLIENTS = "service_contracts.generated_clients"
 WIRE_NAMES = "service_contracts.wire_names"
+ROUTE_PAYLOADS = "service_contracts.route_payloads"
 GO_ROUTERS = "service_contracts.go_routers"
 GO_HANDLER_BODIES = "service_contracts.go_handler_bodies"
 SCRIPT_CLIENT_METHODS = "service_contracts.script_client_methods"
@@ -124,6 +136,12 @@ class WireNames:
     members: Callable | None = None
     fold_case: bool = False
     rename: Callable | None = None
+
+
+@dataclass(frozen=True)
+class RoutePayloads:
+    framework: str
+    read: Callable
 
 
 @dataclass(frozen=True)
@@ -153,6 +171,11 @@ class NameConverters:
 
 def _values(point):
     return tuple(c.value for c in plugin_registry.contributions(point))
+
+
+def route_payloads():
+    """{framework: read} of the ``ROUTE_PAYLOADS`` readers."""
+    return {c.framework: c.read for c in _values(ROUTE_PAYLOADS)}
 
 
 def go_routers():
