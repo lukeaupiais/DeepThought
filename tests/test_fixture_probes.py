@@ -171,6 +171,67 @@ class FixtureIndexTest(unittest.TestCase):
                 Path(run["index"]).read_bytes(),
             )
 
+    def test_parts_share_one_rewrite_and_find_what_the_whole_run_finds(self):
+        from unittest import mock
+
+        from deepthought.analysis.tools.scip.proto import scip_pb2
+
+        def occurrences(report, path):
+            found = set()
+            for run in report["runs"]:
+                if run["status"] == "indexed":
+                    index = scip_pb2.Index()
+                    index.ParseFromString(Path(run["index"]).read_bytes())
+                    for document in index.documents:
+                        if document.relative_path == path:
+                            found |= {
+                                (tuple(o.range), o.symbol)
+                                for o in document.occurrences
+                                if not o.symbol.startswith("local")
+                            }
+            return found
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            write(
+                root,
+                {
+                    "pyproject.toml": '[project]\nname = "shop"\n',
+                    "shop/__init__.py": "",
+                    "shop/service.py": SERVICE,
+                    "tests/conftest.py": CONFTEST,
+                    "tests/test_shop.py": TESTS,
+                    "tests/test_other.py": "def test_more(service):\n"
+                    "    service.run()\n",
+                },
+            )
+            whole = indexers.index_workspace(
+                root, Path(scratch) / "whole", languages=("python",)
+            )
+            plan = mock.Mock(wraps=fixture_probes.plan)
+            with (
+                mock.patch.object(fixture_probes, "plan", plan),
+                mock.patch.object(indexers, "_heap_exhausted_before", return_value=1),
+                mock.patch.object(indexers, "_no_larger_heap", return_value=True),
+                mock.patch.object(indexers, "PART_FLOOR", 1),
+                mock.patch.object(indexers, "PARTS", 4),
+                # Not the whole run's kept index.
+                mock.patch.dict(
+                    "os.environ", {"DEEPTHOUGHT_CACHE": str(Path(scratch) / "cache")}
+                ),
+            ):
+                parts = indexers.index_workspace(
+                    root, Path(scratch) / "parts", languages=("python",)
+                )
+            self.assertEqual(indexers.failed_files(parts), {})
+            probed = [r for r in parts["runs"][1:] if r.get("fixture_probes")]
+            self.assertGreater(len(probed), 1)
+            self.assertEqual(plan.call_count, 1)
+            for path in ("tests/test_shop.py", "tests/test_other.py"):
+                self.assertEqual(
+                    occurrences(parts, path), occurrences(whole, path), path
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

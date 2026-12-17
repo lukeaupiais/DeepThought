@@ -871,6 +871,15 @@ class CrashedFiles:
 
 
 @dataclass
+class SharedProbes:
+    """The pytest fixture-probe rewrite of one workspace and its rewritten
+    copy, made once for every part of a workspace indexed in parts."""
+
+    copy: Path
+    rewrite: object = None
+
+
+@dataclass
 class IndexRun:
     """One indexer's outcome: an index and receipt, or why there is none."""
 
@@ -980,6 +989,7 @@ def run_indexer(
     part=None,
     installed=None,
     crashes=None,
+    probes=None,
 ):
     """Run one pinned indexer; return an IndexRun, never raise for tool failures.
 
@@ -1004,6 +1014,8 @@ def run_indexer(
     ``crashes`` (scip-python, a CrashedFiles) carries the files scip-python
     crashed on from one run to the next: a run indexes the copy without
     them from its start, and adds the files it crashes on.
+    ``probes`` (scip-python, a SharedProbes) is the fixture-probe rewrite
+    and copy the parts of one workspace share.
     """
     if part is not None and (
         files is None or spec.name not in {"scip-typescript", "scip-python"}
@@ -1520,6 +1532,9 @@ def run_indexer(
                 timeout,
                 parsed,
                 before,
+                shared=probes,
+                part=part,
+                crashed=crashed,
             )
             run.protocols = _link_protocols(
                 parsed, cwd, env, environ, Path(scratch), timeout
@@ -1718,13 +1733,19 @@ def _probe_fixtures(
     timeout,
     parsed,
     inputs,
+    *,
+    shared=None,
+    part=None,
+    crashed=(),
 ):
     """Add to ``parsed`` what scip-python gives the code of tests and fixtures
     once their fixture parameters are typed
     (``deepthought.analysis.adapters.frameworks.pytest.fixture_probes``): a
     second run over a rewritten copy of the workspace's Python files, limited
-    to the directory holding this run's rewritten files. Returns the counts for
-    the receipt, or None when nothing is rewritten."""
+    to the directory holding this run's rewritten files (a part's run: to the
+    part, with the rewrite and copy ``shared`` by every part). Files
+    scip-python crashed on are empty in the copy. Returns the counts for the
+    receipt, or None when nothing is rewritten."""
     from .proto import scip_pb2
     from deepthought.analysis.adapters.frameworks.pytest.fixture_probes import (
         HELPERS,
@@ -1734,18 +1755,26 @@ def _probe_fixtures(
         target,
     )
 
-    sources = {}
-    for path in inputs:
-        if path.endswith(".py"):
-            try:
-                sources[path] = (root / path).read_text("utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-    rewrite = plan(sources)
+    rewrite = shared.rewrite if shared is not None else None
+    if rewrite is None:
+        sources = {}
+        for path in inputs:
+            if path.endswith(".py"):
+                try:
+                    sources[path] = (root / path).read_text("utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+        rewrite = plan(sources)
+        if shared is not None:
+            shared.rewrite = rewrite
     directory = target(rewrite, {d.relative_path for d in parsed.documents})
     if directory is None:
         return None
-    copy = scratch / "fixture-probes"
+    if part is not None:
+        # Every document of a part's run starts with the part: so do the
+        # probes', checked no wider than the part itself was.
+        directory = part
+    copy = shared.copy if shared is not None else scratch / "fixture-probes"
     if not copy.is_dir():
         for path in inputs:
             destination = copy / path
@@ -1756,6 +1785,8 @@ def _probe_fixtures(
                 shutil.copyfile(root / path, destination)
         (copy / HELPERS).mkdir()
         (copy / HELPERS / "__init__.py").write_text(HELPERS_TEXT, "utf-8")
+    for path in crashed:
+        (copy / path).write_text("", "utf-8")
     output = scratch / "fixture-probes.scip"
     output.unlink(missing_ok=True)
     outcome = {"parameters": rewrite.parameters}
@@ -2850,6 +2881,7 @@ def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **opt
                 depth=depth,
                 project=project,
                 crashes=CrashedFiles(Path(copy) / "workspace"),
+                probes=SharedProbes(Path(copy) / "fixture-probes"),
                 **options,
             )
     plan = _parts(files, most, spec.name == "scip-python")
