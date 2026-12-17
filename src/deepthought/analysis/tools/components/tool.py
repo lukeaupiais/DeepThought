@@ -1236,6 +1236,7 @@ class ComponentsTool(AnalysisTool):
             "manifests": scan.manifests,
             "diagnostics": scan.diagnostics,
             "lint_rendered": scan.lint_rendered,
+            "stand_in_rendered": scan.stand_in_rendered,
             "components": [
                 [
                     c.kind,

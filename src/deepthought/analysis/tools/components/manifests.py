@@ -254,6 +254,9 @@ class ManifestScan:
     # Charts rendered as `helm lint` renders them: they fail a required
     # value (an image tag) without their user's values, which stay empty.
     lint_rendered: tuple = ()
+    # Kustomizations rendered with files their user creates read as empty:
+    # (kustomization file, (missing file, ...), replacements left out).
+    stand_in_rendered: tuple = ()
 
 
 def scan_components(
@@ -272,6 +275,7 @@ def scan_components(
     components, manifests, diagnostics = [], [], []
     dependencies, coordinates, artifacts = [], [], []
     lint_rendered = []
+    stand_in_rendered = []
     plain_manifests = []
     kubernetes = deployments.yaml_available()
     # Compose projects, charts and kustomizations as their tools render them.
@@ -353,6 +357,14 @@ def scan_components(
                         )
                     if rendered[relative].lint_mode:
                         lint_rendered.append(relative)
+                    if rendered[relative].stand_ins:
+                        stand_in_rendered.append(
+                            (
+                                relative,
+                                rendered[relative].stand_ins,
+                                rendered[relative].dropped_replacements,
+                            )
+                        )
                     if found is not None:
                         components.extend(found[0])
                         artifacts.extend(found[1])
@@ -514,6 +526,7 @@ def scan_components(
         references,
         configs,
         tuple(lint_rendered),
+        tuple(stand_in_rendered),
     )
 
 

@@ -142,6 +142,12 @@ class Rendering:
     # Helm: rendered as `helm lint` renders it, since the chart fails a
     # required value without its user's values; those values are empty.
     lint_mode: bool = False
+    # Kustomize: files missing from the checkout (its user creates them,
+    # as generators' environment files) that it was rendered with read as
+    # empty, and whether its replacements were left out because the
+    # values they copy were in those files.
+    stand_ins: tuple = ()
+    dropped_replacements: bool = False
 
     def origin(self, index, path, key=False):
         """The FieldOrigin of a field, or None."""
@@ -427,7 +433,13 @@ def _collect(root, skipped, signature, timeout):
 def _rendering(source, kind, item, yaml):
     if not item.get("documents"):
         documents = tuple(d for d in yaml.safe_load_all(item.get("manifests", "")) if d)
-        return Rendering(source, kind, documents)
+        return Rendering(
+            source,
+            kind,
+            documents,
+            stand_ins=tuple(item.get("missing") or ()),
+            dropped_replacements=bool(item.get("dropped_replacements")),
+        )
     documents, templates, index = [], [], {}
     for position, document in enumerate(item["documents"]):
         parsed = yaml.safe_load(document["manifest"])

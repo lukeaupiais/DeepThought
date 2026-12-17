@@ -54,9 +54,11 @@ import (
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
 	"helm.sh/helm/v3/pkg/releaseutil"
+	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/krusty"
 	kusttypes "sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
 // Placeholder stands for text the description does not fix. It is a
@@ -123,6 +125,10 @@ type fact struct {
 	// 'fail') without the user's values: it is rendered as `helm lint`
 	// renders it, those values left empty.
 	LintMode bool `json:"lint_mode,omitempty"`
+	// A kustomization rendered with the files in Missing (its user
+	// creates them) read as empty; with DroppedReplacements, also without
+	// its replacements.
+	DroppedReplacements bool `json:"dropped_replacements,omitempty"`
 }
 
 var root string
@@ -656,18 +662,121 @@ func (fs recording) Open(path string) (filesys.File, error) {
 	return file, err
 }
 
+// standIns is the disk with a file missing from the checkout under ROOT
+// read as an empty file: a kustomization whose generators read files its
+// user creates (environment files, secrets kept out of the repository)
+// renders its objects, those generated values left empty. With
+// dropReplacements it also reads kustomization files without their
+// replacements, which fail when a value they copy was in such a file.
+type standIns struct {
+	filesys.FileSystem
+	missing          map[string]bool
+	dropReplacements bool
+}
+
+func (fs standIns) standIn(path string) bool {
+	if isKustomizationFile(path) {
+		return false // kustomize looks for each name it accepts
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	if _, ok := inside(abs); !ok {
+		return false
+	}
+	if _, err := os.Lstat(abs); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	info, err := os.Stat(filepath.Dir(abs))
+	return err == nil && info.IsDir()
+}
+
+func (fs standIns) CleanedAbs(path string) (filesys.ConfirmedDir, string, error) {
+	if fs.standIn(path) {
+		abs, _ := filepath.Abs(path)
+		directory, err := filepath.EvalSymlinks(filepath.Dir(abs))
+		if err != nil {
+			return "", "", err
+		}
+		return filesys.ConfirmedDir(directory), filepath.Base(abs), nil
+	}
+	return fs.FileSystem.CleanedAbs(path)
+}
+
+func (fs standIns) ReadFile(path string) ([]byte, error) {
+	if fs.standIn(path) {
+		abs, _ := filepath.Abs(path)
+		fs.missing[abs] = true
+		return []byte{}, nil
+	}
+	data, err := fs.FileSystem.ReadFile(path)
+	if err != nil || !fs.dropReplacements || !isKustomizationFile(path) {
+		return data, err
+	}
+	node, err := kyaml.Parse(string(data))
+	if err != nil {
+		return data, nil
+	}
+	if _, err := node.Pipe(kyaml.Clear("replacements")); err != nil {
+		return data, nil
+	}
+	text, err := node.String()
+	if err != nil {
+		return data, nil
+	}
+	return []byte(text), nil
+}
+
+func isKustomizationFile(path string) bool {
+	for _, name := range konfig.RecognizedKustomizationFileNames() {
+		if filepath.Base(path) == name {
+			return true
+		}
+	}
+	return false
+}
+
 func kustomize(r request) fact {
+	out, err := kustomizeOn(r, func(disk filesys.FileSystem) filesys.FileSystem { return disk })
+	if err == nil {
+		return out
+	}
+	// It does not render from the checkout alone: render it again with
+	// the files its user creates read as empty, then also without the
+	// replacements copying values out of them.
+	for _, drop := range []bool{false, true} {
+		missing := map[string]bool{}
+		standIn, retried := kustomizeOn(r, func(disk filesys.FileSystem) filesys.FileSystem {
+			return standIns{disk, missing, drop}
+		})
+		if retried != nil || len(missing) == 0 {
+			continue
+		}
+		for path := range missing {
+			if rel, ok := inside(path); ok {
+				standIn.Missing = append(standIn.Missing, rel)
+			}
+		}
+		sort.Strings(standIn.Missing)
+		standIn.DroppedReplacements = drop
+		return standIn
+	}
+	return fact{Kind: "error", Request: r, Message: err.Error()}
+}
+
+func kustomizeOn(r request, wrap func(filesys.FileSystem) filesys.FileSystem) (fact, error) {
 	options := krusty.MakeDefaultOptions()
 	options.LoadRestrictions = kusttypes.LoadRestrictionsRootOnly
 	options.PluginConfig = kusttypes.DisabledPluginConfig()
 	disk := recording{filesys.MakeFsOnDisk(), map[string]bool{}}
-	resources, err := krusty.MakeKustomizer(options).Run(disk, filepath.Join(root, r.Directory))
+	resources, err := krusty.MakeKustomizer(options).Run(wrap(disk), filepath.Join(root, r.Directory))
 	if err != nil {
-		return fact{Kind: "error", Request: r, Message: err.Error()}
+		return fact{}, err
 	}
 	text, err := resources.AsYaml()
 	if err != nil {
-		return fact{Kind: "error", Request: r, Message: err.Error()}
+		return fact{}, err
 	}
 	out := fact{Kind: "manifests", Request: r, Manifests: string(text)}
 	for path := range disk.read {
@@ -680,7 +789,7 @@ func kustomize(r request) fact {
 		}
 	}
 	sort.Strings(out.Inputs)
-	return out
+	return out, nil
 }
 
 func fileExists(path string) bool {
