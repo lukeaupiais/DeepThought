@@ -102,6 +102,7 @@ class SentPayloadTypeTests(unittest.TestCase):
                 r.source_match["qualified_name"].split("::")[-1],
                 r.target_match["qualified_name"].split("::")[2],
                 r.properties["direction"],
+                tuple(r.properties.get("document_path") or ()),
                 r.properties["rule_id"],
             )
             for r in output.relationships
@@ -109,15 +110,19 @@ class SentPayloadTypeTests(unittest.TestCase):
         )
         nest = "service-contracts.nestjs-client-data-type"
         kafkajs = "service-contracts.kafkajs-message-value-type"
+        inline = "service-contracts.inline-type"
+        # An object literal sent is an inline type of its keys, each
+        # key's types under it.
         self.assertEqual(
             found,
             [
-                ("audits", "OrderCreated", "request", kafkajs),
-                ("event:order_created", "OrderCreated", "request", nest),
-                ("message:ship", "Audit", "request", nest),
-                ("message:ship", "Shipment", "request", nest),
-                ("orders", "OrderCreated", "request", kafkajs),
-                ("refunds", "OrderCreated", "request", kafkajs),
+                ("audits", "OrderCreated", "request", (), kafkajs),
+                ("event:order_created", "OrderCreated", "request", (), nest),
+                ("message:ship", "Audit", "request", ("audit",), nest),
+                ("message:ship", "Shipment", "request", ("shipment",), nest),
+                ("message:ship", "inline-type", "request", (), inline),
+                ("orders", "OrderCreated", "request", (), kafkajs),
+                ("refunds", "OrderCreated", "request", (), kafkajs),
             ],
         )
 

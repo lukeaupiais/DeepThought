@@ -472,3 +472,105 @@ class DeclaredHandlerTests(unittest.TestCase):
                 ("src/controllers/items.ts", "NewItem", "request"),
             ],
         )
+
+
+INLINE = {
+    "package.json": json.dumps({"dependencies": {"express": "4"}}),
+    "tsconfig.json": json.dumps({"compilerOptions": {"strict": True}}),
+    "src/types.ts": (
+        "export interface Tag { label: string; }\n"
+        "export interface Report { count: number; }\n"
+    ),
+    "src/present.ts": (
+        "import { Tag } from './types';\n"
+        "export function present(u: { id: string; tags: Tag[] }) {\n"
+        "  return { id: u.id, owner: { name: 'x' }, tags: u.tags };\n"
+        "}\n"
+    ),
+    "src/server.ts": (
+        "import express from 'express';\n"
+        "import { Report } from './types';\n"
+        "import { present } from './present';\n"
+        "const app = express();\n"
+        "app.get('/users', (req, res) => {\n"
+        "  res.json(present({ id: 'a', tags: [] }));\n"
+        "});\n"
+        "app.get('/count', (req, res) => {\n"
+        "  const out = { total: 1 };\n"
+        "  res.json(out);\n"
+        "});\n"
+        "app.get('/report', (req, res) => {\n"
+        "  const r: Report = { count: 1 };\n"
+        "  res.json({ ...r, extra: true });\n"
+        "});\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class InlineTypeTests(unittest.TestCase):
+    def test_an_object_literal_no_type_names_is_carried_as_its_keys(self):
+        # A reply written as an object literal (in place, held by a
+        # variable, or returned by a function declared without a return
+        # type) is carried as an inline type whose keys are its fields;
+        # what a key's value carries sits under the key, and what the
+        # literal spreads beside its keys.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in INLINE.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        route = {
+            r.properties["qualified_name"]: r.properties["path"]
+            for r in output.nodes
+            if "HttpRoute" in r.labels
+        }
+        found = sorted(
+            (
+                route[r.source_match["qualified_name"]],
+                r.target_match["qualified_name"].split("::")[-1]
+                if "InlineType" in r.target_labels
+                else r.target_match["qualified_name"].split("::")[2],
+                tuple(r.properties.get("document_path") or ()),
+                tuple(r.properties.get("wire_names") or ()),
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "CARRIES"
+        )
+        inline = "service-contracts.inline-type"
+        sent = "service-contracts.script-reply-sent"
+        self.assertEqual(
+            found,
+            [
+                ("/count", "9:14", (), ("total",), inline),
+                ("/report", "14:11", (), ("extra",), inline),
+                ("/report", "Report", (), ("count",), sent),
+                ("/users", "3:28", ("owner",), ("name",), inline),
+                ("/users", "3:9", (), ("id", "owner", "tags"), inline),
+                ("/users", "Tag", ("tags",), ("label",), sent),
+            ],
+        )
+        fields = sorted(
+            (
+                n.properties["file_path"],
+                n.properties["start_line"],
+                n.properties["name"],
+            )
+            for n in output.nodes
+            if "Field" in n.labels and "inline-type" in n.properties["qualified_name"]
+        )
+        self.assertEqual(
+            fields,
+            [
+                ("src/present.ts", 3, "id"),
+                ("src/present.ts", 3, "name"),
+                ("src/present.ts", 3, "owner"),
+                ("src/present.ts", 3, "tags"),
+                ("src/server.ts", 9, "total"),
+                ("src/server.ts", 14, "extra"),
+            ],
+        )

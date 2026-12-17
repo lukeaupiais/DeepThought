@@ -108,7 +108,7 @@ from .values.folding import (
 )
 from .values.python_constants import ModuleConstants
 from .values.script_returns import ScriptReturns
-from .payloads.go_payloads import client_replies, handler_payloads
+from .payloads.go_payloads import MapShape, client_replies, handler_payloads
 from .environment import environment_reads
 from . import listings as literal_listings
 from . import suspects as suspect_sites
@@ -305,6 +305,20 @@ SCRIPT_REPLY_RULES = {
         )
     ),
 }
+
+# An object literal sent or read where no written type names it.
+INLINE_TYPE_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.inline-type",
+        "resolved",
+        "The value this contract carries is written as an object literal "
+        "that no written type names (in place, held by a variable declared "
+        "without a type, or returned by a function of the repository "
+        "declared without a return type): the TypeScript compiler reads the "
+        "literal, and its keys are the fields the document holds at this "
+        "place. What each key's value carries is carried under the key.",
+    )
+)
 
 MESSAGE_PAYLOAD_RULES = {
     "request": register_rule(
@@ -9704,6 +9718,153 @@ class ServiceContractTool(AnalysisTool):
             ]
             return found[0].id if len(found) == 1 else None
 
+        shape_nodes = set()
+
+        def carry_shape(
+            labels,
+            name,
+            file,
+            line,
+            direction,
+            shape,
+            rule,
+            key,
+            path,
+            via=(),
+            arguments=None,
+        ):
+            """Carry a literal no written type names (a TypeScript object
+            literal's Shape, a Go map literal's MapShape: file, line,
+            column, keys (name, line, column, shape, types) and spreads) as
+            an InlineType node holding a Field per key, marked with the
+            names it sends; what each key's value carries is carried under
+            the key, and what the literal spreads beside its keys."""
+            nonlocal carried
+            qualified = (
+                f"{repo_url}::{shape.file}::inline-type::{shape.line}:{shape.column}"
+            )
+            if qualified not in shape_nodes:
+                shape_nodes.add(qualified)
+                file_node(shape.file)
+                nodes.append(
+                    NodeData(
+                        ["InlineType", "Symbol"],
+                        {
+                            "qualified_name": qualified,
+                            "repo_url": repo_url,
+                            "name": "{...}",
+                            "display_name": "{...}",
+                            "kind": "InlineType",
+                            "file_path": shape.file,
+                            "start_line": shape.line,
+                            "column": shape.column,
+                        },
+                    )
+                )
+                for k in shape.keys:
+                    member = f"{qualified}.{k.name}"
+                    nodes.append(
+                        NodeData(
+                            ["Field", "Symbol"],
+                            {
+                                "qualified_name": member,
+                                "repo_url": repo_url,
+                                "name": k.name,
+                                "display_name": k.name,
+                                "kind": "Field",
+                                "file_path": shape.file,
+                                "start_line": k.line,
+                                "column": k.column,
+                            },
+                        )
+                    )
+                    relationships.append(
+                        RelationshipData(
+                            "CONTAINS",
+                            ["InlineType", "Symbol"],
+                            {"qualified_name": qualified, "repo_url": repo_url},
+                            ["Field", "Symbol"],
+                            {"qualified_name": member, "repo_url": repo_url},
+                            _evidence(INLINE_TYPE_RULE),
+                        )
+                    )
+            edge = (name, qualified, direction, key, *path)
+            if edge not in carried_edges:
+                carried_edges.add(edge)
+                carried += 1
+                relationships.append(
+                    RelationshipData(
+                        "CARRIES",
+                        labels,
+                        {"qualified_name": name, "repo_url": repo_url},
+                        ["InlineType", "Symbol"],
+                        {"qualified_name": qualified, "repo_url": repo_url},
+                        {
+                            "direction": direction,
+                            **({"body_key": key} if key else {}),
+                            **({"document_path": list(path)} if path else {}),
+                            **({"via": list(via)} if via else {}),
+                            "file_path": file,
+                            "line": line,
+                            **_evidence(INLINE_TYPE_RULE),
+                            **wire_fields.edge_properties(
+                                shape.file,
+                                [(k.name, k.line, k.name) for k in shape.keys],
+                                path,
+                                False,
+                            ),
+                        },
+                    )
+                )
+            for k in shape.keys:
+                if k.shape is not None:
+                    carry_shape(
+                        labels,
+                        name,
+                        file,
+                        line,
+                        direction,
+                        k.shape,
+                        rule,
+                        key,
+                        (*path, k.name),
+                        via,
+                        arguments,
+                    )
+                    continue
+                for type_file, type_name, type_line, _ in k.types:
+                    found = declaration(type_file, type_name, type_line)
+                    if found is not None:
+                        carry(
+                            labels,
+                            name,
+                            file,
+                            line,
+                            direction,
+                            found,
+                            rule,
+                            key,
+                            via=via,
+                            path=(*path, k.name),
+                            arguments=arguments,
+                        )
+            for type_file, type_name, type_line, _ in shape.spreads:
+                found = declaration(type_file, type_name, type_line)
+                if found is not None:
+                    carry(
+                        labels,
+                        name,
+                        file,
+                        line,
+                        direction,
+                        found,
+                        rule,
+                        key,
+                        via=via,
+                        path=path,
+                        arguments=arguments,
+                    )
+
         def carries(file, payloads, labels, name, line, rules):
             nonlocal payload_unresolved
             types = {} if scripts is None else scripts.compiler.types.get(file, {})
@@ -9712,8 +9873,22 @@ class ServiceContractTool(AnalysisTool):
                 if scripts is None
                 else scripts.compiler.unresolved_types.get(file, {})
             )
+            shapes = {} if scripts is None else scripts.compiler.shapes.get(file, {})
             for direction, start, end, key in payloads:
                 payload_unresolved += missing.get((start, end), 0)
+                shape = shapes.get((start, end))
+                if shape is not None:
+                    carry_shape(
+                        labels,
+                        name,
+                        file,
+                        line,
+                        direction,
+                        shape,
+                        rules[direction],
+                        key,
+                        (),
+                    )
                 for type_file, type_name, type_line, _ in types.get((start, end), ()):
                     found = declaration(type_file, type_name, type_line)
                     if found is not None:
@@ -9836,7 +10011,7 @@ class ServiceContractTool(AnalysisTool):
                 handled.append((route, None, literal))
         # The route's payloads, carried once every body that runs for it has
         # said what the interface fields of its structs hold.
-        route_payloads, route_fills = [], {}
+        route_payloads, route_shapes, route_fills = [], [], {}
         for route, handler, literal in handled:
             if handler is not None:
                 file = handler.file
@@ -9890,6 +10065,10 @@ class ServiceContractTool(AnalysisTool):
                 for direction, sent, where, path in handler_payloads(
                     body, body_content, body_calls, bound
                 ):
+                    if isinstance(sent, MapShape):
+                        payload_unresolved += sent.unknown
+                        route_shapes.append((route, direction, sent, via))
+                        continue
                     if sent is None:
                         payload_unresolved += 1  # an interface value
                         continue
@@ -9913,6 +10092,20 @@ class ServiceContractTool(AnalysisTool):
                 via=list(via),
                 path=path,
                 arguments=route_fills.get(route.id) or None,
+            )
+        for route, direction, shape, via in route_shapes:
+            carry_shape(
+                ["HttpRoute", "Contract"],
+                f"{repo_url}::{route.file}::http-route::{route.id}",
+                route.file,
+                route.line,
+                direction,
+                shape,
+                (GO_HELPER_PAYLOAD_RULES if via else GO_PAYLOAD_RULES)[direction],
+                None,
+                (),
+                via,
+                route_fills.get(route.id) or None,
             )
 
         payload_readers = route_payload_readers()

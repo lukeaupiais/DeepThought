@@ -188,7 +188,8 @@ class GoCall:
     # (gin.H{"data": item}), its entries: (key, named type of the value or
     # None, (file, line) of that type's declaration or None, whether the
     # value's static type is an interface, the entries of a value that is
-    # itself such a literal); None for any other argument.
+    # itself such a literal, (file, line, column) of the key, (line, column)
+    # of the literal; columns 0-based bytes); None for any other argument.
     entries: tuple = ()
 
 
@@ -933,6 +934,10 @@ def _entries(found, relative):
             else None,
             bool(e.get("interface")),
             _entries(e.get("entries"), relative),
+            (relative(e["file"]), e["line"], e["column"] - 1)
+            if e.get("file")
+            else None,
+            (e["at"][0], e["at"][1] - 1) if e.get("at") else None,
         )
         for e in found
     )

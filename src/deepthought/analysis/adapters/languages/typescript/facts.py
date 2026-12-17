@@ -63,6 +63,52 @@ def _type_ref(entry):
     )
 
 
+@dataclass(frozen=True)
+class ShapeKey:
+    """A key of an object literal: its name and place, and the shape of the
+    literal its value is written as, else the repository's declarations of
+    the types its value carries."""
+
+    name: str
+    line: int
+    column: int
+    shape: "Shape | None"
+    types: tuple
+
+
+@dataclass(frozen=True)
+class Shape:
+    """An object literal no written type names, at ``file`` ``line``
+    (1-based) and ``column`` (UTF-8 bytes): its keys, and the types of what
+    it spreads beside them."""
+
+    file: str
+    line: int
+    column: int
+    keys: tuple
+    spreads: tuple
+
+
+def _shape(entry):
+    """The Shape of a shape entry of tsfacts."""
+    return Shape(
+        entry["file"],
+        entry["line"],
+        entry["column"],
+        tuple(
+            ShapeKey(
+                k["name"],
+                k["line"],
+                k["column"],
+                _shape(k["shape"]) if k.get("shape") else None,
+                tuple(_type_ref(t) for t in k.get("types") or ()),
+            )
+            for k in entry["keys"]
+        ),
+        tuple(_type_ref(t) for t in entry.get("spreads") or ()),
+    )
+
+
 class TypeScriptMissing(RuntimeError):
     """Node.js or the TypeScript compiler is not available."""
 
@@ -87,6 +133,9 @@ class TsFacts:
     # {file: {(start byte, end byte): names}}: the names written in such a
     # type that the compiler resolves to no declaration.
     unresolved_types: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte): Shape}}: the object literal a value
+    # sent or read is written as, where no written type names it.
+    shapes: dict = field(default_factory=dict)
     # {file: {(start byte, end byte) of a function: ((file, name, line,
     # column), ...)}}: the repository's declarations of the named types a
     # function returns, by its written return type, else the types its
@@ -370,6 +419,10 @@ def collect(
             facts.types.setdefault(item["file"], {})[(item["start"], item["end"])] = (
                 tuple(_type_ref(t) for t in item["types"])
             )
+            if item.get("shape"):
+                facts.shapes.setdefault(item["file"], {})[
+                    (item["start"], item["end"])
+                ] = _shape(item["shape"])
         elif "assigned" in item:
             facts.assigned.setdefault(item["file"], {})[
                 (item["start"], item["end"])

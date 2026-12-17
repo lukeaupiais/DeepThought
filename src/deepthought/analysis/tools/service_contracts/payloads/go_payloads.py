@@ -30,6 +30,8 @@ variable the handler assigns once from such a call. Calls in functions the
 handler calls are not followed.
 """
 
+from dataclasses import dataclass
+
 from ..contributions import go_handler_bodies
 from ..values.folding import text
 from ..values.go_modules import nearest
@@ -202,21 +204,56 @@ def _json_stream(operand, function, content, made_by, parameter_type, field):
     )
 
 
-def _entry_payloads(direction, entries, path=()):
-    """[(direction, type, declaration, path)] of the entries of a map
-    literal keyed by constant strings (``GoCall.entries``): each value's
-    named type under its key path; a value whose static type is an
-    interface holds what is not known (type None)."""
-    found = []
-    for key, sent, declaration, interface, nested in entries:
-        at = (*path, key)
-        if nested:
-            found += _entry_payloads(direction, nested, at)
-        elif sent is not None:
-            found.append((direction, sent, declaration, at))
-        elif interface:
-            found.append((direction, None, None, at))
-    return found
+@dataclass(frozen=True)
+class MapKey:
+    """A constant string key of a map literal: its name and place, the
+    MapShape of a value that is itself such a literal, else the
+    declarations ((file, name, line, None)) of its value's named type."""
+
+    name: str
+    line: int
+    column: int
+    shape: "MapShape | None"
+    types: tuple
+
+
+@dataclass(frozen=True)
+class MapShape:
+    """A map literal keyed by constant strings (``gin.H{"data": item}``),
+    at ``file`` ``line`` (1-based) and ``column`` (0-based bytes): its
+    keys; ``unknown`` counts the values whose static type is an interface
+    (what they hold is not known)."""
+
+    file: str
+    line: int
+    column: int
+    keys: tuple
+    unknown: int
+    spreads: tuple = ()
+
+
+def _map_shape(entries):
+    """The MapShape of the entries of a map literal (``GoCall.entries``),
+    or None when their places are not known."""
+    keys, unknown, file, at = [], 0, None, None
+    for key, sent, declaration, interface, nested, place, literal in entries:
+        if place is None or literal is None:
+            return None
+        file, at = place[0], literal
+        shape = _map_shape(nested) if nested else None
+        types = (
+            ((declaration[0], sent[1], declaration[1], None),)
+            if shape is None and sent is not None and declaration is not None
+            else ()
+        )
+        if shape is not None:
+            unknown += shape.unknown
+        elif sent is None and interface:
+            unknown += 1
+        keys.append(MapKey(key, place[1], place[2], shape, types))
+    if file is None:
+        return None
+    return MapShape(file, at[0], at[1], tuple(keys), unknown)
 
 
 def handler_payloads(function, content, calls, bound=None):
@@ -228,8 +265,8 @@ def handler_payloads(function, content, calls, bound=None):
     (named type, declaration) of what its caller passes them: an interface
     argument that is such a parameter carries that type. An argument that
     is a map literal keyed by constant strings (``gin.H{"data": item}``)
-    carries each entry's type under its key path; any other argument's
-    path is empty."""
+    carries its MapShape (in place of the argument type); any other
+    argument's path is empty."""
     starts = {}
     for node in _walk(function):
         if node.type == "call_expression":
@@ -301,7 +338,9 @@ def handler_payloads(function, content, calls, bound=None):
         else:
             continue
         if index < len(call.entries) and call.entries[index]:
-            found += _entry_payloads(direction, call.entries[index])
+            shape = _map_shape(call.entries[index])
+            if shape is not None:
+                found.append((direction, shape, None, ()))
             continue
         if index < len(call.interfaces) and call.interfaces[index]:
             given = (bound or {}).get(

@@ -195,8 +195,23 @@ class GoPayloadTypeTests(unittest.TestCase):
             for n in output.nodes
             if "HttpRoute" in n.labels
         }
+        # Map literals sent are inline types of their keys (self.inline:
+        # the key path of each and the names it sends); the rest carry
+        # declared types.
+        self.inline = sorted(
+            (
+                tuple(r.properties.get("document_path", [])),
+                tuple(r.properties["wire_names"]),
+            )
+            for r in output.relationships
+            if r.type == "CARRIES" and "InlineType" in r.target_labels
+        )
         carried = sorted(
-            (r for r in output.relationships if r.type == "CARRIES"),
+            (
+                r
+                for r in output.relationships
+                if r.type == "CARRIES" and "InlineType" not in r.target_labels
+            ),
             key=lambda r: (
                 r.source_match["qualified_name"].split("::")[1],
                 r.target_match["qualified_name"].split("::")[2],
@@ -217,7 +232,7 @@ class GoPayloadTypeTests(unittest.TestCase):
                 r.source_match["qualified_name"],
             )
             for r in output.relationships
-            if r.type == "CARRIES"
+            if r.type == "CARRIES" and "InlineType" not in r.target_labels
         )
 
     def test_net_http_json_decoder_and_encoder_of_the_handler(self):
@@ -250,8 +265,8 @@ class GoPayloadTypeTests(unittest.TestCase):
         )
 
     def test_gin_binds_and_writes_json(self):
-        # gin.H is the library's, so the error response carries nothing.
-        # The handler is declared in another file of the package.
+        # The error response is a gin.H map literal: an inline type of its
+        # keys. The handler is declared in another file of the package.
         found = self.carried(
             {
                 **go_stub_files(),
@@ -265,10 +280,13 @@ class GoPayloadTypeTests(unittest.TestCase):
             [f[1:3] for f in found],
             [("CreateOrder", "request"), ("Order", "response")],
         )
+        self.assertEqual(self.inline, [((), ("error",))])
 
     def test_a_map_literal_reply_carries_each_value_under_its_key(self):
-        # gin.H is a map literal keyed by strings: each value's type sits
-        # under its key path; a value held as any is not known.
+        # gin.H is a map literal keyed by strings: an inline type whose
+        # fields are its keys (a nested map one more, under its key), and
+        # each value's type sits under its key path; a value held as any is
+        # not known.
         found = self.carried(
             {
                 **go_stub_files(),
@@ -287,6 +305,10 @@ class GoPayloadTypeTests(unittest.TestCase):
                 ("CreateOrder", "response", ("meta", "request")),
                 ("Order", "response", ("data",)),
             ],
+        )
+        self.assertEqual(
+            self.inline,
+            [((), ("code", "data", "meta")), (("meta",), ("request", "extra"))],
         )
         self.assertEqual(self.unresolved, 1)
 
