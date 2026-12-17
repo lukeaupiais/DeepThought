@@ -252,6 +252,7 @@ def _reached(plan):
             )
         ):
             peers = r["statement"]["kind"] == "peers"
+            own = r.get("asked") == "input" or r.get("hands_on")
             gkey = json.dumps(
                 # What new code will use is one question per piece, wherever
                 # its users are.
@@ -260,13 +261,14 @@ def _reached(plan):
                 # Calls that give the part and calls that leave it out are
                 # decided apart.
                 + ([r["gives"]] if r.get("gives") else [])
-                # Each place outside input comes in at is its own question.
-                + ([r["id"]] if r.get("origin") else []),
+                # Each place outside input comes in at is its own question,
+                # and so is each caller that does not pass a new input.
+                + ([r["id"]] if r.get("origin") or own else []),
                 default=str,
             )
             row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
             row["tier"] = tier
-            row["asked"] = bool(peers and r.get("asked"))
+            row["asked"] = r.get("asked")
             row["group_label"] = (
                 f"{row['tier']}: step {r['step']} {_statement_words(r['statement'])}"
                 + (f", via {r['via']}" if r.get("via") else "")
@@ -577,6 +579,8 @@ def _statement_words(x):
         "every": "says the change applies to every user of",
         "peers": "will use",
     }[x["kind"]]
+    if x["kind"] == "input" and x.get("engine"):
+        words = f"makes new behaviour depend on {x.get('part')}"
     if x["kind"] == "every":
         words += f" {x.get('of')}"
     if x["kind"] == "peers":
@@ -760,10 +764,12 @@ async def _refresh_stated(plan):
             if given:
                 r["gives"] = f"{given} {str(x['part']).rsplit('.', 1)[-1]}"
             if x["kind"] == "peers" and not ps._is_test(r["file"]):
-                r["asked"] = len(users_of.get(r.get("via"), ())) <= PEERS_ASKED
+                if len(users_of.get(r.get("via"), ())) <= PEERS_ASKED:
+                    r["asked"] = "uses"
             rows.append(
                 {**r, "step": ident, "statement": x, "tier": st.tier(x["kind"])}
             )
+    rows += await _missing_inputs(plan, session)
     # A place one statement of a step clears and another reaches stays to
     # decide: it is proven unaffected only by everything the step says.
     reached_by = {(r["step"], r["id"]) for r in rows}
@@ -775,6 +781,131 @@ async def _refresh_stated(plan):
         "proven": proven,
         "traced": {k: sorted(v) for k, v in traced.items()},
     }
+
+
+# Kinds of declaration that hold data for code to read: a member added to
+# one is a new input to the code that takes it.
+_RECORD_KINDS = ("Interface", "TypeAlias", "Struct", "Class", "DataClass", "Type")
+
+
+async def _missing_inputs(plan, session):
+    """Callers that do not pass an input new behaviour depends on. A step
+    makes the plan's code depend on a new input when it gives a function a
+    header with a parameter its current header lacks, or adds a member to a
+    record type that code a step changes takes (in its header, or as a
+    member of a type its header takes). Every caller of that code passes no
+    such input today, so it keeps the old behaviour: each is one question.
+    A caller that only hands its own parameter on at that position gets the
+    value from its callers, which are asked instead (up to
+    ``st._INPUT_DEPTH`` levels)."""
+    try:
+        return await _missing_inputs_of(plan, session)
+    except Exception:  # noqa: BLE001 - a part of the reach, never a failure
+        return []
+
+
+async def _missing_inputs_of(plan, session):
+    changes = _changes(plan)
+    edits = session["edits"]
+    seeds = {
+        c["id"]: sorted((edits.get(c["id"]) or {}).get("seeds") or ()) for c in changes
+    }
+    facts = {
+        f["id"]: f
+        for f in await _seam_facts(plan, sorted({i for v in seeds.values() for i in v}))
+    }
+    changed = sorted(i for i, f in facts.items() if f.get("kind") in st.FUNCTION_KINDS)
+    wanted = []  # (step, input name, function ids, {function id: position})
+    for c in changes:
+        ids = seeds[c["id"]]
+        if c.get("signature"):
+            for i in ids:
+                f = facts.get(i) or {}
+                if f.get("kind") not in st.FUNCTION_KINDS or not f.get("signature"):
+                    continue
+                old = set(st.parameter_names(f["signature"], f["kind"]))
+                new = [
+                    n
+                    for n in st.parameter_names(c["signature"], f["kind"])
+                    if n not in old
+                ]
+                for name in new:
+                    wanted.append((c["id"], name, {i: None}))
+        if c.get("op") == "add" and c.get("name") and c.get("target"):
+            _, found = await ov.lookup(
+                plan["service"], str(c["target"]), plan["repo_url"], plan["snapshot_id"]
+            )
+            types = [
+                f["id"]
+                for f in await _seam_facts(plan, sorted(found or ()))
+                if f.get("kind") in _RECORD_KINDS and not f.get("functions")
+            ]
+            if not types or not changed:
+                continue
+            takers = await _read(
+                plan["service"],
+                st.TAKERS,
+                types=types,
+                changed=changed,
+                repo_url=plan["repo_url"],
+                snapshot_id=plan["snapshot_id"],
+            )
+            at = {}
+            for t in takers:
+                names = {
+                    str(n).rsplit(".", 1)[-1]
+                    for n in (t["through"], t["type_name"])
+                    if n
+                }
+                at[t["id"]] = st.carrying_position(t["signature"], t["kind"], names)
+            if at:
+                wanted.append((c["id"], str(c["name"]), at))
+    rows = []
+    for step, name, at in wanted:
+        statement = {"kind": "input", "part": name, "engine": True}
+        asked, listed, seen, frontier = [], [], set(at), dict(at)
+        for _ in range(st._INPUT_DEPTH):
+            found = await _read(
+                plan["service"],
+                st.INPUT_CALLERS,
+                ids=sorted(frontier),
+                repo_url=plan["repo_url"],
+                snapshot_id=plan["snapshot_id"],
+            )
+            nxt = {}
+            for r in found:
+                if not r.get("file") or r["id"] in seen or ps._is_test(r["file"]):
+                    continue
+                seen.add(r["id"])
+                if st.gives(r.get("passes"), name) == "passes":
+                    continue
+                position = frontier.get(r["callee"])
+                handed = _handed(r.get("value_from"), position)
+                base = {k: r[k] for k in ("id", "file", "line", "name", "kind", "via")}
+                base |= {"step": step, "statement": statement, "tier": "exact"}
+                if handed is not None:
+                    nxt[r["id"]] = handed
+                    listed.append(
+                        base | {"hands_on": True, "gives": f"hand on what gives {name}"}
+                    )
+                else:
+                    asked.append(base | {"gives": f"pass no {name}"})
+            frontier = nxt
+            if not frontier:
+                break
+        # A new input every caller of widely used code would have to give is
+        # listed, not asked one by one (``PEERS_ASKED``).
+        flag = "input" if len(asked) <= PEERS_ASKED else None
+        rows += [r | {"asked": flag} for r in asked] + listed
+    return rows
+
+
+def _handed(value_from, position):
+    """The caller's own parameter position its argument at ``position``
+    comes from (``st.hands_on``), or None."""
+    if position is None:
+        return None
+    return st.hands_on(value_from, position)
 
 
 # How often history changed each file in the same commits as the code the
@@ -2102,6 +2233,13 @@ def _not_green(reached, decided):
             f"{len(siblings)} place(s) doing the same work with no decision "
             "on whether the same change belongs there"
         )
+    missing = _no_input(open_.values())
+    if missing:
+        out.append(
+            f"{len(missing)} caller(s) that pass no input the new behaviour "
+            "depends on, with no answer: change them to pass it, or say why "
+            "the old behaviour is right there"
+        )
     will_use = _will_use(open_.values())
     if will_use:
         out.append(
@@ -2116,9 +2254,19 @@ def _will_use(rows):
     """``{group: [row, ...]}``: open places that already use a piece the
     new code will use, where few do (``PEERS_ASKED``), by group: one
     answer each before green."""
+    return _asked(rows, "uses")
+
+
+def _no_input(rows):
+    """``{group: [row]}``: open callers of code whose new behaviour depends
+    on an input they do not pass (``_missing_inputs``), one each."""
+    return _asked(rows, "input")
+
+
+def _asked(rows, why):
     out = {}
     for r in rows:
-        if r["kind"] == "stated" and r.get("asked") and r.get("group"):
+        if r["kind"] == "stated" and r.get("asked") == why and r.get("group"):
             out.setdefault(r["group"], []).append(r)
     return out
 
@@ -3542,6 +3690,17 @@ def _next(open_rows, contradicted, before=None):
             f'change (editPlan decide=["{first}"], verdict="change", '
             'reason=...), or rule it out with why (verdict="not_same", '
             "reason=...)."
+        )
+    missing = _no_input(rows)
+    if missing:
+        first = min(missing)
+        return (
+            f"{len(missing)} caller(s) of code whose new behaviour depends on "
+            "an input pass no such input, so they keep the old behaviour "
+            "(listed in no_input). For each, one answer: make it pass the "
+            f'input (a step, or editPlan decide=["{first}"], verdict="change", '
+            "reason=...), or say why the old behaviour is right there "
+            '(verdict="not_same", reason=...).'
         )
     will_use = _will_use(rows)
     if will_use:
@@ -5101,6 +5260,17 @@ async def _check_plan(
                 "not change code only to clear this list, and do not wait on "
                 "it to write the code."
             )
+        missing = _no_input(open_rows)
+        if missing:
+            # One question per caller, capped: in every report.
+            out["no_input"] = _stated_lines([r for rs in missing.values() for r in rs])
+            out["no_input_read"] = (
+                "Callers of code whose new behaviour depends on an input "
+                "(a new parameter, or a new member of what it takes) that do "
+                "not pass it: they keep the old behaviour. Answer each by its "
+                "id: it changes to pass the input (a step, or verdict change), "
+                "or the old behaviour is right there (not_same, with why)."
+            )
         will_use = _will_use(open_rows)
         if will_use:
             # One question per piece, few by construction: in every report.
@@ -5183,6 +5353,8 @@ _REPORT_ALWAYS = (
     "phase",
     "same_work",
     "same_work_read",
+    "no_input",
+    "no_input_read",
     "will_use",
     "will_use_read",
     "blind_spots",

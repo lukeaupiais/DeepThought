@@ -475,7 +475,8 @@ def _no_such_parts(root, parts, found, there):
         listed = ", ".join(sorted({_part(n) for n in there} - {""})[:30]) or "none"
         raise UnknownParts(
             f"{root.get('name')} has no part named {', '.join(missing)}; "
-            f"its parts: {listed}"
+            f"its parts: {listed}. A new member is its own step: "
+            f'op="add", target="{root.get("name")}", name="{missing[0]}"'
         )
 
 
