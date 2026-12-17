@@ -212,4 +212,4 @@ def _run(index, directory, prefix, timeout):
 
 
 # Raise the version when the pass names more or other members.
-INDEX_PASS = IndexPass("typescript.literal_members", "scip-typescript", _run, 4)
+INDEX_PASS = IndexPass("typescript.literal_members", "scip-typescript", _run, 5)

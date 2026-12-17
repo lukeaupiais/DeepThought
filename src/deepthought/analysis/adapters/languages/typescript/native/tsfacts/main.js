@@ -186,8 +186,17 @@ function configs() {
 }
 
 // Only names resolve; nothing is emitted or type-checked in full, and no
-// default library or @types package is loaded.
-const QUIET = { noLib: true, types: [], noEmit: true, skipLibCheck: true };
+// @types package is loaded. Of the default library only ES5 and promises
+// are: the standard utility types (Partial, Pick, Record...) and Promise,
+// so a value's type is inferred through them (an awaited call's result,
+// the members a type takes from an object literal).
+const QUIET = {
+  noLib: false,
+  lib: ["lib.es5.d.ts", "lib.es2015.promise.d.ts"],
+  types: [],
+  noEmit: true,
+  skipLibCheck: true,
+};
 
 // Configurations read in place of missing ones the repository's configs
 // extend (a file a framework generates by running its config), as JSON
@@ -1479,8 +1488,8 @@ function analyze(program, checker, file, seen) {
 }
 
 // Types that only wrap the type a value carries: Promise<T>, T[] and the
-// like give T. With noLib the checker has no lib types, so wrappers are
-// read from the type's written form.
+// like give T. Wrappers are read from the type's written form, the same
+// whether or not the checker has the library declaring them.
 // Array methods whose callback's first parameter is an element.
 const ARRAY_CALLBACKS = new Set([
   "map",
@@ -1798,8 +1807,9 @@ function declaredTypes(checker, file, offset, out) {
       return;
     }
     if (ts.isIdentifier(node)) {
-      // r in rs.map((r) => ...): with noLib the checker cannot type an
-      // array method's callback parameter, so it carries what rs carries.
+      // r in rs.map((r) => ...): an array method's callback parameter
+      // carries what rs carries (whose written type may be one the checker
+      // cannot type).
       const symbol = checker.getSymbolAtLocation(node);
       const parameter = symbol && symbol.valueDeclaration;
       if (
@@ -2687,12 +2697,7 @@ function derivedMembers(checker, file, out) {
 const MODE = process.env.TSFACTS_MODE || "";
 
 const done = new Set();
-for (const [config, names, quiet] of programs()) {
-  // Members a type takes from an object literal are worked out through
-  // the standard utility types (Partial, Pick, Record...): the
-  // literal-members pass loads the ES5 library for them.
-  const options =
-    MODE === "literal-members" ? { ...quiet, noLib: false, lib: ["lib.es5.d.ts"] } : quiet;
+for (const [config, names, options] of programs()) {
   const program = ts.createProgram({ rootNames: names, options });
   const checker = program.getTypeChecker();
   for (const file of program.getSourceFiles()) {
