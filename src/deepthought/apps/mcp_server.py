@@ -17,9 +17,12 @@ from contextlib import asynccontextmanager
 import os
 from typing import Annotated, Literal
 
+from . import reply_limit
 from .graph_cli import connection_settings, query_observer, workspace_setting
 
 # Sent when the graph could not be read at startup.
+_MORE_HOW = 'checkPlan(plan="{plan}", more=true) lists the lines that follow'
+
 FALLBACK_INSTRUCTIONS = (
     "DeepThought answers questions from a code graph. Call listSnapshots and "
     "describeSnapshot to see what it holds. For what a change can reach, call "
@@ -483,6 +486,12 @@ def create_server(instructions=None):
             guard=guard,
         )
 
+    _held = reply_limit.Held()
+
+    def _fit(reply, plan):
+        key = (reply.get("plan") if isinstance(reply, dict) else None) or plan
+        return _held.fit(reply, key, _MORE_HOW.format(plan=key))
+
     @server.prompt(name="plan-a-change")
     def plan_a_change(change: str) -> str:
         """Plan a change in rounds: intent, impact, preparations, decisions."""
@@ -725,7 +734,7 @@ def create_server(instructions=None):
         from ..planning import loop as plan_loop
 
         try:
-            return await plan_loop.edit_plan(
+            reply = await plan_loop.edit_plan(
                 ctx.request_context.lifespan_context,
                 plan=plan,
                 repo_url=repository_id,
@@ -743,6 +752,7 @@ def create_server(instructions=None):
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
+        return _fit(reply, plan)
 
     @server.tool()
     async def checkPlan(
@@ -754,6 +764,7 @@ def create_server(instructions=None):
         full: bool = False,
         parts: list[str] | None = None,
         answer: str = "",
+        more: bool = False,
     ) -> dict:
         """What changed in a plan since the last check: places newly
         reached with no step or decision (``open``: each must-change
@@ -812,11 +823,16 @@ def create_server(instructions=None):
         count as changing). The plan keeps the checked draft: to
         check again, send only the lines of the files you changed (they
         replace those files' lines), or answer="same" to check the kept
-        draft as it is."""
+        draft as it is. A reply longer than the server's reply limit
+        keeps the first lines of its longest parts and ends with
+        ``more`` (how many lines of which parts follow): ``more=true``
+        lists them, oldest first."""
         from ..planning import loop as plan_loop
 
+        if more:
+            return _held.next(plan, _MORE_HOW.format(plan=plan))
         try:
-            return await plan_loop.check_plan(
+            reply = await plan_loop.check_plan(
                 ctx.request_context.lifespan_context,
                 plan,
                 snapshot_id=snapshot_id,
@@ -828,6 +844,7 @@ def create_server(instructions=None):
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
+        return _fit(reply, plan)
 
     @server.tool()
     async def checkPlanImplementation(

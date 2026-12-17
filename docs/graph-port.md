@@ -11396,6 +11396,14 @@ and `analysis_status` when the snapshot's analysis did not wholly succeed
 and capabilities with every call; `describeSnapshot` (CLI `snapshot`) gives
 them once.
 
+Some MCP clients show only part of a long tool reply: past a size they keep
+its start and end and drop the middle without saying so. Set
+`DEEPTHOUGHT_REPLY_LIMIT` (bytes of compact JSON) to the size the client shows,
+and `editPlan` and `checkPlan` keep each reply within it: the longest lists keep
+their first lines (plans list the questions only the agent can answer first),
+the reply ends with `more` (how many lines of which parts follow), and
+`checkPlan(plan, more=true)` lists them in order. Unset, replies are whole.
+
 `queryGraph` answers with JSON rows by default. With `format: "text"` on a call,
 or `DEEPTHOUGHT_QUERY_FORMAT=text` for the server, it writes the same rows as
 short sentences (`deepthought.query.result_text`): a declaration as `Name (file:line)`
