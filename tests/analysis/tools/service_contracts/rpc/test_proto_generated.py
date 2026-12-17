@@ -118,9 +118,17 @@ def _generated(data, form):
             ("Channel", "int32", "Channel"),
             ("Order_Status", "int32", "Order_Status"),
             ("Order_Line_Kind", "int32", "Order_Line_Kind"),
-            ("Order", "struct{ Lines []*Order_Line }", "*Order"),
+            (
+                "Order",
+                'struct{ Lines []*Order_Line `json:"lines,omitempty"` }',
+                "*Order",
+            ),
             ("Item", "struct{ Tags []*Item_Tag }", "*Item"),
-            ("Order_Line", "struct{ Sku string }", "*Order_Line"),
+            (
+                "Order_Line",
+                'struct{ Sku string `json:"sku,omitempty"` }',
+                "*Order_Line",
+            ),
             ("Item_Tag", "struct{ Name string }", "*Item_Tag"),
         )
     )
@@ -219,6 +227,19 @@ class GoGeneratedTypeTests(unittest.TestCase):
                 self.assertEqual(metrics["proto_generated_types"], 7)
                 # Each field names the Go field protoc-gen-go generates.
                 self.assertEqual(self.fields, [])
+                # A message type's edge lists its members named after a
+                # field by their json tags, for the member edges to bind.
+                self.assertEqual(
+                    sorted(
+                        (
+                            r.source_match["qualified_name"].split("::")[2],
+                            tuple(r.properties["field_names"]),
+                        )
+                        for r in self.output.relationships
+                        if r.type == "GENERATED_FROM" and "field_names" in r.properties
+                    ),
+                    [("Order", ("lines",)), ("Order_Line", ("sku",))],
+                )
                 self.assertEqual(
                     sorted(
                         (n.properties["display_name"], n.properties["go_name"])

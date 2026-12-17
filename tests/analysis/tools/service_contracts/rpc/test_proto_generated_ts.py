@@ -148,6 +148,28 @@ class GeneratedScriptTests(unittest.TestCase):
             ),
         )
 
+    def test_protobuf_es_2_type_members(self):
+        # Each generated message type's edge names the members generated
+        # from its message's fields (bound to the fields once the index's
+        # member nodes are in).
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "proto").mkdir()
+            shutil.copy(FIXTURES / "order.proto", root / "proto" / "order.proto")
+            (root / "web" / "src").mkdir(parents=True)
+            shutil.copy(FIXTURES / "order_es_pb.ts", root / "web" / "src")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        found = {
+            r.source_match["qualified_name"].split("::")[2]: r.properties.get(
+                "field_names"
+            )
+            for r in output.relationships
+            if r.type == "GENERATED_FROM"
+        }
+        self.assertEqual(found["Order"], ["channel", "lines", "status", "totals"])
+        self.assertEqual(found["Order_Line"], ["kind", "sku"])
+        self.assertIsNone(found["Order_Status"])
+
     def test_protobuf_es_2_erasable_enums(self):
         # erasable_syntax=true: an enum is a const object and a type of
         # one name, not a TypeScript enum; the type links.

@@ -63,6 +63,10 @@ from .contributions import (
 )
 from .rpc import grpc as grpc_contracts
 from .rpc import jsonrpc as jsonrpc_contracts
+from .rpc.generated_fields import (
+    GENERATED_FIELD_RULE as PROTO_FIELD_MEMBER_RULE,
+    generated_members as _generated_members,
+)
 from .routes import openapi_specs
 from . import resolve as contract_rules
 from .environment.config_documents import (
@@ -3411,18 +3415,6 @@ PROTO_GO_TYPE_RULE = register_rule(
         "descriptor, in protobuf-go's flattened ordering (NumEnums and "
         "NumMessages must match the descriptor). The Go type is generated "
         "from the type of that full name in the repository's .proto files.",
-    )
-)
-PROTO_FIELD_MEMBER_RULE = register_rule(
-    EvidenceRule(
-        "service-contracts.generated-proto-field",
-        "resolved",
-        "A member of a type generated from a protobuf message (GENERATED_FROM "
-        "it) is generated from the message's field its generator names it "
-        "after: protoc-gen-js's getX/setX accessors in the module's .d.ts (X the "
-        "field name in upper camel case, List or Map after a repeated or map "
-        "field), and protobuf-es's and ts-proto's property (the field's JSON "
-        "name).",
     )
 )
 PROTO_PY_MODULE_RULE = register_rule(
@@ -6825,6 +6817,7 @@ def _proto_type_graph(
     script_protos=(),
     declarations_named=None,
     members=None,
+    type_members=None,
 ):
     """ProtoMessage, ProtoField and ProtoEnum nodes of the compiled .proto
     files, and the rpcs' request and response messages (CARRIES). Copies of
@@ -6833,8 +6826,12 @@ def _proto_type_graph(
     fields. The Go types protoc-gen-go generates for them are GENERATED_FROM
     them, and so are the Python modules protoc generates and the
     JavaScript/TypeScript code protoc-gen-js, protobuf-es and ts-proto
-    generate. Returns the
-    numbers of CARRIES and GENERATED_FROM edges written."""
+    generate. ``type_members(file, line)`` gives the members a language
+    plugin reads of the type declared there (``WIRE_NAMES``); the
+    GENERATED_FROM edge of a generated type lists those naming a field of
+    its message, for the edges from each member to bind
+    (rpc/generated_fields). Returns the numbers of CARRIES and
+    GENERATED_FROM edges written."""
     from deepthought.analysis.tools.service_contracts.rpc.protoc import ProtoMessage
 
     def key(item):
@@ -6990,6 +6987,17 @@ def _proto_type_graph(
 
     generated = 0
     seen = set()
+
+    def field_members(kind, full_name, file, line):
+        """The members of the generated type declared on ``line`` of
+        ``file`` that name a field of the message (edge properties)."""
+        if kind != "message" or type_members is None:
+            return {}
+        found = _generated_members(
+            type_members(file, line), fields_of.get(full_name, ())
+        )
+        return {"file_path": file, **found} if found else {}
+
     for item in go_proto_files:
         names = flattened_types(item.descriptor, item.enums, item.messages)
         if names is None:
@@ -7011,7 +7019,11 @@ def _proto_type_graph(
                 labels[kind],
                 qualified(kind, full_name),
                 PROTO_GO_TYPE_RULE,
-                {"file_path": file, "line": line},
+                {
+                    "file_path": file,
+                    "line": line,
+                    **field_members(kind, full_name, file, line),
+                },
             )
     # Python: a module protoc's Python generator writes registers its
     # file's serialized descriptor; the module is generated from each type
@@ -7079,8 +7091,18 @@ def _proto_type_graph(
         elif generator == "protobuf-es" and "full" in item:
             found = symbol(item.get("file", file), item["name"], item["line"])
             if found is not None:
-                link(found, item["kind"], item["full"], PROTO_ES_TYPE_RULE)
-                typed[item["full"]].add(("es", item.get("file", file), item["name"]))
+                link(
+                    found,
+                    item["kind"],
+                    item["full"],
+                    PROTO_ES_TYPE_RULE,
+                    field_members(
+                        item["kind"],
+                        item["full"],
+                        item.get("file", file),
+                        item["line"],
+                    ),
+                )
         elif generator == "protobuf-es" and "path" in item:
             owner = item["owner"]
             data = descriptors.get((owner["file"], owner["name"], owner["line"]))
@@ -7094,15 +7116,22 @@ def _proto_type_graph(
             target = item.get("type")
             found = target and symbol(target["file"], target["name"], target["line"])
             if found:
-                link(found, item["kind"], full_name, PROTO_ES_TYPE_RULE)
-                typed[full_name].add(("es", target["file"], target["name"]))
+                link(
+                    found,
+                    item["kind"],
+                    full_name,
+                    PROTO_ES_TYPE_RULE,
+                    field_members(
+                        item["kind"], full_name, target["file"], target["line"]
+                    ),
+                )
         elif generator == "ts-proto":
             package = item["package"]
             for kind, full_name in sorted(copies):
                 if copies[(kind, full_name)][0].package != package:
                     continue
                 written = full_name[len(package) + 1 :] if package else full_name
-                for definition_id in declarations_named(
+                for definition_id, line in declarations_named(
                     file, written.replace(".", "_")
                 ):
                     link(
@@ -7110,16 +7139,17 @@ def _proto_type_graph(
                         kind,
                         full_name,
                         PROTO_TS_PROTO_RULE,
+                        field_members(kind, full_name, file, line),
                     )
-                    typed[full_name].add(("es", file, written.replace(".", "_")))
-    # Each message field: the members its generated types name after it.
+    # Each message field: the protoc-gen-js accessors named after it (the
+    # members of other generated types are bound from their type's edge).
     if members is not None:
         done = set()
         for full_name, generated_types in sorted(typed.items()):
             for field in fields_of.get(full_name, ()):
                 field_name = f"{qualified('message', full_name)}::field::{field.name}"
-                for generator, file, owner in sorted(generated_types):
-                    for member in _proto_field_members(generator, owner, field):
+                for _, file, owner in sorted(generated_types):
+                    for member in _proto_field_members(owner, field):
                         for definition_id in members(file, member):
                             if (definition_id, field_name) in done:
                                 continue
@@ -7172,13 +7202,12 @@ def _js_upper(name):
     return "".join(out)
 
 
-def _proto_field_members(generator, owner, field):
-    """The members of the generated type ``owner`` named after ``field``."""
-    if generator == "js":
-        suffix = "Map" if field.map_key else "List" if field.label == "repeated" else ""
-        name = _js_upper(field.name) + suffix
-        return [f"{owner}.get{name}", f"{owner}.set{name}"]
-    return [f"{owner}.{field.json_name}"]
+def _proto_field_members(owner, field):
+    """The accessors protoc-gen-js's .d.ts declares on ``owner`` for
+    ``field``."""
+    suffix = "Map" if field.map_key else "List" if field.label == "repeated" else ""
+    name = _js_upper(field.name) + suffix
+    return [f"{owner}.get{name}", f"{owner}.set{name}"]
 
 
 @register_tool
@@ -10231,6 +10260,18 @@ class ServiceContractTool(AnalysisTool):
                     },
                 )
             )
+
+        def generated_type_members(file, line):
+            """[(member, line, wire name, ...)] of the type declared on
+            ``line`` of ``file``, as its language plugin reads them."""
+            language, content, tree = parsed.get(file, (None, None, None))
+            if tree is None:
+                return []
+            found = wire_fields.members_for(
+                readers, language, tree, content, line, True
+            )
+            return [] if found is None else found[0]
+
         proto_carried, proto_generated = _proto_type_graph(
             repo_url,
             grpc,
@@ -10249,11 +10290,12 @@ class ServiceContractTool(AnalysisTool):
             ],
             script_protos=() if scripts is None else scripts.compiler.protos,
             declarations_named=lambda file, name: [
-                d.id for d in type_declarations.get((file, name), ())
+                (d.id, d.line) for d in type_declarations.get((file, name), ())
             ],
             members=lambda file, name: [
                 d.id for d in member_declarations.get((file, name), ())
             ],
+            type_members=generated_type_members,
         )
         for handler in grpc.handlers:
             labels, source = symbol_node(handler.handler_id)

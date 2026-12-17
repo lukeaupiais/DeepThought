@@ -26,6 +26,9 @@ from deepthought.analysis.tools.components.tool import (
 from deepthought.analysis.tools.service_contracts.payloads.wire_fields import (
     bind_wire_fields,
 )
+from deepthought.analysis.tools.service_contracts.rpc.generated_fields import (
+    bind_generated_fields,
+)
 from deepthought.analysis.engine.post_processing.saved_field_writes import (
     saved_field_writes,
 )
@@ -335,7 +338,11 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
     hosts, hosting = bind_table_hosts(nodes.values(), repo_url)
     # Fields the two sides of a contract write and read under one name.
     wired, wiring = bind_wire_fields(nodes.values(), list(edges.values()), repo_url)
-    for rel in part_of + consumes + owns + hosts + wired:
+    # Members of generated protobuf types and the fields they come from.
+    generated_fields, generating = bind_generated_fields(
+        nodes.values(), list(edges.values()), repo_url
+    )
+    for rel in part_of + consumes + owns + hosts + wired + generated_fields:
         for match in (rel.source_match, rel.target_match):
             match["snapshot_id"] = revision
         edges.setdefault(
@@ -384,6 +391,11 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
             **({"table_owners": ownership} if owns else {}),
             **({"table_hosts": hosting} if hosts else {}),
             **({"wire_fields": wiring} if wiring["fields_unplaced"] or wired else {}),
+            **(
+                {"generated_fields": generating}
+                if generating["unplaced"] or generated_fields
+                else {}
+            ),
             **({"saved_field_writes": saved_counts} if saved_counts else {}),
             # Tools that crashed: the snapshot holds the others' facts.
             **(
