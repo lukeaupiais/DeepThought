@@ -60,6 +60,7 @@ from .contributions import (
     field_types,
     route_payloads as route_payload_readers,
     script_reply_objects,
+    script_request_bodies,
     wire_names,
 )
 from .rpc import grpc as grpc_contracts
@@ -267,9 +268,23 @@ PAYLOAD_RULES = {
     ),
 }
 
-# What a JavaScript or TypeScript handler sends through the reply object
-# its router library gives it (routes.script_replies).
+# What a JavaScript or TypeScript handler reads from the request object
+# and sends through the reply object its router library gives it
+# (routes.script_replies).
 SCRIPT_REPLY_RULES = {
+    "request": register_rule(
+        EvidenceRule(
+            "service-contracts.script-request-received",
+            "resolved",
+            "An inline route handler reads this expression as its request "
+            "body from the request object its router library gives it (the "
+            "library's plugin names the parameter and the members that "
+            "hold the body, such as Express's req.body, koa's "
+            "ctx.request.body and Hono's c.req.valid('json')), and the "
+            "TypeScript compiler resolves its type, or the type it is cast "
+            "or declared as, to this declaration of the repository.",
+        )
+    ),
     "response": register_rule(
         EvidenceRule(
             "service-contracts.script-reply-sent",
@@ -4049,13 +4064,20 @@ def _script_constants(root, sources, packages_directory=None):
 
 
 def _reply_members():
-    """{"methods": [...], "properties": [...]}: the members of router
-    libraries' reply objects that send a reply body (``script_reply_objects``),
-    whose values the TypeScript compiler types."""
+    """{"methods": [...], "properties": [...], "received": [...]}: the
+    members of router libraries' reply objects that send a reply body
+    (``script_reply_objects``), whose values the TypeScript compiler types,
+    and the member paths (with the string argument of a final method call,
+    or null) request objects hold the request body at
+    (``script_request_bodies``), whose expressions it types."""
     objects = script_reply_objects().values()
+    bodies = {b for found in script_request_bodies().values() for b in found}
     return {
         "methods": sorted({m for o in objects for m in o.methods}),
         "properties": sorted({o.property for o in objects if o.property}),
+        "received": sorted(
+            {(b.path, b.argument) for b in bodies}, key=lambda r: (r[0], r[1] or "")
+        ),
     }
 
 

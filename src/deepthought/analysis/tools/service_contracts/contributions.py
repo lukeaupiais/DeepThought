@@ -130,6 +130,14 @@ the ``methods`` of that object whose first argument is the body
 (``res.json(body)``, also on a chain such as ``res.status(201).json``),
 and the ``property`` assigned the body (``ctx.body = body``), or None.
 
+``SCRIPT_REQUEST_BODIES``: a ``ScriptRequestBody`` for a JavaScript or
+TypeScript router library whose handlers are given a request object and
+read the request body from it: the ``framework`` its routes are recorded
+under, the position of the handler ``parameter`` holding the object, the
+member ``path`` from it to the body (``req.body``: ``("body",)``), and,
+when the last member is a method returning the body, the string
+``argument`` it is called with (``c.req.valid("json")``), else None.
+
 ``NAME_CONVERTERS``: a ``NameConverters`` for a library of functions that
 convert a name from one spelling to another (snake case to camel case and
 the like), which a serializer may be told to call on every field name:
@@ -158,6 +166,7 @@ GO_ROUTERS = "service_contracts.go_routers"
 GO_HANDLER_BODIES = "service_contracts.go_handler_bodies"
 SCRIPT_CLIENT_METHODS = "service_contracts.script_client_methods"
 SCRIPT_REPLY_OBJECTS = "service_contracts.script_reply_objects"
+SCRIPT_REQUEST_BODIES = "service_contracts.script_request_bodies"
 NAME_CONVERTERS = "service_contracts.name_converters"
 FIELD_TYPES = "service_contracts.field_types"
 
@@ -213,6 +222,14 @@ class ScriptReplyObject:
 
 
 @dataclass(frozen=True)
+class ScriptRequestBody:
+    framework: str
+    parameter: int
+    path: tuple[str, ...]
+    argument: str | None = None
+
+
+@dataclass(frozen=True)
 class NameConverters:
     package: str
     functions: tuple[str, ...]
@@ -242,6 +259,14 @@ def script_client_methods():
 def script_reply_objects():
     """{framework: ScriptReplyObject} of the ``SCRIPT_REPLY_OBJECTS``."""
     return {c.framework: c for c in _values(SCRIPT_REPLY_OBJECTS)}
+
+
+def script_request_bodies():
+    """{framework: (ScriptRequestBody, ...)} of the ``SCRIPT_REQUEST_BODIES``."""
+    found = {}
+    for body in _values(SCRIPT_REQUEST_BODIES):
+        found.setdefault(body.framework, []).append(body)
+    return {framework: tuple(bodies) for framework, bodies in found.items()}
 
 
 def _attribute(path):

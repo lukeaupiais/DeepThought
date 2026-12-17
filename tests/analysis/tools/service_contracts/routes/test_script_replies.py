@@ -66,3 +66,48 @@ class ReplyPayloadTests(unittest.TestCase):
         # Which parameter holds the reply object is the library's.
         self.assertEqual(self.sent(a, "express"), [])
         self.assertEqual(self.sent(a, "unknown-router"), [])
+
+
+BODIES = b"""
+const a = async (c) => { const v = c.req.valid("json"); const q = c.req.valid("query"); };
+const b = (ctx, next) => { save(ctx.request.body); ctx.body = ok; };
+const d = (req, res) => {
+  const { name } = req.body;
+  [1].forEach((req) => use(req.body));
+  res.json(req.params);
+};
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class RequestPayloadTests(unittest.TestCase):
+    def test_each_librarys_request_body(self):
+        from deepthought.analysis.tools.service_contracts.routes.script_replies import (
+            request_payloads,
+        )
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
+
+        tree = make_parser("typescript", ".ts").parse(BODIES)
+        handlers = [
+            d.child_by_field_name("value")
+            for s in tree.root_node.named_children
+            for d in s.named_children
+            if d.type == "variable_declarator"
+        ]
+
+        def read(handler, framework):
+            return [
+                BODIES[start:end].decode()
+                for direction, start, end, _ in request_payloads(
+                    handler, framework, BODIES
+                )
+                if direction == "request"
+            ]
+
+        a, b, d = handlers
+        # Only the validated JSON body, not the query.
+        self.assertEqual(read(a, "hono"), ['c.req.valid("json")'])
+        self.assertEqual(read(b, "koa-router"), ["ctx.request.body"])
+        # Not a parameter of the same name of another function.
+        self.assertEqual(read(d, "express"), ["req.body"])
+        self.assertEqual(read(a, "express"), [])

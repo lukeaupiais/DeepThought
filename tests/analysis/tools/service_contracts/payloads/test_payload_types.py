@@ -184,6 +184,17 @@ EXPRESS = {
         "  const movie: Movie = { credits: { cast: [], crew: [] } };\n"
         "  res.json(movie);\n"
         "});\n"
+        "app.post('/items', (req, res) => {\n"
+        "  const created: Item = req.body;\n"
+        "  res.status(201).json(created);\n"
+        "});\n"
+        "app.put('/report', (req, res) => {\n"
+        "  save(req.body as Report);\n"
+        "  res.send('ok');\n"
+        "});\n"
+        "app.delete('/items', (req, res) => {\n"
+        "  const { id } = req.body;\n"
+        "});\n"
         "app.get('/text', (req, res) => {\n"
         "  const res2 = { json: (x: Item) => x };\n"
         "  res2.json({ id: '1', name: 'a' });\n"
@@ -225,6 +236,12 @@ class ScriptReplyTests(unittest.TestCase):
                 (5, "Item", "response", "service-contracts.script-reply-sent"),
                 (9, "Report", "response", "service-contracts.script-reply-sent"),
                 (13, "Movie", "response", "service-contracts.script-reply-sent"),
+                # A request body read where the code says what it is: the
+                # variable's written type, a cast; an untyped read carries
+                # nothing.
+                (17, "Item", "request", "service-contracts.script-request-received"),
+                (17, "Item", "response", "service-contracts.script-reply-sent"),
+                (21, "Report", "request", "service-contracts.script-request-received"),
             ],
         )
         # The types a field's inline object type holds sit under its

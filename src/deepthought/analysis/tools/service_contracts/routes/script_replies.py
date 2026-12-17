@@ -1,4 +1,5 @@
-"""Where a JavaScript/TypeScript route handler sends its reply body.
+"""Where a JavaScript/TypeScript route handler reads its request body and
+sends its reply body.
 
 A handler registered on a router library is given the library's reply
 object as one of its parameters, and sends the body through it: Express's
@@ -9,9 +10,14 @@ compiler types (CARRIES). Which parameter holds the reply object, and how
 it sends a body, is the library's API: its framework plugin contributes it
 (``SCRIPT_REPLY_OBJECTS``), read for the router library the route reader
 resolved the registration to.
+
+The handler is given the request object the same way, and reads the body
+from it: Express's ``req.body``, koa's ``ctx.request.body``, Hono's
+``c.req.valid("json")`` (``SCRIPT_REQUEST_BODIES``). Those expressions are
+the route's request payloads.
 """
 
-from ..contributions import script_reply_objects
+from ..contributions import script_reply_objects, script_request_bodies
 from ..values.folding import text
 
 _FUNCTIONS = ("arrow_function", "function_expression", "function")
@@ -115,4 +121,62 @@ def reply_payloads(handler, framework, content):
                 ):
                     found.append(("response", right.start_byte, right.end_byte, None))
         stack.extend(node.named_children)
+    return tuple(sorted(set(found), key=lambda f: f[1]))
+
+
+def _member_chain(node, content):
+    """(receiver name node, (member, ...)) of ``a.b.c``, else None."""
+    members = []
+    while node is not None and node.type == "member_expression":
+        members.append(text(node.child_by_field_name("property"), content))
+        node = node.child_by_field_name("object")
+    if node is None or node.type != "identifier":
+        return None
+    return node, tuple(reversed(members))
+
+
+def _string_argument(arguments, content):
+    given = [c for c in arguments.named_children if c.type != "comment"]
+    if len(given) != 1 or given[0].type != "string":
+        return None
+    return text(given[0], content)[1:-1]
+
+
+def request_payloads(handler, framework, content):
+    """(("request", start byte, end byte, None), ...) of the expressions an
+    inline handler reads its request body with from the request object its
+    router library gives it."""
+    if handler is None or handler.type not in _FUNCTIONS:
+        return ()
+    names = _parameter_names(handler, content)
+    found = []
+    for body in script_request_bodies().get(framework, ()):
+        if body.parameter >= len(names) or names[body.parameter] is None:
+            continue
+        name = names[body.parameter]
+        stack = [handler.child_by_field_name("body")]
+        while stack:
+            node = stack.pop()
+            if node is None:
+                continue
+            if node.type in _FUNCTIONS and name in _parameter_names(node, content):
+                continue  # another function's parameter of the same name
+            if body.argument is None and node.type == "member_expression":
+                chain = _member_chain(node, content)
+                if chain and text(chain[0], content) == name and chain[1] == body.path:
+                    found.append(("request", node.start_byte, node.end_byte, None))
+                    continue
+            if body.argument is not None and node.type == "call_expression":
+                chain = _member_chain(node.child_by_field_name("function"), content)
+                arguments = node.child_by_field_name("arguments")
+                if (
+                    chain
+                    and text(chain[0], content) == name
+                    and chain[1] == body.path
+                    and arguments is not None
+                    and _string_argument(arguments, content) == body.argument
+                ):
+                    found.append(("request", node.start_byte, node.end_byte, None))
+                    continue
+            stack.extend(node.named_children)
     return tuple(sorted(set(found), key=lambda f: f[1]))
