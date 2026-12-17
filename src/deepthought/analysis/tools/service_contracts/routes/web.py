@@ -13,7 +13,7 @@ scip-python index resolves the receiver name to; URLs are folded by
 ``folding.Folder``.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
 
 from deepthought.analysis.engine.reuse.file_facts import file_fact
@@ -311,7 +311,9 @@ class _Context:
             )
         )
 
-    def request(self, node, method, url, client, argument_from=(), environment=()):
+    def request(
+        self, node, method, url, client, argument_from=(), environment=(), choices=1
+    ):
         line = node.start_point.row + 1
         self.requests.append(
             HttpRequest(
@@ -325,6 +327,7 @@ class _Context:
                 client=client,
                 argument_from=tuple(argument_from),
                 environment_from=environment_from(url, environment),
+                alternatives=choices,
             )
         )
 
@@ -355,6 +358,7 @@ class _Context:
                 lambda value: value[0] is None or PLACEHOLDER in value[1],
             )
         seen = set()
+        made = []
         for (method, url), calls in found:
             # A URL that is one of several texts (a conditional, a variable
             # written in a branch) is a request for each.
@@ -367,7 +371,13 @@ class _Context:
                     if (verb, resource, tuple(calls)) in seen:
                         continue
                     seen.add((verb, resource, tuple(calls)))
-                    self.request(node, verb, each, client, calls, environment)
+                    made.append((verb, each, tuple(calls)))
+        # How many texts the same calls give the site: each is one of them.
+        given = Counter(calls for _, _, calls in made)
+        for verb, each, calls in made:
+            self.request(
+                node, verb, each, client, calls, environment, choices=given[calls]
+            )
 
 
 def _walk(node):

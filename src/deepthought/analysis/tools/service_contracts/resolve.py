@@ -355,20 +355,52 @@ def resolve_requests(
                     request.id, "unresolved", reason=none_reason, **common
                 )
             )
-    return _through_gateways(
-        _served_sites(resolutions, requests, guessed),
-        routes,
+    return _settled_alternatives(
         requests,
-        gateways,
-        dict(
-            hosts=hosts,
-            project=project,
-            ports=ports,
-            served=served,
-            handlers=handlers,
-            origins=origins,
+        _through_gateways(
+            _served_sites(
+                _settled_alternatives(requests, resolutions), requests, guessed
+            ),
+            routes,
+            requests,
+            gateways,
+            dict(
+                hosts=hosts,
+                project=project,
+                ports=ports,
+                served=served,
+                handlers=handlers,
+                origins=origins,
+            ),
         ),
     )
+
+
+def _settled_alternatives(requests, resolutions):
+    """The resolutions with each unresolved request whose site gives another
+    text that links (``HttpRequest.alternatives``: the texts the same calls
+    give it) marked ``alternative_linked``: one call that may send one of
+    several texts (a helper adding a base only to a path lacking it, a host
+    only where one is configured) sends the one a route serves, and the
+    texts no route serves are not requests of their own."""
+    group = {
+        r.id: (r.file, r.line, r.column, tuple(r.argument_from))
+        for r in requests
+        if r.alternatives > 1
+    }
+    linked = {
+        group[r.request_id]
+        for r in resolutions
+        if r.status == "linked" and r.request_id in group
+    }
+    if not linked:
+        return resolutions
+    return [
+        replace(r, reason="alternative_linked")
+        if r.status == "unresolved" and group.get(r.request_id) in linked
+        else r
+        for r in resolutions
+    ]
 
 
 _ORIGIN = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://[^/?#]*")
