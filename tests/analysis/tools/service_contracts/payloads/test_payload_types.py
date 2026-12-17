@@ -5,7 +5,9 @@ compiler resolves the written type to."""
 import asyncio
 import importlib.util
 import json
+import io
 import shutil
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -294,3 +296,88 @@ class InstalledPackageReplyTests(unittest.TestCase):
                 ]
             self.assertFalse((root / "node_modules").exists())
         self.assertEqual(found, {"bare": [], "installed": ["Item"]})
+
+
+SCHEMA_INFERRED = {
+    "package.json": json.dumps(
+        {
+            "name": "app",
+            "private": True,
+            "dependencies": {"shapelib": "file:./vendor/shapelib-1.0.0.tgz"},
+        }
+    ),
+    "tsconfig.json": json.dumps({"compilerOptions": {"strict": True}}),
+}
+
+# Packed, so the install unpacks it into node_modules as a registry
+# package would be (a directory dependency links back into the workspace).
+SHAPELIB = {
+    "package.json": json.dumps(
+        {"name": "shapelib", "version": "1.0.0", "types": "index.d.ts"}
+    ),
+    "index.d.ts": (
+        "export interface Schema<T> { readonly _out: T; }\n"
+        "export declare function text(): Schema<string>;\n"
+        "export declare function object<S>(shape: S): Schema<Out<S>>;\n"
+        "export type Out<S> = { [K in keyof S]: S[K] extends Schema<infer U> ? U : never };\n"
+        "export type Infer<T> = T extends Schema<infer U> ? U : never;\n"
+        "export declare function parse<T>(schema: T, value: unknown): Infer<T>;\n"
+    ),
+}
+
+SCHEMA_APP = {
+    "src/schemas.ts": (
+        "import { object, text, Infer } from 'shapelib';\n"
+        "export const itemSchema = object({ id: text(), name: text() });\n"
+        "export type Item = Infer<typeof itemSchema>;\n"
+        "export const tagSchema = object({ label: text() });\n"
+    ),
+    "src/server.ts": (
+        "import express from 'express';\n"
+        "import { parse } from 'shapelib';\n"
+        "import { itemSchema, tagSchema } from './schemas';\n"
+        "const app = express();\n"
+        "app.get('/item', (req, res) => {\n"
+        "  res.json(parse(itemSchema, req.query));\n"
+        "});\n"
+        "app.get('/item-list', (req, res) => {\n"
+        "  res.json([parse(itemSchema, req.query)]);\n"
+        "});\n"
+        "app.get('/tag', (req, res) => {\n"
+        "  res.json(parse(tagSchema, req.query));\n"
+        "});\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY and shutil.which("npm"), "Install the grammars and npm")
+@needs_typescript
+class SchemaInferredReplyTests(unittest.TestCase):
+    def test_a_shape_inferred_from_a_schema_carries_the_type_built_from_it(self):
+        # The reply's type is inferred from a schema object and named
+        # nowhere at the reply: its members are the schema literal's
+        # properties, which the type built from that schema takes. A schema
+        # no type is built from carries nothing.
+        with tempfile.TemporaryDirectory() as directory:
+            root, packages = Path(directory) / "work", Path(directory) / "packages"
+            for name, text in {**SCHEMA_INFERRED, **SCHEMA_APP}.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            (root / "vendor").mkdir()
+            with tarfile.open(root / "vendor" / "shapelib-1.0.0.tgz", "w:gz") as packed:
+                for name, text in SHAPELIB.items():
+                    data = text.encode()
+                    info = tarfile.TarInfo(f"package/{name}")
+                    info.size = len(data)
+                    packed.addfile(info, io.BytesIO(data))
+            packages.mkdir()
+            output = asyncio.run(
+                ServiceContractTool(root).analyze("r", packages_directory=packages)
+            )
+        found = sorted(
+            (r.properties["line"], r.target_match["qualified_name"].split("::")[2])
+            for r in output.relationships
+            if r.type == "CARRIES"
+        )
+        self.assertEqual(found, [(5, "Item"), (8, "Item")])

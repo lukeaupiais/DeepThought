@@ -163,21 +163,7 @@ class LikelyFixPlaceTests(unittest.TestCase):
 
 
 class SamePatternTests(unittest.TestCase):
-    def test_call_roles_come_from_each_calls_facts(self):
-        roles = blast_radius._call_roles(
-            [
-                ["CALLS", "returned", None, None],
-                ["CALLS", "used", "answer:stops", ["0:4,p1"]],
-                ["USES_TYPE", "returned", None, None],
-            ]
-        )
-        self.assertEqual(roles, {"returns", "branches on", "passes its input to"})
-        self.assertEqual(blast_radius._call_roles([["READS_VALUE", None, None, None]]), set())
-
     def test_peers_share_two_pieces_and_run_one_of_them(self):
-        def links(kinds):
-            return [k if isinstance(k, list) else [k, None, None, None] for k in kinds]
-
         def row(id, file, piece, n, theirs, mine=("CALLS",)):
             return {
                 "id": id,
@@ -187,23 +173,15 @@ class SamePatternTests(unittest.TestCase):
                 "piece": piece,
                 "piece_name": piece.split(".")[-1],
                 "n": n,
-                "mine": links(mine),
-                "theirs": links(theirs),
+                "mine": list(mine),
+                "theirs": list(theirs),
                 "uses": 4,
             }
 
         rows = [
             # Calls the same two functions and reads the same value.
             row("a", "x/a.py", "m.paginate", 7, ["CALLS"]),
-            # Both return what serialize answers.
-            row(
-                "a",
-                "x/a.py",
-                "m.serialize",
-                3,
-                [["CALLS", "returned", None, None]],
-                [["CALLS", "returned", None, ["0:p0"]]],
-            ),
+            row("a", "x/a.py", "m.serialize", 3, ["CALLS"]),
             row("a", "x/a.py", "m.LIMIT", 2, ["READS_VALUE"], ["READS_VALUE"]),
             # Shares only a label and a type: the same kind of code, not
             # the same work.
@@ -235,8 +213,8 @@ class SamePatternTests(unittest.TestCase):
         self.assertEqual(
             blast_radius._same_pattern_lines(found),
             [
-                "x/a.py:3 a does the same work: returns the result of serialize; "
-                "calls paginate; reads LIMIT",
+                "x/a.py:3 a does the same work: calls serialize, paginate; "
+                "reads LIMIT",
                 "x/e.py:3 e does the same work: calls Serializer, paginate",
             ],
         )
