@@ -617,3 +617,47 @@ class StandInTest(unittest.TestCase):
             outcome["substituted"], [{"locked": "lib==1.0", "installed": "lib==1.1"}]
         )
         self.assertTrue(_closed(outcome))
+
+
+class SettledTest(unittest.TestCase):
+    """A partial install whose missing package the index lists, but with no
+    installable wheel, is settled: another install would come out the same,
+    so what was indexed with it may be kept."""
+
+    def install(self, sources):
+        from deepthought.analysis.adapters.languages.python.dependencies import (
+            install,
+        )
+
+        with tempfile.TemporaryDirectory() as scratch:
+            base = Path(scratch)
+            root, wheels, out = base / "work", base / "wheels", base / "out"
+            for d in (root, wheels, out):
+                d.mkdir()
+            wheel(wheels, "lib", "1.0", {"lib/__init__.py": ""})
+            if sources:
+                # Only a source release: --only-binary installs refuse it.
+                (wheels / "sourceonly-1.0.tar.gz").write_bytes(b"")
+            (root / "requirements.txt").write_text("lib\nsourceonly\n")
+            return install(
+                root,
+                out,
+                environ={
+                    **os.environ,
+                    "PIP_NO_INDEX": "1",
+                    "PIP_FIND_LINKS": str(wheels),
+                    "DEEPTHOUGHT_CACHE": str(base / "cache"),
+                },
+            )
+
+    def test_a_package_without_a_wheel_settles_the_install(self):
+        outcome = self.install(sources=True)
+        self.assertEqual(outcome["status"], "partial")
+        self.assertTrue(outcome["settled"])
+        self.assertTrue(indexers._dependencies_complete(outcome, outcome["settled"]))
+
+    def test_a_package_the_index_does_not_answer_for_is_installed_again(self):
+        outcome = self.install(sources=False)
+        self.assertEqual(outcome["status"], "partial")
+        self.assertFalse(outcome["settled"])
+        self.assertFalse(indexers._dependencies_complete(outcome))

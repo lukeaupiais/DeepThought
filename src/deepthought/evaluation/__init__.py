@@ -348,7 +348,12 @@ def _index_scip(scenario, workspace, directory, repository):
         _INDEXED_COMPLETE.pop(next(iter(_INDEXED_COMPLETE)))
     _INDEXED_COMPLETE[id(receipts)] = (
         receipts,
-        all(_dependencies_complete(run.get("dependencies")) for run in report["runs"]),
+        all(
+            _dependencies_complete(
+                run.get("dependencies"), run.get("dependencies_settled", False)
+            )
+            for run in report["runs"]
+        ),
     )
     return receipts, indexes
 

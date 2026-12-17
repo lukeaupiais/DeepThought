@@ -535,6 +535,11 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
     if _restore_environment(slot, site, outcome):
         return outcome
     found = _install(requirements, site, outcome, env, timeout)
+    if found["status"] == "partial":
+        # Whether what failed failed for good (no wheel), not for a fault
+        # that may pass: an index made with these packages is then as good
+        # as another install would give, and is kept (indexers).
+        found["settled"] = _settled(found, env, timeout)
     if slot is not None and _closed(found) and _settled(found, env, timeout):
         _keep_environment(slot, site, found)
     return found
@@ -603,6 +608,7 @@ _KEPT_FIELDS = (
     "stubs",
     "detail",
     "shadowing",
+    "settled",
 )
 
 

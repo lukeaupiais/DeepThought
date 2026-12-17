@@ -910,6 +910,9 @@ class IndexRun:
     platform: str | None = None
     tags: tuple = ()
     dependencies: dict | None = None
+    # The packages its install left out have no installable release (the
+    # package index said so): another install would come out the same.
+    dependencies_settled: bool = False
     fixture_probes: dict | None = None
     protocols: dict | None = None
     # The environment variables the symbols of installed packages the index
@@ -959,6 +962,7 @@ class IndexRun:
                 if self.dependencies is not None
                 else {}
             ),
+            **({"dependencies_settled": True} if self.dependencies_settled else {}),
             **(
                 {"fixture_probes": self.fixture_probes}
                 if self.fixture_probes is not None
@@ -1240,6 +1244,7 @@ def run_indexer(
                     "provided",
                 )
             }
+            run.dependencies_settled = bool(dependencies.get("settled"))
             if _reuse(
                 slot,
                 spec,
@@ -2144,18 +2149,22 @@ def _kept(slot, spec, executable, toolchain, installed=None):
     return data, receipt
 
 
-def _dependencies_complete(dependencies):
-    """Whether an index was built with every dependency it needed: one
-    built while an install failed or only partly succeeded is never kept or
-    reused, so the next run installs again. Nor is one built with a
-    registry release standing in for a dependency its host refused: the
-    next run tries the host again."""
+def _dependencies_complete(dependencies, settled=False):
+    """Whether an index was built with every dependency it could get: one
+    built while an install failed, or only partly succeeded for a reason
+    that may pass (a network fault, a timeout), is never kept or reused, so
+    the next run installs again. One whose missing packages the package
+    index confirmed have no installable release (``settled``, a run's
+    ``dependencies_settled``) is: another install would come out the same.
+    Nor is one built with a registry release standing in for a dependency
+    its host refused: the next run tries the host again."""
+    if not isinstance(dependencies, dict):
+        return True
+    status = dependencies.get("status")
     return not (
-        isinstance(dependencies, dict)
-        and (
-            dependencies.get("status") in {"partial", "failed"}
-            or dependencies.get("unreachable_dependencies")
-        )
+        status == "failed"
+        or (status == "partial" and not settled)
+        or dependencies.get("unreachable_dependencies")
     )
 
 
