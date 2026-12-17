@@ -84,6 +84,41 @@ class CorePortIndependentReview(unittest.TestCase):
         self.assertEqual(len(data["nodes"]), 2)
         self.assertEqual(len(data["relationships"]), 1)
 
+    def test_released_outputs_are_let_go_while_they_are_combined(self):
+        repo = "https://github.com/public/port-review"
+        seen = {}
+
+        class Writer:
+            async def write(self, merged, *, repo_url, snapshot_id, **_):
+                seen["held"] = list(outputs)
+                seen["relationships"] = len(merged.relationships)
+                seen.setdefault("payloads", []).append(
+                    _prepare(merged, repo_url, snapshot_id)
+                )
+                from deepthought.storage.graph.writer import WriteStats
+
+                return WriteStats(snapshot_id="combined")
+
+        for release in (False, True):
+            outputs = list(contributions(repo))
+            coordinator = WriteCoordinator(None)
+            coordinator.graph_writer = Writer()
+            result = asyncio.run(
+                coordinator.write_outputs(
+                    outputs, repo, snapshot_id="combined", release=release
+                )
+            )
+            self.assertTrue(result.success)
+            self.assertEqual(seen["relationships"], 1)
+            # The result still names every contribution.
+            self.assertEqual(
+                [m["tool_name"] for m in result.contributions],
+                ["primary", "supplement"],
+            )
+            self.assertEqual(len(seen["held"]), 0 if release else 2)
+        # Letting go of each output as it is merged writes the same graph.
+        self.assertEqual(seen["payloads"][0], seen["payloads"][1])
+
     def test_conflicting_cross_tool_endpoint_constraints_are_rejected(self):
         repo = "https://github.com/public/port-review"
         primary, supplement = contributions(repo)

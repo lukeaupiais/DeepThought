@@ -169,13 +169,20 @@ def _history_on_present(output):
     return StandardizedOutput(output.nodes, kept, output.metadata)
 
 
-def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
+def _combine(outputs, repo_url, snapshot_id, config, failed_tools=(), release=False):
+    """The outputs as one graph revision: (StandardizedOutput, revision).
+    ``release``: ``outputs`` (a list no one else holds the records of) is
+    the caller's no more: each output's records are let go as soon as they
+    are merged (its metadata stays), so the merged graph does not stand
+    beside all of them."""
     # Millions of fresh acyclic records: a collection pass would walk them all.
     with _collector_paused():
-        return _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools)
+        return _combine_paused(
+            outputs, repo_url, snapshot_id, config, failed_tools, release
+        )
 
 
-def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
+def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools, release):
     if not outputs:
         raise ValueError("At least one AnalysisTool output is required")
     names = [output.metadata.tool_name for output in outputs]
@@ -217,7 +224,7 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
     if len(outputs) == 1 and snapshot_id is None:
         return _history_on_present(outputs[0]), revision
     nodes, edges = {}, {}
-    for output in outputs:
+    for number, output in enumerate(outputs):
         source_snapshot = output.metadata.custom_metrics["snapshot_id"]
         for node in output.nodes:
             props = dict(node.properties)
@@ -287,6 +294,9 @@ def _combine_paused(outputs, repo_url, snapshot_id, config, failed_tools):
                 )
             else:
                 edges[key] = rel
+        if release:
+            outputs[number] = StandardizedOutput([], [], output.metadata)
+            node = relationship = rel = output = None
     # History ties only order files the graph holds: a file no tool put in
     # the graph keeps none.
     edges = {
@@ -457,6 +467,7 @@ class WriteCoordinator:
         distinct_on_conflict=False,
         on_prepared=None,
         replace=None,
+        release=False,
     ):
         """Atomically publish ordered primary/supplemental outputs as one graph.
 
@@ -472,15 +483,27 @@ class WriteCoordinator:
         place, so only the records that changed are written. When that
         cannot be done (too much changed, the new snapshot is stored
         already) the graph is written in full; the previous snapshot may be
-        gone either way.
+        gone either way. ``release``: the caller hands ``outputs`` (a list)
+        over: it is emptied once they are combined, so the write reuses
+        their memory.
         """
-        outputs = list(outputs)
+        given, outputs = outputs, list(outputs)
         revision = snapshot_id
         name = "+".join(output.metadata.tool_name for output in outputs)
+        warnings = [w for output in outputs for w in output.metadata.warnings]
+        metadata = [output.metadata.to_dict() for output in outputs]
+        if release:
+            given.clear()
         try:
             merged, revision = _combine(
-                outputs, repo_url, snapshot_id, self.config, failed_tools
+                outputs,
+                repo_url,
+                snapshot_id,
+                self.config,
+                failed_tools,
+                release=release,
             )
+            outputs.clear()
             stats = None
             if replace is not None and replace["snapshot_id"] != revision:
                 stats = await self.graph_writer.replace(
@@ -512,9 +535,9 @@ class WriteCoordinator:
             not stats.errors,
             stats,
             list(stats.errors),
-            [warning for output in outputs for warning in output.metadata.warnings],
+            warnings,
             revision,
-            [output.metadata.to_dict() for output in outputs],
+            metadata,
         )
         self._write_history.append(result)
         return result

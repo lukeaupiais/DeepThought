@@ -364,6 +364,9 @@ class GraphWriter:
                         snapshot_id,
                         sha256(f"{snapshot_id}\n{fingerprint}".encode()).hexdigest(),
                     )
+                    # Prepared again under the new identity: the first
+                    # preparation goes first, not beside it.
+                    data = None
                     with _collector_paused():
                         data, fingerprint = _prepare(
                             output, repo_url, snapshot_id, source_snapshot=source
