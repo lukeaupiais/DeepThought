@@ -1117,7 +1117,7 @@ def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
                 else EXTERNAL
             )
         return CallResolution(site.id, "unresolved", reason=reason)
-    targets, local, external = {}, False, False
+    targets, local, external, undeclared = {}, False, False, []
     for reference in found:
         declared = view.definitions.get(_key(site.file, reference.native_id))
         if not declared:
@@ -1128,6 +1128,15 @@ def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
             if parsed is not None:
                 targets[parsed.id] = parsed
                 local = local or reference.native_id.startswith("local ")
+            else:
+                undeclared.append((scip, reference))
+    if not targets:
+        # Only when nothing the index names is a declaration: a shorthand
+        # property's value.
+        for scip, reference in undeclared:
+            for held, other in _shorthand_values(scip, reference, view, lines, in_file):
+                targets[held.id] = held
+                local = local or other.startswith("local ")
     if not targets:
         return CallResolution(
             site.id, "unresolved", reason=EXTERNAL if external else NOT_DECLARATION
@@ -1188,6 +1197,27 @@ def _is_go_unsafe(package):
         and parts[:3] == ["scip-go", "gomod", "github.com/golang/go/src"]
         and parts[4] == "unsafe/"
     )
+
+
+def _shorthand_values(scip, reference, view, lines, in_file):
+    """(declaration, symbol) of what a property defined without a
+    declaration of its own holds: an index defines the property of a
+    shorthand ``{ name }`` where the same text also uses the name, so a
+    call of that property runs what the name is bound to. One step only.
+    A call of a local is left alone: a local defined where a property is
+    named is a destructured name (``({ onSave }) => onSave()``), whose
+    value comes from the caller, not from the property's declaration."""
+    found = []
+    if reference.native_id.startswith("local "):
+        return found
+    for other in view.references.get((scip.file, scip.line, scip.column), ()):
+        if other.native_id == reference.native_id:
+            continue
+        for held in view.definitions.get(_key(scip.file, other.native_id), ()):
+            parsed = _declaration(held, view, lines, in_file)
+            if parsed is not None:
+                found.append((parsed, other.native_id))
+    return found
 
 
 def _declaration(scip, view, lines, in_file):

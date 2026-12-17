@@ -5848,6 +5848,46 @@ class KnexTests(unittest.TestCase):
             ],
         )
 
+    def test_enum_tables_through_a_barrel_and_either_connection(self):
+        files = {
+            "package.json": '{"dependencies": {"knex": "3"}}',
+            "src/db/models.ts": (
+                "export enum TableName {\n"
+                '  Session = "sessions",\n'
+                '  Account = "accounts",\n'
+                "  Count = 3,\n"
+                "}\n"
+            ),
+            "src/db/index.ts": 'export * from "./models";\n',
+            "src/dal.ts": (
+                "import { Knex } from 'knex';\n"
+                "import { TableName } from './db';\n"
+                "export async function end(db: Knex, id: string, tx?: Knex) {\n"
+                "  await (tx || db)(TableName.Session).where('id', id).update({ s: 1 });\n"
+                "  await (tx ?? db)(TableName.Account).select();\n"
+                "  await (tx || db)(TableName.Count).select();\n"  # not a string
+                "}\n"
+                "export async function other(db: Knex, TableName: any) {\n"
+                "  await db(TableName.Session).select();\n"  # a parameter shadows it
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["typescript"])
+            )
+        edges = sorted(
+            (
+                r.type,
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["line"],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES")
+        )
+        self.assertEqual(edges, [("READS", "accounts", 5), ("WRITES", "sessions", 4)])
+
     def test_without_knex_nothing_is_read(self):
         files = {
             "package.json": "{}",
