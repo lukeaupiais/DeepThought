@@ -18,6 +18,7 @@ Without them ``collect`` raises ``TypeScriptMissing``. Nothing of the
 analyzed repository is built or run.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib import resources
 import json
@@ -25,6 +26,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 
 from deepthought.common.cache import cache_directory
 
@@ -470,7 +472,70 @@ def literal_members(root, files, *, timeout=1800):
     object literal (``derivedMembers``: {owner, file, line, character, end,
     name}); and the names resolving to such literal properties ({file,
     line, character, end, of: the property's {file, line, character}}).
-    Lines are 0-based and characters UTF-16, as SCIP counts them."""
+    Lines are 0-based and characters UTF-16, as SCIP counts them.
+
+    Inside ``sharing_literal_members(files)`` the checker runs once, over
+    all of those files, for every call asking for some of them."""
+    files = sorted(files)
+    if not files:
+        return [], [], []
+    shared = _SHARED.get("session")
+    if shared is not None and set(files) <= shared["files"]:
+        key = str(Path(root).resolve())
+        with shared["lock"]:
+            if shared["root"] is None:
+                shared["root"] = key
+                try:
+                    shared["run"] = _literal_members_run(
+                        root, sorted(shared["files"]), timeout
+                    )
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    # Too much for one run (the checker's heap, its time):
+                    # each call runs over its own files.
+                    shared["run"] = None
+            # A part indexed in another tree (a copy without the files its
+            # indexer crashed on) reads that tree itself.
+            run = shared["run"] if shared["root"] == key else None
+        if run is not None:
+            wanted = set(files)
+            return tuple(
+                [value for visited, value in items if visited in wanted]
+                for items in run
+            )
+    found, derived, reads = _literal_members_run(root, files, timeout)
+    return (
+        [value for _, value in found],
+        [value for _, value in derived],
+        [value for _, value in reads],
+    )
+
+
+@contextmanager
+def sharing_literal_members(files):
+    """Within the block, ``literal_members`` calls asking for some of
+    ``files`` (an index's parts) are answered from one checker run over all
+    of them: each part's run built nearly the whole program again (minutes
+    and gigabytes per part on a large workspace). Its results for a file do
+    not depend on the other files it was asked for."""
+    previous = _SHARED.get("session")
+    _SHARED["session"] = {
+        "files": frozenset(files),
+        "root": None,
+        "run": None,
+        "lock": threading.Lock(),
+    }
+    try:
+        yield
+    finally:
+        _SHARED["session"] = previous
+
+
+_SHARED = {}
+
+
+def _literal_members_run(root, files, timeout):
+    """``literal_members``' three lists from one checker run over ``files``,
+    each item paired with the file the checker read it in."""
     files = sorted(files)
     if not files:
         return [], [], []
@@ -489,10 +554,10 @@ def literal_members(root, files, *, timeout=1800):
     for line in run.stdout.splitlines():
         item = json.loads(line)
         if "derived" in item:
-            derived.append(item["derived"])
+            derived.append((item["file"], item["derived"]))
             continue
         if "derived_read" in item:
-            reads.append({"file": item["file"], **item["derived_read"]})
+            reads.append((item["file"], {"file": item["file"], **item["derived_read"]}))
             continue
         member = item.get("member")
         if member is None:
@@ -500,17 +565,20 @@ def literal_members(root, files, *, timeout=1800):
         found.append(
             (
                 item["file"],
-                member["line"],
-                member["character"],
-                member["end"],
                 (
-                    member["file"],
-                    member["alias"],
-                    member["aliasLine"],
-                    member["aliasCharacter"],
-                    member["name"],
+                    item["file"],
+                    member["line"],
+                    member["character"],
+                    member["end"],
+                    (
+                        member["file"],
+                        member["alias"],
+                        member["aliasLine"],
+                        member["aliasCharacter"],
+                        member["name"],
+                    ),
+                    member["declares"],
                 ),
-                member["declares"],
             )
         )
     return found, derived, reads

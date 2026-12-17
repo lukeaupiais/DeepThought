@@ -29,7 +29,7 @@ import subprocess
 
 from deepthought.analysis.tools.scip.contributions import IndexPass
 
-from .facts import TypeScriptMissing, literal_members
+from .facts import TypeScriptMissing, literal_members, sharing_literal_members
 
 # SCIP descriptor names outside this set are written in backticks.
 _SIMPLE = re.compile(r"[A-Za-z0-9_+$-]+")
@@ -214,4 +214,10 @@ def _run(index, directory, prefix, timeout):
 
 
 # Raise the version when the pass names more or other members.
-INDEX_PASS = IndexPass("typescript.literal_members", "scip-typescript", _run, 6)
+INDEX_PASS = IndexPass(
+    "typescript.literal_members",
+    "scip-typescript",
+    _run,
+    6,
+    share=sharing_literal_members,
+)

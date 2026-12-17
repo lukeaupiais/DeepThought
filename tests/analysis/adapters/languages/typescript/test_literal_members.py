@@ -3,9 +3,12 @@ get the global symbol of a member of the alias, in every file the checker
 resolves a name to them."""
 
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
+from deepthought.analysis.adapters.languages.typescript import facts
 from deepthought.analysis.adapters.languages.typescript.literal_members import (
     name_members,
 )
@@ -240,3 +243,58 @@ class SharedSchemaTest(unittest.TestCase):
             [o.symbol for o in schema.occurrences if o.symbol.endswith(".")],
             [SCHEMA + "Row#ids."],
         )
+
+
+@needs_typescript
+class SharedCheckerRunTest(unittest.TestCase):
+    """Parts of one index ask for some of its files each: the checker runs
+    once over all of them, and each part gets what a run over its own files
+    finds."""
+
+    def test_parts_share_one_checker_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            alone = {
+                name: facts.literal_members(directory, [name])
+                for name in ("read.ts", "types.ts")
+            }
+            runs = mock.Mock(wraps=facts._literal_members_run)
+            with (
+                mock.patch.object(facts, "_literal_members_run", runs),
+                facts.sharing_literal_members(["read.ts", "types.ts"]),
+            ):
+                shared = {
+                    name: facts.literal_members(directory, [name])
+                    for name in ("read.ts", "types.ts")
+                }
+        self.assertEqual(runs.call_count, 1)
+        self.assertEqual(
+            {k: [sorted(map(repr, v)) for v in lists] for k, lists in shared.items()},
+            {k: [sorted(map(repr, v)) for v in lists] for k, lists in alone.items()},
+        )
+        self.assertTrue(any(shared["read.ts"]))
+
+    def test_each_part_runs_alone_when_the_shared_run_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            alone = facts.literal_members(directory, ["read.ts"])
+            real = facts._literal_members_run
+
+            def run(root, files, timeout):
+                if len(files) > 1:
+                    raise subprocess.CalledProcessError(134, "node")
+                return real(root, files, timeout)
+
+            runs = mock.Mock(side_effect=run)
+            with (
+                mock.patch.object(facts, "_literal_members_run", runs),
+                facts.sharing_literal_members(["read.ts", "types.ts"]),
+            ):
+                first = facts.literal_members(directory, ["read.ts"])
+                again = facts.literal_members(directory, ["read.ts"])
+        self.assertEqual(first, alone)
+        self.assertEqual(again, alone)
+        # The whole run is tried once; each part then runs over its own files.
+        self.assertEqual([len(c.args[1]) for c in runs.call_args_list], [2, 1, 1])
