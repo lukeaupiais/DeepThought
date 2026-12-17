@@ -396,29 +396,6 @@ GO_HELPER_PAYLOAD_RULES = {
     ),
 }
 
-PYTHON_PAYLOAD_RULES = {
-    "request": register_rule(
-        EvidenceRule(
-            "service-contracts.fastapi-body-type",
-            "resolved",
-            "A FastAPI path operation reads its request body as this type: "
-            "the annotation of a handler parameter marked Body, Form or File "
-            "of fastapi, or unmarked, not in the path and naming a pydantic, "
-            "SQLModel or dataclass model; a scip-python index resolves each "
-            "name, marker and base.",
-        )
-    ),
-    "response": register_rule(
-        EvidenceRule(
-            "service-contracts.fastapi-response-type",
-            "resolved",
-            "A FastAPI path operation writes its response as this type: its "
-            "decorator's response_model, else the handler's return "
-            "annotation; a scip-python index resolves each name.",
-        )
-    ),
-}
-
 # What a client takes the reply of a route it requests as: CARRIES edges
 # from the route marked ``side: client``, beside the types its handler
 # writes, so the reply's fields reach both sides' types.
@@ -3526,13 +3503,22 @@ NON_SITE_RULES = frozenset(
     | {rule.rule_id for rule in MESSAGE_PAYLOAD_RULES.values()}
     | {rule.rule_id for rule in GO_PAYLOAD_RULES.values()}
     | {rule.rule_id for rule in GO_HELPER_PAYLOAD_RULES.values()}
-    | {rule.rule_id for rule in PYTHON_PAYLOAD_RULES.values()}
     | {rule.rule_id for rules in SENT_PAYLOAD_RULES.values() for rule in rules.values()}
     | {rule.rule_id for rule in CLIENT_REPLY_RULES.values()}
     | {rule.rule_id for rule in CLIENT_BODY_RULES.values()}
     | {_GO_KAFKA_VALUE_RULE.rule_id}
     | {rule.rule_id for rule in FIELD_TYPE_RULES.values()}
 )
+
+
+def non_site_rules():
+    """NON_SITE_RULES and the rules of the payload types plugins read
+    (``ROUTE_PAYLOADS``)."""
+    return NON_SITE_RULES | {
+        rule.rule_id
+        for reader in route_payload_readers().values()
+        for rule in reader.rules.values()
+    }
 
 
 _BINDER_TYPES = {"rabbit": "amqp", "kafka": "kafka", "kstream": "kafka"}
@@ -9472,14 +9458,15 @@ class ServiceContractTool(AnalysisTool):
                 if c.language == "python"
             }
             for route in python_routes:
-                found, unresolved = payload_readers[route.framework](
+                reader = payload_readers[route.framework]
+                found, unresolved = reader.read(
                     references, python_trees, route, definitions
                 )
                 payload_unresolved += unresolved
                 grouped = defaultdict(list)
-                for direction, definition, key, of in found:
-                    grouped[(direction, key)].append((definition.id, of))
-                for (direction, key), entries in grouped.items():
+                for direction, definition, key, of, path in found:
+                    grouped[(direction, key, path or ())].append((definition.id, of))
+                for (direction, key, path), entries in grouped.items():
                     ids, arguments = _placed_arguments(entries)
                     for found_id in ids:
                         carry(
@@ -9489,8 +9476,9 @@ class ServiceContractTool(AnalysisTool):
                             route.line,
                             direction,
                             found_id,
-                            PYTHON_PAYLOAD_RULES[direction],
+                            reader.rules[direction],
                             key,
+                            path=path,
                             arguments=arguments or None,
                         )
 

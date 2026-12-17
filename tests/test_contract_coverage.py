@@ -125,12 +125,13 @@ class ContractCoverageTests(unittest.TestCase):
         from deepthought.core.tools.evidence import _RULES
 
         self.assertTrue(contracts.CONTRACT_READERS)
+        not_sites = contracts.non_site_rules()
         resolved = sorted(
             rule_id
             for rule_id, rule in _RULES.items()
             if rule_id.startswith("service-contracts.")
             and rule.evidence_type != "pattern_matched"
-            and rule_id not in contracts.NON_SITE_RULES
+            and rule_id not in not_sites
         )
         self.assertEqual(resolved, ["service-contracts.repository-contains-graphql"])
 

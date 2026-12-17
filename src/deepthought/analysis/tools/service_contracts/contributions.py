@@ -71,8 +71,10 @@ references, ``{file: (content, tree)}`` of the Python sources, the route
 and ``{id: Definition}``, returning ``(found, unresolved)``: for each type,
 (direction, "request" or "response", its class ``Definition``, the body
 key or None, and ``of``, (id of the repository's generic class, position)
-whose type argument it is written as, else None), and the count of names
-the index could not resolve.
+whose type argument it is written as, else None, and the document path
+the type sits under in the body as a tuple of field names, or None for the
+whole body), and the count of names the index could not resolve;
+``rules``, the evidence rule of each direction's edges.
 
 ``GO_ROUTERS``: a ``GoRouter`` for a Go HTTP router library: the import
 ``packages`` declaring its router types, the ``model`` of its API
@@ -142,6 +144,7 @@ class WireNames:
 class RoutePayloads:
     framework: str
     read: Callable
+    rules: dict
 
 
 @dataclass(frozen=True)
@@ -174,8 +177,8 @@ def _values(point):
 
 
 def route_payloads():
-    """{framework: read} of the ``ROUTE_PAYLOADS`` readers."""
-    return {c.framework: c.read for c in _values(ROUTE_PAYLOADS)}
+    """{framework: RoutePayloads} of the ``ROUTE_PAYLOADS`` readers."""
+    return {c.framework: c for c in _values(ROUTE_PAYLOADS)}
 
 
 def go_routers():
