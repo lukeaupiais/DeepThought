@@ -337,6 +337,40 @@ class GenericBaseReplyTests(unittest.TestCase):
             ],
         )
 
+    def test_a_decorated_subclass_gives_its_type_argument(self):
+        # The subclass's name follows decorator lines, where the compiler
+        # starts the class.
+        files = {
+            **GENERIC_BASE_FILES,
+            "src/items.ts": (
+                'import { CrudApi } from "./base";\n'
+                "function Injectable(options: object) {\n"
+                "  return (target: object) => {};\n"
+                "}\n"
+                "export interface ItemCreate { name: string; }\n"
+                "export interface Item { name: string; }\n"
+                "@Injectable({\n"
+                "  providedIn: 'root',\n"
+                "})\n"
+                "export class ItemApi extends CrudApi<ItemCreate, Item> {\n"
+                "  baseRoute = '/items';\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(ServiceContractTool(Path(directory)).analyze("r"))
+        self.assertEqual(
+            sorted({(f, t, r) for f, t, _, _, r in client_side(output)}),
+            [
+                (
+                    "src/items.ts",
+                    "Item",
+                    "service-contracts.client-reply-type-argument",
+                )
+            ],
+        )
+
 
 WRAPPED_BASE_FILES = {
     **GENERIC_BASE_FILES,
