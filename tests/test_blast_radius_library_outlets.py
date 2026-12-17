@@ -172,7 +172,9 @@ class SamePatternTests(unittest.TestCase):
             ]
         )
         self.assertEqual(roles, {"returns", "branches on", "passes its input to"})
-        self.assertEqual(blast_radius._call_roles([["READS_VALUE", None, None, None]]), set())
+        self.assertEqual(
+            blast_radius._call_roles([["READS_VALUE", None, None, None]]), set()
+        )
 
     def test_peers_share_two_pieces_and_run_one_of_them(self):
         def links(kinds):
@@ -225,9 +227,8 @@ class SamePatternTests(unittest.TestCase):
         ]
 
         async def rows_(tx, query, **parameters):
-            self.assertIs(query, blast_radius._PEER_USES)
             self.assertEqual(parameters["widest"], blast_radius._PEER_WIDEST)
-            return rows
+            return rows if query is blast_radius._PEER_USES else []
 
         with mock.patch.object(blast_radius, "_rows", rows_):
             found = asyncio.run(blast_radius._same_pattern(None, ["s"], "r", "s"))
@@ -238,5 +239,47 @@ class SamePatternTests(unittest.TestCase):
                 "x/a.py:3 a does the same work: returns the result of serialize; "
                 "calls paginate; reads LIMIT",
                 "x/e.py:3 e does the same work: calls Serializer, paginate",
+            ],
+        )
+
+    def test_queries_over_the_same_tables_do_the_same_work(self):
+        def row(id, piece, n, theirs="READS", mine="READS"):
+            return {
+                "id": id,
+                "name": id,
+                "file": f"q/{id}.ts",
+                "line": 1,
+                "piece": f"db::{piece}",
+                "piece_name": piece,
+                "n": n,
+                "mine": [[mine, None, None, None]],
+                "theirs": [[theirs, None, None, None]],
+                "uses": 2,
+            }
+
+        data = [
+            # Reads two of the same tables, one few others read.
+            row("types", "enum", 3),
+            row("types", "class", 31),
+            # Writes a table the change reads and reads another.
+            row("save", "type", 4, theirs="WRITES"),
+            row("save", "attribute", 10),
+            # Reads only tables most queries read.
+            row("names", "class", 31),
+            row("names", "namespace", 32),
+            # One table in common.
+            row("enums", "enum", 3),
+        ]
+
+        async def rows_(tx, query, **parameters):
+            return data if query is blast_radius._PEER_DATA else []
+
+        with mock.patch.object(blast_radius, "_rows", rows_):
+            found = asyncio.run(blast_radius._same_pattern(None, ["s"], "r", "s"))
+        self.assertEqual(
+            blast_radius._same_pattern_lines(found),
+            [
+                "q/save.ts:1 save does the same work: reads attribute; writes type",
+                "q/types.ts:1 types does the same work: reads enum, class",
             ],
         )
