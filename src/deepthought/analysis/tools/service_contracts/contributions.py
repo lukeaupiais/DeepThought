@@ -69,7 +69,15 @@ file declaring the member when that is not the type's own (a field
 another class declares), else None. ``resolve(node)``, for a name node
 of the type's file, gives ``(file, tree, content, line, resolve)`` of
 each declaration of the repository the index resolves it to (with the
-same function for that declaration's file).
+same function for that declaration's file). A language plugin whose code
+maps documents to its types by hand gives ``mappers(tree, content,
+resolve)``, returning ``[(name, line, start, end, returns, takes,
+pairs)]`` for each function of the file that returns an object literal
+whose properties it reads from one key each of its parameters: the name
+of the function and the line of the name, its byte span, the (file, line)
+of the repository's declarations its written return type and its
+parameters' written types name, and the (property written, key read)
+pairs (``payloads/wire_fields.mapped_names`` says when one counts).
 
 ``FIELD_TYPES``: ``read(references, trees, definition)`` for fields a
 framework builds on a class of the plugin's languages that the language
@@ -157,6 +165,7 @@ class WireNames:
     fold_case: bool = False
     rename: Callable | None = None
     declare: Callable | None = None
+    mappers: Callable | None = None
 
 
 @dataclass(frozen=True)

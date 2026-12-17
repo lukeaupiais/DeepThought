@@ -6,6 +6,8 @@ import unittest
 from deepthought.analysis.tools.service_contracts.payloads.wire_fields import (
     bind_wire_fields,
     edge_properties,
+    mapped_names,
+    renamed,
 )
 from deepthought.core.tools.contracts import NodeData, RelationshipData
 
@@ -180,6 +182,144 @@ class WireFieldTests(unittest.TestCase):
         )
         self.assertEqual(edges, [])
         self.assertEqual(counts["fields_unplaced"], 2)
+
+
+# A generated client: the request's function maps the reply with
+# ItemFromJSON (which hands on to ItemFromJSONTyped, which maps the nested
+# Tag) and the body with ItemToJSON; rowToItem maps a database row to the
+# same type and is named by no request's function.
+API = b"""export async function getItem(id) {
+  const response = await request({ path: '/items', body: ItemToJSON(item) });
+  return new JSONApiResponse(response, (v) => ItemFromJSON(v));
+}
+"""
+MODEL = b"""export function ItemFromJSON(json) { return ItemFromJSONTyped(json); }
+export function ItemFromJSONTyped(json) {
+  return { workingTime: json['working_time'], tags: json['tags'].map(TagFromJSON) };
+}
+export function ItemToJSON(value) { return { working_time: value['workingTime'] }; }
+export function TagFromJSON(json) { return { label: json['tag_label'] }; }
+export function rowToItem(row) { return { workingTime: row['working_minutes'] }; }
+"""
+ITEM, TAG = ("web/item.ts", 1), ("web/tag.ts", 1)
+
+
+def mapper(name, returns=(), takes=(), pairs=()):
+    lines = MODEL.split(b"\n")
+    line = next(
+        i
+        for i, text in enumerate(lines, 1)
+        if text.startswith(b"export function " + name.encode() + b"(")
+    )
+    start = sum(len(t) + 1 for t in lines[: line - 1])
+    end = MODEL.find(b"\nexport", start)
+    end = len(MODEL) if end < 0 else end
+    return (
+        "web/model.ts",
+        name,
+        line,
+        start,
+        end,
+        frozenset(returns),
+        frozenset(takes),
+        pairs,
+    )
+
+
+def declarations(file, line, column, name):
+    # Every name resolves to its declaration in model.ts.
+    lines = MODEL.split(b"\n")
+    return [
+        ("web/model.ts", i)
+        for i, text in enumerate(lines, 1)
+        if text.startswith(b"export function " + name.encode() + b"(")
+    ]
+
+
+class MapperTests(unittest.TestCase):
+    def test_mappers_a_request_names_give_the_names_on_the_wire(self):
+        found = [
+            mapper("ItemFromJSON", [ITEM], [], ()),
+            mapper("ItemFromJSONTyped", [ITEM], [], (("workingTime", "working_time"),)),
+            mapper("ItemToJSON", [], [ITEM], (("working_time", "workingTime"),)),
+            mapper("TagFromJSON", [TAG], [], (("label", "tag_label"),)),
+            mapper("rowToItem", [ITEM], [], (("workingTime", "working_minutes"),)),
+        ]
+        names = mapped_names(
+            found,
+            {("web/api.ts", 0, len(API))},
+            {"web/api.ts": API, "web/model.ts": MODEL},
+            declarations,
+        )
+        self.assertEqual(
+            names,
+            {
+                (*ITEM, False): {"workingTime": "working_time"},
+                (*ITEM, True): {"workingTime": "working_time"},
+                (*TAG, False): {"label": "tag_label"},
+            },
+        )
+
+    def test_mappers_named_by_no_request_count_for_nothing(self):
+        found = [mapper("rowToItem", [ITEM], [], (("workingTime", "working_minutes"),))]
+        names = mapped_names(
+            found,
+            {("web/api.ts", 0, len(API))},
+            {"web/api.ts": API, "web/model.ts": MODEL},
+            declarations,
+        )
+        self.assertEqual(names, {})
+
+    def test_a_mapper_from_one_type_to_another_counts_for_neither(self):
+        found = [
+            mapper("ItemFromJSON", [ITEM], [TAG], (("workingTime", "working_time"),))
+        ]
+        names = mapped_names(
+            found,
+            {("web/api.ts", 0, len(API))},
+            {"web/api.ts": API, "web/model.ts": MODEL},
+            declarations,
+        )
+        self.assertEqual(names, {})
+
+    def test_two_mappers_naming_a_field_differently_leave_its_own_name(self):
+        api = b"function f() { request(); AFromJSON(x); BFromJSON(y); }"
+        model = b"function AFromJSON(j) {}\nfunction BFromJSON(j) {}"
+        found = [
+            (
+                "m.ts",
+                "AFromJSON",
+                1,
+                0,
+                24,
+                frozenset([ITEM]),
+                frozenset(),
+                (("a", "x"), ("b", "y")),
+            ),
+            (
+                "m.ts",
+                "BFromJSON",
+                2,
+                25,
+                49,
+                frozenset([ITEM]),
+                frozenset(),
+                (("a", "z"),),
+            ),
+        ]
+        names = mapped_names(
+            found,
+            {("api.ts", 0, len(api))},
+            {"api.ts": api, "m.ts": model},
+            lambda f, line, c, name: [("m.ts", 1 if name == "AFromJSON" else 2)],
+        )
+        self.assertEqual(names, {(*ITEM, False): {"b": "y"}})
+        self.assertEqual(
+            renamed(
+                [("a", 2, "a"), ("b", 3, "b"), ("c", 4, None)], names[(*ITEM, False)]
+            ),
+            [("a", 2, "a"), ("b", 3, "y"), ("c", 4, None)],
+        )
 
 
 if __name__ == "__main__":

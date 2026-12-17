@@ -16,6 +16,9 @@ writes, so the edges between them are made when tool outputs are combined.
 
 from __future__ import annotations
 
+import bisect
+import re
+
 from collections import defaultdict
 
 from deepthought.core.tools.contracts import RelationshipData
@@ -68,6 +71,80 @@ def members_for(
                 tree, content, line, found, sending, bases or (lambda: [])
             )
     return found, fold_case
+
+
+def mapped_names(found, starts, contents, declarations):
+    """{(file, line, sending): {member: name}}: the names the fields of a
+    type travel under, by the functions that map a document to it or it to
+    a document (``WIRE_NAMES`` ``mappers``), for the type declared on
+    ``line`` of ``file``. A mapper counts where a function that makes a
+    request (``starts``: (file, start byte, end byte)) names it, or a
+    mapper that counts does (``items.map(ItemFromJSON)``): the document
+    the request sends or receives is the one it maps, and a function of the
+    same shape elsewhere (mapping a database row) is not read. One that
+    returns the type from a document of no type of the repository reads it
+    from the document's keys; one that takes the type and returns no type
+    of the repository writes it under the properties of the object it
+    returns (one mapping a type to another is neither). A field two
+    mappers name differently keeps its own name.
+
+    ``found``: [(file, name, line, start, end, returns, takes, pairs)];
+    ``contents``: {file: bytes}; ``declarations(file, line, column,
+    name)``: (file, line) of each declaration the name written there
+    resolves to."""
+    by_name = defaultdict(list)
+    for mapper in found:
+        by_name[mapper[1]].append(mapper)
+    if not by_name:
+        return {}
+    names = re.compile(
+        rb"(?<![\w$])("
+        + b"|".join(
+            re.escape(n.encode()) for n in sorted(by_name, key=len, reverse=True)
+        )
+        + rb")(?![\w$])"
+    )
+    reached, queue, seen, breaks = [], list(starts), set(), {}
+    while queue:
+        span = queue.pop()
+        if span in seen:
+            continue
+        seen.add(span)
+        file, start, end = span
+        content = contents.get(file)
+        if content is None:
+            continue
+        for match in names.finditer(content, start, end):
+            name = match.group(1).decode()
+            if file not in breaks:
+                breaks[file] = [m.end() for m in re.finditer(b"\n", content)]
+            line = bisect.bisect_right(breaks[file], match.start()) + 1
+            column = match.start() - (breaks[file][line - 2] if line > 1 else 0)
+            targets = set(declarations(file, line, column, name) or ())
+            for mapper in by_name[name]:
+                if (mapper[0], mapper[2]) in targets:
+                    reached.append(mapper)
+                    queue.append((mapper[0], mapper[3], mapper[4]))
+    names_of = defaultdict(lambda: defaultdict(set))
+    for _, _, _, _, _, returns, takes, pairs in dict.fromkeys(reached):
+        for place in () if takes else returns:
+            for written, read in pairs:
+                names_of[(*place, False)][written].add(read)
+        for place in () if returns else takes:
+            for written, read in pairs:
+                names_of[(*place, True)][read].add(written)
+    return {
+        key: {member: next(iter(n)) for member, n in members.items() if len(n) == 1}
+        for key, members in names_of.items()
+    }
+
+
+def renamed(members, names):
+    """``members`` with the names ``names`` ({member: name}) gives them."""
+    return [
+        (member, line, names.get(member, name) if name else name, *where)
+        for member, line, name, *where in members
+    ]
 
 
 def edge_properties(file, members, path, fold_case):
