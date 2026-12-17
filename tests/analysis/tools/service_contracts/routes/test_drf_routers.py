@@ -21,7 +21,9 @@ FILES = {
     "shop/views.py": """from rest_framework import mixins, viewsets
 from rest_framework.decorators import action
 
-class Base(viewsets.GenericViewSet, mixins.ListModelMixin):
+class Logged(object):
+    pass
+class Base(Logged, viewsets.GenericViewSet, mixins.ListModelMixin):
     pass
 
 class Tags(Base):
@@ -70,6 +72,7 @@ urlpatterns += [path("v2/", include(api_routes.extra.urls)), path("up", health_v
 DRF = "scip-python python djangorestframework 3.15.2 "
 DJANGO = "scip-python python Django 5.1.0 `django.urls.conf`/"
 APP = "scip-python python app 0 "
+OBJECT = "scip-python python python-stdlib 3.11 builtins/object#"
 VIEWS = APP + "`shop.views`/"
 ROUTER = APP + "`shop.urls`/router."
 EXTRA = APP + "`shop.routes`/extra."
@@ -79,39 +82,42 @@ URLS = DRF + "`rest_framework.routers`/BaseRouter#urls()."
 # (0-based line, name, nth occurrence on the line, symbol, is definition)
 OCCURRENCES = {
     "shop/views.py": [
-        (3, "Base", 0, VIEWS + "Base#", True),
+        (3, "Logged", 0, VIEWS + "Logged#", True),
+        (3, "object", 0, OBJECT, False),
+        (5, "Logged", 0, VIEWS + "Logged#", False),
+        (5, "Base", 0, VIEWS + "Base#", True),
         (
-            3,
+            5,
             "GenericViewSet",
             0,
             DRF + "`rest_framework.viewsets`/GenericViewSet#",
             False,
         ),
         (
-            3,
+            5,
             "ListModelMixin",
             0,
             DRF + "`rest_framework.mixins`/ListModelMixin#",
             False,
         ),
-        (6, "Tags", 0, VIEWS + "Tags#", True),
-        (6, "Base", 0, VIEWS + "Base#", False),
-        (9, "Items", 0, VIEWS + "Items#", True),
-        (9, "ModelViewSet", 0, DRF + "`rest_framework.viewsets`/ModelViewSet#", False),
-        (13, "action", 0, DRF + "`rest_framework.decorators`/action().", False),
-        (17, "Odd", 0, VIEWS + "Odd#", True),
-        (20, "health", 0, VIEWS + "health().", True),
+        (8, "Tags", 0, VIEWS + "Tags#", True),
+        (8, "Base", 0, VIEWS + "Base#", False),
+        (11, "Items", 0, VIEWS + "Items#", True),
+        (11, "ModelViewSet", 0, DRF + "`rest_framework.viewsets`/ModelViewSet#", False),
+        (15, "action", 0, DRF + "`rest_framework.decorators`/action().", False),
+        (19, "Odd", 0, VIEWS + "Odd#", True),
+        (22, "health", 0, VIEWS + "health().", True),
         # A generic base subscripted with a type argument.
-        (23, "Typed", 0, VIEWS + "Typed#", True),
+        (25, "Typed", 0, VIEWS + "Typed#", True),
         (
-            23,
+            25,
             "ListModelMixin",
             0,
             DRF + "`rest_framework.mixins`/ListModelMixin#",
             False,
         ),
         (
-            23,
+            25,
             "GenericViewSet",
             0,
             DRF + "`rest_framework.viewsets`/GenericViewSet#",
