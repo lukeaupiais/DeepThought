@@ -95,3 +95,21 @@ class UrlBuilderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
+class PlainArgumentsTests(unittest.TestCase):
+    def test_a_condition_on_a_parameter_given_a_plain_dict(self):
+        """Callers in other modules give a helper's arguments as a plain
+        ``{index: text}``; conditions on its parameters still read them."""
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
+
+        content = b"function f(rest) {\n  return rest ? '/a/' + rest : '/a';\n}\n"
+        tree = make_parser("typescript", ".ts").parse(content)
+        function = tree.root_node.named_children[0]
+        start = content.index(b"rest ?")
+        condition = tree.root_node.descendant_for_byte_range(start, start + 4)
+        folder = Folder("typescript", tree.root_node, content)
+        self.assertTrue(folder.with_arguments(function, {0: "tags"})._truthy(condition))
+        # An argument the call leaves out is undefined.
+        self.assertFalse(folder.with_arguments(function, {})._truthy(condition))
