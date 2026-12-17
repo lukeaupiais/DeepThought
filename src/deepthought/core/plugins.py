@@ -76,10 +76,15 @@ class ContributionRegistry:
         """What plugins contributed at ``point``. The first read runs
         ``discover`` (set by whoever knows where plugins live), so a tool
         used on its own still sees every plugin."""
+        self.discover_once()
+        return tuple(self._points.get(point, ()))
+
+    def discover_once(self):
+        """Run ``discover`` unless it ran already: every plugin is loaded,
+        with what it registers."""
         if not self._discovered and self.discover is not None:
             self._discovered = True
             self.discover()
-        return tuple(self._points.get(point, ()))
 
 
 plugin_registry = ContributionRegistry()
