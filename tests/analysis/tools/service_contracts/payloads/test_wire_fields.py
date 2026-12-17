@@ -8,6 +8,7 @@ from deepthought.analysis.tools.service_contracts.payloads.wire_fields import (
     edge_properties,
     mapped_names,
     renamed,
+    sent_types,
 )
 from deepthought.core.tools.contracts import NodeData, RelationshipData
 
@@ -319,6 +320,58 @@ class MapperTests(unittest.TestCase):
                 [("a", 2, "a"), ("b", 3, "b"), ("c", 4, None)], names[(*ITEM, False)]
             ),
             [("a", 2, "a"), ("b", 3, "y"), ("c", 4, None)],
+        )
+
+    def test_a_function_sends_the_type_the_mapper_it_names_takes(self):
+        found = [
+            mapper("ItemFromJSON", [ITEM], [], ()),
+            mapper("ItemToJSON", [], [ITEM], (("working_time", "workingTime"),)),
+            mapper("TagFromJSON", [TAG], [], (("label", "tag_label"),)),
+        ]
+        span = ("web/api.ts", 0, len(API))
+        self.assertEqual(
+            sent_types(
+                found, [span], {"web/api.ts": API, "web/model.ts": MODEL}, declarations
+            ),
+            {span: [ITEM]},
+        )
+        # A mapper the function does not name itself is not followed.
+        plain = ("web/model.ts", 0, MODEL.find(b"\n"))
+        self.assertEqual(
+            sent_types(found, [plain], {"web/model.ts": MODEL}, declarations), {}
+        )
+
+    def test_a_mapper_handing_the_value_on_is_followed(self):
+        # The generated ItemToJSON is typed (json: any): Item and only hands
+        # its parameter to ItemToJSONTyped, which writes the document.
+        api = b"function create(item) { return { body: ItemToJSON(item) }; }"
+        model = (
+            b"function ItemToJSON(json) { return ItemToJSONTyped(json); }\n"
+            b"function ItemToJSONTyped(value) { return { a_b: value['aB'] }; }"
+        )
+        first = model.index(b"\n")
+        found = [
+            ("m.ts", "ItemToJSON", 1, 0, first, frozenset([ITEM]), frozenset(), ()),
+            (
+                "m.ts",
+                "ItemToJSONTyped",
+                2,
+                first + 1,
+                len(model),
+                frozenset(),
+                frozenset([ITEM]),
+                (("a_b", "aB"),),
+            ),
+        ]
+        span = ("api.ts", 0, len(api))
+        self.assertEqual(
+            sent_types(
+                found,
+                [span],
+                {"api.ts": api, "m.ts": model},
+                lambda f, line, c, name: [("m.ts", 1 if name == "ItemToJSON" else 2)],
+            ),
+            {span: [ITEM]},
         )
 
 

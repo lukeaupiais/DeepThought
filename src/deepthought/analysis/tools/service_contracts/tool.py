@@ -427,7 +427,9 @@ CLIENT_REPLY_RULES = {
             "returns the reply (not something built from it) is assumed; a "
             "type argument of a generic of the repository that holds it in "
             "no field of its own (a handle whose methods yield it) is the "
-            "reply too.",
+            "reply too. A function that returns the request's description "
+            "(an object holding its URL) does not take the reply: the "
+            "functions calling it, as the index resolves the calls, do.",
         )
     ),
     "python-return": register_rule(
@@ -469,6 +471,19 @@ CLIENT_BODY_RULES = {
             "serializes a value (JSON.stringify) whose type the TypeScript "
             "compiler resolves to this declaration of the repository. That "
             "the serialized value is the body is assumed.",
+        )
+    ),
+    "script-mapped": register_rule(
+        EvidenceRule(
+            "service-contracts.client-body-mapped",
+            "pattern_matched",
+            "The innermost JavaScript or TypeScript function holding a "
+            "request with a body (POST, PUT or PATCH) linked to the route "
+            "serializes nothing itself and calls a function that takes a "
+            "value of this declaration of the repository and returns an "
+            "object literal of its fields under other names, or hands it to "
+            "one (``body: ItemToJSON(item)``); the index resolves the call. "
+            "That the mapped value is the body is assumed.",
         )
     ),
     "script-parameter": register_rule(
@@ -5958,6 +5973,91 @@ def _caller_replies(request, tree, at, trees, scripts):
     return replies
 
 
+def _describing_request(function, tree, request, content):
+    """The name node of ``function`` when it returns an object literal
+    holding the request's URL (``return {path: urlPath, method}``, the URL
+    written there or in a variable bound to it): it describes the request
+    for another function to send. None otherwise."""
+    if function is None:
+        return None
+    url = _innermost(
+        tree,
+        request.line,
+        request.column,
+        ("template_string", "string", "binary_expression"),
+    )
+    if url is None:
+        return None
+    holder = url
+    while holder is not None and holder.type not in (
+        "variable_declarator",
+        *_FUNCTION_NODES["script"],
+    ):
+        holder = holder.parent
+    bound = None
+    if holder is not None and holder.type == "variable_declarator":
+        name = holder.child_by_field_name("name")
+        if name is not None and name.type == "identifier":
+            bound = content[name.start_byte : name.end_byte]
+    body = function.child_by_field_name("body")
+    stack = [] if body is None else list(body.named_children)
+    while stack:
+        node = stack.pop()
+        if node.type in _FUNCTION_NODES["script"]:
+            continue
+        if node.type != "return_statement":
+            stack.extend(node.named_children)
+            continue
+        value = node.named_children[0] if node.named_children else None
+        while value is not None and value.type in (
+            "parenthesized_expression",
+            "as_expression",
+            "satisfies_expression",
+        ):
+            value = value.named_children[0] if value.named_children else None
+        if value is None or value.type != "object":
+            continue
+        for entry in value.named_children:
+            held = (
+                entry.child_by_field_name("value")
+                if entry.type == "pair"
+                else entry
+                if entry.type == "shorthand_property_identifier"
+                else None
+            )
+            if held is None:
+                continue
+            if held.start_byte <= url.start_byte and url.end_byte <= held.end_byte:
+                return _function_name_node(function)
+            if bound is not None and content[held.start_byte : held.end_byte] == bound:
+                return _function_name_node(function)
+    return None
+
+
+def _function_name_node(function):
+    if function.type != "arrow_function" and function.type != "function_expression":
+        return function.child_by_field_name("name")
+    holder = function.parent
+    if holder is not None and holder.type == "variable_declarator":
+        return holder.child_by_field_name("name")
+    return None
+
+
+def _callers(index, trees, file, name):
+    """(file, function node) of each function calling the one whose name
+    node, in ``file``, is ``name``, as the index resolves the references."""
+    site = (file, name.start_point.row + 1, name.start_point.column)
+    found = []
+    for caller_file, line, column, _ in index.references_to([site]):
+        tree, _ = trees.get(caller_file, (None, None))
+        if tree is None:
+            continue
+        function = _innermost(tree, line, column, _FUNCTION_NODES["script"])
+        if function is not None and (caller_file, function) not in found:
+            found.append((caller_file, function))
+    return found
+
+
 def _client_reply_types(linked, trees, scripts, go_calls, python_index, declaration):
     """What each linked request's code takes the reply as: {"links":
     [(route name, request, declaration id, rule, of)], "unresolved":
@@ -6029,26 +6129,33 @@ def _client_reply_types(linked, trees, scripts, go_calls, python_index, declarat
                         span for span in facts.get(request.file, {}) if span[0] == start
                     ]
                 else:
-                    holding = [
-                        span
-                        for span in facts.get(request.file, {})
-                        if span[0] <= at < span[1]
-                    ]
                     # The innermost function holding the request, not one
                     # around it (spans end where the syntax tree's do; a
                     # decorated method's start differs).
                     function = _innermost(
                         tree, request.line, request.column, _FUNCTION_NODES["script"]
                     )
+                    holders = [(request.file, function)]
+                    name = _describing_request(function, tree, request, content)
+                    if name is not None:
+                        # It builds the request's description: its callers
+                        # send it and take the reply.
+                        if index is None:
+                            index = python_index()
+                        holders = _callers(index, trees, request.file, name)
                     holding = [
-                        span
-                        for span in holding
+                        (file, span)
+                        for file, function in holders
+                        for span in facts.get(file, {})
                         if function is not None and span[1] == function.end_byte
                     ]
                 if not holding:
                     continue
-                span = min(holding, key=lambda s: s[1] - s[0])
-                types = facts[request.file][span]
+                if rule == "script-type-argument":
+                    holding = [(request.file, min(holding, key=lambda s: s[1] - s[0]))]
+                types = [
+                    written for file, span in holding for written in facts[file][span]
+                ]
                 for written in types:
                     found = declaration(*written[:3])
                     if found is not None:
@@ -6148,12 +6255,13 @@ def _passed_body(compiler, trees, site):
     return None
 
 
-def _client_body_types(linked, trees, scripts, declaration):
+def _client_body_types(linked, trees, scripts, declaration, mapped=None):
     """{"links": [(route name, request, type id, rule)]}: the types a
     JavaScript or TypeScript client sends as the body of each linked
     request with a body (POST, PUT, PATCH): the values the innermost
-    function holding it serializes, else the types its parameters are
-    written with. A request made by a shared helper whose callers give it
+    function holding it serializes, else the types the functions it calls
+    to map a value into a document take (``mapped(file, start, end)``:
+    type ids), else the types its parameters are written with. A request made by a shared helper whose callers give it
     the URL (``argument_from``) is read in each caller's function, never
     in the helper, whose parameters are the request's options."""
     links = []
@@ -6208,6 +6316,9 @@ def _client_body_types(linked, trees, scripts, declaration):
                         declaration(type_file, type_name, type_line)
                         for type_file, type_name, type_line, _ in types
                     ]
+            if not any(found) and mapped is not None:
+                rule = "script-mapped"
+                found = mapped(file, start, end)
             if not any(found):
                 rule = "script-parameter"
                 found = [
@@ -9679,6 +9790,102 @@ class ServiceContractTool(AnalysisTool):
                         arguments=arguments or None,
                     )
         payload_unresolved += client_replies_found["unresolved"]
+        readers = wire_names()
+        parsed = {c.file: (c.language, content, tree) for c, content, tree in sources}
+        wire_index, caller_trees, mapper_list, type_ids = [], [], [], []
+        contents = {file: content for file, (_, content, _) in parsed.items()}
+
+        def resolver(file):
+            def resolve(node):
+                """(file, tree, content, line, resolve) of each
+                declaration of the repository the name ``node`` of
+                ``file`` stands for, as the index resolves it."""
+                if not wire_index:
+                    wire_index.append(ScipReferences(result, scip_indexes, root))
+                declared = wire_index[0].declarations(
+                    file,
+                    node.start_point.row + 1,
+                    node.start_point.column,
+                    node.text.decode(errors="replace"),
+                )
+                return [
+                    (d.file, parsed[d.file][2], parsed[d.file][1], d.line)
+                    + (resolver(d.file),)
+                    for d in declared or ()
+                    if d.file in parsed
+                ]
+
+            return resolve
+
+        def senders(request):
+            """(file, start byte, end byte) of each function that sends a
+            request another function only describes (it returns the URL in
+            an object literal for its callers to send): the callers read
+            the reply."""
+            source = parsed.get(request.file)
+            if source is None or not request.file.endswith(_SCRIPT_SUFFIXES):
+                return ()
+            _, content, tree = source
+            function = _innermost(
+                tree, request.line, request.column, _FUNCTION_NODES["script"]
+            )
+            name = _describing_request(function, tree, request, content)
+            if name is None:
+                return ()
+            if not wire_index:
+                wire_index.append(ScipReferences(result, scip_indexes, root))
+            if not caller_trees:
+                caller_trees.append({f: (t, c) for f, (_, c, t) in parsed.items()})
+            return [
+                (file, caller.start_byte, caller.end_byte)
+                for file, caller in _callers(
+                    wire_index[0], caller_trees[0], request.file, name
+                )
+            ]
+
+        def mappers():
+            """The functions of the repository that map a document to a
+            type or a type to a document (``WIRE_NAMES`` ``mappers``)."""
+            if not mapper_list:
+                mapper_list.append(
+                    [
+                        (file, *m)
+                        for file, (language, content, tree) in parsed.items()
+                        for languages, names in readers
+                        if language in languages and names.mappers is not None
+                        for m in names.mappers(tree, content, resolver(file))
+                    ]
+                )
+            return mapper_list[0]
+
+        def declarations(file, line, column, name):
+            """(file, line) of each declaration the name written there
+            resolves to."""
+            if not wire_index:
+                wire_index.append(ScipReferences(result, scip_indexes, root))
+            declared = wire_index[0].declarations(file, line, column, name)
+            return [(d.file, d.line) for d in declared or ()]
+
+        def mapped_bodies(file, start, end):
+            """The declaration ids of the types the mappers the function
+            spanning ``start``-``end`` of ``file`` names write into a
+            document (wire_fields.sent_types)."""
+            found = mappers()
+            if not found:
+                return []
+            if not type_ids:
+                held = defaultdict(list)
+                for d in definitions.values():
+                    held[(d.file, d.line)].append(d.id)
+                type_ids.append(held)
+            span = (file, start, end)
+            sent = wire_fields.sent_types(found, [span], contents, declarations)
+            return [
+                ids[0]
+                for place in sent.get(span, ())
+                if len(ids := type_ids[0].get(place, ())) == 1
+            ]
+
         for route_name, request, found, rule in _client_body_types(
             [
                 (by_id[r.request_id], route_names[r.route_id])
@@ -9688,6 +9895,7 @@ class ServiceContractTool(AnalysisTool):
             trees,
             scripts,
             declaration,
+            mapped_bodies,
         )["links"]:
             carry(
                 ["HttpRoute", "Contract"],
@@ -10949,31 +11157,6 @@ class ServiceContractTool(AnalysisTool):
                     )
                 )
         nodes.extend(stores[k] for k in sorted(stores))
-        readers = wire_names()
-        parsed = {c.file: (c.language, content, tree) for c, content, tree in sources}
-        wire_index = []
-
-        def resolver(file):
-            def resolve(node):
-                """(file, tree, content, line, resolve) of each
-                declaration of the repository the name ``node`` of
-                ``file`` stands for, as the index resolves it."""
-                if not wire_index:
-                    wire_index.append(ScipReferences(result, scip_indexes, root))
-                declared = wire_index[0].declarations(
-                    file,
-                    node.start_point.row + 1,
-                    node.start_point.column,
-                    node.text.decode(errors="replace"),
-                )
-                return [
-                    (d.file, parsed[d.file][2], parsed[d.file][1], d.line)
-                    + (resolver(d.file),)
-                    for d in declared or ()
-                    if d.file in parsed
-                ]
-
-            return resolve
 
         def mapped():
             """{(file, line, sending): {member: name}} of the functions
@@ -10981,13 +11164,7 @@ class ServiceContractTool(AnalysisTool):
             them (wire_fields.mapped_names)."""
             if mapping:
                 return mapping[0]
-            found = [
-                (file, *m)
-                for file, (language, content, tree) in parsed.items()
-                for languages, names in readers
-                if language in languages and names.mappers is not None
-                for m in names.mappers(tree, content, resolver(file))
-            ]
+            found = mappers()
             starts = set()
             for resolution in resolutions if found else ():
                 if resolution.status != "linked":
@@ -11003,20 +11180,10 @@ class ServiceContractTool(AnalysisTool):
                     span = _function_around(parsed.get(file), line)
                     if span is not None:
                         starts.add((file, *span))
-
-            def declarations(file, line, column, name):
-                if not wire_index:
-                    wire_index.append(ScipReferences(result, scip_indexes, root))
-                declared = wire_index[0].declarations(file, line, column, name)
-                return [(d.file, d.line) for d in declared or ()]
+                starts.update(senders(request))
 
             mapping.append(
-                wire_fields.mapped_names(
-                    found,
-                    starts,
-                    {file: content for file, (_, content, _) in parsed.items()},
-                    declarations,
-                )
+                wire_fields.mapped_names(found, starts, contents, declarations)
             )
             return mapping[0]
 

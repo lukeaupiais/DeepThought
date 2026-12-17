@@ -73,30 +73,15 @@ def members_for(
     return found, fold_case
 
 
-def mapped_names(found, starts, contents, declarations):
-    """{(file, line, sending): {member: name}}: the names the fields of a
-    type travel under, by the functions that map a document to it or it to
-    a document (``WIRE_NAMES`` ``mappers``), for the type declared on
-    ``line`` of ``file``. A mapper counts where a function that makes a
-    request (``starts``: (file, start byte, end byte)) names it, or a
-    mapper that counts does (``items.map(ItemFromJSON)``): the document
-    the request sends or receives is the one it maps, and a function of the
-    same shape elsewhere (mapping a database row) is not read. One that
-    returns the type from a document of no type of the repository reads it
-    from the document's keys; one that takes the type and returns no type
-    of the repository writes it under the properties of the object it
-    returns (one mapping a type to another is neither). A field two
-    mappers name differently keeps its own name.
-
-    ``found``: [(file, name, line, start, end, returns, takes, pairs)];
-    ``contents``: {file: bytes}; ``declarations(file, line, column,
-    name)``: (file, line) of each declaration the name written there
-    resolves to."""
+def _reached(found, starts, contents, declarations, follow):
+    """The mappers of ``found`` a function of ``starts`` names, and those
+    a reached mapper ``follow(mapper)`` is true of names, transitively
+    (see mapped_names)."""
     by_name = defaultdict(list)
     for mapper in found:
         by_name[mapper[1]].append(mapper)
     if not by_name:
-        return {}
+        return []
     names = re.compile(
         rb"(?<![\w$])("
         + b"|".join(
@@ -124,7 +109,51 @@ def mapped_names(found, starts, contents, declarations):
             for mapper in by_name[name]:
                 if (mapper[0], mapper[2]) in targets:
                     reached.append(mapper)
-                    queue.append((mapper[0], mapper[3], mapper[4]))
+                    if follow(mapper):
+                        queue.append((mapper[0], mapper[3], mapper[4]))
+    return reached
+
+
+def sent_types(found, spans, contents, declarations):
+    """{span: [(file, line)]}: the declarations of the types the mappers
+    each function of ``spans`` ((file, start byte, end byte)) names write
+    into a document (``body: ItemToJSON(item)``): what the function sends
+    is that document. Only mappers that take a type of the repository and
+    return none count (see mapped_names); one that only hands its
+    parameter on to another (``return ItemToJSONTyped(value)``, typed or
+    not) is followed to that one.
+
+    ``found``, ``contents`` and ``declarations`` as for mapped_names."""
+    found_by = {}
+    for span in spans:
+        for _, _, _, _, _, returns, takes, pairs in dict.fromkeys(
+            _reached(found, [span], contents, declarations, lambda m: not m[7])
+        ):
+            if pairs and takes and not returns:
+                found_by.setdefault(span, []).extend(sorted(takes))
+    return found_by
+
+
+def mapped_names(found, starts, contents, declarations):
+    """{(file, line, sending): {member: name}}: the names the fields of a
+    type travel under, by the functions that map a document to it or it to
+    a document (``WIRE_NAMES`` ``mappers``), for the type declared on
+    ``line`` of ``file``. A mapper counts where a function that makes a
+    request (``starts``: (file, start byte, end byte)) names it, or a
+    mapper that counts does (``items.map(ItemFromJSON)``): the document
+    the request sends or receives is the one it maps, and a function of the
+    same shape elsewhere (mapping a database row) is not read. One that
+    returns the type from a document of no type of the repository reads it
+    from the document's keys; one that takes the type and returns no type
+    of the repository writes it under the properties of the object it
+    returns (one mapping a type to another is neither). A field two
+    mappers name differently keeps its own name.
+
+    ``found``: [(file, name, line, start, end, returns, takes, pairs)];
+    ``contents``: {file: bytes}; ``declarations(file, line, column,
+    name)``: (file, line) of each declaration the name written there
+    resolves to."""
+    reached = _reached(found, starts, contents, declarations, lambda _: True)
     names_of = defaultdict(lambda: defaultdict(set))
     for _, _, _, _, _, returns, takes, pairs in dict.fromkeys(reached):
         for place in () if takes else returns:
