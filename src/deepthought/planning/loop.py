@@ -931,6 +931,7 @@ async def _lost_checks_of(plan, session):
         what = f"{check}({', '.join(values[:3])})" if values else check
         gone = c.get("op") == "remove"
         refuses, dropped = await _refusals(plan, facts)
+        named = _named_refusals(c, refuses)
         flag = "unchecked" if len(entries) <= PEERS_ASKED else None
         statement = {
             "kind": "failure",
@@ -962,6 +963,13 @@ async def _lost_checks_of(plan, session):
                 )
             elif gone:
                 said = f"takes input {serves} and now {does} without {what}"
+            elif named:
+                said = (
+                    f"takes input {serves} and {does} after {what}, the only "
+                    f"check on this path; {check} refuses it when "
+                    f"{'; '.join(named[:3])}, which step {c['id']} names: if "
+                    "the step drops that, nothing here refuses it"
+                )
             elif refuses:
                 said = (
                     f"takes input {serves} and {does} after {what}, the only "
@@ -1014,10 +1022,32 @@ def _dropped_values(row):
     kept = [t for t in row.get("refuses") or () if t not in dropped]
     words = set()
     for t in dropped:
-        words |= _words(t) - set(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", t))
+        words |= _operands(t)
     for t in kept:
         words -= _words(t)
     return words - _NO_VALUE
+
+
+def _operands(condition):
+    """The identifiers a condition reads: a name it calls (``f(...)``) is
+    how it reads, not what."""
+    called = set(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", condition))
+    return _words(condition) - called - _NO_VALUE
+
+
+def _named_refusals(step, refuses):
+    """The refusals of a check whose own values a step's words name (its
+    reason, note, parts or statements): what it says it changes there.
+    A value every refusal reads names none of them apart."""
+    said = _words(
+        json.dumps(
+            {k: v for k, v in step.items() if k not in ("id", "op", "target")},
+            sort_keys=True,
+        )
+    )
+    reads = [_operands(t) for t in refuses]
+    common = set.intersection(*reads) if len(reads) > 1 else set()
+    return [t for t, r in zip(refuses, reads) if (r - common) & said]
 
 
 async def _step_text(plan, step):
