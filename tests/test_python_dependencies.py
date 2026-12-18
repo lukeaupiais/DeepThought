@@ -661,3 +661,42 @@ class SettledTest(unittest.TestCase):
         self.assertEqual(outcome["status"], "partial")
         self.assertFalse(outcome["settled"])
         self.assertFalse(indexers._dependencies_complete(outcome))
+
+
+class WheelCheckOrderTest(unittest.TestCase):
+    """The requirements checked for wheels one by one (side by side) are
+    named in the order they were given."""
+
+    def test_failed_and_without_dependencies_keep_the_requirement_order(self):
+        from deepthought.analysis.adapters.languages.python.dependencies import (
+            install,
+        )
+
+        with tempfile.TemporaryDirectory() as scratch:
+            base = Path(scratch)
+            root, wheels, out = base / "work", base / "wheels", base / "out"
+            for d in (root, wheels, out):
+                d.mkdir()
+            for name in ("alpha", "delta", "zeta"):
+                wheel(wheels, name, "1.0", {f"{name}/__init__.py": ""})
+            # Its own wheel, but a dependency with none.
+            wheel(wheels, "carrier", "1.0", {"carrier/__init__.py": ""}, ["nowheel"])
+            (root / "requirements.txt").write_text(
+                "zeta\nmissing2\ncarrier\nalpha\nmissing1\ndelta\n"
+            )
+            outcome = install(
+                root,
+                out,
+                environ={
+                    **os.environ,
+                    "PIP_NO_INDEX": "1",
+                    "PIP_FIND_LINKS": str(wheels),
+                    "DEEPTHOUGHT_CACHE": str(base / "cache"),
+                },
+            )
+        self.assertEqual(outcome["failed"], ["missing1", "missing2"])
+        self.assertEqual(outcome["without_dependencies"], ["carrier"])
+        self.assertEqual(
+            outcome["packages"],
+            ["alpha==1.0", "carrier==1.0", "delta==1.0", "zeta==1.0"],
+        )
