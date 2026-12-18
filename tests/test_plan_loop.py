@@ -25,6 +25,13 @@ from deepthought.analysis.engine.write_coordinator import WriteCoordinator
 BREAK = "every user must change"
 
 
+def asked(answer):
+    """The questions an answer asks next, those keeping the plan from green
+    and the others, one line each."""
+    now = answer.get("answer_now") or {}
+    return "\n".join(list(now.get("first") or ()) + list(now.get("also") or ()))
+
+
 SHOP = {
     "pyproject.toml": '[project]\nname = "shop"\n',
     "db/schema.sql": "CREATE TABLE accounts (id int, email text);\n",
@@ -584,9 +591,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                             "op": "change_signature",
                             "callers": "change",
                             "reason": BREAK,
-                            "target": f"{store}:1"
-                            if language != "go"
-                            else f"{store}:3",
+                            "target": (
+                                f"{store}:1" if language != "go" else f"{store}:3"
+                            ),
                         }
                     ],
                 )
@@ -1662,7 +1669,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # The digest job mails the account without the check: changing who
         # may view an account leaves that way out uncovered. Share mails it
         # after the check, so it is not one of them.
-        reached = "\n".join(answer["newly_reached"])
+        reached = asked(answer)
         self.assertIn(
             "app/api.py:34 digest [skips the changed check]: reads accounts "
             "without can_view and sends it in a request to POST /mail",
@@ -1701,7 +1708,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             plan=plan,
             steps=[{"op": "change_behaviour", "target": names["load_if_allowed"]}],
         )
-        reached = "\n".join(answer["newly_reached"])
+        reached = asked(answer)
         self.assertIn("digest [skips the changed check]", reached)
 
     async def test_data_too_slow_to_follow_is_said_on_the_step_not_failed(self):
@@ -1796,7 +1803,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-        reached = "\n".join(answer["newly_reached"])
+        reached = asked(answer)
         self.assertIn("app/api.py:34 digest [skips the changed check]", reached)
         self.assertIn("places read the data it checks without it", answer["says"])
 
@@ -1955,7 +1962,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("skips_check", report)
         self.assertNotIn("skips_check", report["green"])
-        self.assertNotIn("answer_now", report)
+        # Nothing keeps the plan from green; questions that do not may
+        # still be asked.
+        self.assertFalse(report.get("answer_now", {}).get("first"), report)
 
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
         # Two routes hand what a request carries to a check, then store it;
@@ -2456,7 +2465,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diff["steps_added"], [])
         self.assertEqual(diff["decisions"], [])
 
-    async def test_removing_a_step_leaves_its_decisions_stale(self):
+    async def test_removing_a_step_drops_the_answers_that_went_with_it(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
             self.service,
@@ -2477,10 +2486,17 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             verdict="change",
         )
         step = (await plan_loop.export_plan(self.service, plan))["steps"][0]["id"]
-        await plan_loop.edit_plan(self.service, plan=plan, remove_step=step)
+        answer = await plan_loop.edit_plan(self.service, plan=plan, remove_step=step)
+        # The answers about places only the removed step reached go with
+        # it, in the same change, and the reply says so.
+        self.assertIn(f"went with {step}", answer["forgot"][0])
+        self.assertTrue(any("app.py" in line for line in answer["forgot"][1:]))
         report = await plan_loop.check_plan(self.service, plan)
-        self.assertTrue(report["stale"], report)
+        self.assertNotIn("stale", report)
         self.assertNotIn("open", report)
+        self.assertFalse(
+            plan_loop._decisions(await plan_loop._load(self.service, plan))
+        )
 
     async def test_several_steps_are_removed_in_one_change(self):
         plan, names = await self.open()
@@ -2950,7 +2966,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # What helper's users do with its changed behaviour is listed to
         # check, grouped by the step that reaches them.
         check = await plan_loop.check_plan(self.service, plan)
-        lines = [r for r in check["open"] if "app.py" in r]
+        lines = [r for r in check["answer_now"]["also"] if "app.py" in r]
         self.assertTrue(lines, check)
         self.assertRegex(lines[0], r"^s[0-9a-f]{8}: grouped: ")
 
@@ -3277,7 +3293,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app.py:4 use [re-test]: calls helper", line)
         self.assertNotIn("`use`", out["final_answer"])
         self.assertIn("group_questions lists", out["next"])
-        self.assertIn("1 group(s) outside them.", out["summary"])
+        self.assertIn("1 more to judge", out["summary"])
         group = line.split(":", 1)[0]
         await plan_loop.edit_plan(
             self.service,
@@ -3902,35 +3918,12 @@ class PackageEvidenceTests(unittest.TestCase):
         self.assertIn(f"F{count - 1}:3", text)
         self.assertNotIn("more", text)
 
-    def test_the_next_hint_names_every_open_area(self):
-        rows = [self.row(f"pkg/a{i:02}/f.go", "F", {}) for i in range(12)] + [
-            self.row("pkg/a00/g.go", "G", {})
-        ]
+    def test_with_nothing_blocking_the_hint_points_at_the_few_questions(self):
+        rows = [self.row(f"pkg/a{i:02}/f.go", "F", {}) for i in range(12)]
         hint = plan_loop._next(rows, [])
-        self.assertIn("12 area(s) use changed code and have no step", hint)
-        self.assertIn("pkg/a00 (2), pkg/a01 (1)", hint)
-        self.assertIn("pkg/a11 (1)", hint)
-        self.assertNotIn(" more", hint)
-
-    def test_after_an_edit_the_hint_names_only_the_areas_it_opened(self):
-        before = [self.row(f"pkg/a{i:02}/f.go", "F", {}) for i in range(12)]
-        rows = before + [
-            self.row("pkg/a00/g.go", "G", {}),
-            self.row("pkg/b/h.go", "H", {}),
-        ]
-        hint = plan_loop._next(
-            rows, [], before={f"k{i}": r for i, r in enumerate(before)}
-        )
-        self.assertIn("13 area(s) use changed code and have no step", hint)
-        self.assertIn("opened or added to 2", hint)
-        self.assertIn("pkg/a00 (2), pkg/b (1)", hint)
-        self.assertNotIn("pkg/a01", hint)
-        self.assertIn("checkPlan lists every open area", hint)
-        same = plan_loop._next(
-            before, [], before={f"k{i}": r for i, r in enumerate(before)}
-        )
-        self.assertIn("this edit opened none", same)
-        self.assertNotIn("pkg/a01", same)
+        self.assertIn("Nothing keeps the plan from green", hint)
+        self.assertIn("answer_now.also", hint)
+        self.assertNotIn("pkg/a00", hint)
 
     def test_a_package_used_all_over_the_reach_is_not_evidence(self):
         import asyncio
@@ -4146,7 +4139,7 @@ class ImpactGroupListingTests(unittest.TestCase):
             self.row("web/b.ts", "B", "g00000001", "ignored"),
             self.row("lib/c.py", "C"),
         ]
-        lines = plan_loop._reach(rows)
+        lines = plan_loop._group_lines(rows[:3]) + plan_loop._areas(rows[3:])
         self.assertTrue(lines[0].startswith("g00000001: code places in api: 3 "))
         self.assertIn("results ignored, returned", lines[0])
         # The examples differ by file and by use first.
@@ -4181,11 +4174,32 @@ class ImpactGroupListingTests(unittest.TestCase):
             plan_loop._resolve("g00000001", rows, {"web/b.ts:3"}), ["web/b.ts:3"]
         )
 
-    def test_the_hint_names_groups(self):
-        rows = [self.row("api/a.go", "A", "g00000001"), self.row("lib/c.py", "C")]
-        hint = plan_loop._next(rows, [])
-        self.assertIn("2 group(s) and area(s) use changed code", hint)
-        self.assertIn("A group's id decides every open place in it", hint)
+    def test_at_most_eight_questions_blocking_ones_first(self):
+        from deepthought.query import answer_format as fmt
+
+        def row(file, kind):
+            return {
+                "place": fmt.Place(file=file, line=3, name="F", mechanism="calls f"),
+                "kind": kind,
+                "steps": {"e1"},
+                "auto": None,
+                "node": file,
+            }
+
+        rows = {f"m{i}.go:3": row(f"m{i}.go", "forced") for i in range(3)}
+        rows |= {f"s{i:02}.go:3": row(f"s{i:02}.go", "sibling") for i in range(10)}
+        now = plan_loop._answer_now(rows, {})
+        self.assertEqual(now["open"], 3)
+        self.assertEqual(len(now["first"]), 3)
+        self.assertTrue(all("must change" in line for line in now["first"]))
+        # The rest of the eight are questions that do not keep it from
+        # green; the places beyond them are counted, not asked.
+        self.assertEqual(len(now["also"]), 5)
+        self.assertEqual(now["look_here"], 5)
+        self.assertIn("5 other open place(s)", now["how"])
+        # With every question answered, nothing is asked.
+        decided = {a: {"verdict": "change"} for a in rows}
+        self.assertIsNone(plan_loop._answer_now(rows, decided))
 
 
 class ReportOpenGroupsTests(unittest.TestCase):

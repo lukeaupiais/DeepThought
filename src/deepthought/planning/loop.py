@@ -265,7 +265,8 @@ def _reached(plan):
             and (
                 # A place an exact rule reaches is decided by that rule, at its
                 # line: a grouped statement reaching it too does not regroup it.
-                row.get("tier") != "exact" or tier == "exact"
+                row.get("tier") != "exact"
+                or tier == "exact"
             )
         ):
             peers = r["statement"]["kind"] == "peers"
@@ -273,24 +274,24 @@ def _reached(plan):
             gkey = json.dumps(
                 # A caller missing a new input is one question, whatever
                 # step or input asks it.
-                ["input", r["id"]]
-                if r.get("asked") == "input" and not r.get("source")
-                # What new code will use is one question per piece, wherever
-                # its users are.
-                else [r["step"], r["statement"]["kind"], r.get("via") or ""]
-                + ([] if peers else [_area(place)])
-                # Calls that give the part and calls that leave it out are
-                # decided apart.
-                + ([r["gives"]] if r.get("gives") else [])
-                # Each place outside input comes in at is its own question,
-                # and so is each caller that does not pass a new input, or
-                # each piece of code the callers take that value from.
-                + (
-                    ["from", r["source"]]
-                    if r.get("source")
-                    else [r["id"]]
-                    if r.get("origin") or own
-                    else []
+                (
+                    ["input", r["id"]]
+                    if r.get("asked") == "input" and not r.get("source")
+                    # What new code will use is one question per piece, wherever
+                    # its users are.
+                    else [r["step"], r["statement"]["kind"], r.get("via") or ""]
+                    + ([] if peers else [_area(place)])
+                    # Calls that give the part and calls that leave it out are
+                    # decided apart.
+                    + ([r["gives"]] if r.get("gives") else [])
+                    # Each place outside input comes in at is its own question,
+                    # and so is each caller that does not pass a new input, or
+                    # each piece of code the callers take that value from.
+                    + (
+                        ["from", r["source"]]
+                        if r.get("source")
+                        else [r["id"]] if r.get("origin") or own else []
+                    )
                 ),
                 default=str,
             )
@@ -754,9 +755,11 @@ async def _refresh_stated(plan):
             part = (
                 x.get("part")
                 if x["kind"] == "failure"
-                else checked.get(ident)
-                if x["kind"] == "users" and ident in check_only
-                else None
+                else (
+                    checked.get(ident)
+                    if x["kind"] == "users" and ident in check_only
+                    else None
+                )
             )
             if part:
                 entries, settled, callers = await _check_origins(
@@ -945,9 +948,11 @@ async def _lost_checks_of(plan, session):
             does = (
                 "stores it"
                 if effect.get("stores")
-                else "sends it to another service"
-                if effect.get("sends")
-                else "acts on it and answers"
+                else (
+                    "sends it to another service"
+                    if effect.get("sends")
+                    else "acts on it and answers"
+                )
             )
             serves = (
                 "from "
@@ -2279,9 +2284,11 @@ async def _sorted_users(
                 out.append(
                     {
                         **r,
-                        "use": _USE_WORDS[result_use_mod.USES]
-                        if answer
-                        else _FAILURE_WORDS,
+                        "use": (
+                            _USE_WORDS[result_use_mod.USES]
+                            if answer
+                            else _FAILURE_WORDS
+                        ),
                     }
                 )
             elif result_use_mod.HANDED in reach:
@@ -2831,6 +2838,10 @@ def _recorded(plan):
         if commit["commit_id"] in plan["reverted"]:
             continue
         change = commit["change"]
+        if change.get("kind") == "forget":
+            for anchor in change["places"]:
+                out.pop(anchor, None)
+            continue
         if change.get("kind") != "decide":
             continue
         for anchor in change["places"]:
@@ -2986,44 +2997,141 @@ _ASK_AT_ONCE = 8
 _ASK_CHARS = 320
 
 
-def _answer_now(reached, decided):
-    """The open questions keeping the plan from green, first ones first:
-    ``{"open": n, "first": [line, ...], "how": ...}``, or None when none
-    is open. Questions come in the order green names them (places that must
-    change, checks lost, inputs not passed, rows read past the check), each
-    list ranked as its report part ranks it, so the few to answer next sit
-    at the top of every answer the plan gives, not at the end of a long
-    report."""
+def _questions(reached, decided):
+    """``(blocking, optional)``: the open questions as ``(line, anchors)``,
+    first ones first. Blocking questions keep the plan from green (places
+    that must change, checks lost, inputs not passed, rows read past the
+    check), each list ranked as its report part ranks it. Optional ones
+    are the places the graph reached but can neither prove changed nor
+    prove safe, one question per group or place, the strongest evidence
+    first (the order ``_next`` takes them in): a path past the changed
+    check, an exact rule's place, an undecided place in a file the plan
+    changes, code doing the same work, a piece new code will use, then
+    the other groups a statement reaches."""
     open_ = _open(reached, decided)
-    lines = [
-        _evidence(r)
+    blocking = [
+        (_evidence(r), [_anchor(r["place"])])
         for r in sorted(
             (r for r in open_.values() if r["kind"] in _MUST and not r["place"].test),
             key=lambda r: (r["place"].file or "", r["place"].line or 0),
         )
     ]
-    lines += _unchecked_lines(_unchecked(reached, decided))
+    unchecked = _unchecked(reached, decided)
+    blocking += [
+        (line, [a]) for line, a in zip(_unchecked_lines(unchecked), sorted(unchecked))
+    ]
     for asked in (_no_input(open_.values()), _skips_check(open_.values())):
-        lines += _stated_lines([r for rs in asked.values() for r in rs])
-    if not lines:
-        return None
-    first = [_ask_line(str(x)) for x in lines[:_ASK_AT_ONCE]]
-    return {
-        "open": len(lines),
-        "first": first,
-        "how": (
-            "The plan is not green while these are open, and the change is "
-            "not done. Answer these now, each by its id (or file:line), in "
-            'one editPlan call: decide=[{"places": [id], "verdict": "change" '
-            'or "not_same", "reason": why}, ...], or a step where code '
-            "there changes"
-            + (
-                f"; the next {len(lines) - len(first)} follow in the next answer."
-                if len(lines) > len(first)
-                else "."
-            )
-        ),
+        blocking += _group_questions_of([r for rs in asked.values() for r in rs])
+    taken = {a for _, anchors in blocking for a in anchors}
+    rest = [
+        r
+        for a, r in open_.items()
+        if a not in taken and not r["place"].test and not r["place"].generated
+    ]
+    changed = {
+        r["place"].file
+        for a, r in reached.items()
+        if r["auto"] == "step"
+        or decided.get(a, {}).get("verdict") in ("change", "covered")
     }
+
+    def at(r):
+        return (r["place"].file or "", r["place"].line or 0)
+
+    optional = [
+        (_evidence(r), [_anchor(r["place"])])
+        for r in sorted((r for r in rest if r["kind"] == "exit"), key=at)
+    ]
+    stated = [r for r in rest if r["kind"] == "stated"]
+    optional += _group_questions_of([r for r in stated if r.get("tier") == "exact"])
+    optional += [
+        (_evidence(r), [_anchor(r["place"])])
+        for r in sorted(
+            (
+                r
+                for r in rest
+                if r["kind"] not in ("exit", "stated", "sibling")
+                and r["place"].file in changed
+            ),
+            key=at,
+        )
+    ]
+    optional += [
+        (_evidence(r), [_anchor(r["place"])])
+        for r in sorted((r for r in rest if r["kind"] == "sibling"), key=at)
+    ]
+    uses = [r for r in stated if r.get("tier") != "exact" and r.get("asked") == "uses"]
+    optional += _group_questions_of(uses)
+    optional += _group_questions_of(
+        [r for r in stated if r.get("tier") != "exact" and r.get("asked") != "uses"]
+    )
+    shown = {a for _, anchors in optional for a in anchors}
+    optional += [
+        (_evidence(r), [_anchor(r["place"])])
+        for r in sorted((r for r in rest if _anchor(r["place"]) not in shown), key=at)
+        if r["kind"] not in ("exit", "stated", "sibling")
+    ]
+    return blocking, optional
+
+
+def _group_questions_of(rows):
+    """One ``(line, anchors)`` question per statement group of ``rows``, in
+    the order ``_stated_lines`` ranks them."""
+    by = {}
+    for r in rows:
+        by.setdefault(r.get("group") or "", []).append(_anchor(r["place"]))
+    return [(line, by.get(line.partition(":")[0], [])) for line in _stated_lines(rows)]
+
+
+def _answer_now(reached, decided):
+    """The questions to answer next, at most ``_ASK_AT_ONCE`` in one answer:
+    ``{"open": n, "first": [line, ...], "also": [line, ...], "look_here":
+    m, "how": ...}``, or None when nothing is open. ``first`` are the
+    questions that keep the plan from green; ``also`` fills the rest of
+    the eight with the strongest questions that do not. Every other open
+    place is counted in ``look_here``: the graph can neither prove it
+    changes nor prove it safe, so it is listed in the answer at its line,
+    for whoever writes the code to read, and nobody is asked about it.
+    The more an agent is asked, the less it answers (a gate asking about
+    every place made it clear hundreds with pasted reasons or stop), so
+    the graph asks only what it cannot settle, a few at a time."""
+    blocking, optional = _questions(reached, decided)
+    if not blocking and not optional:
+        return None
+    first = blocking[:_ASK_AT_ONCE]
+    also = optional[: _ASK_AT_ONCE - len(first)]
+    asked = {a for _, anchors in first + also for a in anchors}
+    look = sum(
+        1
+        for a, r in _open(reached, decided).items()
+        if a not in asked and not r["place"].test and not r["place"].generated
+    )
+    out = {"open": len(blocking)}
+    if first:
+        out["first"] = [_ask_line(line) for line, _ in first]
+    if also:
+        out["also"] = [_ask_line(line) for line, _ in also]
+    if look:
+        out["look_here"] = look
+    how = (
+        "Answer each by its id (or file:line) in one editPlan call: "
+        'decide=[{"places": [id], "verdict": "change" or "not_same", '
+        '"reason": why}, ...], or a step where code there changes.'
+    )
+    if first:
+        how = "The plan is not green while the first are open. " + how
+    if also:
+        how += " The others (also) do not keep the plan from green: answer them where you can tell."
+    if len(blocking) > len(first):
+        how += f" The next {len(blocking) - len(first)} follow in the next answer."
+    if look:
+        how += (
+            f" {look} other open place(s) the graph cannot settle either way "
+            "are counted in the answer to look at, not asked "
+            '(checkPlan(report=true, parts=["open"]) lists them).'
+        )
+    out["how"] = how
+    return out
 
 
 def _ask_line(line):
@@ -3177,6 +3285,54 @@ def _stale_line(anchor, d):
     if d.get("gone"):
         return f"{anchor}: other code is at this place now ({d['verdict']})"
     return f"{anchor}: no longer reached by the plan"
+
+
+async def _forget(plan, before, reached, author):
+    """Answers that went with the steps they were about. When a step is
+    removed, replaced or reverted, a decision on a place that step reached
+    and the plan no longer reaches, or one that names the step as what
+    covers its place, is dropped in the same change: a reversed choice
+    takes what was derived from it, and the new design is worked out
+    afresh. Returns the reply lines (none when nothing was dropped)."""
+    now = set(_steps(plan))
+    gone = {i for r in before.values() for i in r["steps"]} - now
+    if not gone:
+        return []
+    decided = _decisions(plan)
+    dropped = sorted(
+        (a, d)
+        for a, d in decided.items()
+        if d.get("step") in gone
+        or (
+            a not in reached
+            and a in before
+            and before[a]["steps"]
+            and before[a]["steps"] <= gone
+        )
+    )
+    if not dropped:
+        return []
+    await _commit(
+        plan,
+        {
+            "kind": "forget",
+            "places": [d.get("moved_from") or a for a, d in dropped],
+            "steps": sorted(gone),
+        },
+        f"forget {len(dropped)} answer(s) with {', '.join(sorted(gone))}",
+        author,
+    )
+    lines = [
+        (
+            f"Dropped {len(dropped)} answer(s) that went with "
+            f"{', '.join(sorted(gone))}: the places they were about are no "
+            "longer reached, or the step they named is gone."
+        )
+    ]
+    lines += [f"{a}: was {d['verdict']}" for a, d in dropped[:_ASK_AT_ONCE]]
+    if len(dropped) > _ASK_AT_ONCE:
+        lines.append(f"... and {len(dropped) - _ASK_AT_ONCE} more")
+    return lines
 
 
 _MUST = ("forced", "member")
@@ -3719,7 +3875,6 @@ def _in_area(place, area):
     return bool(place.file) and place.file.startswith(area.rstrip("/") + "/")
 
 
-_SHOWN = 60
 # Areas a refused note names per place it was given; the rest are counted
 # (checkPlan names them all), so a refusal stays short.
 _WIDE_SHOWN = 8
@@ -3727,53 +3882,7 @@ _WIDE_SHOWN = 8
 # more than this many) is background, not evidence about one area.
 _SHARED_SHARE = 0.1
 _SHARED_MIN_AREAS = 5
-# Areas named in the next-step hint.
-_NEXT_AREAS = 300
 _AREAS_SHOWN = 40
-
-
-def _reach(rows):
-    """What a change reaches, as the agent works through it: every
-    must-change place with the link that ties it to the change (each needs
-    a step), then the re-test places folded into one line per area, with a
-    few examples and their links. The whole list is in
-    ``checkPlan(report=true)``."""
-    hand, _ = _tests_apart(rows)
-    must = sorted(
-        (r for r in hand if r["kind"] in _MUST),
-        key=lambda r: (r["place"].file or "", r["place"].line or 0),
-    )
-    out = [_evidence(r) for r in must[:_SHOWN]]
-    if len(must) > _SHOWN:
-        out.append(
-            f"... {len(must) - _SHOWN} more must-change place(s) "
-            "(checkPlan(report=true) lists all)"
-        )
-    exits = sorted(
-        (r for r in hand if r["kind"] == "exit"),
-        key=lambda r: (r["place"].file or "", r["place"].line or 0),
-    )
-    out += _exit_lines(exits[:_SHOWN])
-    if len(exits) > _SHOWN:
-        out.append(
-            f"... {len(exits) - _SHOWN} more place(s) skipping the changed "
-            "check (checkPlan(report=true) lists all)"
-        )
-    # Questions only the agent can answer (code doing the same work) come
-    # before what the change reaches: a client that keeps only the start
-    # and end of a long reply still shows them.
-    out += [
-        _evidence(r)
-        for r in sorted(
-            (r for r in hand if r["kind"] == "sibling"),
-            key=lambda r: (r["place"].file or "", r["place"].line or 0),
-        )
-    ]
-    out += _stated_lines([r for r in hand if r["kind"] == "stated"])
-    rest = [r for r in hand if r["kind"] not in _MUST + ("exit", "stated", "sibling")]
-    out += _group_lines([r for r in rest if r.get("group")])
-    out += _areas([r for r in rest if not r.get("group")])
-    return out
 
 
 _GROUPS_SHOWN = 40
@@ -4082,16 +4191,11 @@ def _summary(plan, reached, decided):
     suggested = sum(
         1 for a, r in reached.items() if r["auto"] == "suggested" and a not in decided
     )
-    # Undecided places in files the plan changes, and groups outside them.
+    # Re-test places outside the files the plan changes are counted, not
+    # asked about; those inside them are open questions like any other.
     by_file = _asked_by_file(reached, decided)
     by_file.pop(_CHANGED)
-    asked_files = len(by_file)
     asked_rows = {id(r) for rows in by_file.values() for r in rows}
-    asked_places = len(asked_rows)
-    grouped = _group_question_rows(reached, decided)
-    asked_groups = len({r["group"] for r in grouped if r.get("group")}) + len(
-        {_area(r["place"]) for r in grouped if not r.get("group")}
-    )
     unasked = sum(
         1 for r in _unasked(reached, decided).values() if id(r) not in asked_rows
     )
@@ -4107,7 +4211,7 @@ def _summary(plan, reached, decided):
         f"({steps} step target(s)"
         + (
             f", {suggested} suggested edit(s) a step provably breaks, kept "
-            "unless rejected with a reason"
+            "unless the design changes"
             if suggested
             else ""
         )
@@ -4116,9 +4220,22 @@ def _summary(plan, reached, decided):
         + f". Settled by the engine: {by_engine}; by your decisions: {by_agent}; "
         f"open: {len(open_)}."
     )
+    blocking, optional = _questions(reached, decided)
+    asking = min(len(blocking), _ASK_AT_ONCE)
+    judging = min(len(optional), _ASK_AT_ONCE - asking)
+    asked_now = {
+        a for _, anchors in blocking[:asking] + optional[:judging] for a in anchors
+    }
+    look = sum(
+        1
+        for a, r in open_.items()
+        if a not in asked_now and not r["place"].test and not r["place"].generated
+    )
     text += (
-        f" Asked of you: {asked_places} place(s) in {asked_files} file(s) "
-        f"the plan changes, {asked_groups} group(s) outside them."
+        f" Asked of you now: {asking} question(s) keeping it from green"
+        + (f" ({len(blocking)} in all)" if len(blocking) > asking else "")
+        + f", {judging} more to judge; {look} place(s) to look at, counted "
+        "in the answer, not asked."
     )
     return {
         "steps": len(_steps(plan)),
@@ -4129,9 +4246,8 @@ def _summary(plan, reached, decided):
         "retest_not_asked": unasked,
         "settled_by_engine": by_engine,
         "settled_by_agent": by_agent,
-        "asked_places": asked_places,
-        "asked_files": asked_files,
-        "asked_groups": asked_groups,
+        "blocking": len(blocking),
+        "look_here": look,
         "text": text,
     }
 
@@ -4490,29 +4606,7 @@ def _same_file(a, b):
     return bool(a and b) and (a == b or a.endswith("/" + b) or b.endswith("/" + a))
 
 
-def _unit(row):
-    """What a re-test place is listed and decided under: its impact group,
-    else its area."""
-    return row.get("group") or _area(row["place"])
-
-
-_UNIT_ONE = {
-    "group(s)": "group",
-    "area(s)": "area",
-    "group(s) and area(s)": "group and area",
-}
-
-
-def _unit_word(rows):
-    grouped = {bool(r.get("group")) for r in rows}
-    if grouped == {True}:
-        return "group(s)"
-    if grouped == {False}:
-        return "area(s)"
-    return "group(s) and area(s)"
-
-
-def _next(open_rows, contradicted, before=None, unchecked=None):
+def _next(open_rows, contradicted, unchecked=None):
     if contradicted:
         return (
             "Decide again on the contradicted places (editPlan with decide), "
@@ -4568,103 +4662,16 @@ def _next(open_rows, contradicted, before=None, unchecked=None):
             'verdict="change", reason=...), or say why those rows need none '
             '(verdict="not_same", reason=...).'
         )
-    # Questions above keep the plan from green; those below are asked to
-    # judge, so they come after.
-    exits = [r for r in rows if r["kind"] == "exit"]
-    if exits:
-        return (
-            f"{len(exits)} place(s) read the data a changed check guards "
-            "without it and send it out of the code (each listed with the way "
-            "out). Add a step where one needs the check, or decide it change "
-            f'(editPlan decide=["{_anchor(exits[0]["place"])}"], '
-            'verdict="change", reason=...).'
-        )
-    siblings = [r for r in rows if r["kind"] == "sibling"]
-    if siblings:
-        first = _anchor(siblings[0]["place"])
-        return (
-            f"{len(siblings)} place(s) in other files do the same work as the "
-            "code your steps change (each listed with what it shares: the "
-            "same calls, reads and types), and no link from the change "
-            "reaches them, so only you can say whether the same change "
-            "belongs there. Read each, then add a step for it, decide it "
-            f'change (editPlan decide=["{first}"], verdict="change", '
-            'reason=...), or rule it out with why (verdict="not_same", '
-            "reason=...)."
-        )
-    will_use = _will_use(rows)
-    if will_use:
-        first = min(will_use)
-        return (
-            f"{len(will_use)} piece(s) the new code will use are already used "
-            "by a few other places (listed in will_use). For each piece, one "
-            "answer: change those places too (a step, or editPlan "
-            f'decide=[{{"places": ["{first}"], "verdict": "change", '
-            '"reason": ...}]), or say why the change does not belong there '
-            '(verdict="not_same", reason=..., one group per decision). The '
-            "group's id answers for all its places."
-        )
-    stated = [r for r in rows if r["kind"] == "stated"]
-    if stated:
-        groups = sorted({r.get("group") or "" for r in stated})
-        return (
-            f"{len(stated)} place(s) in {len(groups)} group(s) are reached by "
-            "what your steps say changes, each listed with the line that uses "
-            "it, to check. Decide those that change (editPlan "
-            'decide=[{"places": ["'
-            + groups[0]
-            + '"], "verdict": "change", "reason": ...}]: a group by its id, '
-            "or a place by its file:line where a group is mixed), and add a "
-            "step where code there changes in its own way."
-        )
-    counts = Counter(_unit(r) for r in rows)
-    word = _unit_word(rows)
-    areas = sorted(counts)
-    how = (
-        "For each, add a step where code there changes in its own way, or "
-        'decide it change (editPlan decide=["{first}"], verdict="change", '
-        "reason=...; several in one call: "
-        'decide=[{{"place": "{first}", "reason": ...}}, ...]).'
-        " Where none changes, narrow the step that reaches them."
-    )
-    if any(r.get("group") for r in rows):
-        how += (
-            " A group's id decides every open place in it; where only some "
-            "of them change, decide those by file:line first."
-        )
-    if before is not None:
-        # After an edit, only the areas the edit opened or grew: the rest
-        # were named before and checkPlan lists them all again.
-        old_rows, _ = _tests_apart(list(before.values()))
-        had = Counter(_unit(r) for r in (old_rows or before.values()))
-        changed = [a for a in areas if counts[a] > had.get(a, 0)]
-        said = f"{len(areas)} {word} use changed code and have no step"
-        if not changed:
-            return (
-                said
-                + "; this edit opened none (checkPlan lists them all). "
-                + how.format(first=areas[0])
-            )
-        named = ", ".join(f"{a} ({counts[a]})" for a in changed[:_NEXT_AREAS])
-        more = len(changed) - _NEXT_AREAS
-        return (
-            said + f"; this edit opened or added to {len(changed)} (open places "
-            "in each): "
-            + named
-            + (f" and {more} more" if more > 0 else "")
-            + f". checkPlan lists every open {_UNIT_ONE[word]}. "
-            + how.format(first=changed[0])
-        )
-    # Every area by name, with its open places: the agent works through
-    # them, so a cut list only sends it looking for the rest.
-    named = ", ".join(f"{a} ({counts[a]})" for a in areas[:_NEXT_AREAS])
+    # Questions above keep the plan from green; the rest are asked to
+    # judge, a few at a time (``_answer_now``), and the places beyond them
+    # are counted in the answer, not asked.
     return (
-        f"{len(areas)} {word} use changed code and have no step (open "
-        "places in each): "
-        + named
-        + (f" and {len(areas) - _NEXT_AREAS} more" if len(areas) > _NEXT_AREAS else "")
-        + ". "
-        + how.format(first=areas[0])
+        "Nothing keeps the plan from green. answer_now.also asks the few "
+        "open questions the graph could not settle (a path past the changed "
+        "check, code doing the same work, a piece the new code will use, a "
+        "group a statement reaches): answer those you can tell, with a step "
+        "where code there changes in its own way. The other open places are "
+        "counted in the answer to look at; nobody is asked about them."
     )
 
 
@@ -5229,7 +5236,51 @@ def _tried(plan, key, n=1):
         tries[key] = tries.get(key, 0) + n
 
 
-def _answer(plan, reached, decided, before=None, says=""):
+def _added(prior, reached, decided):
+    """The follow-on edits the graph added to the plan since ``prior`` (the
+    places it reached before this change): places a step provably breaks
+    through a compiler- or indexer-resolved link, each named once with the
+    step it follows from and the link that proves it. The agent does not
+    repeat them; only a different design takes one out."""
+    new = sorted(
+        (
+            r
+            for a, r in reached.items()
+            if r["auto"] == "suggested"
+            and a not in decided
+            and (prior.get(a) or {}).get("auto") != "suggested"
+        ),
+        key=lambda r: (sorted(r["steps"]), r["place"].file or "", r["place"].line or 0),
+    )
+    if not new:
+        return []
+    files = {r["place"].file for r in new}
+    lines = [
+        (
+            f"The graph added {len(new)} follow-on edit(s) in {len(files)} "
+            "file(s) to the plan: each breaks under a step, through a link the "
+            "compiler or indexer resolved, so it changes with that step. "
+            "Nothing to do: only a different design (another header, a "
+            "default) takes one out."
+        )
+    ]
+    lines += [
+        f"from {', '.join(sorted(r['steps']))}: {_evidence(r)}"
+        for r in new[:_ADDED_SHOWN]
+    ]
+    if len(new) > _ADDED_SHOWN:
+        lines.append(
+            f"... and {len(new) - _ADDED_SHOWN} more "
+            '(checkPlan(report=true, parts=["plan_places"]) lists them)'
+        )
+    return lines
+
+
+# Follow-on edits an answer names; the rest are counted.
+_ADDED_SHOWN = 20
+
+
+def _answer(plan, reached, decided, before=None, says="", prior=None):
     _note_reached(plan, reached)
     open_rows = list(_open(reached, decided).values())
     contradicted = _contradicted(reached, decided)
@@ -5238,10 +5289,10 @@ def _answer(plan, reached, decided, before=None, says=""):
         "says": says,
         "summary": _summary(plan, reached, decided)["text"],
     }
-    if before is not None:
-        new = [r for a, r in _open(reached, decided).items() if a not in before]
-        if new:
-            out["newly_reached"] = _reach(new)
+    if prior is not None:
+        added = _added(prior, reached, decided)
+        if added:
+            out["added"] = added
     if contradicted:
         # Answers stay in the conversation: a contradiction an earlier
         # answer named is counted, not repeated.
@@ -5263,9 +5314,7 @@ def _answer(plan, reached, decided, before=None, says=""):
         if clash:
             out["overlay_conflicts"] = clash
     out["open_count"] = len(open_rows)
-    out["next"] = _next(
-        open_rows, contradicted, before=before, unchecked=_unchecked(reached, decided)
-    )
+    out["next"] = _next(open_rows, contradicted, unchecked=_unchecked(reached, decided))
     # Where the plan stands after this change, as checkPlan would say it,
     # so the agent need not call checkPlan only to learn it.
     out["green"] = _green(plan, reached, decided)
@@ -5615,7 +5664,19 @@ async def _edit_plan(
         await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
-        out = _answer(record, reached, decided, before_open, says or "No step added.")
+        forgot = await _forget(record, before, reached, author)
+        if forgot:
+            decided = _decisions(record)
+        out = _answer(
+            record,
+            reached,
+            decided,
+            before_open,
+            says or "No step added.",
+            prior=before,
+        )
+        if forgot:
+            out["forgot"] = forgot
         held = _held(reached, [c["id"] for c in added])
         if held:
             out["held"] = held
@@ -5700,16 +5761,22 @@ async def _edit_plan(
         reached = _reached(record)
         await _uses(record, reached)
         named = ", ".join(removed)
+        dropped = _dropped(before, reached, decided, f"Removing {named}")
+        forgot = await _forget(record, before, reached, author)
+        if forgot:
+            decided = _decisions(record)
         out = _answer(
             record,
             reached,
             decided,
             before_open,
             f"Removed step{'s' if len(removed) > 1 else ''} {named}.",
+            prior=before,
         )
-        dropped = _dropped(before, reached, decided, f"Removing {named}")
         if dropped:
             out["dropped_from_plan"] = dropped
+        if forgot:
+            out["forgot"] = forgot
     elif kinds == ["decide"]:
         waiting = record.get("refused") or {}
         if waiting:
@@ -5954,10 +6021,17 @@ async def _edit_plan(
         await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
-        out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
         dropped = _dropped(before, reached, decided, f"Reverting {revert}")
+        forgot = await _forget(record, before, reached, author)
+        if forgot:
+            decided = _decisions(record)
+        out = _answer(
+            record, reached, decided, before_open, f"Reverted {revert}.", prior=before
+        )
         if dropped:
             out["dropped_from_plan"] = dropped
+        if forgot:
+            out["forgot"] = forgot
     if commit:
         out["commit"] = commit["commit_id"]
     if batch is not None and not batch.get("last"):
@@ -6086,18 +6160,12 @@ async def _check_plan(
         shown_stale = [a for a in stale if f"stale:{a}" not in seen["flags"]]
         out["since_last_check"] = (
             f"{len(shown_open)} newly open, {len(shown_flags)} newly contradicted, "
-            f"{len(shown_stale)} newly stale; {len(open_rows)} open in all"
-            + (
-                " (listed by earlier checks and answers; checkPlan(report=true) "
-                "lists everything)"
-                if len(open_rows) > len(shown_open)
-                else ""
-            )
+            f"{len(shown_stale)} newly stale; {len(open_rows)} open in all "
+            "(answer_now asks the next questions; checkPlan(report=true) "
+            "lists everything)"
         )
     hand, tests = _tests_apart(shown_open)
-    if shown_open and not report:
-        out["open"] = _reach(shown_open)
-    elif shown_open:
+    if shown_open and report:
         out["open_by_component"] = _components(shown_open)
         out["open"] = _by_file(hand)
         grouped = [r for r in hand if r.get("group") and r["kind"] == "retest"]
@@ -6510,7 +6578,11 @@ def _report_parts(out, full, parts, record=None):
             # each is named by its id and places.
             shown[key] = {
                 **value,
-                "first": [_owed_short(line) for line in value.get("first") or ()],
+                **(
+                    {"first": [_owed_short(line) for line in value["first"]]}
+                    if value.get("first")
+                    else {}
+                ),
             }
             given[key] = digest
         elif open_ and key in _REPORT_OWED:
@@ -6769,13 +6841,14 @@ def _dropped(before, after, decided, what):
     files = {r["place"].file for r in gone}
     head = (
         f"{what} takes {len(gone)} place(s) in {len(files)} file(s) out of the "
-        f"plan: {retest} drop to re-test, {len(gone) - retest} are no longer "
-        "reached. If any of them still change, add a step for them."
+        f"plan, with the follow-on edits the graph had added for it: {retest} "
+        f"drop to re-test, {len(gone) - retest} are no longer reached. If any "
+        "of them still change, add a step for them."
     )
     shown = sorted(gone, key=lambda r: (r["place"].file or "", r["place"].line or 0))
-    lines = [_evidence(r) for r in shown[:_SHOWN]]
-    if len(gone) > _SHOWN:
-        lines.append(f"... {len(gone) - _SHOWN} more")
+    lines = [_evidence(r) for r in shown[:_ASK_AT_ONCE]]
+    if len(gone) > _ASK_AT_ONCE:
+        lines.append(f"... {len(gone) - _ASK_AT_ONCE} more")
     return [head] + lines
 
 
