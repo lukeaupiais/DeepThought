@@ -6038,8 +6038,6 @@ _CHILD_KEYS = (
     "RETURN DISTINCT k.qualified_name AS column, k.name AS name "
     "ORDER BY name"
 )
-# How many such key columns one check walks at most.
-_CHILD_KEYS_WALKED = 12
 
 
 async def _loaded_rows(tx, seeds, repo_url, snapshot_id):
@@ -6058,11 +6056,14 @@ async def _loaded_rows(tx, seeds, repo_url, snapshot_id):
 
 
 async def _child_keys(tx, table, repo_url, snapshot_id):
-    """``[(column, name)]``: the keys of rows pointing at ``table``."""
+    """``[(column, name)]``: the keys of every row pointing at ``table``.
+    All of them: a cut by name would drop tables at random, and the
+    questions their readers raise are already bounded where they are asked
+    (one a reader past ``PEERS_ASKED`` places)."""
     rows = await _rows(
         tx, _CHILD_KEYS, table=table, repo_url=repo_url, snapshot_id=snapshot_id
     )
-    return [(r["column"], r["name"]) for r in rows[:_CHILD_KEYS_WALKED]]
+    return [(r["column"], r["name"]) for r in rows]
 
 
 async def _checked_data(tx, subject, seeds, repo_url, snapshot_id):
