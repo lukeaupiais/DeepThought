@@ -4035,6 +4035,32 @@ def _overlay(plan):
     return ov.entries(_changes(plan), session["edits"])
 
 
+def _read_ahead(record, given):
+    """Start reading what each of a call's steps reaches, side by side and
+    before the plan itself is read, so the steps of one call share its time
+    instead of each waiting for the one before. A step takes its read when
+    it is added; a step that turns out different reads afresh."""
+    earlier = _changes(record)
+    edits, normals = [], []
+    for edit in given:
+        try:
+            c = ov.normal(edit)
+        except (ValueError, KeyError, TypeError):
+            continue
+        if c["op"] == "add" and "uses" not in c:
+            continue
+        c.pop("replaces", None)
+        c["id"] = _new_id(record) if not normals else _bump(normals[-1]["id"], record)
+        normals.append(c)
+        try:
+            one = ov.session_edit(c, ov.proposed_names(earlier + normals))
+        except (ValueError, KeyError, TypeError):
+            continue
+        if one:
+            edits.append(one)
+    ps.read_ahead(record["service"], record["session_id"], edits)
+
+
 def _bump(ident, plan):
     """The id after ``ident`` that is still free."""
     n = int(ident[1:]) + 1
@@ -5217,6 +5243,8 @@ async def _edit_plan(
             raise ValueError("pass a step, remove_step, decide, document or revert")
     record = await _load(service, plan)
     session_id = record["session_id"]
+    if kinds == ["step"]:
+        _read_ahead(record, list(steps or []) + ([step] if step else []))
     await _refresh_holds(record)
     batch = record.get("_decide_batch") if kinds == ["decide"] else None
     if batch and "before" in batch:
