@@ -2996,6 +2996,23 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app.py is a file: name the declarations", refused)
         self.assertIn("top", refused)
         self.assertIn("use", refused)
+        # The file by the qualified name the graph's answers give it is the
+        # same file.
+        repo = names["top"].split("::", 1)[0]
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "modify",
+                    "aspect": "behaviour",
+                    "target": f"{repo}::app.py::file",
+                }
+            ],
+        )
+        self.assertIn(
+            "is a file: name the declarations", answer["not_added"][0]["error"]
+        )
         exported = await plan_loop.export_plan(self.service, plan)
         self.assertFalse(exported["steps"], exported)
         # Naming a part holds that declaration only; the rest of the file is
