@@ -46,6 +46,28 @@ class ShapeCompareTests(unittest.TestCase):
             ]
         )
 
+    def test_go_result_names_and_any_keep_the_shape(self):
+        # What callers receive and pass is the same: result names and the
+        # any alias of interface{} are not a shape change.
+        self.check(
+            [
+                (
+                    "func Process(r Req) (model.Book, bool, error)",
+                    "func Process(r Req) (book model.Book, fatal bool, err error)",
+                    "same",
+                ),
+                ("func F() error", "func F() (err error)", "same"),
+                ("func F() (a, b int)", "func F() (int, int)", "same"),
+                (
+                    "func F() (chan int, error)",
+                    "func F() (c chan int, err error)",
+                    "same",
+                ),
+                ("func F(m interface{}) int", "func F(m any) int", "same"),
+                ("func F() (int, error)", "func F() (n string, err error)", "changed"),
+            ]
+        )
+
     def test_python(self):
         self.check(
             [

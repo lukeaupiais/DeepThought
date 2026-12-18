@@ -126,6 +126,35 @@ def _param_types(params, go):
     return [tuple(x) for x in out]
 
 
+# Go words that begin a type, not a name.
+_GO_TYPE_WORDS = {"chan", "func", "map", "struct", "interface"}
+
+
+def _go_any(text):
+    return re.sub(r"\binterface\{\}", "any", text)
+
+
+def _go_result(result):
+    """A Go result as the types callers receive: names left out (a result
+    list is all named or all unnamed), ``interface{}`` read as ``any``."""
+    result = _go_any(result)
+    if not (result.startswith("(") and result.endswith(")")):
+        return result
+    entries = _split_top(result[1:-1])
+    words = [e.split(None, 1) for e in entries]
+    named = any(
+        len(w) == 2
+        and re.fullmatch(r"[A-Za-z_]\w*", w[0])
+        and w[0] not in _GO_TYPE_WORDS
+        for w in words
+    )
+    if named:
+        types = [kind for kind, _ in _param_types(entries, True)]
+    else:
+        types = entries
+    return ",".join(_norm(t or "") for t in types)
+
+
 def compare(old, new):
     """``("same" | "compatible" | "changed" | "renamed" | "unknown", why)``:
     how the header ``new`` differs from ``old`` for the code that uses it."""
@@ -138,9 +167,14 @@ def compare(old, new):
     pa = [_norm(p) for p in _split_top(a[1])]
     pb = [_norm(p) for p in _split_top(b[1])]
     ra, rb = _norm(a[2]), _norm(b[2])
+    go = _go(a[0])
+    if go:
+        # Go: ``any`` is ``interface{}``, and a result's names do not
+        # change what callers receive.
+        pa, pb = [_go_any(p) for p in pa], [_go_any(p) for p in pb]
+        ra, rb = _go_result(ra), _go_result(rb)
     if pa == pb and ra == rb:
         return "same", "same parameters and result"
-    go = _go(a[0])
     params_same = pa == pb or (
         len(pa) == len(pb)
         and _positional(a[0])
@@ -282,7 +316,8 @@ def _body(header):
                 depth += 1
             elif header[i] in _CLOSE and not (
                 # The ``>`` of an arrow (``=>``, ``->``) closes nothing.
-                header[i] == ">" and header[i - 1] in "=-"
+                header[i] == ">"
+                and header[i - 1] in "=-"
             ):
                 depth -= 1
                 if depth == 0:
