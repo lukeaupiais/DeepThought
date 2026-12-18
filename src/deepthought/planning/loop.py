@@ -868,6 +868,65 @@ _ENTRY_EFFECTS = (
 )
 
 
+# One row per route a handler serves: a file registering several routes
+# (handlers written in place) is entered at each route's line, past the
+# checks that route's own middleware runs.
+_APPLIED_ENTRY = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (d)-[k:HANDLES|CONSUMES]->(c:Contract) "
+    "WHERE NOT d:File OR (k.middleware IS NOT NULL "
+    "AND any(m IN k.middleware WHERE m IN $checks)) "
+    "WITH d, k, c "
+    "RETURN elementId(d) AS id, coalesce(d.file_path, d.path) AS file, "
+    "CASE WHEN d:File THEN c.name ELSE d.name END AS name, d.kind AS kind, "
+    "CASE WHEN d:File THEN k.line ELSE d.start_line END AS line, "
+    "collect(DISTINCT c.name) AS serves"
+)
+
+
+async def _applied_entries(plan, ids):
+    """The handlers the checks ``ids`` are applied to rather than called
+    from (``blast_radius._guard_decorated``, ``_guard_middleware``,
+    ``_guard_wrapped``), as origin rows of the input they take."""
+    repo, snap = plan["repo_url"], plan["snapshot_id"]
+
+    async def read(tx):
+        found = set(await br._guard_decorated(tx, ids, repo, snap))
+        found |= set(await br._guard_middleware(tx, ids, repo, snap))
+        found |= set(await br._guard_wrapped(tx, ids, repo, snap))
+        if not found:
+            return []
+        checks = [
+            r["name"]
+            for r in await br._rows(
+                tx,
+                "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
+                "RETURN g.qualified_name AS name",
+                ids=list(ids),
+            )
+        ]
+        return await br._rows(
+            tx,
+            _APPLIED_ENTRY,
+            ids=sorted(found),
+            checks=checks,
+            repo_url=repo,
+            snapshot_id=snap,
+        )
+
+    rows = await br._in_read(plan["service"], 20, read)
+    return [
+        {
+            **r,
+            "origin": st.ORIGIN_SERVES,
+            "origin_rank": 0,
+            "changed_with": 0,
+        }
+        for r in rows
+        if r.get("file")
+    ]
+
+
 async def _lost_checks(plan, session):
     """Where outside input reaches a check a step removes or changes. A step
     on code that checks what it is given today (``checked_before``: a
@@ -926,6 +985,17 @@ async def _lost_checks_of(plan, session):
             if r["origin"] == st.ORIGIN_SERVES
             and not r["origin_rank"]
             and r.get("file")
+            and not ps._is_test(r["file"])
+        ]
+        # A check applied to handlers (decorator, route middleware, a
+        # wrapper or one registered beside them) is run by the framework,
+        # not called: the handlers it is applied to are where input comes
+        # in past it.
+        known = {r["id"] for r in entries}
+        entries += [
+            r
+            for r in await _applied_entries(plan, ids)
+            if (r["id"] not in known or r.get("kind") is None)
             and not ps._is_test(r["file"])
         ]
         if not entries:
@@ -5494,7 +5564,7 @@ async def _lost_check_evidence(record, places, before, checked_by, found):
     missing = []
     for a in places:
         place = before[a]["place"]
-        ok, why = await br.check_on_path(
+        ok, why, facts = await br.check_on_path(
             record["service"],
             checked_by,
             place.file,
@@ -5503,6 +5573,27 @@ async def _lost_check_evidence(record, places, before, checked_by, found):
             snapshot_id=record["snapshot_id"],
             lost=lost,
         )
+        weakened = {
+            ident
+            for c in _changes(record)
+            if c["id"] in (before[a].get("weakened_by") or ())
+            for ident in (session["edits"].get(c["id"]) or {}).get("checked_before")
+            or ()
+        }
+        if ok and facts["called"] and facts["entry"] and weakened:
+            # A check called on the path must be handed what the lost one
+            # was: every value the entry gave it, not other input.
+            unchecked = await _values_left(
+                record, facts["entry"], sorted(weakened), facts["ids"]
+            )
+            if unchecked:
+                ok = False
+                why = (
+                    f"{_short_name(checked_by)} is not given what the changed "
+                    "check was "
+                    f"here ({'; '.join(unchecked[:3])})"
+                )
+        why = why.replace(checked_by, _short_name(checked_by))
         if ok:
             found[a] = why
         else:
@@ -5516,6 +5607,84 @@ async def _lost_check_evidence(record, places, before, checked_by, found):
             'there with a step (verdict="change", covered_by=that step)'
         )
     return None
+
+
+def _short_name(name):
+    """A declaration's own name from its qualified name
+    (``repo::file::name::hash``), or the name as given."""
+    parts = str(name).split("::")
+    return parts[2] if len(parts) > 2 else str(name)
+
+
+_CALL_POSITIONS = (
+    "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
+    "MATCH (d)-[k:CALLS]->(x) WHERE d.repo_url = $repo_url "
+    "AND d.snapshot_id = $snapshot_id RETURN DISTINCT k.passes AS passes"
+)
+_FIELDS_ON = (
+    "MATCH (e) WHERE elementId(e) = $entry "
+    "MATCH (e)-[r:READS_FIELD]->(f) "
+    "WHERE any(n IN coalesce(r.lines, [r.line]) WHERE n IN $lines) "
+    "RETURN DISTINCT elementId(f) AS id, f.name AS name"
+)
+
+
+async def _input_values(plan, ids, entry):
+    """What of the input coming in at ``entry`` each argument of the checks
+    ``ids`` is given: per argument position, ``(params, fields)``, the
+    entry's parameters the value comes from and the fields the entry reads
+    on the lines it is made on (``statements.origins``)."""
+    service = plan["service"]
+    scope = {"repo_url": plan["repo_url"], "snapshot_id": plan["snapshot_id"]}
+    out = {}
+    async with service.driver.session(
+        database=service.database, default_access_mode="READ"
+    ) as s:
+        positions = set()
+        result = await s.run(_CALL_POSITIONS, ids=list(ids), **scope)
+        for r in await result.data():
+            positions |= {int(p) for p in r["passes"] or () if str(p).isdigit()}
+        for at in sorted(positions):
+            traced = await st.origins(
+                s, ids, {at}, plan["repo_url"], plan["snapshot_id"]
+            )
+            got = [
+                e
+                for e in traced["entries"]
+                if e["id"] == entry and e["origin"] == st.ORIGIN_SERVES
+            ]
+            params = {p for e in got for p in e.get("params") or ()}
+            lines = sorted({n for e in got for n in e.get("lines") or ()})
+            if not params:
+                continue
+            result = await s.run(_FIELDS_ON, entry=entry, lines=lines)
+            fields = {r["id"]: r["name"] for r in await result.data()}
+            out[at] = (params, fields)
+    return out
+
+
+async def _values_left(plan, entry, lost, named):
+    """The values the entry hands the checks ``lost`` that the checks
+    ``named`` are not handed, by name: a value counts as handed when the
+    named check gets the same parameter of the entry, whole or by a field
+    the lost check got."""
+    lost_values = await _input_values(plan, lost, entry)
+    if not lost_values:
+        return []
+    named_values = list((await _input_values(plan, named, entry)).values())
+    left = []
+    for params, fields in lost_values.values():
+        if any(
+            params & p and (not f or (fields and set(fields) & set(f)))
+            for p, f in named_values
+        ):
+            continue
+        left.append(
+            ", ".join(sorted(fields.values()))
+            if fields
+            else "parameter " + ", ".join(str(p) for p in sorted(params, key=str))
+        )
+    return list(dict.fromkeys(left))
 
 
 async def _decide_each(
