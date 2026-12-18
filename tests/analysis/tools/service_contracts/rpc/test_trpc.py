@@ -88,6 +88,22 @@ export function Posts() {
 @unittest.skipUnless(READY, "tree-sitter TypeScript grammar is not installed")
 @needs_typescript
 class TrpcTest(unittest.TestCase):
+    def test_hoisted_server_dependency(self):
+        """A workspace package whose manifest lists nothing still imports what
+        the workspace root installs, so its routers are still found."""
+        files = dict(FILES)
+        files["package.json"] = files.pop("packages/api/package.json")
+        files["packages/api/package.json"] = '{"name": "api"}'
+        with tempfile.TemporaryDirectory() as directory:
+            for path, text in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(text)
+            tool = ServiceContractTool(Path(directory))
+            asyncio.run(tool.analyze("r", scip_indexes=[]))
+        paths = sorted(r.path for r in tool.last_facts[1] if r.framework == "trpc")
+        self.assertIn("/api/trpc/post.byId", paths)
+        self.assertEqual(len(paths), 5)
+
     def test_procedures_and_calls(self):
         with tempfile.TemporaryDirectory() as directory:
             for path, text in FILES.items():
