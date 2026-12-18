@@ -104,6 +104,25 @@ class PyrightDefinitionsTests(unittest.TestCase):
         self.assertTrue(builtin)
         self.assertTrue(all(file is None for file, _, _ in builtin))
 
+    def test_questions_asked_ahead_get_the_answers_asked_one_by_one(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "a.py").write_text("class A:\n    def run(self): pass\n")
+        (root / "b.py").write_text(
+            "from a import A\nx = A()\nx.run()\nlen([])\nmissing()\n"
+        )
+        positions = [("b.py", 2, 4), ("b.py", 3, 2), ("b.py", 4, 0), ("b.py", 5, 0)]
+        with PyrightDefinitions(root) as pyright:
+            one_by_one = [pyright.definitions(*p) for p in positions]
+        with PyrightDefinitions(root) as pyright:
+            pyright.ask_ahead(positions + positions[:1])
+            ahead = [pyright.definitions(*p) for p in positions]
+            # An answer is given once; asked again, pyright is asked again.
+            again = pyright.definitions(*positions[0])
+        self.assertEqual(ahead, one_by_one)
+        self.assertEqual(again, one_by_one[0])
+        self.assertEqual(one_by_one[0], [("a.py", 1, 6)])
+
 
 if __name__ == "__main__":
     unittest.main()
