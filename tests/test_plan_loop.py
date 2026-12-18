@@ -2098,12 +2098,33 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="a step changes it",
         )
         self.assertIn("not_decided", refused)
+        # A change answer names the step that refuses the input there now:
+        # the reason alone, or the step removing the check, is not one.
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="change",
+            reason="patch checks the body length itself",
+        )
+        self.assertIn("needs covered_by", refused.get("not_decided", ""))
+        # Step ids count up in a plan: e1 removes the check, e2 changes patch.
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="change",
+            reason="the removal handles it",
+            covered_by="e1",
+        )
+        self.assertIn("needs covered_by", refused.get("not_decided", ""))
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[anchor],
             verdict="change",
             reason="patch checks the body length itself",
+            covered_by="e2",
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn(" patch: ", "\n".join(report.get("unchecked_inputs") or ()))
@@ -2200,6 +2221,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             line,
         )
         self.assertNotIn("len(self.body)", line)
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[line.split(" ")[0]],
+            verdict="change",
+            reason="the route still checks the body",
+        )
+        self.assertIn("not valid_file(self.file)", refused.get("not_decided", ""))
 
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
