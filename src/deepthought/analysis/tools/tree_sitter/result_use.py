@@ -807,6 +807,119 @@ def stops_its_caller(path, source_code):
     return False
 
 
+def _go_error_return(node, content):
+    """Whether ``node`` is a Go ``return`` handing its caller an error: the
+    function's declared results end in ``error`` and the last value is not
+    ``nil``, whether the error is new or one a call gave it."""
+    if node.type != "return_statement":
+        return False
+    func = node.parent
+    while func is not None and func.type not in _GO_FUNCTIONS:
+        func = func.parent
+    result = func.child_by_field_name("result") if func is not None else None
+    if result is None:
+        return False
+    declared = content[result.start_byte : result.end_byte].strip(b"() \t\n")
+    if not declared.split(b",")[-1].strip().endswith(b"error"):
+        return False
+    values = node.named_children[-1] if node.named_children else None
+    if values is not None and values.type == "expression_list":
+        values = values.named_children[-1] if values.named_children else None
+    return values is not None and content[values.start_byte : values.end_byte] not in (
+        _NOTHING
+    )
+
+
+def _branch_test(branch, content):
+    """The test an if takes ``branch`` on, as written on one line: the
+    condition (with a Go initializer before it) for its consequence, the
+    same negated for its alternative, or None for any other node."""
+    holder = branch.parent
+    if holder is None or holder.type not in _IFS:
+        return None
+    condition = holder.child_by_field_name("condition")
+    if condition is None:
+        return None
+    text = _statement_text(condition, content)
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    start = holder.child_by_field_name("initializer")
+    if start is not None:
+        text = _statement_text(start, content) + "; " + text
+    if holder.child_by_field_name("alternative") == branch:
+        return f"not ({text})"
+    if holder.child_by_field_name("consequence") == branch:
+        return text
+    return None
+
+
+def refusal_conditions(path, source_code):
+    """When a declaration refuses its caller, read from its code: for each
+    place it raises, throws, panics, fails an assertion or (Go) returns an
+    error, the tests of the ifs it sits in, outermost first, joined with
+    `` > `` (an assertion adds its own test). Failures passed on from a
+    call count too: dropping the branch that hands one back lets in what
+    the call refused. Places that stop on no test are left out (nothing
+    decides there). Each condition once, in the order the code has them;
+    ``None`` when the language has no grammar."""
+    tree, content = _tree(path, source_code)
+    if tree is None:
+        return None
+    go = (path or "").endswith(".go")
+    found = []
+    for node in sorted(_walk_nodes(tree.root_node), key=lambda n: n.start_byte):
+        if not _stops(node, content) and not (go and _go_error_return(node, content)):
+            continue
+        tests = []
+        if node.type == "assert_statement" and node.named_children:
+            tests.append(_statement_text(node.named_children[0], content))
+        child, up = node, node.parent
+        while up is not None and up.type not in _FUNCTIONS | _GO_FUNCTIONS:
+            test = _branch_test(child, content)
+            if test is not None:
+                tests.append(test)
+            child, up = up, up.parent
+        if not tests:
+            continue
+        text = (
+            " > ".join(reversed(tests))
+            if node.type != "assert_statement"
+            else (" > ".join(list(reversed(tests[1:])) + tests[:1]))
+        )
+        if text not in found:
+            found.append(text)
+    return found
+
+
+def declaration_text(path, file_text, name, like=None):
+    """The text of the function or method called ``name`` (its last dotted
+    part) in a file's text, from the line it starts on: of several, the
+    one whose text is closest to ``like`` (the declaration as indexed).
+    None when the file declares none or its language has no grammar."""
+    from difflib import SequenceMatcher
+
+    tree, content = _tree(path, file_text)
+    if tree is None:
+        return None
+    short = (name or "").rpartition(".")[2].encode()
+    found = []
+    for node in _walk_nodes(tree.root_node):
+        if node.type not in _FUNCTIONS | _GO_FUNCTIONS:
+            continue
+        holder = node.child_by_field_name("name")
+        if holder is None and node.parent is not None:
+            # A function held by a name (``const f = () => ...``, a class
+            # field holding one) is called by that name.
+            holder = node.parent.child_by_field_name("name")
+        if holder is None or content[holder.start_byte : holder.end_byte] != short:
+            continue
+        start = content.rfind(b"\n", 0, node.start_byte) + 1
+        found.append(content[start : node.end_byte].decode(errors="replace"))
+    if len(found) > 1 and like:
+        found.sort(key=lambda t: -SequenceMatcher(None, t, like).ratio())
+    return found[0] if found else None
+
+
 def _in_condition(node):
     """Whether ``node`` (a call, or a name holding its value) decides a
     branch: it is, or is inside an expression that is, the condition of an

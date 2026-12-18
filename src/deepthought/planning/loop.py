@@ -534,6 +534,9 @@ async def _refresh_holds(plan):
     key = _overlay_key(plan, items)
     cached = plan.get("holds") or {}
     if cached.get("key") == key:
+        # What the steps say is read again on its own key: the working copy
+        # of a changed check may have moved.
+        await _refresh_stated(plan)
         return
     rows = []
     if items:
@@ -668,7 +671,12 @@ async def _refresh_stated(plan):
         for c in _changes(plan)
     ]
     key = json.dumps(
-        [plan["snapshot_id"], [[i, x, ids] for i, x, ids in wanted], lost],
+        [
+            plan["snapshot_id"],
+            [[i, x, ids] for i, x, ids in wanted],
+            lost,
+            _working_stamps(plan, [c for c, _, ids, _ in lost if ids]),
+        ],
         sort_keys=True,
         default=str,
     )
@@ -915,6 +923,7 @@ async def _lost_checks_of(plan, session):
         }
         what = f"{check}({', '.join(values[:3])})" if values else check
         gone = c.get("op") == "remove"
+        refuses, dropped = await _refusals(plan, facts)
         flag = "unchecked" if len(entries) <= PEERS_ASKED else None
         statement = {
             "kind": "failure",
@@ -937,8 +946,22 @@ async def _lost_checks_of(plan, session):
                 + ", ".join(r["serves"][:3])
                 + (f" and {len(r['serves']) - 3} more" if len(r["serves"]) > 3 else "")
             )
-            if gone:
+            if dropped:
+                said = (
+                    f"takes input {serves} and {does} after {what}; {check} "
+                    f"refused it when {'; '.join(dropped[:3])}, and the "
+                    "working copy no longer does: name the step that refuses "
+                    "that here now, or why nothing should"
+                )
+            elif gone:
                 said = f"takes input {serves} and now {does} without {what}"
+            elif refuses:
+                said = (
+                    f"takes input {serves} and {does} after {what}, the only "
+                    f"check on this path; {check} refuses it when "
+                    f"{'; '.join(refuses[:3])}: whatever the step drops of "
+                    "that, nothing here refuses"
+                )
             else:
                 said = (
                     f"takes input {serves} and {does} after {what}, the only "
@@ -956,9 +979,65 @@ async def _lost_checks_of(plan, session):
                     "changed_with": r.get("changed_with", 0),
                     "use": said,
                     "asked": flag,
+                    "dropped": dropped,
                 }
             )
     return rows
+
+
+def _working_stamps(plan, step_ids):
+    """When the working copy's files of the steps ``step_ids`` target last
+    changed: what a changed check still refuses is read from them
+    (``_refusals``), so an edit there is read again."""
+    workspace = getattr(plan["service"], "workspace", None)
+    if not workspace or not step_ids:
+        return []
+    steps = _steps(plan)
+    stamps = []
+    for ident in step_ids:
+        target = str((steps.get(ident) or {}).get("target") or "")
+        # ``file:Name`` or a qualified name (``repo::file::Name::digest``).
+        file = target.split("::")[1] if "::" in target else target.partition(":")[0]
+        try:
+            stat = (Path(workspace) / file).stat()
+        except (OSError, ValueError):
+            continue
+        stamps.append([file, stat.st_mtime_ns, stat.st_size])
+    return stamps
+
+
+async def _refusals(plan, facts):
+    """``(refuses, dropped)`` for the checks a step changes: when each
+    refuses its caller as indexed (``result_use.refusal_conditions``), and
+    which of those the working copy (the code being written, where the
+    server has one) no longer has. A check whose refusals all stand but
+    whose lines are gone names the lines it lost instead."""
+    workspace = getattr(plan["service"], "workspace", None)
+    refuses, dropped = [], []
+    for f in facts:
+        file, code = f.get("file"), f.get("code") or ""
+        before = result_use_mod.refusal_conditions(file, code) or []
+        refuses += [t for t in before if t not in refuses]
+        if not workspace or not file:
+            continue
+        try:
+            text = await asyncio.to_thread(
+                (Path(workspace) / file).read_text, errors="replace"
+            )
+        except OSError:
+            continue
+        now = result_use_mod.declaration_text(file, text, f.get("name"), code)
+        after = result_use_mod.refusal_conditions(file, now or "") or []
+        lost = [t for t in before if t not in after]
+        if not lost and now is not None:
+            kept = {" ".join(line.split()) for line in now.splitlines()}
+            lost = [
+                " ".join(line.split())
+                for line in code.splitlines()
+                if "(" in line and " ".join(line.split()) not in kept
+            ][:3]
+        dropped += [t for t in lost if t not in dropped]
+    return refuses, dropped
 
 
 # Functions reading a key column of rows that point at the checked rows,

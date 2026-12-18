@@ -526,3 +526,87 @@ class GoErrorRefusalTests(unittest.TestCase):
                 "func F(n int) int {\n\tif n > 1 {\n\t\treturn g(n)\n\t}\n\treturn 0\n}"
             )
         )
+
+
+class RefusalConditionsTests(unittest.TestCase):
+    """When a check refuses its caller, as the tests of the ifs each
+    refusal sits in, read the same way in every grammar."""
+
+    def test_go_returns_of_an_error_name_their_ifs_outermost_first(self):
+        code = (
+            "func (b *Block) validate() error {\n"
+            '\tif b.ID == "" {\n'
+            "\t\treturn ErrNoID\n"
+            "\t}\n"
+            '\tif id, ok := b.Fields["file"].(string); ok && id != "" {\n'
+            "\t\tif err := CheckID(id); err != nil {\n"
+            "\t\t\treturn err\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\treturn nil\n"
+            "}"
+        )
+        self.assertEqual(
+            ru.refusal_conditions("a.go", code),
+            [
+                'b.ID == ""',
+                'id, ok := b.Fields["file"].(string); ok && id != "" > '
+                "err := CheckID(id); err != nil",
+            ],
+        )
+
+    def test_python_raises_else_branches_and_assertions(self):
+        code = (
+            "    def check(self, x):\n"
+            "        if not x.id:\n"
+            "            raise ValueError('id')\n"
+            "        if x.kind == 'a':\n"
+            "            pass\n"
+            "        else:\n"
+            "            raise ValueError('kind')\n"
+            "        assert x.size < 10\n"
+        )
+        self.assertEqual(
+            ru.refusal_conditions("a.py", code),
+            ["not x.id", "not (x.kind == 'a')", "x.size < 10"],
+        )
+
+    def test_typescript_and_javascript_throws(self):
+        self.assertEqual(
+            ru.refusal_conditions(
+                "a.ts",
+                "  validate(x: Foo) {\n"
+                "    if (!isValid(x.fileId)) { throw new Error('bad') }\n"
+                "    throw new Error('always')\n"
+                "  }",
+            ),
+            ["!isValid(x.fileId)"],
+        )
+        self.assertEqual(
+            ru.refusal_conditions(
+                "a.js", "function f(a) { if (a.b) { if (a.c > 2) throw new E() } }"
+            ),
+            ["a.b > a.c > 2"],
+        )
+
+    def test_a_declaration_is_found_by_name_in_a_file(self):
+        method = "func (b *Block) validate() error {\n\treturn nil\n}"
+        text = "package m\n\n" + method + "\n\nfunc other() error { return nil }\n"
+        self.assertEqual(
+            ru.declaration_text("a.go", text, "Block.validate", method), method
+        )
+        self.assertEqual(
+            ru.declaration_text(
+                "a.ts",
+                "class A {\n  run() { return 1 }\n}\nconst g = (y) => { if (y) throw 2 }\n",
+                "g",
+            ),
+            "const g = (y) => { if (y) throw 2 }",
+        )
+        self.assertEqual(
+            ru.declaration_text(
+                "a.py", "class A:\n    def check(self):\n        raise X\n", "A.check"
+            ),
+            "    def check(self):\n        raise X",
+        )
+        self.assertIsNone(ru.declaration_text("a.py", "x = 1\n", "check"))
