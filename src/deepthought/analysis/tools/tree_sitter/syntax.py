@@ -4647,7 +4647,7 @@ def _value_from(node, content, caller_line, cache):
 
 
 def argument_parameters(
-    path, source_code, call_row, callee, positions, answering_rows=()
+    path, source_code, call_row, callee, positions, answering_rows=(), called_on=False
 ):
     """Where the arguments a function's call gives come from, read from its
     own text ``source_code`` (``path`` names its language): of the call to
@@ -4661,7 +4661,10 @@ def argument_parameters(
     Values taken from the result of a call on ``answering_rows`` (code that
     answers with values of its own, not what it is handed) are not
     followed into what that call was given. None when the call or the
-    function is not found."""
+    function is not found. With ``called_on``, what the call is made on is
+    read as well: ``"S"`` when it is the function's own object (a method
+    calling another on itself), else the parameters it takes its value
+    from, as for an argument."""
     from ..scip.indexers import LANGUAGE_SUFFIXES
     from .text_check import _parser
 
@@ -4751,6 +4754,19 @@ def argument_parameters(
                             found.add(token[1:])
             if not keyword:
                 position += 1
+        on = _call_receiver(call) if called_on else None
+        for name in _value_names(on, content, sources.scope) if on is not None else ():
+            base = name.split(".")[0]
+            if base in own:
+                # Its own object when called on it whole. A field of it (a
+                # client, a store it holds) was set by whatever made the
+                # object, not handed to this call: not followed.
+                if name == base:
+                    found.add("S")
+                continue
+            for token in sources.of(name):
+                if isinstance(token, str) and token.startswith("p"):
+                    found.add(token[1:])
         return {int(t) if t.isdigit() else t for t in found}
     finally:
         _ANSWERING_ROWS.reset(rows)
