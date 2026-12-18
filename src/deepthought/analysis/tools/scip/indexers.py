@@ -434,6 +434,11 @@ def python_path(workspace, base):
     return own + [r for r in python_source_roots(workspace) if r not in own]
 
 
+# Loaded into every scip-python run: drops the indexer's second whole-program
+# type check, which the index does not read (see the file).
+SCIP_PYTHON_PRELOAD = Path(__file__).with_name("native") / "scip_python.js"
+
+
 def _environment(
     spec, root, environ, platform=None, dependencies=None, base=None, tags=()
 ):
@@ -448,6 +453,11 @@ def _environment(
             env.pop("VIRTUAL_ENV", None)
             env["PYTHONNOUSERSITE"] = "1"
         env["PYTHONPATH"] = os.pathsep.join(roots)
+        env["NODE_OPTIONS"] = " ".join(
+            filter(
+                None, [env.get("NODE_OPTIONS"), f'--require "{SCIP_PYTHON_PRELOAD}"']
+            )
+        )
     if spec.name == "scip-go":
         env.update(_go_environment(platform or GO_PLATFORM, tags))
         if dependencies is not None:
