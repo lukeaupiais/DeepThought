@@ -26,6 +26,7 @@ usual configuration (``PIP_INDEX_URL``,
 ``PIP_FIND_LINKS``, ``PIP_NO_INDEX``), so an offline mirror works unchanged.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import configparser
 import json
 import os
@@ -733,6 +734,10 @@ def _keep_environment(slot, site, outcome):
         shutil.rmtree(staged, ignore_errors=True)
 
 
+# How many requirements are checked for wheels at once (``_install``).
+WHEEL_CHECKS = 8
+
+
 def _install(requirements, site, outcome, env, timeout):
     """Install ``requirements`` into ``site`` and fill ``outcome``."""
 
@@ -775,24 +780,35 @@ def _install(requirements, site, outcome, env, timeout):
         outcome["detail"] = (
             "pip timed out" if result is None else (result.stderr or "")[-2000:]
         )
-        for requirement in requirements:
-            alone = pip("install", "--dry-run", "--only-binary", ":all:", requirement)
-            if alone is None or alone.returncode:
-                # Its own wheel may still exist when a dependency has none
-                # (instana needs fysom, a source-only package): its source
-                # is what the indexer reads, so it is installed on its own.
-                own = pip(
-                    "install",
-                    "--dry-run",
-                    "--only-binary",
-                    ":all:",
-                    "--no-deps",
-                    requirement,
-                )
-                if own is None or own.returncode:
-                    outcome["failed"].append(requirement)
-                else:
-                    outcome["without_dependencies"].append(requirement)
+
+        def alone(requirement):
+            """None when ``requirement`` installs from wheels alone, else
+            "failed" or "without_dependencies"."""
+            tried = pip("install", "--dry-run", "--only-binary", ":all:", requirement)
+            if tried is not None and not tried.returncode:
+                return None
+            # Its own wheel may still exist when a dependency has none
+            # (instana needs fysom, a source-only package): its source
+            # is what the indexer reads, so it is installed on its own.
+            own = pip(
+                "install",
+                "--dry-run",
+                "--only-binary",
+                ":all:",
+                "--no-deps",
+                requirement,
+            )
+            if own is None or own.returncode:
+                return "failed"
+            return "without_dependencies"
+
+        # Each check is a pip of its own, mostly waiting on the package
+        # index: they run side by side, and are recorded in order.
+        with ThreadPoolExecutor(max_workers=WHEEL_CHECKS) as pool:
+            verdicts = list(pool.map(alone, requirements))
+        for requirement, verdict in zip(requirements, verdicts):
+            if verdict is not None:
+                outcome[verdict].append(requirement)
         # The rest are installed together, so pip resolves them as one set
         # and a lockfile's pins stay the versions installed.
         rest = [
