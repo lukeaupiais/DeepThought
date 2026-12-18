@@ -64,7 +64,9 @@ from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
 from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from .tables import (
     GoType,
+    _of_file,
     _owner_at,
+    forget_definitions,
     _descendants,
     DJANGO_FOREIGN_KEYS,
     DJANGO_NO_COLUMN,
@@ -2114,6 +2116,7 @@ class DataContractTool(AnalysisTool):
         finally:
             # The per-file facts read serve the next run (a save).
             keep_file_facts()
+            forget_definitions()
 
     async def _analyze(
         self, repo_url, languages, file_patterns, skip_patterns, scip_indexes
@@ -3166,7 +3169,7 @@ class DataContractTool(AnalysisTool):
         )
 
         def django_keys(file, keyed, method):
-            owners = [d for d in result.definitions if d.file == file]
+            owners = list(_of_file(result.definitions, file))
             for key, name, sets, line, column in keyed.uses:
                 if (file, line, column) in django_sites:
                     continue
@@ -3448,7 +3451,7 @@ class DataContractTool(AnalysisTool):
         )
 
         def sa_keys(file, keys, model_id, method):
-            owners = [d for d in result.definitions if d.file == file]
+            owners = list(_of_file(result.definitions, file))
             for name, sets, line, column in keys:
                 column_target = sa_class_attrs(model_id).get(name)
                 if column_target is None or (file, line, column) in sa_sites:
@@ -6003,7 +6006,7 @@ class DataContractTool(AnalysisTool):
             keyed = typeorm_call_columns(
                 node, content, method, owner, typeorm_fields, manager, chain
             )
-            owners = [d for d in result.definitions if d.file == call.file]
+            owners = list(_of_file(result.definitions, call.file))
             for ent, name, sets, line, column in keyed.uses:
                 if (call.file, line, column) in typeorm_sites:
                     continue

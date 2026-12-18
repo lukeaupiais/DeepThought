@@ -2111,8 +2111,7 @@ def extract_java(tree, content, file, definitions, constants=None):
     package = _package(root, content)
     spans = {
         (d.line, d.column, d.end_line, d.end_column): d
-        for d in definitions
-        if d.file == file
+        for d in _of_file(definitions, file)
     }
     mappings, repositories = [], []
     for node, outer in _declarations(root):
@@ -2733,13 +2732,42 @@ def _keyword_arguments(call, content):
     return found
 
 
+# The definitions last asked about, grouped by file: (definitions, how many
+# there were, {file: [the file's definitions, in order]}).
+_BY_FILE = None
+# Lists at least this long are grouped.
+_GROUPED = 1000
+
+
+def _of_file(definitions, file):
+    """The definitions of ``file`` among ``definitions``, in order. Every
+    extractor runs once per file over the analysis's whole list, so the
+    list is grouped by file once, until another list (or a longer one) is
+    asked about."""
+    global _BY_FILE
+    if not isinstance(definitions, (list, tuple)) or len(definitions) < _GROUPED:
+        # A few definitions (often one file's own) are read as they are.
+        return [d for d in definitions if d.file == file]
+    held = _BY_FILE
+    if held is None or held[0] is not definitions or held[1] != len(definitions):
+        grouped = {}
+        for d in definitions:
+            grouped.setdefault(d.file, []).append(d)
+        held = _BY_FILE = (definitions, len(definitions), grouped)
+    return held[2].get(file, ())
+
+
+def forget_definitions():
+    """Let go of the definitions ``_of_file`` grouped."""
+    global _BY_FILE
+    _BY_FILE = None
+
+
 def _innermost(definitions, file, node):
     start = (node.start_point.row + 1, node.start_point.column)
     end = (node.end_point.row + 1, node.end_point.column)
     best = None
-    for d in definitions:
-        if d.file != file:
-            continue
+    for d in _of_file(definitions, file):
         if (d.line, d.column) <= start and end <= (d.end_line, d.end_column):
             size = (d.end_line - d.line, d.end_column - d.column)
             if best is None or size < best[0]:
@@ -2753,8 +2781,7 @@ def extract_django(tree, content, file, definitions):
     imports = _python_imports(root, content)
     spans = {
         (d.line, d.column, d.end_line, d.end_column): d
-        for d in definitions
-        if d.file == file
+        for d in _of_file(definitions, file)
     }
 
     def is_django(written):
@@ -3428,8 +3455,7 @@ def extract_sqlalchemy(tree, content, file, definitions):
     importing = any(_from_sqlalchemy(o) for o in (*imports.values(), *aliases.values()))
     spans = {
         (d.line, d.column, d.end_line, d.end_column): d
-        for d in definitions
-        if d.file == file
+        for d in _of_file(definitions, file)
     }
 
     def sqlalchemy_name(function):
@@ -6720,10 +6746,14 @@ def _sql_package(path):
 def _owner_at(definitions, file, line, column):
     """The innermost declaration of ``file`` holding (line, column)."""
     best = None
-    for d in definitions:
-        if d.file == file and (d.line, d.column) <= (line, column) <= (
-            d.end_line,
-            d.end_column,
+    for d in _of_file(definitions, file):
+        if (
+            (d.line, d.column)
+            <= (line, column)
+            <= (
+                d.end_line,
+                d.end_column,
+            )
         ):
             size = (d.end_line - d.line, d.end_column - d.column)
             if best is None or size < best[0]:
