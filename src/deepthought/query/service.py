@@ -680,7 +680,10 @@ class GraphQueryService:
         place, ``file:line``, names the parsed declaration whose name is on
         that line, or else the innermost one around it (never an indexer's
         definition node, which also covers parameters and locals). Several declared
-        on that line are ambiguous: a ValueError lists them."""
+        on that line are ambiguous: a ValueError lists them. One declaration
+        two readers recorded under one name (a class property holding a
+        function, as a field and as a method) is that declaration, its code:
+        the record covering the most lines."""
         place = _PLACE.fullmatch(subject)
         if place is None:
             return subject
@@ -693,7 +696,9 @@ class GraphQueryService:
             # Declarations named on the line start last of all around it.
             "WITH d, d.start_line = $line AS named "
             "ORDER BY d.start_line DESC, d.end_line, d.qualified_name "
-            "RETURN d.qualified_name AS qualified_name, named LIMIT $fetch_limit",
+            "RETURN d.qualified_name AS qualified_name, d.name AS name, "
+            "coalesce(d.end_line, d.start_line) - d.start_line AS span, named "
+            "LIMIT $fetch_limit",
             {"file": place["file"], "line": int(place["line"])},
             repo_url,
             snapshot_id,
@@ -703,7 +708,10 @@ class GraphQueryService:
         items = found["items"]
         if not items:
             raise ValueError("no declaration at " + subject)
-        named = [item["qualified_name"] for item in items if item["named"]]
+        on_line = [item for item in items if item["named"]]
+        if len({item["name"] for item in on_line}) == 1:
+            on_line = [max(on_line, key=lambda item: item["span"])]
+        named = [item["qualified_name"] for item in on_line]
         if len(named) > 1:
             raise ValueError(
                 "ambiguous place "
@@ -711,7 +719,7 @@ class GraphQueryService:
                 + ": several declarations are named on that line: "
                 + ", ".join(named)
             )
-        return items[0]["qualified_name"]
+        return named[0] if named else items[0]["qualified_name"]
 
     async def _read(self, *args, **kwargs):
         """``_read_once``, tried a second time when the database timed the
