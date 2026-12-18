@@ -185,22 +185,27 @@ class _Module:
 
 
 def _depends(root, file, package, cache):
+    """Whether ``file`` can import ``package``: a manifest of its folder or
+    any folder above lists it. Node looks for a package in the
+    ``node_modules`` of every folder up from the importing file, so a
+    workspace package listing nothing still imports what the workspace
+    root installs (hoisted dependencies)."""
     for directory in PurePosixPath(file).parents:
         key = directory.as_posix()
-        if key in cache:
-            return package in cache[key]
-        manifest = root / key / "package.json"
-        if manifest.is_file():
-            try:
-                data = json.loads(manifest.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                data = {}
+        if key not in cache:
+            manifest = root / key / "package.json"
             listed = set()
-            for field in ("dependencies", "devDependencies", "peerDependencies"):
-                if isinstance(data, dict) and isinstance(data.get(field), dict):
-                    listed.update(data[field])
+            if manifest.is_file():
+                try:
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    data = {}
+                for field in ("dependencies", "devDependencies", "peerDependencies"):
+                    if isinstance(data, dict) and isinstance(data.get(field), dict):
+                        listed.update(data[field])
             cache[key] = listed
-            return package in listed
+        if package in cache[key]:
+            return True
     return False
 
 
