@@ -1872,6 +1872,118 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("skips_check", report)
         self.assertNotIn("skips_check", report["green"])
 
+    async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
+        # Two routes hand what a request carries to a check, then store it;
+        # a third stores without it. A step changes the check and says
+        # nothing about failures: every route that relies on it is asked,
+        # each on its own, and a step only reaching it is no answer.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text);\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def validate(body):\n"
+                "    if len(body) > 100:\n"
+                "        raise ValueError(body)\n"
+                "\n"
+                "def save(body):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    conn.execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
+                "\n"
+                "def keep(body):\n"
+                "    validate(body)\n"
+                "    save(body)\n"
+                "\n"
+                '@app.post("/notes")\n'
+                "def create(body: str):\n"
+                "    keep(body)\n"
+                "\n"
+                '@app.put("/notes")\n'
+                "def update(body: str):\n"
+                "    keep(body)\n"
+                "\n"
+                '@app.post("/drafts")\n'
+                "def draft(body: str):\n"
+                "    save(body)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Let notes reference uploaded files",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["validate"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("unchecked_inputs") or ())
+        self.assertIn(" create", asked)
+        self.assertIn(" update", asked)
+        self.assertNotIn(" draft", asked)
+        self.assertIn("takes input from POST /notes", asked)
+        self.assertIn("stores it after validate(body)", asked)
+        self.assertIn("unchecked_inputs", report["green"])
+        anchor = next(
+            line.split(":")[0]
+            for line in report["unchecked_inputs"]
+            if " create" in line
+        )
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="covered",
+            reason="a step reaches it",
+        )
+        self.assertIn("not_decided", refused)
+        for line in report["unchecked_inputs"]:
+            await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                decide=[line.split(":")[0]],
+                verdict="not_same",
+                reason=f"the new check still refuses long bodies ({line[:12]})",
+            )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("unchecked_inputs", report)
+        # Removing the check says it is gone. The code calling it must
+        # change; the routes past it are asked what still checks.
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Drop the note length limit",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "remove", "target": names["validate"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("unchecked_inputs") or ())
+        self.assertIn("now stores it without validate(body)", asked)
+
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
         # answer no caller looks at: neither can stop anyone, so changing
