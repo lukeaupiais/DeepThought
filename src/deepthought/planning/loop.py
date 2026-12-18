@@ -309,6 +309,10 @@ def _reached(plan):
             if r.get("origin"):
                 row["origin_rank"] = r.get("origin_rank", 0)
                 row["changed_with"] = r.get("changed_with", 0)
+            if r.get("input_rank") is not None:
+                row["input_rank"] = min(
+                    row.get("input_rank", r["input_rank"]), r["input_rank"]
+                )
     # A grouped group names the tests that run its places.
     tests = {}
     for r in (plan.get("stated") or {}).get("rows") or ():
@@ -1449,6 +1453,7 @@ async def _missing_inputs_of(plan, session):
                         | {
                             "gives": f"build a new record without {name}: "
                             "the member is dropped here",
+                            "input_rank": 0,
                         }
                     )
                 elif handed is not None:
@@ -1459,6 +1464,7 @@ async def _missing_inputs_of(plan, session):
                         base
                         | {
                             "gives": f"pass no {name}",
+                            "input_rank": 1,
                             "lines": st.value_lines(r.get("value_from"), position),
                             "callee": r["callee"],
                         }
@@ -1474,7 +1480,10 @@ async def _missing_inputs_of(plan, session):
             else:
                 asked.append(
                     base
-                    | {"gives": f"hand on what gives {name}, which no caller gives"}
+                    | {
+                        "gives": f"hand on what gives {name}, which no caller gives",
+                        "input_rank": 3,
+                    }
                 )
         # A value that comes from a call is built there: the code it comes
         # from answers for every caller taking it, and code a step changes
@@ -1515,6 +1524,7 @@ async def _missing_inputs_of(plan, session):
                         "source": src[0]["source"],
                         "gives": f"take what gives {name} from {src[0]['name']}, "
                         f"which gives no {name}",
+                        "input_rank": 2,
                     }
                 )
         asked = kept
@@ -1546,6 +1556,8 @@ def _one_question_a_place(rows):
             out.append(r)
         elif r["statement"]["part"] not in kept["gives"]:
             kept["gives"] += f"; and {r['gives']}"
+            if "input_rank" in r:
+                kept["input_rank"] = min(kept.get("input_rank", 9), r["input_rank"])
     return out
 
 
@@ -3990,7 +4002,9 @@ def _stated_lines(rows):
     # Where outside input reaches a changed check unguarded comes first,
     # then where it passes a planned check on the way, then the rest.
     # Within a rank, entries history changed most often together with the
-    # plan's code come first.
+    # plan's code come first. A new input is lost most surely where a record
+    # is rebuilt without it, then where a call passes none, then where the
+    # value comes from code that gives none, then where it is only handed on.
     # Groups only reached because new code will use what they already use
     # (``peers``) come after the groups the change itself reaches; among
     # them, the fewest users first (a rarely used piece says more).
@@ -4001,6 +4015,7 @@ def _stated_lines(rows):
         by.items(),
         key=lambda kv: (
             min(r.get("origin_rank", 9) for r in kv[1]),
+            min(r.get("input_rank", 9) for r in kv[1]),
             only_peers(kv[1]),
             -max(r.get("changed_with", 0) for r in kv[1]),
             len(kv[1]) if only_peers(kv[1]) else -len(kv[1]),

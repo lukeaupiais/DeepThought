@@ -5024,6 +5024,18 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("page", sourced[0])
         self.assertIn("card", sourced[0])
         self.assertIn("pass no input", report["green"], report["green"])
+        # The surest losses are asked first: the record rebuilt without the
+        # member, then the calls passing none, then where the value comes
+        # from, then the code only handing it on.
+        order = [
+            next(i for i, x in enumerate(report["no_input"]) if word in x)
+            for word in ("build a new record", "pass no resolve", "from current_deps")
+        ]
+        handed = [
+            i for i, x in enumerate(report["no_input"]) if "which no caller gives" in x
+        ]
+        self.assertEqual(order, sorted(order), report["no_input"])
+        self.assertTrue(all(i > order[-1] for i in handed), report["no_input"])
         # Until each is answered the change is not done, and every report
         # gives the open questions whole again.
         self.assertTrue(report["done"].startswith("no:"), report["done"])
