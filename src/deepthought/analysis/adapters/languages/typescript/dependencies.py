@@ -1166,9 +1166,16 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
     if not configs:
         return []
     rows = _outputs(configs, environ, timeout)
-    if isinstance(rows, str):
-        return [{"config": None, "error": rows}]
     copy_root = copy.resolve()
+
+    def relative_error(text):
+        # The compiler names files by their path in the copy, a temporary
+        # directory: the receipt keeps them relative to the workspace, so
+        # it reads the same from run to run.
+        return text.replace(str(copy_root) + "/", "")
+
+    if isinstance(rows, str):
+        return [{"config": None, "error": relative_error(rows)}]
     # The directories each package's tsconfig.json, the project indexed,
     # searches recursively.
     walked = {
@@ -1184,7 +1191,12 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
         relative = package.relative_to(copy_root).as_posix()
         primary = Path(row["config"]).name == "tsconfig.json"
         if row["error"] and primary:
-            links.append({"config": f"{relative}/tsconfig.json", "error": row["error"]})
+            links.append(
+                {
+                    "config": f"{relative}/tsconfig.json",
+                    "error": relative_error(row["error"]),
+                }
+            )
         if not row["outDir"] or not row["rootDir"]:
             continue
         out, source = Path(row["outDir"]), Path(row["rootDir"])
