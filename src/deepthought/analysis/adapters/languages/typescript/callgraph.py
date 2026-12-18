@@ -138,7 +138,13 @@ def run_node(argv, *, env=None, sized=False, **options):
         if sized:
             env = jelly_environment(env)
             declare(_need(env))
-        return subprocess.run(argv, env=env, **options)
+        try:
+            return subprocess.run(argv, env=env, **options)
+        except subprocess.SubprocessError as error:
+            heap = node_heap_mb(os.environ if env is None else env)
+            if heap is not None:
+                error.add_note(f"Node heap limit {heap} MB")
+            raise
 
 
 def _need(env):
