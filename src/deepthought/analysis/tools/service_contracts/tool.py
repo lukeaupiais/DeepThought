@@ -34,6 +34,9 @@ from ..data_contracts.tables import (
 )
 from deepthought.analysis.adapters.languages.typescript import modules as ts_modules
 from deepthought.analysis.engine.reuse.file_facts import keep_file_facts
+from deepthought.analysis.tools.tree_sitter.tree_memo import (
+    forget as forget_tree_answers,
+)
 from deepthought.analysis.engine import grammar_gaps
 from deepthought.analysis.engine.orchestrator import (
     analyze_repository,
@@ -7559,6 +7562,8 @@ class ServiceContractTool(AnalysisTool):
             finally:
                 # The per-file facts read serve the next run (a save).
                 keep_file_facts()
+                # Answers worked out per tree hold the trees.
+                forget_tree_answers()
 
     async def _analyze(
         self, repo_url, languages, file_patterns, skip_patterns, scip_indexes=()

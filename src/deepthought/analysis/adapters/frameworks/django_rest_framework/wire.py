@@ -23,6 +23,7 @@ DRF and Django document them; repository classes through the index.
 """
 
 from deepthought.analysis.tools.service_contracts.contributions import WireNames
+from deepthought.analysis.tools.tree_sitter.tree_memo import declaration_on_row
 
 _DEPTH = 8
 _SERIALIZERS = "rest_framework.serializers"
@@ -32,18 +33,6 @@ _MODEL_FIELDS = "django.db.models"
 
 def _text(node, content):
     return content[node.start_byte : node.end_byte].decode(errors="replace")
-
-
-def _class(tree, line):
-    stack = [tree.root_node]
-    while stack:
-        node = stack.pop()
-        if node.type == "class_definition":
-            name = node.child_by_field_name("name")
-            if name is not None and name.start_point.row + 1 == line:
-                return node
-        stack.extend(reversed(node.named_children))
-    return None
 
 
 def _imports(root, content):
@@ -116,7 +105,7 @@ class _Place:
     def __init__(self, file, tree, content, line, resolve):
         self.file, self.tree, self.content = file, tree, content
         self.line, self.resolve = line, resolve
-        self.node = _class(tree, line)
+        self.node = declaration_on_row(tree, ("class_definition",), line - 1)
         self.imports = _imports(tree.root_node, content)
 
     def body(self):

@@ -7,23 +7,12 @@ not ``ClassVar`` ones. A name a serializer renames a field to (an alias)
 is not read: such a field is not linked."""
 
 from deepthought.analysis.tools.service_contracts.contributions import WireNames
-
-
-def _class(node, line):
-    stack = [node]
-    while stack:
-        node = stack.pop()
-        if node.type == "class_definition":
-            name = node.child_by_field_name("name")
-            if name is not None and name.start_point[0] == line:
-                return node
-        stack.extend(reversed(node.named_children))
-    return None
+from deepthought.analysis.tools.tree_sitter.tree_memo import declaration_on_row
 
 
 def members(tree, content, line, sending):
     """[(member, line, name)] of the class named on ``line``."""
-    node = _class(tree.root_node, line - 1)
+    node = declaration_on_row(tree, ("class_definition",), line - 1)
     body = None if node is None else node.child_by_field_name("body")
     found = []
     for statement in [] if body is None else body.named_children:
