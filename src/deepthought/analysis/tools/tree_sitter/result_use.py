@@ -583,7 +583,19 @@ def _tree(path, source_code):
     from .syntax import parse_source
 
     content = source_code.encode()
-    return parse_source(parser, language, suffix, content), content
+    tree = parse_source(parser, language, suffix, content)
+    if tree.root_node.has_error and language in ("typescript", "javascript"):
+        # A class member's text (``async load(id) { ... }``) is no program
+        # on its own: it is read inside a class body opened on its first
+        # row, so every row stays where it was.
+        member = _MEMBER_OPEN + content + b"\n}"
+        inside = parse_source(parser, language, suffix, member)
+        if not inside.root_node.has_error:
+            return inside, member
+    return tree, content
+
+
+_MEMBER_OPEN = b"class _ { "
 
 
 def _walk_nodes(node):
@@ -867,11 +879,25 @@ def _decorator_rows(root):
             if node.type == "decorated_definition":
                 inner = node.child_by_field_name("definition")
                 return inner.start_point[0] if inner is not None else 0
+            if _member_wrapper(node):
+                node = node.child_by_field_name("body")
+                continue
             node = children[0] if children and node.type in _WRAPPERS else None
             continue
         rest = next((c for c in children if c.type != "decorator"), None)
         return rest.start_point[0] if rest is not None else 0
     return 0
+
+
+def _member_wrapper(node):
+    """Whether ``node`` is the class body ``_tree`` reads a class member's
+    text in (``_MEMBER_OPEN``)."""
+    return (
+        node.type == "class_declaration"
+        and node.start_byte == 0
+        and node.text is not None
+        and node.text.startswith(_MEMBER_OPEN)
+    )
 
 
 # Nodes a declaration's text may be wrapped in (a module, a class body, an
