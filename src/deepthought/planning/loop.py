@@ -2787,6 +2787,64 @@ def _not_green(reached, decided):
     return out
 
 
+# How many open questions a result asks at once: a long list read in one
+# go is left unanswered; the next ones follow as these are answered.
+_ASK_AT_ONCE = 8
+# How much of a question's line a result repeats.
+_ASK_CHARS = 320
+
+
+def _answer_now(reached, decided):
+    """The open questions keeping the plan from green, first ones first:
+    ``{"open": n, "first": [line, ...], "how": ...}``, or None when none
+    is open. Questions come in the order green names them (places that must
+    change, checks lost, inputs not passed, rows read past the check), each
+    list ranked as its report part ranks it, so the few to answer next sit
+    at the top of every answer the plan gives, not at the end of a long
+    report."""
+    open_ = _open(reached, decided)
+    lines = [
+        _evidence(r)
+        for r in sorted(
+            (r for r in open_.values() if r["kind"] in _MUST and not r["place"].test),
+            key=lambda r: (r["place"].file or "", r["place"].line or 0),
+        )
+    ]
+    lines += _unchecked_lines(_unchecked(reached, decided))
+    for asked in (_no_input(open_.values()), _skips_check(open_.values())):
+        lines += _stated_lines([r for rs in asked.values() for r in rs])
+    if not lines:
+        return None
+    first = [_ask_line(str(x)) for x in lines[:_ASK_AT_ONCE]]
+    return {
+        "open": len(lines),
+        "first": first,
+        "how": (
+            "The plan is not green while these are open, and the change is "
+            "not done. Answer these now, each by its id (or file:line), in "
+            'one editPlan call: decide=[{"places": [id], "verdict": "change" '
+            'or "not_same", "reason": why}, ...], or a step where code '
+            "there changes"
+            + (
+                f"; the next {len(lines) - len(first)} follow in the next answer."
+                if len(lines) > len(first)
+                else "."
+            )
+        ),
+    }
+
+
+def _ask_line(line):
+    """A question cut to ``_ASK_CHARS``, keeping its id and the places it
+    asks about (``to decide: ...``) whole."""
+    if len(line) <= _ASK_CHARS:
+        return line
+    head, found, places = line.rpartition("to decide: ")
+    tail = found + places if found else ""
+    room = max(_ASK_CHARS - len(tail) - 5, 40)
+    return head[:room].rstrip() + " ... " + tail
+
+
 def _skips_check(rows):
     """``{group: [row]}``: open places where outside input gives the key
     of rows pointing at the rows a changed check guards (a foreign key the
@@ -5015,6 +5073,9 @@ def _answer(plan, reached, decided, before=None, says=""):
     # Where the plan stands after this change, as checkPlan would say it,
     # so the agent need not call checkPlan only to learn it.
     out["green"] = _green(plan, reached, decided)
+    now = _answer_now(reached, decided)
+    if now:
+        out["answer_now"] = now
     return out
 
 
@@ -5382,6 +5443,9 @@ async def _edit_plan(
         if waiting:
             out["phase"] = _phase_refine(waiting)
         out["green"] = _green(record, reached, decided)
+        now = _answer_now(reached, decided)
+        if now:
+            out["answer_now"] = now
         if added:
             ids = {c["id"] for c in added}
             broken = [
@@ -5848,6 +5912,9 @@ async def _check_plan(
             reached, decided, {i: _change(st) for i, st in _steps(record).items()}
         )
     out["next"] = _next(open_rows, contradicted, unchecked=_unchecked(reached, decided))
+    now = _answer_now(reached, decided)
+    if now:
+        out["answer_now"] = now
     if (answer or "").strip():
         answer, kept = _drafted(record, answer)
         if kept:
@@ -6101,6 +6168,7 @@ _REPORT_ALWAYS = (
     "plan",
     "summary",
     "green",
+    "answer_now",
     "phase",
     "same_work",
     "same_work_read",
@@ -6179,7 +6247,15 @@ def _report_parts(out, full, parts, record=None):
     open_ = str(out.get("green", "yes")) != "yes"
     for key, value in out.items():
         digest = json.dumps(value, sort_keys=True)
-        if open_ and key in _REPORT_OWED:
+        if key == "answer_now" and isinstance(value, dict):
+            # The questions are listed whole in their own parts below: here
+            # each is named by its id and places.
+            shown[key] = {
+                **value,
+                "first": [_owed_short(line) for line in value.get("first") or ()],
+            }
+            given[key] = digest
+        elif open_ and key in _REPORT_OWED:
             # Questions the plan still owes answers to are named in every
             # report until each is answered: an earlier report that gave
             # them is not where the agent looks when it decides it is
@@ -6996,7 +7072,7 @@ async def edit_plan(service, *args, **kwargs):
     with call_budget.started():
         parts = _one_change_each(kwargs)
         if len(parts) < 2:
-            return await _edit_plan(service, *args, **kwargs)
+            return _lead(await _edit_plan(service, *args, **kwargs))
         # Several kinds of change in one call (a removal, steps, decisions)
         # are recorded one after the other, each its own commit, so the
         # agent need not send them in separate calls.
@@ -7009,7 +7085,21 @@ async def edit_plan(service, *args, **kwargs):
             replies.append(reply)
             if "plan" not in reply or reply.get("status") == "invalid_input":
                 break
-        return _joined(replies)
+        return _lead(_joined(replies))
+
+
+# What every answer opens with: the plan, whether it is green, and the open
+# questions to answer next, ahead of the long parts.
+_LEAD = ("plan", "green", "answer_now")
+
+
+def _lead(out):
+    if not isinstance(out, dict):
+        return out
+    return {
+        **{k: out[k] for k in _LEAD if k in out},
+        **{k: v for k, v in out.items() if k not in _LEAD},
+    }
 
 
 # The changes a call can carry, in the order they are recorded: a removal
@@ -7057,4 +7147,4 @@ def _joined(replies):
 @functools.wraps(_check_plan)
 async def check_plan(service, *args, **kwargs):
     with call_budget.started():
-        return await _check_plan(service, *args, **kwargs)
+        return _lead(await _check_plan(service, *args, **kwargs))
