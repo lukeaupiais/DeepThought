@@ -628,6 +628,22 @@ def _locals(tree, content):
     return found
 
 
+def _length_of(node, content):
+    """The value ``node`` takes the length of (``len(x)``), or None."""
+    if node.type != "call_expression":
+        return None
+    callee = node.child_by_field_name("function")
+    args = node.child_by_field_name("arguments")
+    if (
+        callee is None
+        or args is None
+        or content[callee.start_byte : callee.end_byte] != b"len"
+        or args.named_child_count != 1
+    ):
+        return None
+    return args.named_children[0]
+
+
 def _presence_test(condition, content, own):
     """Whether a condition only asks if a value the declaration got itself
     is there (``if not x``, ``if x is None``, ``if (!x)``, ``if x == nil``):
@@ -642,11 +658,108 @@ def _presence_test(condition, content, own):
             node = a
         elif content[a.start_byte : a.end_byte] in _NOTHING:
             node = b
+        elif content[b.start_byte : b.end_byte] == b"0" and _length_of(a, content):
+            # ``len(rows) == 0``: nothing was found.
+            node = _length_of(a, content)
     return (
         node is not None
         and node.type == "identifier"
         and content[node.start_byte : node.end_byte] in own
     )
+
+
+_GO_FUNCTIONS = frozenset(
+    {"function_declaration", "method_declaration", "func_literal"}
+)
+# What a Go function returns as its error when it refuses: an error it
+# builds (a call, a literal, its address) or one declared elsewhere (a
+# package's error value), never one it was handed back or nil.
+_GO_FRESH = frozenset(
+    {"call_expression", "composite_literal", "unary_expression", "selector_expression"}
+)
+
+
+def _go_refuses(node, content, own):
+    """Whether ``node`` is a Go ``return`` that fails its caller with an
+    error of its own: Go code refuses by returning an error as its last
+    result (the language's convention for failure, as ``raise`` and
+    ``throw`` are elsewhere), so a function whose declared results end in
+    ``error`` and returns a new or declared error value stops its caller
+    as a throw would. Handing back an error a call gave it (a name it
+    assigned) is passing a failure on."""
+    if node.type != "return_statement":
+        return False
+    func = node.parent
+    while func is not None and func.type not in _GO_FUNCTIONS:
+        func = func.parent
+    result = func.child_by_field_name("result") if func is not None else None
+    if result is None:
+        return False
+    declared = content[result.start_byte : result.end_byte].strip(b"() \t\n")
+    if not declared.split(b",")[-1].strip().endswith(b"error"):
+        return False
+    if not _go_succeeds(func, content):
+        # Code that never returns a nil error hands back what a call gives
+        # (a reply written, a result passed through): no return of it is
+        # a refusal.
+        return False
+    values = node.named_children[-1] if node.named_children else None
+    if values is not None and values.type == "expression_list":
+        values = values.named_children[-1] if values.named_children else None
+    if values is None:
+        return False
+    text = content[values.start_byte : values.end_byte]
+    if values.type == "identifier":
+        return text not in _NOTHING and text not in own
+    return values.type in _GO_FRESH
+
+
+def _go_succeeds(func, content):
+    """Whether a Go function has a return whose last value is ``nil``: the
+    path on which it does not fail (returns of functions declared inside
+    it aside)."""
+    stack = list(func.children)
+    while stack:
+        node = stack.pop()
+        if node.type in _GO_FUNCTIONS:
+            continue
+        if node.type == "return_statement" and node.named_children:
+            last = node.named_children[-1]
+            if last.type == "expression_list" and last.named_children:
+                last = last.named_children[-1]
+            if content[last.start_byte : last.end_byte] == b"nil":
+                return True
+        stack.extend(node.children)
+    return False
+
+
+def _handling_failure(node, content, own):
+    """Whether ``node`` is inside a branch taken because a value the code
+    got itself is there or missing (``if err != nil``): the error it
+    returns there tells what a call's failure was, not a decision of its
+    own."""
+    returned = _names(node, content) & own
+    up = node.parent
+    while up is not None and up.type not in _GO_FUNCTIONS:
+        if up.type in _IFS:
+            condition = up.child_by_field_name("condition")
+            if condition is not None and (
+                _presence_test(condition, content, own)
+                # It returns what the branch tested: the value it got
+                # (``if err != nil && err != io.EOF { return wrap(err) }``).
+                or returned & _names(condition, content)
+            ):
+                return True
+        up = up.parent
+    return False
+
+
+def _names(node, content):
+    return {
+        content[n.start_byte : n.end_byte]
+        for n in _walk_nodes(node)
+        if n.type == "identifier"
+    }
 
 
 def _stops(node, content):
@@ -671,8 +784,12 @@ def stops_its_caller(path, source_code):
     if tree is None:
         return None
     own = _locals(tree, content)
+    go = path.endswith(".go")
     for node in _walk_nodes(tree.root_node):
-        if not _stops(node, content):
+        refuses = go and not _stops(node, content) and _go_refuses(node, content, own)
+        if not _stops(node, content) and not refuses:
+            continue
+        if refuses and _handling_failure(node, content, own):
             continue
         if node.type == "assert_statement":
             test = node.named_children[0] if node.named_children else None

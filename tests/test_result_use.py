@@ -443,3 +443,86 @@ class ClassMemberTextTests(unittest.TestCase):
         tree, content = ru._tree("a.ts", "class A { m() {} }\n")
         self.assertEqual(content, b"class A { m() {} }\n")
         self.assertFalse(tree.root_node.has_error)
+
+
+class GoErrorRefusalTests(unittest.TestCase):
+    """Go code refuses by returning an error: one it builds or one declared
+    elsewhere, on a condition about what it was given, stops its caller as
+    a throw would; an error a call handed back, or a lookup that found
+    nothing, does not decide anything."""
+
+    def stops(self, code):
+        return ru.stops_its_caller("a.go", code)
+
+    def test_an_error_built_on_a_condition_stops_the_caller(self):
+        self.assertTrue(
+            self.stops(
+                "func (p *P) IsValid() error {\n"
+                '\tif strings.TrimSpace(p.URL) == "" {\n'
+                '\t\treturn fmt.Errorf("url is empty")\n'
+                "\t}\n\treturn nil\n}"
+            )
+        )
+
+    def test_a_declared_error_value_stops_the_caller(self):
+        self.assertTrue(
+            self.stops(
+                "func Limit(n int) (int, error) {\n\tif n > 10 {\n"
+                "\t\treturn 0, ErrTooMany\n\t}\n\treturn n, nil\n}"
+            )
+        )
+
+    def test_passing_a_failure_on_decides_nothing(self):
+        for back in ("err", 'fmt.Errorf("get: %w", err)'):
+            self.assertFalse(
+                self.stops(
+                    "func Load(id int) (*R, error) {\n\tr, err := db.Get(id)\n"
+                    f"\tif err != nil {{\n\t\treturn nil, {back}\n\t}}\n"
+                    "\treturn r, nil\n}"
+                )
+            )
+
+    def test_returning_what_the_branch_tested_decides_nothing(self):
+        self.assertFalse(
+            self.stops(
+                "func List() ([]R, error) {\n\tout := []R{}\n"
+                "\terr := db.Select(&out)\n"
+                "\tif err != nil && err != sql.ErrNoRows {\n"
+                "\t\treturn nil, errors.WithStack(err)\n\t}\n"
+                "\treturn out, nil\n}"
+            )
+        )
+
+    def test_code_that_never_returns_nil_hands_back_what_calls_give(self):
+        self.assertFalse(
+            self.stops(
+                "func Get(c *Context) error {\n"
+                '\tif c.Param("minimal") == "true" {\n'
+                "\t\treturn c.JSON(200, empty)\n\t}\n"
+                "\treturn c.JSON(200, all)\n}"
+            )
+        )
+
+    def test_a_lookup_that_found_nothing_decides_nothing(self):
+        self.assertFalse(
+            self.stops(
+                "func Load(id int) (*R, error) {\n\tr := cache[id]\n"
+                '\tif r == nil {\n\t\treturn nil, errors.New("not found")\n'
+                "\t}\n\treturn r, nil\n}"
+            )
+        )
+        self.assertFalse(
+            self.stops(
+                "func Load(id int) (R, error) {\n\tvar rs []R\n"
+                "\tdb.Select(&rs, id)\n"
+                '\tif len(rs) == 0 {\n\t\treturn R{}, errors.New("not found")\n'
+                "\t}\n\treturn rs[0], nil\n}"
+            )
+        )
+
+    def test_a_function_without_an_error_result_returns_values(self):
+        self.assertFalse(
+            self.stops(
+                "func F(n int) int {\n\tif n > 1 {\n\t\treturn g(n)\n\t}\n\treturn 0\n}"
+            )
+        )
