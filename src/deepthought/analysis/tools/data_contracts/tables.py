@@ -3081,6 +3081,9 @@ class SaField:
     primary: bool
     line: int
     column: int
+    # The column a foreign key on it references, as written:
+    # ``ForeignKey("users.id")`` or SQLModel's ``Field(foreign_key=...)``.
+    references: str | None = None
 
 
 @dataclass(frozen=True)
@@ -3173,7 +3176,7 @@ def _sa_fields(body, content):
         if "ClassVar" in written:
             continue
         right = node.child_by_field_name("right")
-        kind, column_name, primary = None, None, False
+        kind, column_name, primary, references = None, None, False, None
         if right is not None and right.type == "call":
             function = right.child_by_field_name("function")
             last = function
@@ -3222,6 +3225,7 @@ def _sa_fields(body, content):
                 column_name = _string(first, content) or _string(
                     keywords.get("name"), content
                 )
+                references = _sa_foreign_key(arguments, content)
             elif called in _SA_NOT_COLUMNS or _SA_MAPPED.match(written):
                 continue
             elif annotation is not None:
@@ -3241,7 +3245,9 @@ def _sa_fields(body, content):
                     column_name = _string(first, content) or _string(
                         inner.get("name"), content
                     )
+                    references = _sa_foreign_key(arguments, content)
                     keywords = {**keywords, **inner}
+                references = references or _string(keywords.get("foreign_key"), content)
             value = keywords.get("primary_key")
             primary = value is not None and value.type == "true"
         elif annotation is not None:
@@ -3257,9 +3263,38 @@ def _sa_fields(body, content):
                 primary,
                 left.start_point.row + 1,
                 left.start_point.column,
+                references,
             )
         )
     return tuple(found)
+
+
+def _sa_foreign_key(arguments, content):
+    """The column a ``ForeignKey("table.column")`` among a Column's
+    arguments references, as written, or None (SQLAlchemy's documented
+    string form; a key written as a class attribute is not read)."""
+    for argument in arguments.named_children if arguments is not None else ():
+        if argument.type != "call":
+            continue
+        function = argument.child_by_field_name("function")
+        last = function
+        if function is not None and function.type == "attribute":
+            last = function.child_by_field_name("attribute")
+        if last is None or _text(last, content) != "ForeignKey":
+            continue
+        inner = argument.child_by_field_name("arguments")
+        first = next(
+            (
+                c
+                for c in (inner.named_children if inner is not None else ())
+                if c.type not in ("keyword_argument", "comment")
+            ),
+            None,
+        )
+        written = _string(first, content)
+        if written and "." in written:
+            return written
+    return None
 
 
 def _sa_chain_keys(node, writes, how, content):
