@@ -55,8 +55,8 @@ from ..analysis.tools.tree_sitter.result_use import result_use, value_flow
 
 VERDICTS = ("change", "covered", "not_same")
 # The most places outside the plan (tests left out) that may already use a
-# piece new code will use for those places to be asked about before green:
-# one answer per piece (its group), change them, reuse it, or rule it out.
+# piece new code will use for those places to be asked about (optional, not
+# needed for green): one answer per piece (its group), change them, reuse it, or rule it out.
 # Replayed on the functions 59 commits of four untuned projects (Python, Go,
 # TypeScript) add, taking every existing function each calls as what it
 # uses, the share of asked pieces holding code the same commit also changed
@@ -2411,12 +2411,6 @@ def _not_green(reached, decided):
     out = []
     if must:
         out.append(f"{len(must)} must-change place(s) with no step or decision")
-    siblings = [r for r in open_.values() if r["kind"] == "sibling"]
-    if siblings:
-        out.append(
-            f"{len(siblings)} place(s) doing the same work with no decision "
-            "on whether the same change belongs there"
-        )
     missing = _no_input(open_.values())
     if missing:
         out.append(
@@ -2424,12 +2418,28 @@ def _not_green(reached, decided):
             "depends on, with no answer: change them to pass it, or say why "
             "the old behaviour is right there"
         )
+    return out
+
+
+def _optional(reached, decided):
+    """Questions asked on evidence that does not show behaviour is lost
+    (code doing the same work, pieces the new code will use that others
+    use): listed for the agent to judge, never keeping the plan from
+    green."""
+    open_ = _open(reached, decided)
+    out = []
+    siblings = [r for r in open_.values() if r["kind"] == "sibling"]
+    if siblings:
+        out.append(
+            f"{len(siblings)} place(s) doing the same work (same_work): "
+            "whether the same change belongs there"
+        )
     will_use = _will_use(open_.values())
     if will_use:
         out.append(
             f"{len(will_use)} piece(s) new code will use that other places "
-            "already use, with no answer on those places: change them, reuse "
-            "the piece, or rule them out"
+            "already use (will_use): change them, reuse the piece, or rule "
+            "them out"
         )
     return out
 
@@ -2437,7 +2447,7 @@ def _not_green(reached, decided):
 def _will_use(rows):
     """``{group: [row, ...]}``: open places that already use a piece the
     new code will use, where few do (``PEERS_ASKED``), by group: one
-    answer each before green."""
+    optional answer each (``_optional``)."""
     return _asked(rows, "uses")
 
 
@@ -3862,6 +3872,17 @@ def _next(open_rows, contradicted, before=None):
             f'(editPlan decide=["{_anchor(exits[0]["place"])}"], '
             'verdict="change", reason=...).'
         )
+    missing = _no_input(rows)
+    if missing:
+        first = min(missing)
+        return (
+            f"{len(missing)} caller(s) of code whose new behaviour depends on "
+            "an input pass no such input, so they keep the old behaviour "
+            "(listed in no_input). For each, one answer: make it pass the "
+            f'input (a step, or editPlan decide=["{first}"], verdict="change", '
+            "reason=...), or say why the old behaviour is right there "
+            '(verdict="not_same", reason=...).'
+        )
     siblings = [r for r in rows if r["kind"] == "sibling"]
     if siblings:
         first = _anchor(siblings[0]["place"])
@@ -3874,17 +3895,6 @@ def _next(open_rows, contradicted, before=None):
             f'change (editPlan decide=["{first}"], verdict="change", '
             'reason=...), or rule it out with why (verdict="not_same", '
             "reason=...)."
-        )
-    missing = _no_input(rows)
-    if missing:
-        first = min(missing)
-        return (
-            f"{len(missing)} caller(s) of code whose new behaviour depends on "
-            "an input pass no such input, so they keep the old behaviour "
-            "(listed in no_input). For each, one answer: make it pass the "
-            f'input (a step, or editPlan decide=["{first}"], verdict="change", '
-            "reason=...), or say why the old behaviour is right there "
-            '(verdict="not_same", reason=...).'
         )
     will_use = _will_use(rows)
     if will_use:
@@ -5441,6 +5451,13 @@ async def _check_plan(
                     "and settle the open places before you finish."
                 )
         out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
+        optional = _optional(reached, decided)
+        if optional:
+            out["optional"] = (
+                "Not needed for green, judge against the request: "
+                + "; ".join(optional)
+                + ". Answer those that matter; leave the rest."
+            )
         if missing:
             # The change is not done while the plan owes answers: said in
             # every report, with what is owed, so the work is not handed
@@ -5556,8 +5573,9 @@ _ANSWER_NEXT = (
 )
 
 
-# Parts that list questions a plan must answer before it is green.
-_REPORT_OWED = ("same_work", "no_input", "will_use", "done")
+# Parts that list questions a plan must answer before it is green: where
+# the engine shows new behaviour is lost (``_not_green``).
+_REPORT_OWED = ("no_input", "done")
 
 _REPORT_ALWAYS = (
     "plan",
@@ -5571,6 +5589,7 @@ _REPORT_ALWAYS = (
     "will_use",
     "will_use_read",
     "done",
+    "optional",
     "blind_spots",
     "intent",
     "proposed_code",
