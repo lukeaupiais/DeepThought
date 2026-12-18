@@ -42,7 +42,9 @@ PLAN_IN_ROUNDS = (
     "makes), remove, modify, link or unlink.\n"
     "3. Read what the graph settled and what it asks: added names the "
     "follow-on edits the graph put in the plan itself (places a step "
-    "provably breaks, each with the link that proves it), and answer_now "
+    "provably breaks, each with the link that proves it, and the renames, "
+    "moves and signature changes the language's refactoring tool already "
+    "wrote with their call sites), and answer_now "
     "asks at most eight questions, those keeping the plan from green "
     "first (first), then the strongest of the rest (also). Every other "
     "open place is counted (look_here) and listed in the answer to look "
@@ -697,7 +699,9 @@ def create_server(instructions=None):
         answer says what changed, ``added`` (the follow-on edits the
         graph put in the plan itself: places a step provably breaks,
         each with the step it follows from and the link that proves
-        it), ``answer_now`` (at most eight questions: ``first`` keep the
+        it; and, once the language's refactoring tool has written a
+        rename, move or signature step with its call sites, one line
+        saying so), ``answer_now`` (at most eight questions: ``first`` keep the
         plan from green, ``also`` are the strongest of the rest;
         ``look_here`` counts the other open places, listed in the answer
         and not asked), ``forgot`` (answers that went with a removed or
