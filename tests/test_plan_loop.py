@@ -1908,6 +1908,11 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 "\n"
                 '@app.post("/drafts")\n'
                 "def draft(body: str):\n"
+                "    save(body)\n"
+                "\n"
+                '@app.patch("/notes")\n'
+                "def patch(body: str):\n"
+                "    validate(body)\n"
                 "    save(body)\n",
             },
             contracts=True,
@@ -1932,16 +1937,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         asked = "\n".join(report.get("unchecked_inputs") or ())
-        self.assertIn(" create", asked)
-        self.assertIn(" update", asked)
-        self.assertNotIn(" draft", asked)
+        self.assertIn(" create: ", asked)
+        self.assertIn(" update: ", asked)
+        self.assertNotIn(" draft: ", asked)
         self.assertIn("takes input from POST /notes", asked)
         self.assertIn("stores it after validate(body)", asked)
         self.assertIn("unchecked_inputs", report["green"])
         anchor = next(
-            line.split(":")[0]
+            line.split(" ")[0]
             for line in report["unchecked_inputs"]
-            if " create" in line
+            if " create: " in line
         )
         refused = await plan_loop.edit_plan(
             self.service,
@@ -1955,9 +1960,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             await plan_loop.edit_plan(
                 self.service,
                 plan=plan,
-                decide=[line.split(":")[0]],
+                decide=[line.split(" ")[0]],
                 verdict="not_same",
-                reason=f"the new check still refuses long bodies ({line[:12]})",
+                reason=f"the new check still refuses long bodies at {line.split(' ')[0]}",
             )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("unchecked_inputs", report)
@@ -1983,6 +1988,40 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         asked = "\n".join(report.get("unchecked_inputs") or ())
         self.assertIn("now stores it without validate(body)", asked)
+        # A route calling the check itself must change, and is asked too:
+        # a step on it (dropping the call) is no answer.
+        self.assertIn(" patch: ", asked)
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["patch"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("unchecked_inputs") or ())
+        self.assertIn(" patch: ", asked)
+        self.assertIn("unchecked_inputs", report["done"])
+        anchor = next(
+            line.split(" ")[0]
+            for line in report["unchecked_inputs"]
+            if " patch: " in line
+        )
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="covered",
+            reason="a step changes it",
+        )
+        self.assertIn("not_decided", refused)
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="change",
+            reason="patch checks the body length itself",
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn(" patch: ", "\n".join(report.get("unchecked_inputs") or ()))
 
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
