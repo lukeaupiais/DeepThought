@@ -580,3 +580,39 @@ class ScriptCallArgumentTests(unittest.TestCase):
                 ("on_asset_update", "\x00", "s.ts:9"),
             ],
         )
+
+
+ANONYMOUS = """import { Base } from './base';
+export default class extends Base { url = '/x'; }
+export const Other = class extends Base { url = '/y'; };
+"""
+
+
+class _NoSites:
+    def definition_sites(self, file, line, column):
+        return ()
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("tree_sitter_typescript"),
+    "tree-sitter grammars are not installed",
+)
+class AnonymousClassTests(unittest.TestCase):
+    def test_a_class_without_a_name_has_no_subclasses(self):
+        # A class expression is extended by no class by name; reading its
+        # subclasses must not stop the analysis.
+        content = ANONYMOUS.encode()
+        tree = make_parser("typescript", ".ts").parse(content)
+        sources = {"app/routes.ts": (tree, content)}
+        calls = IndexedCalls(_NoSites(), sources)
+        classes = []
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type in ("class", "class_declaration"):
+                classes.append(node)
+            stack.extend(node.named_children)
+        self.assertEqual(len(classes), 2)
+        for cls in classes:
+            self.assertEqual(calls._subclasses("app/routes.ts", cls), [])
+            self.assertEqual(calls._subclass_values("app/routes.ts", cls), [])
