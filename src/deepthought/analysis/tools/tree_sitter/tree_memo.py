@@ -11,8 +11,9 @@ _MEMO = {}
 
 
 def per_tree(tree, key, compute):
-    """``compute()``, the first time ``key`` is asked of ``tree``; the same
-    value after that, until ``forget()``."""
+    """``compute()``, the first time ``key`` is asked of ``tree`` (or of the
+    bytes a tree was parsed from); the same value after that, until
+    ``forget()``."""
     entry = _MEMO.get(id(tree))
     if entry is None or entry[0] is not tree:
         entry = _MEMO[id(tree)] = (tree, {})

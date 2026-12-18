@@ -19,6 +19,7 @@ import re
 from deepthought.analysis.engine.reuse.file_facts import file_fact
 from deepthought.core.definition_files import in_file
 from deepthought.analysis.tools.tree_sitter.syntax import decorated_members, identifier
+from deepthought.analysis.tools.tree_sitter.tree_memo import per_tree
 from ..values.folding import (
     ALTERNATIVES,
     ITEMS,
@@ -1729,6 +1730,17 @@ def _receiver_key(context, owner):
 
 def _js_modules(root, content):
     """local name -> module, for require() bindings and import statements."""
+    # Every reader of a script file asks for its modules: read them once.
+    return dict(
+        per_tree(
+            content,
+            ("js_modules", root.type, root.start_byte, root.end_byte),
+            lambda: _read_js_modules(root, content),
+        )
+    )
+
+
+def _read_js_modules(root, content):
     names = {}
     for node in _walk(root):
         if node.type == "variable_declarator":

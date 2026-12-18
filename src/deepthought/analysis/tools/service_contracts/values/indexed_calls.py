@@ -36,6 +36,12 @@ from .script_constants import (
 _CALL_DEPTH = 3
 
 
+# The node kinds IndexedCalls looks files up by (``_kinds``).
+_KINDS = frozenset(
+    ("call", "call_expression", "pair_pattern", "class_definition", *_JS_CLASSES)
+)
+
+
 def _walk(node):
     stack = [node]
     while stack:
@@ -293,6 +299,18 @@ class IndexedCalls:
         self._extending = None
         self._folders = {}
         self._found = {}
+        self._kinds_of = {}
+
+    def _kinds(self, file, tree):
+        """The calls, destructuring renames and classes of ``file``, in
+        the order a walk of its tree meets them: one walk serves every
+        lookup of the file below."""
+        found = self._kinds_of.get(file)
+        if found is None:
+            found = self._kinds_of[file] = [
+                node for node in _walk(tree.root_node) if node.type in _KINDS
+            ]
+        return found
 
     def _calls_named(self, name):
         """[(file, call node, callee name node)] of calls whose callee is
@@ -307,7 +325,7 @@ class IndexedCalls:
                     if self.language == "go"
                     else ("call_expression", _script_callee)
                 )
-                for node in _walk(tree.root_node):
+                for node in self._kinds(file, tree):
                     if node.type != kind:
                         continue
                     callee = callee_of(node)
@@ -324,7 +342,7 @@ class IndexedCalls:
         if self._renamed is None:
             self._renamed = {}
             for file, (tree, content) in self.sources.items():
-                for node in _walk(tree.root_node):
+                for node in self._kinds(file, tree):
                     if node.type != "pair_pattern":
                         continue
                     key = node.child_by_field_name("key")
@@ -419,7 +437,7 @@ class IndexedCalls:
         if self._extending is None:
             self._extending = []
             for each, (tree, _) in self.sources.items():
-                for node in _walk(tree.root_node):
+                for node in self._kinds(each, tree):
                     if node.type == "class_definition":
                         bases = node.child_by_field_name("superclasses")
                         bases = bases.named_children if bases is not None else ()
@@ -545,7 +563,7 @@ class IndexedCalls:
         if self._computed is None:
             self._computed = []
             for file, (tree, content) in self.sources.items():
-                for node in _walk(tree.root_node):
+                for node in self._kinds(file, tree):
                     if node.type != "call_expression":
                         continue
                     callee = script_callee(node)
