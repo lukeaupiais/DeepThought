@@ -11,6 +11,7 @@ from pathlib import Path
 from deepthought.analysis.tools.scip import indexers
 from deepthought.analysis.adapters.languages.python.dependencies import (
     _one_release_each,
+    _drop_replaced_metadata,
     _drop_standard_modules,
     declared,
     lockfiles,
@@ -93,6 +94,25 @@ class StandardModulesTest(unittest.TestCase):
             self.assertEqual(
                 sorted(p.name for p in site.iterdir()),
                 ["flask", "six.py", "typing-3.7.4.3.dist-info"],
+            )
+
+
+class ReplacedMetadataTest(unittest.TestCase):
+    def test_only_the_last_installed_release_stays_listed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            for name, installed in (
+                ("google_crc32c-1.9.1.dist-info", 1),
+                ("google_crc32c-1.7.0.dist-info", 2),
+                ("flask-3.0.0.dist-info", 1),
+            ):
+                (site / name).mkdir()
+                (site / name / "RECORD").write_text("")
+                os.utime(site / name / "RECORD", ns=(installed, installed))
+            _drop_replaced_metadata(site)
+            self.assertEqual(
+                sorted(p.name for p in site.iterdir()),
+                ["flask-3.0.0.dist-info", "google_crc32c-1.7.0.dist-info"],
             )
 
 

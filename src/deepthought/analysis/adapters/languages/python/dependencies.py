@@ -402,6 +402,33 @@ def _typing_stubs(packages):
     ]
 
 
+def _drop_replaced_metadata(site):
+    """Remove the metadata of releases a later install into ``site``
+    replaced.
+
+    pip installs into a target directory by moving the new files over the
+    old ones, so a package installed again at another release (a locked
+    pin's stand-in over the release a dependency range pulled in, or the
+    last of two conflicting pins) keeps the earlier release's
+    ``.dist-info`` beside its own: the package would be listed at a release
+    whose files are gone. The newest install's metadata is kept."""
+    site = Path(site)
+    if not site.is_dir():
+        return
+    releases = {}
+    for entry in site.glob("*.dist-info"):
+        name = entry.name[: -len(".dist-info")].rpartition("-")[0]
+        record = entry / "RECORD"
+        try:
+            installed = (record if record.is_file() else entry).stat().st_mtime_ns
+        except OSError:
+            continue
+        releases.setdefault(_normalized(name), []).append((installed, entry.name))
+    for found in releases.values():
+        for _, name in sorted(found)[:-1]:
+            shutil.rmtree(site / name, ignore_errors=True)
+
+
 def _drop_standard_modules(site):
     """Remove the top-level modules installed in ``site`` that the standard
     library also provides, and return their names.
@@ -861,6 +888,7 @@ def _install(requirements, site, outcome, env, timeout):
                 {"locked": requirement, "installed": stand_in}
             )
 
+    _drop_replaced_metadata(site)
     outcome["shadowing"] = _drop_standard_modules(site)
 
     def installed():
