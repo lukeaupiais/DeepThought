@@ -2726,11 +2726,15 @@ def _decisions(plan):
     renamed it (see ``_follow``)."""
     if "session_id" not in plan:
         return _recorded(plan)
-    return _follow(
-        _reached(plan),
-        _recorded(plan),
-        plan.get("current_prints"),
-        plan.get("twins"),
+    reached = _reached(plan)
+    return _reopened(
+        reached,
+        _follow(
+            reached,
+            _recorded(plan),
+            plan.get("current_prints"),
+            plan.get("twins"),
+        ),
     )
 
 
@@ -2751,7 +2755,25 @@ def _recorded(plan):
                 "name": (change.get("names") or {}).get(anchor),
                 "code": (change.get("code") or {}).get(anchor),
                 "snapshot": commit.get("snapshot"),
+                "dropped": (change.get("dropped") or {}).get(anchor),
             }
+    return out
+
+
+def _reopened(reached, decided):
+    """``decided`` without the answers the code has since outrun: a place
+    where outside input reaches a changed check was answered knowing what
+    the working copy had dropped of that check then; a refusal the working
+    copy drops after that is a new question there, asked again with it."""
+    out = {}
+    for anchor, d in decided.items():
+        row = reached.get(anchor)
+        now = (row or {}).get("dropped") or ()
+        if row is not None and row.get("weakened_by") and now:
+            known = set(d.get("dropped") or ())
+            if any(t not in known for t in now):
+                continue
+        out[anchor] = d
     return out
 
 
@@ -5750,6 +5772,13 @@ async def _edit_plan(
                     "verdict": verdict,
                     "reason": reason or "",
                     "step": covered_by,
+                    # What the working copy had dropped of a changed check
+                    # when each place was answered (``_reopened``).
+                    "dropped": {
+                        a: list(before[a].get("dropped") or ())
+                        for a in anchors
+                        if before[a].get("weakened_by")
+                    },
                 },
                 f"{verdict}: {len(anchors)} place(s)"
                 + (f" ({reason})" if reason else ""),
