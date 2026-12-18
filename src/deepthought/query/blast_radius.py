@@ -1182,8 +1182,11 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         # snapshot.
         "CALL { MATCH (s:GraphNode {repo_url: $repo_url, snapshot_id: $snapshot_id, "
         "qualified_name: $subject}) "
+        # A file by its qualified name too: the graph names files that way
+        # in its answers.
         "WHERE s:Symbol OR s:Contract OR s:Component OR s:ConfigKey "
-        "OR s:EnvironmentVariable OR s:MetadataKey OR s:ExternalPackage RETURN s "
+        "OR s:EnvironmentVariable OR s:MetadataKey OR s:ExternalPackage "
+        "OR s:File RETURN s "
         "UNION MATCH (s:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
         "WHERE s.name = $subject RETURN s "
         # A configuration key is its lowercased key path (json, else yaml
