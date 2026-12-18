@@ -15,20 +15,9 @@ fields travel under where it is called on the document (``mappers``)."""
 from collections import defaultdict
 
 from deepthought.analysis.tools.service_contracts.contributions import WireNames
+from deepthought.analysis.tools.tree_sitter.tree_memo import declaration_on_row
 
 _TYPES = ("interface_declaration", "class_declaration", "type_alias_declaration")
-
-
-def _declaration(node, line):
-    stack = [node]
-    while stack:
-        node = stack.pop()
-        if node.type in _TYPES:
-            name = node.child_by_field_name("name")
-            if name is not None and name.start_point[0] == line:
-                return node
-        stack.extend(reversed(node.named_children))
-    return None
 
 
 def _name(node, content):
@@ -71,7 +60,7 @@ def _status_map(body, content):
 
 def members(tree, content, line, sending):
     """[(member, line, name)] of the type named on ``line``."""
-    declaration = _declaration(tree.root_node, line - 1)
+    declaration = declaration_on_row(tree, _TYPES, line - 1)
     if declaration is None:
         return []
     body = (

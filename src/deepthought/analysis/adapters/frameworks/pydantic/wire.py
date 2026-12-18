@@ -9,6 +9,10 @@ from deepthought.analysis.tools.service_contracts.contributions import (
     WireNames,
     name_converter,
 )
+from deepthought.analysis.tools.tree_sitter.tree_memo import (
+    declaration_on_row,
+    per_tree,
+)
 
 # Modules whose ``Field`` takes pydantic's alias arguments.
 _FIELD_MODULES = ("pydantic", "pydantic.fields", "sqlmodel")
@@ -204,27 +208,22 @@ def _assigned(body, content):
     return None
 
 
-def _classes(root, content):
-    found = {}
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == "class_definition":
-            found.setdefault(_text(node.child_by_field_name("name"), content), node)
-        stack.extend(node.named_children)
-    return found
+def _classes(tree, content):
+    """{name: class} of the classes ``tree`` declares; for a name declared
+    more than once, the first a walk that takes later statements first
+    meets."""
 
+    def classes():
+        found = {}
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type == "class_definition":
+                found.setdefault(_text(node.child_by_field_name("name"), content), node)
+            stack.extend(node.named_children)
+        return found
 
-def _class_at(root, line):
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == "class_definition":
-            name = node.child_by_field_name("name")
-            if name is not None and name.start_point[0] == line:
-                return node
-        stack.extend(node.named_children)
-    return None
+    return per_tree(tree, "pydantic-classes", classes)
 
 
 def _model_generator(node, content, classes, bases, seen=()):
@@ -248,11 +247,11 @@ def _model_generator(node, content, classes, bases, seen=()):
             if found is not None:
                 return found
     for tree, base_content, line, base_bases in bases():
-        parent = _class_at(tree.root_node, line - 1)
+        parent = declaration_on_row(tree, ("class_definition",), line - 1)
         if parent is None:
             continue
         found = _model_generator(
-            parent, base_content, _classes(tree.root_node, base_content), base_bases
+            parent, base_content, _classes(tree, base_content), base_bases
         )
         if found is not None:
             expression, written, imports = found
@@ -301,10 +300,10 @@ def rename(tree, content, line, members, sending, bases=lambda: []):
     writes (``sending``) or reads them under."""
     root = tree.root_node
     imports = _imports(root, content)
-    node = _class_at(root, line - 1)
+    node = declaration_on_row(tree, ("class_definition",), line - 1)
     if node is None:
         return members
-    found = _model_generator(node, content, _classes(root, content), bases)
+    found = _model_generator(node, content, _classes(tree, content), bases)
     if found is None and not _uses_pydantic(imports):
         return members
     generator = None
