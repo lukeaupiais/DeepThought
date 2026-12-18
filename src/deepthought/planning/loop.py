@@ -244,6 +244,14 @@ def _reached(plan):
         row = put(r["id"], place, "stated", [r["step"]])
         if row is not None:
             row.setdefault("statements", set()).add(r["statement"]["kind"])
+        if row is not None and r.get("asked") == "unchecked":
+            # Outside input reaching a check a step removes or changes is
+            # asked wherever it comes in, even where the place must change
+            # or a step changes it: a step there may only drop the call.
+            row["unchecked"] = (
+                f"step {r['step']} {_statement_words(r['statement'])}: {r['use']}"
+            )
+            row["asked"] = "unchecked"
         tier = r.get("tier") or st.tier(r["statement"]["kind"])
         if (
             row is not None
@@ -2567,7 +2575,7 @@ def _not_green(reached, decided):
             "depends on, with no answer: change them to pass it, or say why "
             "the old behaviour is right there"
         )
-    unchecked = _unchecked(open_.values())
+    unchecked = _unchecked(reached, decided)
     if unchecked:
         out.append(
             f"{len(unchecked)} place(s) where outside input reaches a check a "
@@ -2627,11 +2635,23 @@ def _will_use(rows):
     return _asked(rows, "uses")
 
 
-def _unchecked(rows):
-    """``{group: [row]}``: open places where outside input comes in and
-    reaches a check a step removes or changes, passing no other check the
-    plan changes (``_lost_checks``), one each."""
-    return _asked(rows, "unchecked")
+def _unchecked(reached, decided):
+    """``{file:line: row}``: undecided places where outside input comes in
+    and reaches a check a step removes or changes, passing no other check
+    the plan changes (``_lost_checks``), one each. A step on the place
+    does not answer it: only a decision does."""
+    return {
+        a: r
+        for a, r in reached.items()
+        if r.get("unchecked") and a not in decided and not r["place"].test
+    }
+
+
+def _unchecked_lines(unchecked):
+    """``file:line Name: step s1 removes Check, ...: takes input from ...``"""
+    return [
+        f"{a} {r['place'].name}: {r['unchecked']}" for a, r in sorted(unchecked.items())
+    ]
 
 
 def _no_input(rows):
@@ -4023,7 +4043,7 @@ def _unit_word(rows):
     return "group(s) and area(s)"
 
 
-def _next(open_rows, contradicted, before=None):
+def _next(open_rows, contradicted, before=None, unchecked=None):
     if contradicted:
         return (
             "Decide again on the contradicted places (editPlan with decide), "
@@ -4055,7 +4075,6 @@ def _next(open_rows, contradicted, before=None):
             f'(editPlan decide=["{_anchor(exits[0]["place"])}"], '
             'verdict="change", reason=...).'
         )
-    unchecked = _unchecked(rows)
     if unchecked:
         first = min(unchecked)
         return (
@@ -4730,7 +4749,9 @@ def _answer(plan, reached, decided, before=None, says=""):
         if clash:
             out["overlay_conflicts"] = clash
     out["open_count"] = len(open_rows)
-    out["next"] = _next(open_rows, contradicted, before=before)
+    out["next"] = _next(
+        open_rows, contradicted, before=before, unchecked=_unchecked(reached, decided)
+    )
     # Where the plan stands after this change, as checkPlan would say it,
     # so the agent need not call checkPlan only to learn it.
     out["green"] = _green(plan, reached, decided)
@@ -5552,7 +5573,7 @@ async def _check_plan(
         out["changes"] = _change_list(
             reached, decided, {i: _change(st) for i, st in _steps(record).items()}
         )
-    out["next"] = _next(open_rows, contradicted)
+    out["next"] = _next(open_rows, contradicted, unchecked=_unchecked(reached, decided))
     if (answer or "").strip():
         answer, kept = _drafted(record, answer)
         if kept:
@@ -5694,21 +5715,20 @@ async def _check_plan(
                 'verdict change), or it does not (verdict="not_same", reason='
                 "why those rows are not covered by the check)."
             )
-        unchecked = _unchecked(open_rows)
+        unchecked = _unchecked(reached, decided)
         if unchecked:
             # One question per entry, capped: in every report.
-            out["unchecked_inputs"] = _stated_lines(
-                [r for rs in unchecked.values() for r in rs]
-            )
+            out["unchecked_inputs"] = _unchecked_lines(unchecked)
             out["unchecked_inputs_read"] = (
                 "Places where a request, a call from another service or a "
                 "message comes in and hands its values to a check a step "
                 "removes or changes, with no other check on the way: what the "
                 "check refused there is accepted after the change. Answer each "
-                "by its id: it needs a check of its own (a step, or verdict "
-                'change), or what it accepts needs none (verdict="not_same", '
-                "reason=what still refuses bad input there, or why none is "
-                "needed). A step reaching the place is not an answer."
+                "by its file:line, even where a step changes it: it gets a "
+                'check of its own (verdict="change", reason=the check), or '
+                'what it accepts needs none (verdict="not_same", reason=what '
+                "still refuses bad input there, or why none is needed). A "
+                "step reaching or changing the place is not an answer."
             )
         missing = _no_input(open_rows)
         if missing:
