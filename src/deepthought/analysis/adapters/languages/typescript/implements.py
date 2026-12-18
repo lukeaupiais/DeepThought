@@ -28,8 +28,8 @@ import json
 import os
 from pathlib import Path
 import posixpath
-import subprocess
 
+from .callgraph import run_node
 from .modules import locate_typescript
 from .receivers import Site, _site
 
@@ -68,7 +68,7 @@ def implemented_members(root, files, environ=None, timeout=1800, conversions=())
         return []
     node, typescript = locate_typescript(environ)
     root = Path(root).resolve()
-    completed = subprocess.run(
+    completed = run_node(
         [node, str(_HELPER), typescript],
         input=json.dumps(
             {

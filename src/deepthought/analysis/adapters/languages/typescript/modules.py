@@ -33,6 +33,8 @@ from deepthought.analysis.tools.tree_sitter.imports import (
     ImportResolution,
 )
 
+from .callgraph import run_node
+
 TYPESCRIPT_VERSION = "6.0.3"
 TYPESCRIPT_TOOL = f"typescript@{TYPESCRIPT_VERSION}"
 TYPESCRIPT_COMPILER_MODULE = "typescript.compiler-module"
@@ -235,7 +237,7 @@ def compiler_modules(root, files, environ=None, timeout=1800):
 def _compiler_modules(root, files, environ, timeout):
     node, typescript = locate_typescript(environ)
     root = Path(root).resolve()
-    completed = subprocess.run(
+    completed = run_node(
         [node, str(_HELPER), typescript],
         input=json.dumps(
             {

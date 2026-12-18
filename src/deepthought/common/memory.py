@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import threading
 
 
 def available_memory(meminfo="/proc/meminfo", swap=True):
@@ -150,14 +151,75 @@ def _remove_heavy_directory(directory, creator):
 
 
 @contextmanager
-def heavy_program():
-    """Count a memory-heavy program as running for the ``with`` block."""
-    marker = heavy_programs_directory() / f"{os.getpid()}-{next(_HEAVY_COUNT)}"
-    marker.touch()
+def heavy_program(need=None, *, alone=False):
+    """Count a memory-heavy program as running for the ``with`` block.
+
+    With ``need``, the bytes the program may grow to (a Node program's heap
+    limit), the block first waits until the program fits beside the heavy
+    programs running: none runs, or the memory available holds ``need``
+    besides the needs they declared (what they hold already is counted
+    twice, so programs that might not fit together run one after another).
+    ``alone`` waits until no other heavy program runs: for a program sized
+    to the memory free when it starts (Node's heap from the free memory),
+    which would otherwise count on the same free memory as the others. The
+    block gets ``declare(need)`` to state such a program's need once it is
+    sized."""
+    directory = heavy_programs_directory()
+    marker = directory / f"{os.getpid()}-{next(_HEAVY_COUNT)}"
+    with _ADMITTING:
+        while not _room_for(directory, 0 if alone else need, alone):
+            _ADMITTING.wait(timeout=HEAVY_WAIT_SECONDS)
+        marker.write_text(str(need or 0))
+
+    def declare(bytes_):
+        marker.write_text(str(int(bytes_ or 0)))
+
     try:
-        yield
+        yield declare
     finally:
         marker.unlink(missing_ok=True)
+        with _ADMITTING:
+            _ADMITTING.notify_all()
+
+
+# How often a heavy program waiting for room looks again (programs of other
+# processes end without telling this one).
+HEAVY_WAIT_SECONDS = 2
+_ADMITTING = threading.Condition()
+
+
+def _room_for(directory, need, alone=False):
+    """Whether a heavy program needing ``need`` bytes (None: not known) fits
+    beside those running now; ``alone``: whether none runs."""
+    needs = _running_needs(directory)
+    if needs is None:
+        return True
+    if alone:
+        return False
+    if need is None:
+        return True
+    available = available_memory()
+    return available is None or available >= need + sum(needs)
+
+
+def _running_needs(directory):
+    """The needs (bytes, 0 when not declared) of the heavy programs running
+    now, None when none runs."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return None
+    needs = []
+    for name in names:
+        pid = name.partition("-")[0]
+        if not (pid.isdigit() and Path(f"/proc/{pid}").exists()):
+            continue
+        try:
+            text = (directory / name).read_text().strip()
+        except OSError:
+            continue
+        needs.append(int(text) if text.isdigit() else 0)
+    return needs or None
 
 
 def heavy_programs_running():

@@ -57,6 +57,43 @@ class HeavyProgramTests(unittest.TestCase):
         (self.directory / f"{ended.pid}-0").touch()
         self.assertEqual(heavy_programs_running(), 0)
 
+    def _started_in_thread(self, **options):
+        import threading
+
+        started = threading.Event()
+
+        def run():
+            with heavy_program(**options):
+                started.set()
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        return started
+
+    def test_a_program_that_does_not_fit_waits_until_the_others_end(self):
+        GB = 2**30
+        with mock.patch.object(memory, "available_memory", return_value=6 * GB):
+            with heavy_program(4 * GB):
+                # 4 + 4 GB do not fit in 6: the second waits.
+                started = self._started_in_thread(need=4 * GB)
+                self.assertFalse(started.wait(0.5))
+            self.assertTrue(started.wait(5))
+
+    def test_a_program_that_fits_starts_beside_the_others(self):
+        GB = 2**30
+        with mock.patch.object(memory, "available_memory", return_value=9 * GB):
+            with heavy_program(4 * GB):
+                started = self._started_in_thread(need=4 * GB)
+                self.assertTrue(started.wait(5))
+
+    def test_a_program_sized_to_the_free_memory_runs_alone(self):
+        with heavy_program() as declare:
+            started = self._started_in_thread(alone=True)
+            self.assertFalse(started.wait(0.5))
+            declare(2**30)
+        self.assertTrue(started.wait(5))
+
     def test_without_a_directory_none_runs(self):
         with mock.patch.dict(os.environ, {memory.HEAVY_PROGRAMS_VARIABLE: ""}):
             self.assertEqual(heavy_programs_running(), 0)

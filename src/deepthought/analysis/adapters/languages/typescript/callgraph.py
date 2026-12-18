@@ -29,6 +29,8 @@ import shutil
 import subprocess
 import tempfile
 
+from deepthought.common.memory import heavy_program
+
 JELLY_PACKAGE = "@cs-au-dk/jelly"
 JELLY_VERSION = "0.13.0"
 JELLY_TOOL = f"jelly@{JELLY_VERSION}"
@@ -88,6 +90,60 @@ def jelly_environment(environ=None):
     heap = max(_MINIMUM_HEAP_MB, int(available * JELLY_MEMORY_SHARE))
     environ["NODE_OPTIONS"] = f"{options} --max-old-space-size={heap}".strip()
     return environ
+
+
+def node_heap_mb(environ):
+    """The heap limit, in megabytes, of Node run with ``environ``: the one
+    NODE_OPTIONS sets, else V8's own for this machine; None when Node
+    cannot be asked."""
+    found = _HEAP_FLAG.findall(environ.get("NODE_OPTIONS", ""))
+    if found:
+        return int(found[-1])
+    node = shutil.which("node", path=environ.get("PATH"))
+    if node is None:
+        return None
+    if node not in _DEFAULT_HEAPS:
+        try:
+            completed = subprocess.run(
+                [
+                    node,
+                    "-p",
+                    "Math.floor(require('v8').getHeapStatistics()"
+                    ".heap_size_limit / 1048576)",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+                env={**environ, "NODE_OPTIONS": ""},
+            )
+            _DEFAULT_HEAPS[node] = int(completed.stdout.strip())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            _DEFAULT_HEAPS[node] = None
+    return _DEFAULT_HEAPS[node]
+
+
+_HEAP_FLAG = re.compile(r"--max-old-space-size=(\d+)")
+_DEFAULT_HEAPS = {}
+
+
+def run_node(argv, *, env=None, sized=False, **options):
+    """``subprocess.run`` of a Node program that may grow to its heap limit,
+    counted as a heavy program (``common.memory.heavy_program``): it starts
+    once its heap fits beside the heavy programs running. ``sized``: its
+    heap is set to a share of the memory free (``jelly_environment`` of
+    ``env``), so it starts once no other heavy program runs and is sized
+    then."""
+    with heavy_program(None if sized else _need(env), alone=sized) as declare:
+        if sized:
+            env = jelly_environment(env)
+            declare(_need(env))
+        return subprocess.run(argv, env=env, **options)
+
+
+def _need(env):
+    heap = node_heap_mb(os.environ if env is None else env)
+    return None if heap is None else heap * 1048576
 
 
 def _failure(completed, log):
@@ -196,7 +252,7 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
     root = Path(root).resolve()
     with tempfile.TemporaryDirectory() as scratch:
         output = Path(scratch) / "callgraph.json"
-        completed = subprocess.run(
+        completed = run_node(
             [
                 str(binary),
                 "--callgraph-json",
@@ -217,7 +273,8 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
             capture_output=True,
             text=True,
             timeout=timeout + 300,
-            env=jelly_environment(environ),
+            env=environ,
+            sized=True,
         )
         log = (
             (Path(scratch) / "jelly.log").read_text("utf-8", "replace")
@@ -422,7 +479,7 @@ def pattern_matches(
             json.dumps([{"id": i, "pattern": p} for i, p in sorted(patterns.items())]),
             "utf-8",
         )
-        completed = subprocess.run(
+        completed = run_node(
             [
                 str(binary),
                 "--patterns",
@@ -443,7 +500,8 @@ def pattern_matches(
             capture_output=True,
             text=True,
             timeout=timeout + 300,
-            env=jelly_environment(environ),
+            env=environ,
+            sized=True,
         )
         log = (
             (Path(scratch) / "jelly.log").read_text("utf-8", "replace")

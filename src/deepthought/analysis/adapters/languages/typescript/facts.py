@@ -31,7 +31,7 @@ import threading
 
 from deepthought.common.cache import cache_directory
 
-from .callgraph import jelly_environment
+from .callgraph import run_node
 
 TYPESCRIPT_VERSION = "5.9.3"
 
@@ -301,7 +301,7 @@ def collect(
         return facts
     script = resources.files(__package__).joinpath("native/tsfacts/main.js")
     with resources.as_file(script) as path:
-        run = subprocess.run(
+        run = run_node(
             [
                 node(),
                 str(path),
@@ -513,7 +513,7 @@ def literal_members(root, files, *, timeout=1800):
                         root,
                         sorted(shared["files"]),
                         timeout * SHARED_TIMEOUT_PARTS,
-                        environ=jelly_environment(),
+                        sized=True,
                     )
                 except (OSError, subprocess.SubprocessError, ValueError) as error:
                     # Too much for one run (the checker's heap, its time):
@@ -584,7 +584,7 @@ def _why(error):
     return lines[-1][:300] if lines else f"{type(error).__name__}: {error}"
 
 
-def _literal_members_run(root, files, timeout, environ=None):
+def _literal_members_run(root, files, timeout, sized=False):
     """``literal_members``' three lists from one checker run over ``files``,
     each item paired with the file the checker read it in."""
     files = sorted(files)
@@ -592,17 +592,15 @@ def _literal_members_run(root, files, timeout, environ=None):
         return [], [], []
     script = resources.files(__package__).joinpath("native/tsfacts/main.js")
     with resources.as_file(script) as path:
-        run = subprocess.run(
+        run = run_node(
             [node(), str(path), str(typescript()), str(Path(root).resolve())],
             input="\n".join(files) + "\n",
             capture_output=True,
             text=True,
             timeout=timeout,
             check=True,
-            env={
-                **(os.environ if environ is None else environ),
-                "TSFACTS_MODE": "literal-members",
-            },
+            env={**os.environ, "TSFACTS_MODE": "literal-members"},
+            sized=sized,
         )
     found, derived, reads = [], [], []
     for line in filter(None, run.stdout.split("\n")):
