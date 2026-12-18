@@ -6640,6 +6640,68 @@ def timed_out(error):
     return "TransactionTimedOut" in str(getattr(error, "code", "") or "")
 
 
+_ENTRY_CHAIN = (
+    "MATCH (e {repo_url: $repo_url, snapshot_id: $snapshot_id, file_path: $file}) "
+    "WHERE e.start_line IS NOT NULL AND e.start_line <= $line "
+    "AND coalesce(e.end_line, e.start_line) >= $line AND e.kind IN $kinds "
+    "WITH e ORDER BY coalesce(e.end_line, e.start_line) - e.start_line LIMIT 1 "
+    "MATCH (e)-[:CALLS*0..6]->(n) "
+    "WHERE n.repo_url = $repo_url AND n.snapshot_id = $snapshot_id "
+    "RETURN DISTINCT elementId(n) AS id LIMIT 5000"
+)
+_ENTRY_KINDS = ["Function", "Method", "Constructor", "StaticMethod"]
+
+
+async def check_on_path(
+    service, check, file, line, repo_url, *, snapshot_id, lost=(), timeout=20
+):
+    """Whether the declaration ``check`` still checks what the entry at
+    ``file:line`` takes: ``(True, why)`` when the graph finds it, it is a
+    check (``_is_check``), it is none of ``lost`` (element ids of checks a
+    plan takes away), and it runs on the entry's path: the entry or
+    code it calls (a few calls deep) calls it, or it is applied to one of
+    them as a decorator or middleware. Otherwise ``(False, why not)``. The
+    same in every language: only calls, decorators and middleware links."""
+
+    async def read(tx):
+        _, found = await _seeds(tx, check, repo_url, snapshot_id)
+        if not found:
+            return False, f"the graph holds no declaration named {check}"
+        if set(found) & set(lost):
+            return False, f"{check} is a check the plan takes away"
+        reason = await _is_check(tx, found, True, repo_url, snapshot_id)
+        if reason is None:
+            return False, (
+                f"{check} is not a check: nothing it does can stop its caller, "
+                "and no caller acts on its answer"
+            )
+        chain = {
+            r["id"]
+            for r in await _rows(
+                tx,
+                _ENTRY_CHAIN,
+                file=file,
+                line=line,
+                kinds=_ENTRY_KINDS,
+                repo_url=repo_url,
+                snapshot_id=snapshot_id,
+            )
+        }
+        if set(found) & chain:
+            return True, f"{check} ({reason}) runs on this path"
+        ids = sorted(found)
+        guarded = set(await _guard_decorated(tx, ids, repo_url, snapshot_id))
+        guarded |= set(await _guard_middleware(tx, ids, repo_url, snapshot_id))
+        if guarded & chain:
+            return True, f"{check} ({reason}) is applied on this path"
+        return False, (
+            f"{check} does not run on this path: neither the code taking the "
+            "input nor what it calls runs it, and it is applied to none of them"
+        )
+
+    return await _in_read(service, timeout, read)
+
+
 async def _in_read(service, timeout, read):
     """``read(tx)`` in a read transaction of its own. Its rollback never
     hides the read's own error: a transaction the database ended for its

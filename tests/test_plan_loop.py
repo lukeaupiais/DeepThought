@@ -2128,11 +2128,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 "    if len(body) > 100:\n"
                 "        raise ValueError(body)\n"
                 "\n"
+                "def require_text(body):\n"
+                "    if not body.strip():\n"
+                "        raise ValueError(body)\n"
+                "\n"
                 "def save(body):\n"
                 '    conn = sqlite3.connect("shop.db")\n'
                 '    conn.execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
                 "\n"
                 "def keep(body):\n"
+                "    require_text(body)\n"
                 "    validate(body)\n"
                 "    save(body)\n"
                 "\n"
@@ -2150,6 +2155,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 "\n"
                 '@app.patch("/notes")\n'
                 "def patch(body: str):\n"
+                "    require_text(body)\n"
                 "    validate(body)\n"
                 "    save(body)\n",
             },
@@ -2194,14 +2200,32 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="a step reaches it",
         )
         self.assertIn("not_decided", refused)
+        # A lost check closes only with a check the graph shows on the
+        # input's path: words alone, or a declaration that checks nothing,
+        # never close it.
+        for checked_by, why in (
+            (None, "needs checked_by"),
+            (names["save"], "is not a check"),
+        ):
+            refused = await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                decide=[anchor],
+                verdict="not_same",
+                checked_by=checked_by,
+                reason="the new check still refuses long bodies",
+            )
+            self.assertIn(why, refused.get("not_decided", ""), refused)
         for line in report["unchecked_inputs"]:
-            await plan_loop.edit_plan(
+            decided = await plan_loop.edit_plan(
                 self.service,
                 plan=plan,
                 decide=[line.split(" ")[0]],
                 verdict="not_same",
-                reason=f"the new check still refuses long bodies at {line.split(' ')[0]}",
+                checked_by=names["require_text"],
+                reason=f"blank bodies are still refused at {line.split(' ')[0]}",
             )
+            self.assertNotIn("not_decided", decided, decided)
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("unchecked_inputs", report)
         # Removing the check says it is gone. The code calling it must
@@ -2271,6 +2295,18 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             covered_by="e1",
         )
         self.assertIn("needs covered_by", refused.get("not_decided", ""))
+        # The check a step removes does not close it either.
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="not_same",
+            checked_by=names["validate"],
+            reason="validate still runs",
+        )
+        self.assertIn(
+            "a check the plan takes away", refused.get("not_decided", ""), refused
+        )
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -2367,6 +2403,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             plan=plan,
             decide=[first.split(" ")[0]],
             verdict="not_same",
+            checked_by=names["Note.check"],
             reason="the check keeps refusing long bodies and bad files",
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
@@ -3903,7 +3940,9 @@ class OneCallTests(unittest.TestCase):
 
         calls = []
 
-        async def one(service, *, plan, decide, verdict, reason, covered_by, author):
+        async def one(
+            service, *, plan, decide, verdict, reason, covered_by, checked_by, author
+        ):
             calls.append((tuple(decide), verdict, reason))
             return {
                 "plan": plan,
