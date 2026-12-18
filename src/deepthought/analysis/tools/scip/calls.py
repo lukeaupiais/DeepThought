@@ -229,13 +229,34 @@ def bind_calls(
     languages = {c.file: c.language for c in result.coverage}
     resolutions, producers, disagreements, kept = [], {}, [], set()
     compiler_kept = set()
+    bound_by_index = {
+        resolution.call_id: _bind(
+            sites[resolution.call_id],
+            covering[sites[resolution.call_id].file],
+            lines,
+            in_file,
+            by_symbol,
+        )
+        for resolution in parsed
+        if sites[resolution.call_id].file in covering
+    }
+    ask_ahead = getattr(python_definitions, "ask_ahead", None)
+    if ask_ahead is not None:
+        # The Python calls pyright binds below, asked about all at once.
+        ask_ahead(
+            _pyright_position(sites[call], lines)
+            for call, bound in bound_by_index.items()
+            if bound.reason in {SUSPECT, NO_OCCURRENCE, NOT_DECLARATION}
+            and sites[call].file.endswith((".py", ".pyi"))
+            and sites[call].callee_at is not None
+        )
     for resolution in parsed:
         site = sites[resolution.call_id]
         view = covering.get(site.file)
         if view is None:
             resolutions.append(resolution)
             continue
-        bound = _bind(site, view, lines, in_file, by_symbol)
+        bound = bound_by_index[site.id]
         if (
             bound.status != "linked"
             and bound.reason == EXTERNAL
@@ -299,9 +320,7 @@ def _bind_pyright(site, pyright, lines, in_file, by_symbol) -> CallResolution:
     """A Python call bound by where pyright says its callee is defined."""
     if site.callee_at is None:
         return CallResolution(site.id, "unresolved", reason=PYRIGHT_NO_DEFINITION)
-    line, column = site.callee_at
-    text = lines.get(site.file, line)
-    places = pyright.definitions(site.file, line, _to_index(text, column, "utf-16"))
+    places = pyright.definitions(*_pyright_position(site, lines))
     rule = PYRIGHT_CALL_DEFINITION
     for _ in range(_ALIAS_HOPS):
         targets, external = _pyright_targets(places, lines, in_file)
@@ -340,6 +359,13 @@ def _bind_pyright(site, pyright, lines, in_file, by_symbol) -> CallResolution:
     if chosen.rule_id == SCIP_CALL_OCCURRENCE:
         return replace(chosen, rule_id=rule)
     return chosen
+
+
+def _pyright_position(site, lines):
+    """(file, line, UTF-16 column) pyright is asked about for the call's
+    callee."""
+    line, column = site.callee_at
+    return site.file, line, _to_index(lines.get(site.file, line), column, "utf-16")
 
 
 def _pyright_targets(places, lines, in_file):

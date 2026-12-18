@@ -25,6 +25,8 @@ PYRIGHT_ENVIRONMENT_VARIABLE = "DEEPTHOUGHT_PYRIGHT"
 PYRIGHT_TOOL = f"{PYRIGHT_NAME}@{PYRIGHT_VERSION}"
 # Seconds one language-server request may take before the run fails.
 _TIMEOUT = 120
+# Definition questions sent before their answers are read (``ask_ahead``).
+_AHEAD = 512
 
 
 class PyrightUnavailable(RuntimeError):
@@ -72,6 +74,8 @@ class PyrightDefinitions:
         self._messages = None
         self._next = 0
         self._opened = set()
+        # Answers asked for ahead (``ask_ahead``), by (file, line, column).
+        self._answers = {}
 
     def __enter__(self):
         self._process = subprocess.Popen(
@@ -115,6 +119,48 @@ class PyrightDefinitions:
     def definitions(self, file, line, column):
         """(file relative to root or None for a definition outside it, line,
         UTF-16 column) for each definition pyright gives, in its order."""
+        answered = self._answers.pop((file, line, column), None)
+        if answered is not None:
+            return answered
+        found = self._request(
+            "textDocument/definition", self._position(file, line, column)
+        )
+        return self._places(found)
+
+    def ask_ahead(self, positions):
+        """Ask for the definitions at every (file, line, column) of
+        ``positions`` at once, without waiting for each answer before the
+        next question: pyright answers them in turn while the answers
+        already given are read. ``definitions`` then gives each without
+        asking again."""
+        waiting = {}
+        positions = [p for p in dict.fromkeys(positions) if p not in self._answers]
+        for start in range(0, len(positions), _AHEAD):
+            for position in positions[start : start + _AHEAD]:
+                self._next += 1
+                waiting[self._next] = position
+                self._send(
+                    {
+                        "id": self._next,
+                        "method": "textDocument/definition",
+                        "params": self._position(*position),
+                    }
+                )
+            while waiting:
+                message = self._read()
+                if "method" in message and "id" in message:
+                    self._send({"id": message["id"], "result": None})
+                elif message.get("id") in waiting:
+                    position = waiting.pop(message["id"])
+                    if "error" in message:
+                        raise PyrightUnavailable(
+                            f"pyright textDocument/definition failed: "
+                            f"{message['error']}"
+                        )
+                    self._answers[position] = self._places(message.get("result"))
+
+    def _position(self, file, line, column):
+        """The definition request's parameters, the file opened first."""
         path = self.root / file
         uri = path.as_uri()
         if file not in self._opened:
@@ -132,13 +178,12 @@ class PyrightDefinitions:
                     },
                 }
             )
-        found = self._request(
-            "textDocument/definition",
-            {
-                "textDocument": {"uri": uri},
-                "position": {"line": line - 1, "character": column},
-            },
-        )
+        return {
+            "textDocument": {"uri": uri},
+            "position": {"line": line - 1, "character": column},
+        }
+
+    def _places(self, found):
         # Pyright answers with a list of LSP Locations.
         places = [
             (
