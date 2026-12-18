@@ -6647,9 +6647,17 @@ _ENTRY_CHAIN = (
     "WITH e ORDER BY coalesce(e.end_line, e.start_line) - e.start_line LIMIT 1 "
     "MATCH (e)-[:CALLS*0..6]->(n) "
     "WHERE n.repo_url = $repo_url AND n.snapshot_id = $snapshot_id "
-    "RETURN DISTINCT elementId(n) AS id LIMIT 5000"
+    "RETURN DISTINCT elementId(e) AS entry, elementId(n) AS id LIMIT 5000"
 )
 _ENTRY_KINDS = ["Function", "Method", "Constructor", "StaticMethod"]
+# A route registered with its handler written in place: the file serves it
+# at that line, past the middleware that route runs.
+_ROUTE_AT = (
+    "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: $file})"
+    "-[k:HANDLES|CONSUMES]->() "
+    "WHERE $line >= k.line AND $line <= coalesce(k.end_line, k.line) "
+    "RETURN elementId(f) AS entry, coalesce(k.middleware, []) AS middleware"
+)
 
 
 async def check_on_path(
@@ -6661,42 +6669,62 @@ async def check_on_path(
     plan takes away), and it runs on the entry's path: the entry or
     code it calls (a few calls deep) calls it, or it is applied to one of
     them as a decorator or middleware. Otherwise ``(False, why not)``. The
-    same in every language: only calls, decorators and middleware links."""
+    same in every language: only calls, decorators and middleware links.
+    A third value says what was found: ``entry`` (the entry's element id),
+    ``ids`` (the check's) and ``called`` (False when it is only applied)."""
 
     async def read(tx):
         _, found = await _seeds(tx, check, repo_url, snapshot_id)
+        facts = {"ids": sorted(found), "entry": None, "called": False}
         if not found:
-            return False, f"the graph holds no declaration named {check}"
+            return False, f"the graph holds no declaration named {check}", facts
         if set(found) & set(lost):
-            return False, f"{check} is a check the plan takes away"
+            return False, f"{check} is a check the plan takes away", facts
         reason = await _is_check(tx, found, True, repo_url, snapshot_id)
         if reason is None:
-            return False, (
+            return (
+                False,
                 f"{check} is not a check: nothing it does can stop its caller, "
-                "and no caller acts on its answer"
+                "and no caller acts on its answer",
+                facts,
             )
-        chain = {
-            r["id"]
-            for r in await _rows(
+        rows = await _rows(
+            tx,
+            _ENTRY_CHAIN,
+            file=file,
+            line=line,
+            kinds=_ENTRY_KINDS,
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        chain = {r["id"] for r in rows}
+        facts["entry"] = rows[0]["entry"] if rows else None
+        if not rows:
+            routes = await _rows(
                 tx,
-                _ENTRY_CHAIN,
+                _ROUTE_AT,
                 file=file,
                 line=line,
-                kinds=_ENTRY_KINDS,
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
             )
-        }
+            names = {n.get("qualified_name") for n in found.values()}
+            if any(names & set(r["middleware"]) for r in routes):
+                return True, f"{check} ({reason}) is this route's middleware", facts
         if set(found) & chain:
-            return True, f"{check} ({reason}) runs on this path"
+            facts["called"] = True
+            return True, f"{check} ({reason}) runs on this path", facts
         ids = sorted(found)
         guarded = set(await _guard_decorated(tx, ids, repo_url, snapshot_id))
         guarded |= set(await _guard_middleware(tx, ids, repo_url, snapshot_id))
+        guarded |= set(await _guard_wrapped(tx, ids, repo_url, snapshot_id))
         if guarded & chain:
-            return True, f"{check} ({reason}) is applied on this path"
-        return False, (
+            return True, f"{check} ({reason}) is applied on this path", facts
+        return (
+            False,
             f"{check} does not run on this path: neither the code taking the "
-            "input nor what it calls runs it, and it is applied to none of them"
+            "input nor what it calls runs it, and it is applied to none of them",
+            facts,
         )
 
     return await _in_read(service, timeout, read)

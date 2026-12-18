@@ -946,7 +946,14 @@ _ORIGIN_CALLERS = (
     # that route's handler makes the call.
     "COLLECT { MATCH (d:File)-[h:HANDLES|CONSUMES]->(c:Contract) "
     "WHERE h.line <= k.line <= coalesce(h.end_line, h.line) "
-    "RETURN DISTINCT c.name } AS file_serves, " + _NODE
+    "RETURN DISTINCT c.name } AS file_serves, "
+    # Code handed on from the lines a route is registered on (a handler
+    # passed to the registration, or to a wrapper building it there).
+    "COLLECT { MATCH (rf:File {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "path: coalesce(d.file_path, d.path)})-[h:HANDLES|CONSUMES]->(c:Contract) "
+    "WHERE type(k) = 'REFERENCES_FUNCTION' "
+    "AND h.line <= k.line <= coalesce(h.end_line, h.line) "
+    "RETURN DISTINCT c.name } AS route_serves, " + _NODE
 )
 
 # Where code is entered from outside: the contracts it serves (a handler,
@@ -1209,7 +1216,15 @@ async def origins(
                     k: r.get(k) for k in ("id", "file", "name", "kind", "line", "via")
                 }
 
-                def enter(origin, serves=(), place=place, here=here, passed=passed):
+                def enter(
+                    origin,
+                    serves=(),
+                    place=place,
+                    here=here,
+                    passed=passed,
+                    takes=(),
+                    at=(),
+                ):
                     got = entries.setdefault(
                         (place["id"], origin),
                         {
@@ -1218,8 +1233,15 @@ async def origins(
                             "serves": sorted(serves),
                             "path": here,
                             "guarded": passed,
+                            "params": [],
+                            "lines": [],
                         },
                     )
+                    # Which of the entry's parameters the value comes from,
+                    # and the entry's lines it is read on: what of the
+                    # input reaches the check.
+                    got["params"] = sorted({*got["params"], *takes}, key=str)
+                    got["lines"] = sorted({*got["lines"], *at})
                     if not passed:
                         got["guarded"] = None
                     got["serves"] = sorted({*got["serves"], *serves})
@@ -1234,8 +1256,13 @@ async def origins(
                     if r["callee"] in ids:
                         enter(ORIGIN_HANDED)
                     else:
+                        # Handed to a route's registration (the reference
+                        # is on the lines registering a route): the code
+                        # handed on serves that route.
+                        routed = r.get("route_serves") or ()
                         enter(
-                            ORIGIN_HANDED,
+                            ORIGIN_SERVES if routed else ORIGIN_HANDED,
+                            routed,
                             place={
                                 "id": r["callee"],
                                 "file": r.get("callee_file"),
@@ -1245,6 +1272,7 @@ async def origins(
                                 "via": path[0] if path else r.get("via"),
                             },
                             here=path,
+                            takes=pos or (),
                         )
                     continue
                 params, lines, given = _argument_sources(r.get("value_from"), pos)
@@ -1276,7 +1304,7 @@ async def origins(
                             {**place, "proven": _BUILT.format(via=r.get("via"))}
                         )
                     elif serves:
-                        enter(ORIGIN_SERVES, serves)
+                        enter(ORIGIN_SERVES, serves, takes=params, at=lines)
                     else:
                         enter(ORIGIN_UNCALLED)
                 elif params:

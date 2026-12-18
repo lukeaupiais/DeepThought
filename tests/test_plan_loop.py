@@ -2318,6 +2318,188 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn(" patch: ", "\n".join(report.get("unchecked_inputs") or ()))
 
+    async def test_a_lost_check_closes_only_with_a_check_on_the_same_value(self):
+        # A route checks its title and its body, then stores both. The body
+        # check goes: the title check runs on the path but is never given
+        # the body, so it does not answer for it.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (title text, body text);\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def check_body(body):\n"
+                "    if len(body) > 100:\n"
+                "        raise ValueError(body)\n"
+                "\n"
+                "def check_title(title):\n"
+                "    if not title:\n"
+                "        raise ValueError(title)\n"
+                "\n"
+                "def check_text(text):\n"
+                "    if not text.strip():\n"
+                "        raise ValueError(text)\n"
+                "\n"
+                "def save(title, body):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    conn.execute(\n"
+                '        "INSERT INTO notes (title, body) VALUES (?, ?)", (title, body)\n'
+                "    )\n"
+                "\n"
+                '@app.post("/notes")\n'
+                "def create(title: str, body: str):\n"
+                "    check_title(title)\n"
+                "    check_body(body)\n"
+                "    check_text(body)\n"
+                "    save(title, body)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Drop the note length limit",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "remove", "target": names["check_body"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        line = next(x for x in report["unchecked_inputs"] if " create: " in x)
+        anchor = line.split(" ")[0]
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="not_same",
+            checked_by=names["check_title"],
+            reason="the title is still checked",
+        )
+        self.assertIn(
+            "check_title is not given what the changed check was here",
+            refused.get("not_decided", ""),
+            refused,
+        )
+        decided = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="not_same",
+            checked_by=names["check_text"],
+            reason="blank bodies are still refused",
+        )
+        self.assertNotIn("not_decided", decided, decided)
+
+    async def test_a_check_applied_to_routes_asks_each_route_when_it_goes(self):
+        # A decorator refuses non-admins before two routes run; a third
+        # route has none. Removing it asks the two routes it guarded, and
+        # only another check applied to a route closes that route.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (body text);\n",
+                "app/api.py": "import functools\n"
+                "import sqlite3\n"
+                "from fastapi import FastAPI, Request\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def admin_only(handler):\n"
+                "    @functools.wraps(handler)\n"
+                "    def run(request: Request, body: str):\n"
+                '        if request.headers.get("role") != "admin":\n'
+                "            raise PermissionError()\n"
+                "        return handler(request, body)\n"
+                "    return run\n"
+                "\n"
+                "def signed_in(handler):\n"
+                "    @functools.wraps(handler)\n"
+                "    def run(request: Request, body: str):\n"
+                '        if not request.headers.get("user"):\n'
+                "            raise PermissionError()\n"
+                "        return handler(request, body)\n"
+                "    return run\n"
+                "\n"
+                "def save(body):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    conn.execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
+                "\n"
+                '@app.post("/notes")\n'
+                "@admin_only\n"
+                "@signed_in\n"
+                "def create(request: Request, body: str):\n"
+                "    save(body)\n"
+                "\n"
+                '@app.put("/notes")\n'
+                "@admin_only\n"
+                "def update(request: Request, body: str):\n"
+                "    save(body)\n"
+                "\n"
+                '@app.post("/drafts")\n'
+                "def draft(request: Request, body: str):\n"
+                "    save(body)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Let every user write notes",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "remove", "target": names["admin_only"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = report.get("unchecked_inputs") or []
+        text = "\n".join(asked)
+        self.assertIn(" create: ", text, report)
+        self.assertIn(" update: ", text)
+        self.assertNotIn(" draft: ", text)
+        anchors = {
+            name: next(x for x in asked if f" {name}: " in x).split(" ")[0]
+            for name in ("create", "update")
+        }
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchors["update"]],
+            verdict="not_same",
+            checked_by=names["signed_in"],
+            reason="users still sign in",
+        )
+        self.assertIn("does not run on this path", refused.get("not_decided", ""))
+        decided = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchors["create"]],
+            verdict="not_same",
+            checked_by=names["signed_in"],
+            reason="users still sign in",
+        )
+        self.assertNotIn("not_decided", decided, decided)
+
     async def test_a_check_on_its_own_object_asks_what_it_refused(self):
         # The check takes nothing but the object it is called on: routes
         # building the object from a request and saving it reach it through
