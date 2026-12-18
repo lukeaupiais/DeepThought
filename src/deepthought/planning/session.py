@@ -476,7 +476,9 @@ def _no_such_parts(root, parts, found, there):
         raise UnknownParts(
             f"{root.get('name')} has no part named {', '.join(missing)}; "
             f"its parts: {listed}. A new member is its own step: "
-            f'op="add", target="{root.get("name")}", name="{missing[0]}"'
+            f'op="add", target="{root.get("name")}", name="{missing[0]}"',
+            missing=missing,
+            owner=root.get("qualified_name") or root.get("name"),
         )
 
 
@@ -1706,6 +1708,54 @@ async def open_plan(
     return out
 
 
+# Files under a folder, for a step that names the folder.
+_FOLDER_FILES = (
+    "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE f.path STARTS WITH $prefix "
+    "WITH f.path AS path ORDER BY path "
+    "RETURN count(path) AS files, collect(path)[0..$shown] AS shown"
+)
+_FOLDER_SHOWN = 15
+
+
+async def _folder(service, session, target):
+    """When ``target`` is a folder: what a step on it should name instead
+    (the files in it), so the next call can name them; else None."""
+    prefix = str(target or "").strip().rstrip("/")
+    if not prefix or ":" in prefix or "#" in prefix:
+        return None
+    async with service.driver.session(
+        database=service.database, default_access_mode="READ"
+    ) as neo:
+        tx = await neo.begin_transaction(timeout=session["timeout"])
+        try:
+            rows = await _rows(
+                tx,
+                _FOLDER_FILES,
+                prefix=prefix + "/",
+                shown=_FOLDER_SHOWN,
+                **_scope(session["repo_url"], session["snapshot_id"]),
+            )
+        finally:
+            await tx.rollback()
+    if not rows or not rows[0]["files"]:
+        return None
+    files, shown = rows[0]["files"], rows[0]["shown"]
+    return {
+        "says": (
+            f"{prefix} is a folder of {files} file(s): a step names the files "
+            "or declarations in it whose code changes"
+            + (
+                f" ({len(shown)} shown; queryGraph lists the rest)"
+                if files > len(shown)
+                else ""
+            )
+        ),
+        "did_you_mean": shown,
+        "next": f"Retry with targets=[...] naming files, e.g. {shown[0]!r}.",
+    }
+
+
 async def _candidates(service, session, target):
     """What an unknown target could have meant, as targets to copy."""
     words = [w for w in re.split(r"[^A-Za-z0-9_]+", target) if len(w) > 2]
@@ -1810,9 +1860,14 @@ async def add_edit(service, session_id, edit):
             "edit": parsed["id"],
             "status": "unknown_part",
             "error": str(error),
+            **(
+                {"missing": error.missing, "owner": error.owner}
+                if error.missing and error.owner
+                else {}
+            ),
         }
     except ValueError as error:
-        guess = fmt.did_you_mean(
+        guess = await _folder(service, session, parsed["target"]) or fmt.did_you_mean(
             parsed["target"], await _candidates(service, session, parsed["target"])
         )
         return {
