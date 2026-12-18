@@ -31,9 +31,51 @@ import urllib.parse
 
 from ..routes.http import HTTP_METHODS, PLACEHOLDER
 
-# {id(file content): resolver}: the Python files whose names another module
-# defines fold to that module's value (``module_constants``).
-_MODULES = {}
+
+class _Layers:
+    """{id(file content): value} registrations in force within blocks
+    (``entered``), the last block entered first. Entering a block costs the
+    same however many files it registers: the {id: value} table of a
+    registration entered before is built once (the same list of every
+    Python file is entered for each file analysed, so an update and a pop
+    of the whole table per file grew with the square of the files)."""
+
+    # Tables of the registrations entered most recently, by object; the
+    # object is held with its table so that its id names it.
+    BUILT = 8
+
+    def __init__(self):
+        self._layers = []
+        self._built = []
+
+    def _table(self, entries):
+        for index, (held, size, table) in enumerate(self._built):
+            if held is entries and size == len(entries):
+                if index:
+                    self._built.insert(0, self._built.pop(index))
+                return table
+        table = {id(content): value for content, value in _pairs(entries)}
+        self._built.insert(0, (entries, len(entries), table))
+        del self._built[self.BUILT :]
+        return table
+
+    @contextmanager
+    def entered(self, entries):
+        table = self._table(entries)
+        self._layers.append(table)
+        try:
+            yield
+        finally:
+            for index in range(len(self._layers) - 1, -1, -1):
+                if self._layers[index] is table:
+                    del self._layers[index]
+                    break
+
+    def get(self, key, default=None):
+        for table in reversed(self._layers):
+            if key in table:
+                return table[key]
+        return default
 
 
 def _pairs(entries):
@@ -44,24 +86,24 @@ def _pairs(entries):
     return entries.items() if isinstance(entries, dict) else entries
 
 
+# {id(file content): resolver}: the Python files whose names another module
+# defines fold to that module's value (``module_constants``).
+_MODULES = _Layers()
+
+
 @contextmanager
 def module_constants(resolvers):
     """Within the block, folders of the files whose contents are keys of
     ``resolvers`` ({content bytes: resolver}, or a list of those pairs) fold a name or attribute to
     ``resolver.value(node, folder, depth)`` when that is not None
     (``python_constants.ModuleConstants``)."""
-    added = {id(content): resolver for content, resolver in _pairs(resolvers)}
-    _MODULES.update(added)
-    try:
+    with _MODULES.entered(resolvers):
         yield
-    finally:
-        for key in added:
-            _MODULES.pop(key, None)
 
 
 # {id(file content): reader}: the files whose environment variable reads
 # fold to a value (``environment_values``).
-_ENVIRONMENT = {}
+_ENVIRONMENT = _Layers()
 
 
 @contextmanager
@@ -71,13 +113,8 @@ def environment_values(readers):
     environment variable to ``reader.value(node, folder, depth)``, which is
     None for an expression that is not such a read
     (``environment_reads.EnvironmentValues``)."""
-    added = {id(content): reader for content, reader in _pairs(readers)}
-    _ENVIRONMENT.update(added)
-    try:
+    with _ENVIRONMENT.entered(readers):
         yield
-    finally:
-        for key in added:
-            _ENVIRONMENT.pop(key, None)
 
 
 # [function(content) -> reader or None]: the reader of a file no
@@ -101,7 +138,7 @@ def environment_readers(reader_of):
 # {id(file content): reader}: the files whose reads of configuration
 # values (a field chain through a struct decoded from configuration files)
 # fold to the value the repository's configuration documents set.
-_CONFIG = {}
+_CONFIG = _Layers()
 
 
 @contextmanager
@@ -112,13 +149,8 @@ def config_values(readers):
     expression that is not such a read (``config_documents.ConfigReads``).
     Looked up when an expression is folded, so folders made before the
     block (cached per file) take it too."""
-    added = {id(content): reader for content, reader in _pairs(readers)}
-    _CONFIG.update(added)
-    try:
+    with _CONFIG.entered(readers):
         yield
-    finally:
-        for key in added:
-            _CONFIG.pop(key, None)
 
 
 def config_reader(content):
