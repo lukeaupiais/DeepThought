@@ -125,7 +125,7 @@ def _run(root, request, environ, timeout):
     )
     if completed.returncode:
         raise RuntimeError("TypeScript checker failed: " + completed.stderr)
-    return list(map(json.loads, completed.stdout.splitlines()))
+    return list(map(json.loads, filter(None, completed.stdout.split("\n"))))
 
 
 def _site(root, row):

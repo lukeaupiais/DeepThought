@@ -834,7 +834,7 @@ def _outputs(configs, environ, timeout):
     )
     if completed.returncode:
         return completed.stderr.strip()[-500:]
-    return [json.loads(line) for line in completed.stdout.splitlines()]
+    return [json.loads(line) for line in filter(None, completed.stdout.split("\n"))]
 
 
 _DEPENDENCY_SECTIONS = (

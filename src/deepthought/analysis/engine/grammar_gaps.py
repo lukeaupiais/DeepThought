@@ -106,7 +106,7 @@ def _script_rejected(root, files, environ, timeout):
     if completed.returncode:
         return None
     parsed = {}
-    for row in map(json.loads, completed.stdout.splitlines()):
+    for row in map(json.loads, filter(None, completed.stdout.split("\n"))):
         parsed[row["file"]] = bool(row["errors"])
     # A file the helper could not read is not known to be accepted.
     return {f for f in files if parsed.get(f, True)}

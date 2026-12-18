@@ -329,7 +329,7 @@ def _go_run(go, root, module, timeout):
             check=True,
         )
     found, unchecked = [], []
-    for line in completed.stdout.splitlines():
+    for line in filter(None, completed.stdout.split("\n")):
         item = json.loads(line)
         if item["kind"] == "error" and item.get("file"):
             path = os.path.normpath(os.path.join(module, item["file"]))
