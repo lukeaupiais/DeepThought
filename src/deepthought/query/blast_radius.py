@@ -6540,7 +6540,15 @@ async def check_exits(
 
     tables = await each(read_tables, "the data it checks") or []
     exits, seen, after, logged, names = [], set(), 0, 0, []
+    # Key columns of rows pointing at the checked rows: the code reading
+    # them by a key it is given is found by where that key comes from
+    # (``planning.loop._child_reads``), not by where the column's data
+    # flows.
+    children = []
     for table, name, why in tables:
+        if why == "child":
+            children.append({"column": table, "key": name.split(" ", 1)[0]})
+            continue
 
         async def read_ways(tx, table=table):
             stops = await _guard_stops(
@@ -6607,10 +6615,7 @@ async def check_exits(
             if key in seen:
                 continue
             seen.add(key)
-            # Rows pointing at the checked rows matter where they leave
-            # the system: a reply, a request or a message (not a write).
-            child = why == "child" and way["kind"] in ("reply", "request", "message")
-            exits.append({**way, "data": name, "child": child})
+            exits.append({**way, "data": name})
     answer = {
         "data": names,
         "exits": exits,
@@ -6619,6 +6624,7 @@ async def check_exits(
         "check": why,
         "checks": guards,
         "checked_before": checked_before,
+        "children": children,
     }
     if unread:
         answer["unread"] = unread

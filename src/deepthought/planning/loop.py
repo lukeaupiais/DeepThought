@@ -51,6 +51,7 @@ from . import shape as shape
 from . import statements as st
 from . import session as ps
 from ..analysis.tools.tree_sitter import result_use as result_use_mod
+from ..analysis.tools.tree_sitter import syntax as syntax_mod
 from ..analysis.tools.tree_sitter.result_use import result_use, value_flow
 
 VERDICTS = ("change", "covered", "not_same")
@@ -206,8 +207,6 @@ def _reached(plan):
             )
             if row is not None and row["kind"] == "exit":
                 row["why"] = site["why"]
-                if site.get("child"):
-                    row["child"] = True
                 if site.get("lead") and site.get("way"):
                     row["lead"], row["way"] = site["lead"], site["way"]
     for node, site in forced.items():
@@ -477,6 +476,10 @@ def _flow_settled(plan, rows):
             continue
         if row.get("statements", set()) & set(_SAME_THING):
             continue
+        if row.get("asked") in ("child", "unchecked"):
+            # Data reached without running the changed code: what the flow
+            # runs is the question, not its answer.
+            continue
         found = marks.get(row["node"])
         if found and all(m is None for m in found):
             out[key] = len(found)
@@ -601,6 +604,8 @@ def _statement_words(x):
         "every": "says the change applies to every user of",
         "peers": "will use",
     }[x["kind"]]
+    if x.get("child"):
+        words = f"makes {x.get('check')} guard the rows it loads"
     if x.get("lost"):
         words = (
             f"removes {x.get('check')}, a check on what it is given"
@@ -658,6 +663,7 @@ async def _refresh_stated(plan):
             c["id"],
             c.get("op"),
             (session["edits"].get(c["id"]) or {}).get("checked_before"),
+            (session["edits"].get(c["id"]) or {}).get("children"),
         ]
         for c in _changes(plan)
     ]
@@ -812,6 +818,7 @@ async def _refresh_stated(plan):
             )
     rows += await _missing_inputs(plan, session)
     rows += await _lost_checks(plan, session)
+    rows += await _child_reads(plan, session)
     # A place one statement of a step clears and another reaches stays to
     # decide: it is proven unaffected only by everything the step says.
     reached_by = {(r["step"], r["id"]) for r in rows}
@@ -948,6 +955,191 @@ async def _lost_checks_of(plan, session):
                     "origin_rank": 0,
                     "changed_with": r.get("changed_with", 0),
                     "use": said,
+                    "asked": flag,
+                }
+            )
+    return rows
+
+
+# Functions reading a key column of rows that point at the checked rows,
+# that take parameters: the key they read the rows by can be given them.
+_KEY_READERS = (
+    "UNWIND $columns AS col "
+    "MATCH (k:DbColumn {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "qualified_name: col})<-[e:READS_COLUMN]-(r) "
+    "WHERE r.kind IN $function_kinds AND r.file_path IS NOT NULL "
+    "RETURN DISTINCT col, elementId(r) AS id, r.name AS name, "
+    "r.signature AS signature, r.kind AS kind, r.file_path AS file, "
+    "r.start_line AS line, e.line AS read, e.filters AS filters, "
+    "r.source_code AS code, "
+    "coalesce(r.source_start_line, r.start_line) AS start"
+)
+_ENTRY_SERVES = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (d)-[:HANDLES|CONSUMES]->(c:Contract) "
+    "RETURN id, collect(DISTINCT c.name) AS serves"
+)
+
+
+async def _child_reads(plan, session):
+    """Where outside input gives the key of rows pointing at the rows a
+    step's check guards. A step making code check the rows it loads guards
+    those rows, not rows of other tables pointing at them by a key the
+    schema declares (``blast_radius._child_keys``): code reading those by
+    the key never loads the guarded row. Each place a request, an RPC call
+    or a message comes in and hands its input to code reading such rows by
+    a key it is given (``statements.origins`` from the readers), without
+    passing the check, is one question."""
+    try:
+        return await _child_reads_of(plan, session)
+    except Exception:  # noqa: BLE001 - a part of the reach, never a failure
+        return []
+
+
+async def _child_reads_of(plan, session):
+    rows = []
+    service, repo, snap = plan["service"], plan["repo_url"], plan["snapshot_id"]
+    for c in _changes(plan):
+        state = session["edits"].get(c["id"]) or {}
+        children = state.get("children") or []
+        if not children:
+            continue
+        keys = {x["column"]: x["key"] for x in children}
+        check = children[0].get("check") or str(c.get("target"))
+        readers = [
+            r
+            for r in await _read(
+                service,
+                _KEY_READERS,
+                columns=sorted(keys),
+                function_kinds=list(st.FUNCTION_KINDS),
+                repo_url=repo,
+                snapshot_id=snap,
+            )
+            if not ps._is_test(r["file"]) and st._takes_parameters(r.get("signature"))
+        ]
+        if not readers:
+            continue
+        # A reader reads the rows by its key when the call reading the key
+        # column picks rows by it and is given a value from the reader's
+        # own parameters: those
+        # are the inputs followed to where they come in. A read given none
+        # (all rows, or rows by a key the reader finds itself) is no read
+        # by a key from outside.
+        key_of, positions = {}, {}
+        for r in readers:
+            if r.get("filters") is False:
+                # SQL the reader runs names the key column but picks no
+                # rows by it (it lists or joins on it).
+                continue
+            given = None
+            if r.get("read") and r.get("code") and r.get("start"):
+                given = syntax_mod.row_parameters(
+                    r["file"], r["code"], r["read"] - r["start"]
+                )
+            if given is not None and not given:
+                continue
+            key_of.setdefault(r["id"], []).append(keys[r["col"]])
+            if given is None:
+                positions[r["id"]] = None
+            elif positions.get(r["id"], set()) is not None:
+                positions[r["id"]] = positions.get(r["id"], set()) | given
+        ids = sorted(key_of)
+        guards = {i: check for i in state.get("seeds") or ()}
+        name_of = {r["id"]: r for r in readers}
+        entries = []
+        async with service.driver.session(
+            database=service.database, default_access_mode="READ"
+        ) as s:
+            serving = {
+                r["id"]: r["serves"]
+                for r in await (await s.run(_ENTRY_SERVES, ids=ids)).data()
+            }
+            # A reader that serves takes the key from outside itself.
+            entries += [
+                {
+                    **{
+                        k: name_of[i].get(k)
+                        for k in ("id", "file", "name", "kind", "line")
+                    },
+                    "serves": serves,
+                    "reader": i,
+                }
+                for i, serves in serving.items()
+                if i in key_of
+            ]
+            # Each reader is traced on its own, so each place names the
+            # rows it reaches through it.
+            for i in ids:
+                traced = await st.origins(
+                    s, [i], positions.get(i), repo, snap, guards=guards
+                )
+                entries += [
+                    {**e, "reader": i}
+                    for e in traced["entries"]
+                    if e["origin"] == st.ORIGIN_SERVES
+                    and not e.get("guarded")
+                    and e.get("file")
+                    and not ps._is_test(e["file"])
+                ]
+        statement = {
+            "kind": "failure",
+            "engine": True,
+            "child": True,
+            "check": check,
+        }
+        # One question a place, naming every reader its input reaches.
+        first, through = {}, {}
+        for e in entries:
+            first.setdefault(e["id"], e)
+            through.setdefault(e["id"], []).append(e["reader"])
+        if len(first) > PEERS_ASKED:
+            # Too many places to ask one by one: one question a reader,
+            # naming the places its key comes from.
+            served = {}
+            for e in entries:
+                served.setdefault(e["reader"], []).extend(e["serves"])
+            flag = "child" if len(served) <= PEERS_ASKED else None
+            for i, serves in served.items():
+                r = name_of[i]
+                serves = list(dict.fromkeys(serves))
+                named = ", ".join(serves[:3]) + (
+                    f" and {len(serves) - 3} more" if len(serves) > 3 else ""
+                )
+                rows.append(
+                    {
+                        **{k: r.get(k) for k in ("id", "file", "name", "kind", "line")},
+                        "step": c["id"],
+                        "statement": statement,
+                        "tier": "exact",
+                        "origin": st.ORIGIN_SERVES,
+                        "origin_rank": 0,
+                        "use": f"reads rows by {', '.join(sorted(set(key_of[i]))[:2])} "
+                        f"for input from {named} without {check}",
+                        "asked": flag,
+                    }
+                )
+            continue
+        flag = "child"
+        for ident, e in first.items():
+            readers_here = list(dict.fromkeys(through[ident]))
+            read = sorted({k for r in readers_here for k in key_of[r]})
+            by = ", ".join(name_of[r]["name"] for r in readers_here[:3]) + (
+                f" and {len(readers_here) - 3} more" if len(readers_here) > 3 else ""
+            )
+            serves = ", ".join(e["serves"][:3]) + (
+                f" and {len(e['serves']) - 3} more" if len(e["serves"]) > 3 else ""
+            )
+            rows.append(
+                {
+                    **{k: e.get(k) for k in ("id", "file", "name", "kind", "line")},
+                    "step": c["id"],
+                    "statement": statement,
+                    "tier": "exact",
+                    "origin": st.ORIGIN_SERVES,
+                    "origin_rank": 0,
+                    "use": f"takes input from {serves} and reads rows by "
+                    f"{', '.join(read[:2])} in {by} without {check}",
                     "asked": flag,
                 }
             )
@@ -2586,8 +2778,9 @@ def _not_green(reached, decided):
     skipped = _skips_check(open_.values())
     if skipped:
         out.append(
-            f"{len(skipped)} place(s) that read rows pointing at the checked "
-            "rows, by their key, without the changed check, with no answer "
+            f"{len(skipped)} place(s) where outside input gives the key of "
+            "rows pointing at the checked rows and code reads them by it "
+            "without the changed check, with no answer "
             "(skips_check): add the check there, or say why those rows need "
             "none"
         )
@@ -2595,14 +2788,11 @@ def _not_green(reached, decided):
 
 
 def _skips_check(rows):
-    """Open places that read rows of another table pointing at the rows a
-    changed check guards (a foreign key the schema declares), by that key,
-    and send them out without the check (``blast_radius.check_exits``):
-    each owes an answer."""
-    return sorted(
-        (r for r in rows if r["kind"] == "exit" and r.get("child")),
-        key=lambda r: (r["place"].file or "", r["place"].line or 0),
-    )
+    """``{group: [row]}``: open places where outside input gives the key
+    of rows pointing at the rows a changed check guards (a foreign key the
+    schema declares) to code reading them by it, without the check
+    (``_child_reads``): each owes an answer."""
+    return _asked(rows, "child")
 
 
 def _optional(reached, decided):
@@ -5748,15 +5938,18 @@ async def _check_plan(
         skipped = _skips_check(open_rows)
         if skipped:
             # Each owed an answer: in every report.
-            out["skips_check"] = _exit_lines(skipped)
+            out["skips_check"] = _stated_lines(
+                [r for rs in skipped.values() for r in rs]
+            )
             out["skips_check_read"] = (
-                "Places that read rows of another table pointing at the rows "
-                "the changed check guards, by the key that points at them, and "
-                "send them out without the check: a caller can reach the "
-                "guarded data there without ever loading the guarded row. "
-                "Answer each by its file:line: it needs the check (a step, or "
-                'verdict change), or it does not (verdict="not_same", reason='
-                "why those rows are not covered by the check)."
+                "Places where a request, a call from another service or a "
+                "message gives the key of rows pointing at the rows the "
+                "changed check guards, and code reads those rows by it "
+                "without the check: the caller reaches the guarded data "
+                "without the guarded row ever being loaded. Answer each by its "
+                "id: it needs the check (a step, or verdict change), or it "
+                'does not (verdict="not_same", reason=why those rows are not '
+                "covered by the check)."
             )
         unchecked = _unchecked(reached, decided)
         if unchecked:
@@ -6788,9 +6981,7 @@ def _one_change_each(kwargs):
     """``kwargs`` split into one call per kind of change it carries, when it
     carries more than one of a removal, steps and decisions (a revert or a
     document stays alone)."""
-    present = [
-        keys for keys in _ONE_CALL_ORDER if any(kwargs.get(k) for k in keys)
-    ]
+    present = [keys for keys in _ONE_CALL_ORDER if any(kwargs.get(k) for k in keys)]
     if len(present) < 2 or kwargs.get("revert") or kwargs.get("document"):
         return [kwargs]
     every = {k for keys in _ONE_CALL_ORDER for k in keys}
