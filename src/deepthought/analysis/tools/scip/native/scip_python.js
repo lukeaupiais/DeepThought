@@ -13,7 +13,15 @@
 //
 // This removes the second check from the pinned release's bundle as Node
 // loads it. Any other bundle (another release, a different build) is loaded
-// unchanged: the statement is removed only when it occurs exactly once.
+// unchanged: each statement is replaced only when it occurs exactly once.
+//
+// --target-only keeps the project files whose path starts with one string.
+// With DEEPTHOUGHT_SCIP_PYTHON_TARGETS (a JSON list of paths, resolved as
+// --target-only is) it keeps those starting with any of them instead, so one
+// run checks several small parts of a workspace and loads the environment
+// once for all of them. --target-only still names the root its document
+// paths are relative to. The engine drops any document outside the list
+// itself, so a bundle this does not apply to gives the same documents.
 "use strict";
 
 const Module = require("module");
@@ -26,12 +34,35 @@ const BUNDLE = path.join("scip-python", "dist", "scip-python.js");
 const SECOND_CHECK =
   ',o.forEach((e=>{e.markDirty(!0)})),(0,w.withStatus)("Analyze project and dependencies",s);';
 
+// dist/scip-python.js, Indexer constructor: keep the project files under
+// --target-only.
+const TARGET_FILTER =
+  "for(const i of this.projectFiles)i.startsWith(e.targetOnly)&&t.add(i)";
+const TARGETS = process.env.DEEPTHOUGHT_SCIP_PYTHON_TARGETS;
+
+function replaceOnce(content, statement, replacement) {
+  return content.split(statement).length === 2
+    ? content.replace(statement, () => replacement)
+    : content;
+}
+
+if (TARGETS) {
+  const targets = JSON.parse(TARGETS).map((target) => path.resolve(target));
+  globalThis.__deepthoughtTargeted = (file) =>
+    targets.some((target) => file.startsWith(target));
+}
+
 const compile = Module.prototype._compile;
 Module.prototype._compile = function (content, filename) {
   if (typeof filename === "string" && filename.endsWith(BUNDLE)) {
     Module.prototype._compile = compile;
-    if (content.split(SECOND_CHECK).length === 2) {
-      content = content.replace(SECOND_CHECK, ";");
+    content = replaceOnce(content, SECOND_CHECK, ";");
+    if (TARGETS) {
+      content = replaceOnce(
+        content,
+        TARGET_FILTER,
+        "for(const i of this.projectFiles)globalThis.__deepthoughtTargeted(i)&&t.add(i)",
+      );
     }
   }
   return compile.call(this, content, filename);
