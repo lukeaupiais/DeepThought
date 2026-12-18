@@ -4217,21 +4217,26 @@ def _programs(root, sources=()):
     The keys are compared, never read as paths."""
     project = _projects(root, sources)
     families = {}
+    # Resolution asks for the program of every candidate route's file once
+    # per request: each file's answer is worked out once.
+    known = {}
 
     def program(file):
+        if file in known:
+            return known[file]
         key = project(file)
-        if key is None:
-            return None
-        if key not in families:
-            directory = root / PurePosixPath(key)
-            families[key] = {
-                family
-                for manifest, family in _MANIFEST_FAMILIES.items()
-                if (directory / manifest).is_file()
-            }
-        own = _FILE_FAMILIES.get(PurePosixPath(file).suffix.lower())
-        if len(families[key]) > 1 and own in families[key]:
-            return f"{key}#{own}"
+        if key is not None:
+            if key not in families:
+                directory = root / PurePosixPath(key)
+                families[key] = {
+                    family
+                    for manifest, family in _MANIFEST_FAMILIES.items()
+                    if (directory / manifest).is_file()
+                }
+            own = _FILE_FAMILIES.get(PurePosixPath(file).suffix.lower())
+            if len(families[key]) > 1 and own in families[key]:
+                key = f"{key}#{own}"
+        known[file] = key
         return key
 
     return program
@@ -4260,7 +4265,11 @@ def _projects(root, sources=()):
         inside = [p for p in programs if key == "." or p == base or base in p.parents]
         return len(inside) > 1
 
+    known = {}
+
     def project(file):
+        if file in known:
+            return known[file]
         path = PurePosixPath(file).parent
         seen = []
         while True:
@@ -4283,6 +4292,7 @@ def _projects(root, sources=()):
             path = path.parent
         for key in seen:
             cache[key] = found
+        known[file] = found
         return found
 
     return project
