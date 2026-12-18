@@ -942,7 +942,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 )
         finally:
             await tx.rollback()
-    checks, checked_before = [], []
+    checks, checked_before, children = [], [], []
     exits = await _check_exits(
         service,
         edit,
@@ -953,6 +953,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         timeout,
         checks,
         checked_before,
+        children,
     )
     deeper = None
     if checks and edit["op"] not in BREAKING:
@@ -1013,6 +1014,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         ),
         # Where the data the target checks leaves the code without it.
         "exits": exits,
+        # Key columns of rows pointing at the rows the step's check guards
+        # (``loop._child_reads``).
+        "children": children,
         "replacement": replacement,
         "alike": [dict(r) for r in alike],
         "members": [(r["name"] or "").rsplit(".", 1)[-1] for r in members if r["name"]],
@@ -1033,6 +1037,7 @@ async def _check_exits(
     timeout,
     checks=None,
     checked_before=None,
+    children=None,
 ):
     """When the step changes existing code that guards data (a check whose
     callers read the data it checks; see ``blast_radius.check_exits``), the
@@ -1088,6 +1093,13 @@ async def _check_exits(
         checks.extend(found.get("checks") or ())
     if checked_before is not None:
         checked_before.extend(found.get("checked_before") or ())
+    if children is not None and found.get("children"):
+        guards = set(found.get("checks") or ())
+        names = [n or fmt.short_name(q) for q, n in named if q in guards]
+        children.extend(
+            {**c, "check": " or ".join(names[:2]) or "the changed check"}
+            for c in found["children"]
+        )
     if found.get("error"):
         return {"error": found["error"], "sites": {}}
     unread = found.get("unread") or []
@@ -1114,10 +1126,6 @@ async def _check_exits(
         )
         site["ways"].append(way["said"])
         site["data"].add(way["data"])
-        if way.get("child"):
-            # It reads rows that point at the checked rows, by their key,
-            # without the check: a question the plan must answer.
-            site["child"] = True
         if isinstance(way["line"], int) and (
             not isinstance(site["line"], int) or way["line"] < site["line"]
         ):

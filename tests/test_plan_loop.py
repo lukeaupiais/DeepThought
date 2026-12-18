@@ -1829,7 +1829,35 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 "    rows = conn.execute(\n"
                 '        "SELECT body FROM notes WHERE account_id = ?", (key,)\n'
                 "    ).fetchall()\n"
-                "    return {'notes': rows}\n",
+                "    return {'notes': rows}\n"
+                "\n"
+                "def notes_of(conn, owner):\n"
+                "    return conn.execute(\n"
+                '        "SELECT body FROM notes WHERE account_id = ?", (owner,)\n'
+                "    ).fetchall()\n"
+                "\n"
+                '@app.get("/feed")\n'
+                "def feed(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    return {'feed': notes_of(conn, key)}\n"
+                "\n"
+                "def every_note():\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    return conn.execute("SELECT body, account_id FROM notes").fetchall()\n'
+                "\n"
+                '@app.get("/all")\n'
+                "def all_notes():\n"
+                "    return {'notes': every_note()}\n"
+                "\n"
+                "def recent_notes(conn, limit):\n"
+                "    return conn.execute(\n"
+                '        "SELECT body, account_id FROM notes ORDER BY id DESC"\n'
+                "    ).fetchmany(10)\n"
+                "\n"
+                '@app.get("/recent")\n'
+                "def recent(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    return {'notes': recent_notes(conn, key)}\n",
             },
             contracts=True,
             data=True,
@@ -1879,24 +1907,30 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         asked = "\n".join(report.get("skips_check") or ())
-        self.assertIn("notes", asked)
-        self.assertIn("notes.account_id (rows of accounts)", asked)
-        self.assertNotIn(" show ", asked)
+        self.assertIn("takes input from GET /notes and reads rows by", asked)
+        self.assertIn("notes.account_id in notes without load", asked)
+        # A key handed on to code reading by it is asked where it comes in.
+        self.assertIn("takes input from GET /feed and reads rows by", asked)
+        self.assertIn("in notes_of without load", asked)
+        # Reading every row, by no key anyone gives, is not.
+        self.assertNotIn("/all", asked)
+        # Given a parameter, but its read takes none: all rows, not rows by
+        # a key from outside.
+        self.assertNotIn("/recent", asked)
+        self.assertNotIn(" show", asked)
         self.assertIn("skips_check", report["green"])
         self.assertIn("skips_check", report["done"])
         # Asked again in the next report, until answered.
         again = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertTrue(again.get("skips_check"), again)
-        anchor = next(
-            line.split(" ")[0] for line in report["skips_check"] if "notes [" in line
-        )
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[anchor],
-            verdict="change",
-            reason="the notes route checks the account first",
-        )
+        for line in report["skips_check"]:
+            await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                decide=[line.split(":")[0]],
+                verdict="change",
+                reason=f"the route checks the account first ({line.split(':')[0]})",
+            )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("skips_check", report)
         self.assertNotIn("skips_check", report["green"])
