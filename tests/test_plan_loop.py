@@ -2199,6 +2199,18 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             "self.file > not valid_file(self.file)",
             asked,
         )
+        # Answered while the check still refuses everything it did: once the
+        # working copy drops a refusal, the place is asked again with it.
+        first = next(x for x in report["unchecked_inputs"] if " create: " in x)
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[first.split(" ")[0]],
+            verdict="not_same",
+            reason="the check keeps refusing long bodies and bad files",
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn(" create: ", "\n".join(report.get("unchecked_inputs") or ()))
         work = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         Path(work, "app").mkdir()
