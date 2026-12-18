@@ -121,5 +121,25 @@ class LinkedTypesVersionsTest(unittest.TestCase):
         )
 
 
+@needs_typescript
+class ConfigErrorTest(unittest.TestCase):
+    def test_a_config_error_names_files_relative_to_the_workspace(self):
+        """The compiler reads the copy, a temporary directory: its error
+        names the file relative to the workspace, the same in every run."""
+        with tempfile.TemporaryDirectory() as directory:
+            root, copy = Path(directory) / "root", Path(directory) / "copy"
+            for name, text in {
+                "web/package.json": json.dumps({"name": "web"}),
+                "web/tsconfig.json": json.dumps({"extends": "./.gen/tsconfig.json"}),
+            }.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            shutil.copytree(root, copy)
+            links = js_dependencies.link_unbuilt_outputs(root, copy)
+        (error,) = [link["error"] for link in links if link.get("error")]
+        self.assertIn("web/.gen/tsconfig.json", error)
+        self.assertNotIn(directory, error)
+
+
 if __name__ == "__main__":
     unittest.main()
