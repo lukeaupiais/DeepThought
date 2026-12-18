@@ -274,6 +274,20 @@ class MemoryTests(unittest.TestCase):
         with mock.patch.object(js_callgraph, "_available_mb", return_value=None):
             self.assertEqual(js_callgraph.jelly_environment({"A": "b"}), {"A": "b"})
 
+    def test_a_program_running_alone_raises_a_smaller_heap_limit_given(self):
+        given = {"NODE_OPTIONS": "--trace-gc --max-old-space-size=8192"}
+        with mock.patch.object(js_callgraph, "_available_mb", return_value=12000):
+            raised = js_callgraph.jelly_environment(given, 0.85)
+            # Jelly's own share keeps the limit given.
+            kept = js_callgraph.jelly_environment(given)
+        self.assertEqual(
+            raised["NODE_OPTIONS"], "--trace-gc --max-old-space-size=10200"
+        )
+        self.assertEqual(kept, given)
+        with mock.patch.object(js_callgraph, "_available_mb", return_value=5000):
+            # Never lowered.
+            self.assertEqual(js_callgraph.jelly_environment(given, 0.85), given)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,17 +79,24 @@ def jelly_environment(environ=None, share=None):
     the memory free now, so a project too large for the machine ends Jelly
     with a heap error (a ``jelly_failed`` warning) instead of the system
     killing it or the analysis around it. A heap limit already in
-    NODE_OPTIONS is kept."""
+    NODE_OPTIONS is kept; with ``share`` given (a program that runs alone),
+    only where it is the larger."""
     environ = dict(os.environ if environ is None else environ)
     options = environ.get("NODE_OPTIONS", "")
-    if "--max-old-space-size" in options:
+    found = _HEAP_FLAG.findall(options)
+    if found and share is None:
         return environ
     available = _available_mb()
     if available is None:
         return environ
-    share = JELLY_MEMORY_SHARE if share is None else share
-    heap = max(_MINIMUM_HEAP_MB, int(available * share))
-    environ["NODE_OPTIONS"] = f"{options} --max-old-space-size={heap}".strip()
+    heap = max(
+        _MINIMUM_HEAP_MB,
+        int(available * (JELLY_MEMORY_SHARE if share is None else share)),
+    )
+    if found and int(found[-1]) >= heap:
+        return environ
+    options = _HEAP_FLAG.sub("", options).split()
+    environ["NODE_OPTIONS"] = " ".join([*options, f"--max-old-space-size={heap}"])
     return environ
 
 
