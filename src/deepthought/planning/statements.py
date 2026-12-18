@@ -1096,7 +1096,11 @@ async def _answering_rows(tx, rows, scope):
     return out
 
 
-def _read_arguments(row, positions, params, lines, given, answering):
+# The position ``origins`` follows for what a call is made on.
+RECEIVER = "R"
+
+
+def _read_arguments(row, positions, params, lines, given, answering, receiver=False):
     """(parameters, held, built) of the arguments a call gives: read from
     the caller's own text (``argument_parameters``), so a value taken from
     what a call answers with values of its own is not the parameters that
@@ -1109,12 +1113,17 @@ def _read_arguments(row, positions, params, lines, given, answering):
             code,
             line - start,
             row.get("via") or "",
-            positions,
+            None if positions is None else {p for p in positions if p != RECEIVER},
             answering.get(row["id"], ()),
+            called_on=receiver,
         )
         if found is not None:
             held = "R" in found
             params = {p for p in found if isinstance(p, int)}
+            if "S" in found:
+                # Called on its own object: what that holds is what the
+                # caller was called on.
+                params.add(RECEIVER)
             # A name from around a function declared inside another may be
             # what the outer one was given; around a top-level function it
             # is the module's own.
@@ -1150,7 +1159,7 @@ async def origins(
             break
         wanted = {}
         for ident, pos, path, guard in frontier:
-            key = (ident, None if pos is None else tuple(sorted(pos)))
+            key = (ident, None if pos is None else tuple(sorted(pos, key=str)))
             if key in seen:
                 continue
             seen.add(key)
@@ -1239,6 +1248,13 @@ async def origins(
                         )
                     continue
                 params, lines, given = _argument_sources(r.get("value_from"), pos)
+                # What the call is made on is an input too where the callee
+                # reads its own object: a method taking nothing else, or one
+                # called on its own object by the function traced.
+                receiver = (pos is None and not given) or (
+                    pos is not None and RECEIVER in pos
+                )
+                given = given or receiver
                 if r.get("top_level"):
                     if r.get("file_serves"):
                         enter(ORIGIN_SERVES, r["file_serves"])
@@ -1247,7 +1263,7 @@ async def origins(
                     continue
                 visited.add(r["id"])
                 params, held, built = _read_arguments(
-                    r, pos, params, lines, given, answering
+                    r, pos, params, lines, given, answering, receiver
                 )
                 serves = list(facts.get("serves") or ()) + list(
                     facts.get("guards") or ()

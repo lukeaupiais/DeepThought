@@ -2108,6 +2108,71 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn(" patch: ", "\n".join(report.get("unchecked_inputs") or ()))
 
+    async def test_a_check_on_its_own_object_asks_what_it_refused(self):
+        # The check takes nothing but the object it is called on: routes
+        # building the object from a request and saving it reach it through
+        # what the object is made of.
+        api = (
+            "import sqlite3\n"
+            "from fastapi import FastAPI\n"
+            "\n"
+            "app = FastAPI()\n"
+            "\n"
+            "def valid_file(name):\n"
+            "    return name.isalnum()\n"
+            "\n"
+            "class Note:\n"
+            "    def __init__(self, body, file):\n"
+            "        self.body = body\n"
+            "        self.file = file\n"
+            "\n"
+            "    def check(self):\n"
+            "        if len(self.body) > 100:\n"
+            "            raise ValueError(self.body)\n"
+            "        if self.file:\n"
+            "            if not valid_file(self.file):\n"
+            "                raise ValueError(self.file)\n"
+            "\n"
+            "    def save(self):\n"
+            "        self.check()\n"
+            '        conn = sqlite3.connect("shop.db")\n'
+            '        conn.execute("INSERT INTO notes (body) VALUES (?)", (self.body,))\n'
+            "\n"
+            '@app.post("/notes")\n'
+            "def create(body: str, file: str):\n"
+            "    Note(body, file).save()\n"
+        )
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text);\n",
+                "app/api.py": api,
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Drop attached files from notes",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["Note.check"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("unchecked_inputs") or ())
+        self.assertIn(" create: ", asked, report)
+        self.assertIn("takes input from POST /notes", asked)
+
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
         # answer no caller looks at: neither can stop anyone, so changing
