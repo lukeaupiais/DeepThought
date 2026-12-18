@@ -4282,15 +4282,6 @@ def _next(open_rows, contradicted, before=None, unchecked=None):
             "narrow the step that forces them if they really stay as they "
             "are."
         )
-    exits = [r for r in rows if r["kind"] == "exit"]
-    if exits:
-        return (
-            f"{len(exits)} place(s) read the data a changed check guards "
-            "without it and send it out of the code (each listed with the way "
-            "out). Add a step where one needs the check, or decide it change "
-            f'(editPlan decide=["{_anchor(exits[0]["place"])}"], '
-            'verdict="change", reason=...).'
-        )
     if unchecked:
         first = min(unchecked)
         return (
@@ -4311,6 +4302,28 @@ def _next(open_rows, contradicted, before=None, unchecked=None):
             f'input (a step, or editPlan decide=["{first}"], verdict="change", '
             "reason=...), or say why the old behaviour is right there "
             '(verdict="not_same", reason=...).'
+        )
+    skipped = _skips_check(rows)
+    if skipped:
+        first = min(skipped)
+        return (
+            f"{len(skipped)} place(s) take the key of rows pointing at the "
+            "rows a changed check guards from outside and read those rows "
+            "without the check (listed in skips_check). For each, one answer: "
+            f'add the check there (a step, or editPlan decide=["{first}"], '
+            'verdict="change", reason=...), or say why those rows need none '
+            '(verdict="not_same", reason=...).'
+        )
+    # Questions above keep the plan from green; those below are asked to
+    # judge, so they come after.
+    exits = [r for r in rows if r["kind"] == "exit"]
+    if exits:
+        return (
+            f"{len(exits)} place(s) read the data a changed check guards "
+            "without it and send it out of the code (each listed with the way "
+            "out). Add a step where one needs the check, or decide it change "
+            f'(editPlan decide=["{_anchor(exits[0]["place"])}"], '
+            'verdict="change", reason=...).'
         )
     siblings = [r for r in rows if r["kind"] == "sibling"]
     if siblings:

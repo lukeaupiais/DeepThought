@@ -1669,7 +1669,11 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reached,
         )
         self.assertNotIn("share [skips", reached)
-        self.assertIn("read the data a changed check guards", answer["next"])
+        # What keeps the plan from green comes first: the routes handing
+        # outside input to the changed check (unchecked_inputs). Ways out
+        # of the data are asked to judge after them.
+        self.assertIn("unchecked_inputs", answer["next"])
+        self.assertIn("unchecked_inputs", answer["green"])
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -1906,6 +1910,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
+        plain = await plan_loop.check_plan(self.service, plan)
+        self.assertIn("skips_check", plain["next"])
         report = await plan_loop.check_plan(self.service, plan, report=True)
         asked = "\n".join(report.get("skips_check") or ())
         self.assertIn("takes input from GET /notes and reads rows by", asked)
