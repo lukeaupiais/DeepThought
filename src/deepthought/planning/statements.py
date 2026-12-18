@@ -940,7 +940,13 @@ _ORIGIN_CALLERS = (
     "x.start_line AS callee_line, "
     "k.value_from AS value_from, type(k) AS link, d.signature AS signature, "
     "d.source_code AS code, coalesce(d.source_start_line, d.start_line) AS start, "
-    "d:File AS top_level, " + _NODE
+    "d:File AS top_level, "
+    # A call from a file's own lines that a route anchored to the file
+    # spans (a handler written as a function literal in the registration):
+    # that route's handler makes the call.
+    "COLLECT { MATCH (d:File)-[h:HANDLES|CONSUMES]->(c:Contract) "
+    "WHERE h.line <= k.line <= coalesce(h.end_line, h.line) "
+    "RETURN DISTINCT c.name } AS file_serves, " + _NODE
 )
 
 # Where code is entered from outside: the contracts it serves (a handler,
@@ -950,6 +956,14 @@ _ORIGIN_ENTRY = (
     "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
     "OPTIONAL MATCH (d)-[:HANDLES|CONSUMES]->(c:Contract) "
     "WITH d, collect(DISTINCT c.name) AS serves "
+    # A function literal registered within the call registering a route
+    # (``router.get(path, (req, res) => ...)``): the module registering it
+    # HANDLES the route on the call's lines, the function serves it.
+    "OPTIONAL MATCH (m)-[f:REFERENCES_FUNCTION]->(d) "
+    "OPTIONAL MATCH (m)-[h:HANDLES|CONSUMES]->(r:Contract) "
+    "WHERE h.line <= f.line <= coalesce(h.end_line, h.line) "
+    "WITH d, serves, collect(DISTINCT r.name) AS registered "
+    "WITH d, serves + registered AS serves "
     "OPTIONAL MATCH (m:Contract)<-[g:HANDLES]-() "
     "WHERE d.qualified_name IS NOT NULL AND d.qualified_name IN g.middleware "
     "AND m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
@@ -1199,6 +1213,7 @@ async def origins(
                     )
                     if not passed:
                         got["guarded"] = None
+                    got["serves"] = sorted({*got["serves"], *serves})
                     if len(here) < len(got["path"]):
                         got["path"] = here
 
@@ -1225,7 +1240,10 @@ async def origins(
                     continue
                 params, lines, given = _argument_sources(r.get("value_from"), pos)
                 if r.get("top_level"):
-                    enter(ORIGIN_UNCALLED)
+                    if r.get("file_serves"):
+                        enter(ORIGIN_SERVES, r["file_serves"])
+                    else:
+                        enter(ORIGIN_UNCALLED)
                     continue
                 visited.add(r["id"])
                 params, held, built = _read_arguments(
