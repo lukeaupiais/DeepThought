@@ -5441,6 +5441,18 @@ async def _check_plan(
                     "and settle the open places before you finish."
                 )
         out["green"] = "yes" if not missing else "not yet: " + "; ".join(missing)
+        if missing:
+            # The change is not done while the plan owes answers: said in
+            # every report, with what is owed, so the work is not handed
+            # back as finished with questions open.
+            out["done"] = (
+                "no: the change is not finished while the plan is not green ("
+                + "; ".join(missing)
+                + "). Answer each open question (a step, verdict change, or "
+                "not_same with why) before you reply that you are done; a "
+                "reply that ends with questions open must list each one as "
+                "not done."
+            )
         same = sorted(
             (r for r in open_rows if r["kind"] == "sibling"),
             key=lambda r: (r["place"].file or "", r["place"].line or 0),
@@ -5544,6 +5556,9 @@ _ANSWER_NEXT = (
 )
 
 
+# Parts that list questions a plan must answer before it is green.
+_REPORT_OWED = ("same_work", "no_input", "will_use", "done")
+
 _REPORT_ALWAYS = (
     "plan",
     "summary",
@@ -5555,6 +5570,7 @@ _REPORT_ALWAYS = (
     "no_input_read",
     "will_use",
     "will_use_read",
+    "done",
     "blind_spots",
     "intent",
     "proposed_code",
@@ -5617,9 +5633,22 @@ def _report_parts(out, full, parts, record=None):
     asked = set(parts or ())
     unknown = sorted(asked - set(out))
     shown, named, same = {}, [], []
+    open_ = str(out.get("green", "yes")) != "yes"
     for key, value in out.items():
         digest = json.dumps(value, sort_keys=True)
-        if key == "final_answer" and key in asked:
+        if open_ and key in _REPORT_OWED:
+            # Questions the plan still owes answers to are named in every
+            # report until each is answered: an earlier report that gave
+            # them is not where the agent looks when it decides it is
+            # done. Unchanged since given whole, each is named short: its
+            # id and its places.
+            if last.get(key) == digest and isinstance(value, list):
+                shown[key] = [_owed_short(line) for line in value]
+            else:
+                shown[key] = value
+            given[key] = digest
+            lines_given[key] = _report_lines(value)
+        elif key == "final_answer" and key in asked:
             # The plan's answer is handed in from the plan itself, so the
             # agent reads it to check it, never to copy it: once given, a
             # later report gives only its lines new since then.
@@ -5674,6 +5703,14 @@ def _report_parts(out, full, parts, record=None):
     if unknown:
         shown["parts_not_in_report"] = unknown
     return shown
+
+
+def _owed_short(line):
+    """An open question already given whole, named by its id and places."""
+    text = str(line)
+    ident, _, rest = text.partition(": ")
+    _, found, places = rest.rpartition("to decide: ")
+    return f"{ident}: {places}" if found else text
 
 
 def _since(value, lines, before):

@@ -4257,6 +4257,15 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("page", sourced[0])
         self.assertIn("card", sourced[0])
         self.assertIn("pass no input", report["green"], report["green"])
+        # Until each is answered the change is not done, and every report
+        # gives the open questions whole again.
+        self.assertTrue(report["done"].startswith("no:"), report["done"])
+        again = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertEqual(len(again["no_input"]), len(report["no_input"]))
+        for short, whole in zip(again["no_input"], report["no_input"]):
+            self.assertTrue(whole.startswith(short.split(": ", 1)[0]), short)
+            self.assertTrue(whole.endswith(short.split(": ", 1)[1]), short)
+        self.assertNotIn("no_input (", again.get("same_as_last_report", ""))
         for line in report["no_input"]:
             group = line.split(":", 1)[0]
             ruled = await plan_loop.edit_plan(
@@ -4269,6 +4278,8 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("not_decided", ruled, ruled)
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("no_input", report, report.get("no_input"))
+        if report["green"] == "yes":
+            self.assertNotIn("done", report)
         # Where a step changes the code the value comes from, it gives the
         # input: its takers are not asked.
         plan = await opened()
