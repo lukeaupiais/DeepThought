@@ -546,6 +546,7 @@ def create_server(instructions=None):
         verdict: Literal["change", "covered", "not_same"] | None = None,
         reason: str | None = None,
         covered_by: str | None = None,
+        checked_by: str | None = None,
         revert: str | None = None,
         document: dict | None = None,
     ) -> dict:
@@ -676,9 +677,15 @@ def create_server(instructions=None):
           no link from the change reaches) or in will_use (code already
           using a piece new code will use). There is no not_affected
           verdict: other places leave the plan only when its steps no
-          longer reach them. Several decisions go
+          longer reach them. A place where outside input reached a
+          check a step removes or changes (unchecked_inputs,
+          skips_check) closes as not_same only with ``checked_by``:
+          the qualified name of another check the graph shows on its
+          path (called there, or applied as decorator or middleware).
+          Several decisions go
           in one call as ``{"places": [...], "reason": ...}`` items
-          (``verdict`` and ``covered_by`` too, else the call's);
+          (``verdict``, ``covered_by`` and ``checked_by`` too, else
+          the call's);
           ``{"place", "reason"}`` gives one place a reason of its own.
         - a decision document: ``document`` with ``title``,
           ``rationale``, ``context``, ``constraints`` and ``acceptance``
@@ -768,6 +775,7 @@ def create_server(instructions=None):
                 verdict=verdict,
                 reason=reason,
                 covered_by=covered_by,
+                checked_by=checked_by,
                 revert=revert,
                 document=document,
                 draft=draft,
