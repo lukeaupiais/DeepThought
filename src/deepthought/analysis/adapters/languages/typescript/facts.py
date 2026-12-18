@@ -506,37 +506,20 @@ def literal_members(root, files, *, timeout=1800):
         with shared["lock"]:
             if shared["root"] is None:
                 shared["root"] = key
-                try:
-                    # Node's default heap is sized for one part: the run
-                    # over all of them gets a share of the memory free.
-                    shared["run"] = _literal_members_run(
-                        root,
-                        sorted(shared["files"]),
-                        timeout * SHARED_TIMEOUT_PARTS,
-                        sized=True,
-                    )
-                except (OSError, subprocess.SubprocessError, ValueError) as error:
-                    # Too much for one run (the checker's heap, its time):
-                    # each call runs over its own files.
-                    shared["run"] = None
-                    _LOG.warning(
-                        "TypeScript literal members: the run over all %d files "
-                        "of the index failed (%s); each part runs the checker "
-                        "over its own files",
-                        len(shared["files"]),
-                        _why(error),
-                    )
+                shared["covered"], shared["run"] = _shared_runs(
+                    root, sorted(shared["files"]), timeout * SHARED_TIMEOUT_PARTS
+                )
             # A part indexed in another tree (a copy without the files its
             # indexer crashed on) reads that tree itself.
-            run = shared["run"] if shared["root"] == key else None
-        if run is not None:
-            wanted = set(files)
-            rest = sorted(wanted - shared["files"])
+            covered = shared["covered"] if shared["root"] == key else frozenset()
+        wanted = set(files)
+        if not covered.isdisjoint(wanted):
+            rest = sorted(wanted - covered)
             more = _literal_members_run(root, rest, timeout) if rest else ([],) * 3
             return tuple(
                 [value for visited, value in items if visited in wanted]
                 + [value for _, value in extra]
-                for items, extra in zip(run, more)
+                for items, extra in zip(shared["run"], more)
             )
     found, derived, reads = _literal_members_run(root, files, timeout)
     return (
@@ -557,7 +540,8 @@ def sharing_literal_members(files):
     _SHARED["session"] = {
         "files": frozenset(files),
         "root": None,
-        "run": None,
+        "covered": frozenset(),
+        "run": ([], [], []),
         "lock": threading.Lock(),
     }
     try:
@@ -566,7 +550,40 @@ def sharing_literal_members(files):
         _SHARED["session"] = previous
 
 
+def _shared_runs(root, files, timeout, depth=0):
+    """(the files read, ``_literal_members_run``'s lists for them) of runs
+    over ``files``, each sized to the memory free when it runs alone; a run
+    Node's heap or its time cannot hold is split in halves, SHARED_SPLITS
+    times at most, and the files no run holds are left to each call."""
+    try:
+        return frozenset(files), _literal_members_run(root, files, timeout, sized=True)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        split = depth < SHARED_SPLITS and len(files) > 1
+        _LOG.warning(
+            "TypeScript literal members: the run over %d files of the index "
+            "failed (%s); %s",
+            len(files),
+            _why(error),
+            "running it in two halves"
+            if split
+            else "each part runs the checker over its own of them",
+        )
+        if not split:
+            return frozenset(), ([], [], [])
+    middle = len(files) // 2
+    covered, merged = frozenset(), ([], [], [])
+    for half in (files[:middle], files[middle:]):
+        read, lists = _shared_runs(root, half, timeout, depth + 1)
+        covered |= read
+        for into, items in zip(merged, lists):
+            into.extend(items)
+    return covered, merged
+
+
 _SHARED = {}
+# A shared run Node's heap cannot hold is split in halves this many times
+# at most.
+SHARED_SPLITS = 3
 # The run over all of an index's files may take as long as this many runs
 # over one part.
 SHARED_TIMEOUT_PARTS = 4
@@ -574,7 +591,13 @@ _LOG = logging.getLogger(__name__)
 
 
 def _why(error):
-    """What made a checker run fail, in one line."""
+    """What made a checker run fail, in one line, with the notes added to
+    the error (the heap it had)."""
+    notes = "".join(f"; {note}" for note in getattr(error, "__notes__", ()))
+    return _cause(error) + notes
+
+
+def _cause(error):
     if isinstance(error, subprocess.TimeoutExpired):
         return f"no answer in {error.timeout:.0f} s"
     printed = getattr(error, "stderr", None) or ""

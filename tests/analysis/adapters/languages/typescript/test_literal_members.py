@@ -294,7 +294,10 @@ class SharedCheckerRunTest(unittest.TestCase):
             [sorted(map(repr, v)) for v in alone],
         )
 
-    def test_each_part_runs_alone_when_the_shared_run_fails(self):
+    def _shared_with_failing(self, fails):
+        """Two calls for read.ts inside a session over both files, where a
+        shared run ``fails(files)``; their results, the result alone, the
+        runs made and the warnings logged."""
         with tempfile.TemporaryDirectory() as directory:
             for name, text in FILES.items():
                 (Path(directory) / name).write_text(text, encoding="utf-8")
@@ -302,7 +305,7 @@ class SharedCheckerRunTest(unittest.TestCase):
             real = facts._literal_members_run
 
             def run(root, files, timeout, sized=False):
-                if len(files) > 1:
+                if sized and fails(files):
                     raise subprocess.CalledProcessError(134, "node")
                 return real(root, files, timeout)
 
@@ -314,8 +317,23 @@ class SharedCheckerRunTest(unittest.TestCase):
             ):
                 first = facts.literal_members(directory, ["read.ts"])
                 again = facts.literal_members(directory, ["read.ts"])
-        self.assertEqual(first, alone)
-        self.assertEqual(again, alone)
-        self.assertIn("all 2 files", logged.output[0])
-        # The whole run is tried once; each part then runs over its own files.
-        self.assertEqual([len(c.args[1]) for c in runs.call_args_list], [2, 1, 1])
+        made = [
+            (len(c.args[1]), c.kwargs.get("sized", False)) for c in runs.call_args_list
+        ]
+        return (first, again), alone, made, logged.output
+
+    def test_a_shared_run_too_large_is_run_in_halves(self):
+        results, alone, made, logged = self._shared_with_failing(lambda f: len(f) > 1)
+        self.assertEqual(results, (alone, alone))
+        self.assertEqual(made, [(2, True), (1, True), (1, True)])
+        self.assertIn("over 2 files", logged[0])
+        self.assertIn("two halves", logged[0])
+
+    def test_each_part_runs_alone_when_no_shared_run_holds(self):
+        results, alone, made, logged = self._shared_with_failing(lambda f: True)
+        self.assertEqual(results, (alone, alone))
+        # The halves fail too: each call runs over its own files.
+        self.assertEqual(
+            made, [(2, True), (1, True), (1, True), (1, False), (1, False)]
+        )
+        self.assertIn("each part runs the checker", logged[-1])
