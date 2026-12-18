@@ -8,8 +8,19 @@ import unittest
 from deepthought.planning import statements as st
 
 
-def _fn(ident, file, name, signature="", code="", start=1, serves=(), outer=None):
+def _fn(
+    ident,
+    file,
+    name,
+    signature="",
+    code="",
+    start=1,
+    serves=(),
+    outer=None,
+    spans=None,
+):
     return {
+        "spans": spans,
         "id": ident,
         "file": file,
         "name": name,
@@ -53,7 +64,12 @@ class _Graph:
                         "signature": d["signature"],
                         "code": d["code"],
                         "start": d["start"],
-                        "top_level": False,
+                        "top_level": d["spans"] is not None,
+                        "file_serves": [
+                            name
+                            for first, last, name in d["spans"] or ()
+                            if first <= line <= last
+                        ],
                         "id": d["id"],
                         "file": d["file"],
                         "name": d["name"],
@@ -127,6 +143,33 @@ class OriginsTests(unittest.TestCase):
         words = st.origin_words(found["entries"][0], "find_by_filter")
         self.assertIn("from POST /lookup", words)
         self.assertIn("handleLookup -> Service.Lookup -> find_by_filter", words)
+
+    def test_a_file_line_inside_a_route_it_registers_serves_that_route(self):
+        # A handler written as a function literal in the call registering
+        # it is no declaration: its calls come from the file's own lines,
+        # within the lines the route's registration spans.
+        module = _fn(
+            "m",
+            "router.ts",
+            "router.ts",
+            spans=[(4, 8, "GET /notes"), (9, 12, "POST /notes")],
+        )
+        found = _trace(
+            [CHECK, module],
+            [("m", "check", 6, ["0:6"], "CALLS")],
+        )
+        self.assertEqual(
+            [(e["origin"], e["serves"]) for e in found["entries"]],
+            [("serves", ["GET /notes"])],
+        )
+        found = _trace(
+            [CHECK, module],
+            [("m", "check", 2, ["0:2"], "CALLS")],
+        )
+        self.assertEqual(
+            [(e["origin"], e["serves"]) for e in found["entries"]],
+            [("uncalled", [])],
+        )
 
     def test_a_caller_handing_a_value_its_code_builds_is_settled(self):
         found = _trace(
