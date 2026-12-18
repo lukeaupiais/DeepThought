@@ -40,15 +40,13 @@ PLAN_IN_ROUNDS = (
     "service, contract, package or declaration (editPlan op and target). "
     "Say what the code should become: add new code (with the links it "
     "makes), remove, modify, link or unlink.\n"
-    "3. Read what it reaches (newly_reached): every must-change place with "
-    "the link that ties it to the change, and re-test places folded into "
-    "areas, each with the library calls it shares with the planned code "
-    "(an area making them is noted with a reason of its own; "
-    'decide=[{{"places": [area, ...], "reason": ...}}, ...] notes '
-    "several areas in one call, each reason written once for every area it "
-    "fits; each area is noted on its own, with its library calls recorded "
-    'in its note, and {{"place": area, "reason": ...}} gives one area a '
-    "reason of its own). A place inside the "
+    "3. Read what the graph settled and what it asks: added names the "
+    "follow-on edits the graph put in the plan itself (places a step "
+    "provably breaks, each with the link that proves it), and answer_now "
+    "asks at most eight questions, those keeping the plan from green "
+    "first (first), then the strongest of the rest (also). Every other "
+    "open place is counted (look_here) and listed in the answer to look "
+    "at, not asked. A place inside the "
     "code a step targets is part of that step; held lists the declarations "
     "a step names and those in its target that use them, with the library "
     "names each uses. "
@@ -696,12 +694,14 @@ def create_server(instructions=None):
 
         Every change is a commit: nothing is overwritten, and the code
         graph is never edited; proposed code is kept beside it. The
-        answer says what changed, ``newly_reached`` (what the plan now
-        reaches with no step or decision: each must-change place with
-        the link that ties it to the change, then re-test places one
-        line per area, with the library calls each shares with the
-        planned code; such an area is noted with a reason of its own),
-        ``held`` (the declarations each new step holds, a file's or a
+        answer says what changed, ``added`` (the follow-on edits the
+        graph put in the plan itself: places a step provably breaks,
+        each with the step it follows from and the link that proves
+        it), ``answer_now`` (at most eight questions: ``first`` keep the
+        plan from green, ``also`` are the strongest of the rest;
+        ``look_here`` counts the other open places, listed in the answer
+        and not asked), ``forgot`` (answers that went with a removed or
+        replaced step), ``held`` (the declarations each new step holds, a file's or a
         class's, with the outside packages and library names each uses:
         the step's own code; say in the plan which of them change),
         ``dropped_from_plan`` (when a removed or
@@ -784,11 +784,10 @@ def create_server(instructions=None):
         answer: str = "",
         more: bool = False,
     ) -> dict:
-        """What changed in a plan since the last check: places newly
-        reached with no step or decision (``open``: each must-change
-        place with the link that ties it to the change, then re-test
-        places one line per area), decisions newly contradicted by the graph or stale (no
-        longer reached), and one line of counts. Earlier checks are not
+        """What changed in a plan since the last check: the next
+        questions (``answer_now``: at most eight, those keeping the plan
+        from green first), decisions newly contradicted by the graph or
+        stale (no longer reached), and one line of counts. Earlier checks are not
         repeated. ``report=true`` lists the whole plan once, for the
         final report: every step, everything open, ``plan_places``
         (every place the plan changes, one line per file, to report as
