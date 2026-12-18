@@ -1129,6 +1129,54 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("added", answer, answer)
         self.assertTrue(any("shape stays" in line for line in answer["shape"]), answer)
 
+    async def test_a_javascript_value_passed_on_is_not_a_follow_on_edit(self):
+        # A JavaScript function value has no signature: the export line
+        # keeps its text when the header changes; the caller breaks.
+        files = {
+            "package.json": '{"name": "shop", "version": "1.0.0"}\n',
+            "src/token.js": "const make = (id, ttl) => `${id}:${ttl}`;\n\n"
+            "module.exports = { make };\n",
+            "src/auth.js": 'const token = require("./token");\n\n'
+            "const login = (id) => token.make(id, 60);\n\n"
+            "module.exports = { login };\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        plan = (
+            await plan_loop.edit_plan(
+                self.service,
+                intent="Tokens have a type",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": "src/token.js:1",
+                    "signature": "const make = (id, ttl, type) =>",
+                    "callers": "change",
+                    "reason": BREAK,
+                    "uses": [],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        suggested = {
+            (p["file"], p["line"])
+            for p in exported["places"]
+            if p.get("auto") == "suggested"
+        }
+        self.assertIn(("src/auth.js", 3), suggested, exported["places"])
+        self.assertNotIn(("src/token.js", 3), suggested, exported["places"])
+
     async def test_a_signature_step_on_a_whole_type_names_its_members(self):
         # A type's shape is its members: a signature step naming a type
         # whole is refused with its members listed; naming the member that
