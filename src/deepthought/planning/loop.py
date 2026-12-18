@@ -28,6 +28,7 @@ one language, framework or codebase.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1751,6 +1752,97 @@ RETURN qn, coalesce(n.file_path, n.path) AS file,
 """
 
 
+def _refactor_steps(plan):
+    """The steps a language's refactoring tool may carry out: renames,
+    moves and signature changes of named code."""
+    return [
+        c
+        for c in _changes(plan)
+        if c.get("op") == "modify"
+        and c.get("aspect") in ("name", "location", "signature")
+        and c.get("target")
+    ]
+
+
+def _refactoring(plan):
+    """The refactoring tool's run for the plan's steps as they stand,
+    started once and kept in the plan's session: it starts as soon as a
+    step it can carry out is added, outside any call's deadline, so the
+    edits are written while the agent plans, and a report of the same
+    steps takes the finished run. ``None`` when no step qualifies or the
+    plan has no session."""
+    wanted = _refactor_steps(plan)
+    if not wanted or "session_id" not in plan:
+        return None
+    if getattr(plan["service"], "workspace", None) is None:
+        return None
+    session = ps._session(plan["service"], plan["session_id"])
+    runs = session.setdefault("refactors", OrderedDict())
+    key = json.dumps(wanted, sort_keys=True, default=str)
+    if key in runs and not runs[key].cancelled():
+        runs.move_to_end(key)
+        return key, runs[key]
+    # What the run reads of the plan, fixed now: later steps start a run
+    # of their own.
+    view = {
+        "service": plan["service"],
+        "repo_url": plan.get("repo_url"),
+        "snapshot_id": plan.get("snapshot_id"),
+        "commits": list(plan["commits"]),
+        "reverted": set(plan["reverted"]),
+        "target_moves": dict(plan.get("target_moves") or {}),
+    }
+
+    # One run at a time, on a copy of the workspace: a run for steps since
+    # changed is not waited for.
+    limit = session.setdefault("refactor_limit", asyncio.Semaphore(1))
+    for older in runs.values():
+        older.cancel()
+
+    async def run():
+        async with limit:
+            try:
+                return await _refactored(view)
+            except Exception:  # noqa: BLE001 - a part of the report, never a failure
+                return None, set()
+
+    task = contextvars.Context().run(asyncio.get_running_loop().create_task, run())
+    runs[key] = task
+    while len(runs) > _KEPT_REFACTORS:
+        runs.popitem(last=False)
+    return key, task
+
+
+# Refactoring runs a session keeps: the latest steps, and a few earlier
+# sets a reverted step returns to.
+_KEPT_REFACTORS = 4
+
+
+def _refactor_note(plan):
+    """One line for an answer once the refactoring tool's run for the
+    current steps has finished, said once per set of steps."""
+    started = _refactoring(plan)
+    if started is None:
+        return None
+    key, task = started
+    told = plan.setdefault("told_refactor", [])
+    if not task.done() or task.cancelled() or key in told:
+        return None
+    told.append(key)
+    del told[:-_KEPT_REFACTORS]
+    out, _ = task.result()
+    if not out or not out.get("written"):
+        return None
+    left = len(out.get("left_to_you") or ())
+    return (
+        f"The refactoring tool already wrote {out['written']} rename, move or "
+        "signature edit(s) of the steps on a copy, with every call site it "
+        "resolves"
+        + (f"; {left} left to you" if left else "")
+        + ' (checkPlan(report=true, parts=["refactor"]) has the patch).'
+    )
+
+
 async def _refactored(plan):
     """The steps of the plan that each language's refactoring tool carries
     out (``analysis.tools.refactor``), run on a copy of the snapshot's
@@ -1769,13 +1861,7 @@ async def _refactored(plan):
     workspace = getattr(plan["service"], "workspace", None)
     if workspace is None or "repo_url" not in plan:
         return None, set()
-    wanted = [
-        c
-        for c in _changes(plan)
-        if c.get("op") == "modify"
-        and c.get("aspect") in ("name", "location", "signature")
-        and c.get("target")
-    ]
+    wanted = _refactor_steps(plan)
     if not wanted:
         return None, set()
     # The callers a step names in its ``arguments`` ({parameter: {caller:
@@ -1877,8 +1963,10 @@ async def _refactored(plan):
     if requests:
         result = await asyncio.to_thread(run_on_copy, workspace, requests)
         out["patch"] = result.patch
+        written = sum(o.done for _, o in result.outcomes)
+        out["written"] = written
         out["edits"] = (
-            f"{sum(o.done for _, o in result.outcomes)} of {len(requests)} "
+            f"{written} of {len(requests)} "
             "step edit(s) written by the language's refactoring tool"
         )
         for owner, (request, outcome) in zip(owners, result.outcomes, strict=True):
@@ -5293,6 +5381,9 @@ def _answer(plan, reached, decided, before=None, says="", prior=None):
         added = _added(prior, reached, decided)
         if added:
             out["added"] = added
+    note = _refactor_note(plan)
+    if note:
+        out.setdefault("added", []).append(note)
     if contradicted:
         # Answers stay in the conversation: a contradiction an earlier
         # answer named is counted, not repeated.
@@ -6423,8 +6514,11 @@ async def _check_plan(
                 "group per decision). Ruling one out is a normal answer."
             )
         if not missing:
+            started = _refactoring(record)
             try:
-                refactored, covered = await _refactored(record)
+                refactored, covered = (
+                    await started[1] if started else await _refactored(record)
+                )
             except Exception:  # noqa: BLE001 - a part of the report, never a failure
                 refactored, covered = None, set()
             if refactored:

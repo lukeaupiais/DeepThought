@@ -403,3 +403,71 @@ class PerCallerArgumentsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefactorWhilePlanningTest(unittest.TestCase):
+    """The refactoring tool runs as soon as a step it carries out is in the
+    plan, once per set of steps, and the next answer says what it wrote."""
+
+    @unittest.skipIf(rope is None, "rope is not installed")
+    def test_a_rename_step_is_written_while_planning(self):
+        root = Path(tempfile.mkdtemp())
+        _write(
+            root,
+            {
+                "pkg/__init__.py": "",
+                "pkg/a.py": "def show(x):\n    return x\n\n\nshow(1)\n",
+            },
+        )
+        changes = [
+            {
+                "id": "e1",
+                "op": "modify",
+                "aspect": "name",
+                "target": "pkg.a.show",
+                "to": "display",
+            }
+        ]
+        rows = [
+            {
+                "qn": "pkg.a.show",
+                "file": "pkg/a.py",
+                "line": 1,
+                "name": "show",
+                "signature": "def show(x)",
+            }
+        ]
+        session = {}
+        plan = {
+            "service": SimpleNamespace(workspace=str(root)),
+            "repo_url": "r",
+            "snapshot_id": "s",
+            "session_id": "x",
+            "commits": [],
+            "reverted": set(),
+        }
+
+        async def read(service, query, **params):
+            return rows
+
+        async def plan_twice():
+            first = loop._refactoring(plan)
+            again = loop._refactoring(plan)
+            self.assertIs(first[1], again[1])
+            self.assertIsNone(loop._refactor_note(plan))
+            out, covered = await first[1]
+            return out, covered, loop._refactor_note(plan), loop._refactor_note(plan)
+
+        with (
+            mock.patch.object(loop, "_changes", return_value=changes),
+            mock.patch.object(loop, "_read", side_effect=read),
+            mock.patch.object(loop.ps, "_session", return_value=session),
+        ):
+            out, covered, note, repeated = asyncio.run(plan_twice())
+        self.assertEqual(covered, {"e1"})
+        self.assertIn("+def display(x):", out["patch"])
+        self.assertIn("already wrote 1 rename, move or signature edit", note)
+        # Said once for the same steps.
+        self.assertIsNone(repeated)
+        # The workspace itself is untouched.
+        self.assertIn("def show(x)", (root / "pkg/a.py").read_text())
