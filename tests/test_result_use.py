@@ -399,3 +399,47 @@ class ChangedChannelTests(unittest.TestCase):
         self.assertEqual(ch(["range"], True, False), {"failure"})
         # Every other user: as with nothing said.
         self.assertEqual(ch(["every"], True, True), {"answer", "failure"})
+
+
+class ClassMemberTextTests(unittest.TestCase):
+    """A TypeScript or JavaScript method's own text is a class member, not
+    a program: it is read as one, with its rows where they were."""
+
+    # A destructured parameter with its type written out: no program
+    # starts like this, and read as one the grammar loses the body.
+    METHOD = (
+        "public async save({\n"
+        "  ids,\n"
+        "  owner\n"
+        "}: {\n"
+        "  ids: string[];\n"
+        "  owner: string;\n"
+        "}) {\n"
+        "  if (ids.length > 10) {\n"
+        "    throw new Error('too many');\n"
+        "  }\n"
+        "  const ok = await this.allowed(ids);\n"
+        "  if (!ok) {\n"
+        "    return null;\n"
+        "  }\n"
+        "}"
+    )
+
+    def test_a_method_that_throws_on_its_input_stops_its_caller(self):
+        self.assertTrue(ru.stops_its_caller("a.ts", self.METHOD))
+        self.assertTrue(
+            ru.stops_its_caller(
+                "a.js",
+                "async save(ids) {\n  if (ids.length > 10) {\n"
+                "    throw new Error('too many');\n  }\n}",
+            )
+        )
+
+    def test_a_method_branching_on_a_call_tests_its_result_at_its_row(self):
+        self.assertTrue(ru.tests_result("a.ts", self.METHOD, 1, [11], ["allowed"]))
+        self.assertFalse(ru.tests_result("a.ts", self.METHOD, 1, [8], ["allowed"]))
+
+    def test_a_whole_program_is_read_as_it_is(self):
+        tree, content = ru._tree("a.ts", "class A { m() {} }\n")
+        self.assertEqual(content, b"class A { m() {} }\n")
+        self.assertFalse(tree.root_node.has_error)
