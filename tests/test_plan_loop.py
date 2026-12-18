@@ -1177,6 +1177,56 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("src/auth.js", 3), suggested, exported["places"])
         self.assertNotIn(("src/token.js", 3), suggested, exported["places"])
 
+    async def test_a_python_value_passed_on_is_not_a_follow_on_edit(self):
+        # A Python function value is passed on unchecked: the handler table
+        # keeps its text when the header changes; the caller breaks.
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "shop/__init__.py": "",
+            "shop/tok.py": "def make(key, ttl):\n    return f'{key}:{ttl}'\n\n\n"
+            "MAKERS = {'plain': make}\n",
+            "shop/auth.py": "from shop.tok import make\n\n\n"
+            "def login(key):\n    return make(key, 60)\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        plan = (
+            await plan_loop.edit_plan(
+                self.service,
+                intent="Tokens have a type",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": "shop/tok.py:1",
+                    "signature": "def make(key, ttl, kind):",
+                    "callers": "change",
+                    "reason": BREAK,
+                    "uses": [],
+                }
+            ],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        suggested = {
+            (p["file"], p["line"])
+            for p in exported["places"]
+            if p.get("auto") == "suggested"
+        }
+        self.assertIn(("shop/auth.py", 5), suggested, exported["places"])
+        self.assertFalse(
+            [s for s in suggested if s[0] == "shop/tok.py"], exported["places"]
+        )
+
     async def test_a_signature_step_on_a_whole_type_names_its_members(self):
         # A type's shape is its members: a signature step naming a type
         # whole is refused with its members listed; naming the member that

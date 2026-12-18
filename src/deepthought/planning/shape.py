@@ -120,7 +120,7 @@ def _param_types(params, go):
     has no type."""
     out = []
     for p in params:
-        p = p.split("=", 1)[0].strip() if not go else p
+        p = _without_default(p).rstrip("=").strip() if not go else p
         if go:
             words = p.split(None, 1)
             kind = words[1].strip() if len(words) == 2 else None
@@ -163,6 +163,13 @@ def _go_result(result):
     return ",".join(_norm(t or "") for t in types)
 
 
+def _without_default(param):
+    """A parameter with its default value left out (the default kept as a
+    mark): callers that leave it out still may."""
+    match = re.search(r"(?<![=!<>])=(?![=>])", param)
+    return param[: match.end()] if match else param
+
+
 def compare(old, new):
     """``("same" | "compatible" | "changed" | "renamed" | "unknown", why)``:
     how the header ``new`` differs from ``old`` for the code that uses it."""
@@ -188,6 +195,10 @@ def compare(old, new):
         and _positional(a[0])
         and _param_types(pa, go) == _param_types(pb, go)
     )
+    if ra != rb and not go and ra and rb.startswith((ra + "[", ra + "<")):
+        # A bare generic result given its type arguments (``Callable`` ->
+        # ``Callable[[Conn], Repo]``): the same value, written precisely.
+        return "compatible", "the result's type is written more precisely"
     if ra != rb and not (not ra and not go):
         return "changed", f"result {ra or '(none)'} -> {rb or '(none)'}"
     # An unwritten result (TypeScript, JavaScript, Python) is the one the
@@ -199,6 +210,8 @@ def compare(old, new):
             if ra != rb
             else "only parameter names changed; callers pass them by position"
         )
+    if [_without_default(p) for p in pa] == [_without_default(p) for p in pb]:
+        return "compatible", "only default values changed"
     if pb[: len(pa)] == pa and all(_optional(p) for p in pb[len(pa) :]):
         return "compatible", "only parameters callers may leave out were added"
     return "changed", f"parameters ({', '.join(pa)}) -> ({', '.join(pb)})"

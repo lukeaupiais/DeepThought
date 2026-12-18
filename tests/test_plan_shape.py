@@ -78,6 +78,29 @@ class ShapeCompareTests(unittest.TestCase):
             ]
         )
 
+    def test_defaults_and_written_result_types_keep_the_shape(self):
+        self.check(
+            [
+                (
+                    "def h(key: str = Security(Header())) -> str:",
+                    "def h(key: str = Security(Header(name=KEY))) -> str",
+                    "compatible",
+                ),
+                ("function f(a = 1) {", "function f(a = 2) {", "compatible"),
+                (
+                    "def get(kind: Type[Base]) -> Callable:",
+                    "def get(kind: Type[Base]) -> Callable[[Conn], Base]",
+                    "compatible",
+                ),
+                (
+                    "function f(a: () => void) {",
+                    "function f(a: () => number) {",
+                    "changed",
+                ),
+                ("def f(a=1):", "def f(b=1):", "changed"),
+            ]
+        )
+
     def test_python(self):
         self.check(
             [

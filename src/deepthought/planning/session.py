@@ -87,8 +87,9 @@ _CODEGEN = (
     "RETURN elementId(s) AS id, s " + _NODE + " AS node"
 )
 
-# JavaScript sources: function values there carry no signature type.
-_UNTYPED_SCRIPT = (".js", ".jsx", ".mjs", ".cjs")
+# JavaScript and Python sources: a function value passed on there is not
+# checked against a signature type where it is passed.
+_UNTYPED_SCRIPT = (".js", ".jsx", ".mjs", ".cjs", ".py")
 
 
 # The other readers of a value an edited field holds a copy of: a field
@@ -986,7 +987,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 )
             passed_on = {}
             if edit["op"] == "change_signature":
-                # A JavaScript function value carries no signature: code
+                # A JavaScript or Python function value is passed on
+                # without its signature being checked there: code
                 # only passing it on (an export, a registration, a
                 # callback) keeps its text when the header changes; what
                 # calls it breaks, and is reached as a caller.
