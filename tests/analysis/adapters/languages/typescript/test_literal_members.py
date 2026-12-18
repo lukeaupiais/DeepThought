@@ -301,7 +301,7 @@ class SharedCheckerRunTest(unittest.TestCase):
             alone = facts.literal_members(directory, ["read.ts"])
             real = facts._literal_members_run
 
-            def run(root, files, timeout, environ=None):
+            def run(root, files, timeout, sized=False):
                 if len(files) > 1:
                     raise subprocess.CalledProcessError(134, "node")
                 return real(root, files, timeout)

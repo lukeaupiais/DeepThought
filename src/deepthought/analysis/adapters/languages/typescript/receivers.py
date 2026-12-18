@@ -12,8 +12,8 @@ which no SCIP index records. Nothing is emitted.
 from dataclasses import dataclass
 import json
 from pathlib import Path
-import subprocess
 
+from .callgraph import run_node
 from .modules import TYPESCRIPT_TOOL, locate_typescript
 
 TOOL = TYPESCRIPT_TOOL
@@ -115,7 +115,7 @@ def _positions(items):
 
 def _run(root, request, environ, timeout):
     node, typescript = locate_typescript(environ)
-    completed = subprocess.run(
+    completed = run_node(
         [node, str(_HELPER), typescript],
         input=json.dumps({"root": str(root), **request}),
         capture_output=True,
