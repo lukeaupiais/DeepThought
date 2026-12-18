@@ -580,3 +580,39 @@ class ScriptCallArgumentTests(unittest.TestCase):
                 ("on_asset_update", "\x00", "s.ts:9"),
             ],
         )
+
+
+ANONYMOUS_SUBCLASSES = """class Base {
+  url = "http://base";
+}
+export default class extends Base {
+  url = "http://default";
+}
+const Made = class extends Base {};
+"""
+
+
+class _BaseIndex:
+    """A stand-in for a scip-typescript index: ``Base`` resolves to the
+    class on line 1."""
+
+    def definition_sites(self, file, line, column):
+        return (("s.ts", 1, 6),)
+
+
+@unittest.skipUnless(
+    READY and importlib.util.find_spec("tree_sitter_typescript"),
+    "tree-sitter grammars are not installed",
+)
+class AnonymousSubclassTests(unittest.TestCase):
+    def test_class_expressions_without_a_name_extend_a_base(self):
+        content = ANONYMOUS_SUBCLASSES.encode()
+        tree = make_parser("typescript", ".ts").parse(content)
+        calls = IndexedCalls(
+            _BaseIndex(), {"s.ts": (tree, content)}, language="typescript"
+        )
+        base = tree.root_node.named_children[0]
+        found = calls._subclasses("s.ts", base)
+        self.assertEqual(sorted(node.start_point.row for _, node, _ in found), [3, 6])
+        # A class without a name is a starting point extended by nothing.
+        self.assertEqual(calls._subclasses("s.ts", found[0][1]), [])

@@ -441,6 +441,10 @@ class IndexedCalls:
         while frontier:
             file, cls = frontier.pop()
             name = cls.child_by_field_name("name")
+            if name is None:
+                # A class expression without a name (``export default
+                # class extends Base {}``): no class extends it by name.
+                continue
             site = (file, name.start_point.row + 1, name.start_point.column)
             for each, node, base in self._extending:
                 if (each, node.id) in seen:
