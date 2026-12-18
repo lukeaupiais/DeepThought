@@ -5998,6 +5998,73 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
     ]
 
 
+# The rows a check loads: its model's table (a class holding it, or the Go
+# type its receiver is), else, of the tables it reads itself through at most
+# three calls, the nearest, a table it reads whole before one it reads a few
+# columns of, then the one it reads the most columns of (the row it loads,
+# not the tables it joins for a count or a name).
+_LOADED_ROWS = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "CALL { WITH s "
+    "MATCH (owner)-[:CONTAINS]->(s) WHERE NOT owner:File "
+    "RETURN owner "
+    "UNION WITH s "
+    "MATCH (s)-[:SIGNATURE_USES]->(owner) "
+    "WHERE s.name = owner.name + '.' + split(s.name, '.')[-1] "
+    "RETURN owner } "
+    "MATCH (owner)-[:MAPS_TO]->(t:DbTable) "
+    "RETURN t.qualified_name AS table, t.name AS name, -1 AS hops, "
+    "true AS whole, 0 AS columns "
+    "UNION "
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH path = (s)-[:CALLS|DISPATCHES_TO*0..3]->(x)-[r:READS|READS_COLUMN]->(d) "
+    "WHERE (d:DbTable OR d:DbColumn) AND x.repo_url = $repo_url "
+    "AND x.snapshot_id = $snapshot_id "
+    "OPTIONAL MATCH (owner:DbTable)-[:HAS_COLUMN]->(d) "
+    "WITH coalesce(owner, d) AS t, d, length(path) AS hops "
+    "RETURN t.qualified_name AS table, t.name AS name, min(hops) AS hops, "
+    "any(x IN collect(d:DbTable) WHERE x) AS whole, "
+    "count(DISTINCT CASE WHEN d:DbColumn THEN d END) AS columns"
+)
+# The key columns of rows in other tables that point at a table (a foreign
+# key the schema declares: SQL DDL, migrations, ORM schemas): reading them
+# by the key reaches that row's data without loading it.
+_CHILD_KEYS = (
+    "MATCH (p:DbTable {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "qualified_name: $table})<-[r:REFERENCES_TABLE]-(c:DbTable) "
+    "WHERE c <> p "
+    "MATCH (c)-[:HAS_COLUMN]->(k:DbColumn) "
+    "WHERE split(k.name, '.')[-1] IN r.columns "
+    "RETURN DISTINCT k.qualified_name AS column, k.name AS name "
+    "ORDER BY name"
+)
+# How many such key columns one check walks at most.
+_CHILD_KEYS_WALKED = 12
+
+
+async def _loaded_rows(tx, seeds, repo_url, snapshot_id):
+    """``(table, name)`` of the rows the check ``seeds`` loads
+    (``_LOADED_ROWS``), or None."""
+    rows = await _rows(
+        tx, _LOADED_ROWS, ids=sorted(seeds), repo_url=repo_url, snapshot_id=snapshot_id
+    )
+    if not rows:
+        return None
+    best = min(
+        rows,
+        key=lambda r: (r["hops"], not r["whole"], -r["columns"], r["name"] or ""),
+    )
+    return best["table"], best["name"]
+
+
+async def _child_keys(tx, table, repo_url, snapshot_id):
+    """``[(column, name)]``: the keys of rows pointing at ``table``."""
+    rows = await _rows(
+        tx, _CHILD_KEYS, table=table, repo_url=repo_url, snapshot_id=snapshot_id
+    )
+    return [(r["column"], r["name"]) for r in rows[:_CHILD_KEYS_WALKED]]
+
+
 async def _checked_data(tx, subject, seeds, repo_url, snapshot_id):
     """``[(table, name, why)]``, at most ``_SAME_DATA_SHOWN``: the data the subject checks (``_CHECKED_DATA``: its model's table,
     what it reads itself) that its callers read too, and the data most of
@@ -6381,6 +6448,7 @@ async def check_exits(
     max_nodes=20000,
     timeout=30,
     exclude_tests=True,
+    stated=False,
 ):
     """Where the data a check guards leaves the code without it.
 
@@ -6400,7 +6468,14 @@ async def check_exits(
     guards no data. Each check and each piece of data is read on its own,
     under ``timeout``: ``unread`` names those the database could not read in
     time, and the rest still answer. The same in every language: it reads
-    only the graph's calls, reads, writes, replies and value hops."""
+    only the graph's calls, reads, writes, replies and value hops.
+
+    ``stated``: a plan step says the declarations gain or change a check,
+    so they guard what they read even where their code does not check yet
+    (a check being added). Rows of other tables that point at a guarded
+    table (a foreign key the schema declares) are its data too: code that
+    reads them by that key, without the check, reaches what the check
+    guards without loading the guarded row (``_CHILD_KEYS``)."""
     unread = []
 
     async def each(read, what):
@@ -6426,6 +6501,8 @@ async def check_exits(
             if root.get("contract") or root.get("file_node"):
                 return None
             reason = await _is_check(tx, found, exclude_tests, repo_url, snapshot_id)
+            if reason is None and stated:
+                reason = "a step says it checks"
             return None if reason is None else (root, found, reason)
 
         got = await each(read_check, _short_subject(name))
@@ -6441,11 +6518,25 @@ async def check_exits(
     qualified = guards[0]
 
     async def read_tables(tx):
-        return await _checked_data(tx, qualified, seeds, repo_url, snapshot_id)
+        found = await _checked_data(tx, qualified, seeds, repo_url, snapshot_id)
+        loaded = await _loaded_rows(tx, seeds, repo_url, snapshot_id)
+        if loaded is None:
+            return found
+        table, name = loaded
+        if stated and table not in {t for t, _, _ in found}:
+            # A check being added guards the rows it loads before any
+            # caller reads them on its own.
+            found = [(table, name, None), *found]
+        # Rows pointing at the checked rows come first: a place reading
+        # both is named for the key it reads them by.
+        return [
+            (column, f"{key} (rows of {name})", "child")
+            for column, key in await _child_keys(tx, table, repo_url, snapshot_id)
+        ] + found
 
     tables = await each(read_tables, "the data it checks") or []
     exits, seen, after, logged, names = [], set(), 0, 0, []
-    for table, name, _ in tables:
+    for table, name, why in tables:
 
         async def read_ways(tx, table=table):
             stops = await _guard_stops(
@@ -6512,7 +6603,10 @@ async def check_exits(
             if key in seen:
                 continue
             seen.add(key)
-            exits.append({**way, "data": name})
+            # Rows pointing at the checked rows matter where they leave
+            # the system: a reply, a request or a message (not a write).
+            child = why == "child" and way["kind"] in ("reply", "request", "message")
+            exits.append({**way, "data": name, "child": child})
     answer = {
         "data": names,
         "exits": exits,
