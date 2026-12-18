@@ -318,7 +318,8 @@ class SharedCheckerRunTest(unittest.TestCase):
                 first = facts.literal_members(directory, ["read.ts"])
                 again = facts.literal_members(directory, ["read.ts"])
         made = [
-            (len(c.args[1]), c.kwargs.get("sized", False)) for c in runs.call_args_list
+            (len(c.args[1]), bool(c.kwargs.get("sized", False)))
+            for c in runs.call_args_list
         ]
         return (first, again), alone, made, logged.output
 
