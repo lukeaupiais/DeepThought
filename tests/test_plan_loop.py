@@ -2188,15 +2188,22 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["Note.check"]}],
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["Note.check"],
+                    "reason": "notes no longer carry a file",
+                }
+            ],
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         asked = "\n".join(report.get("unchecked_inputs") or ())
         self.assertIn(" create: ", asked, report)
         self.assertIn("takes input from POST /notes", asked)
+        # The question quotes the refusal whose value the step names.
         self.assertIn(
-            "Note.check refuses it when len(self.body) > 100; "
-            "self.file > not valid_file(self.file)",
+            "Note.check refuses it when self.file > not valid_file(self.file), "
+            "which step e1 names",
             asked,
         )
         # Answered while the check still refuses everything it did: once the
