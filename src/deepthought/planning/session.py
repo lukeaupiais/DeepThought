@@ -1038,24 +1038,26 @@ async def _check_exits(
     if not named:
         return None
     cache = _EXITS_SEEN.setdefault(service, {}).setdefault((repo_url, snapshot_id), {})
+    stated = bool(edit.get("checks"))
     key = tuple(q for q, _ in named)
-    if key not in cache:
+    if (key, stated) not in cache:
         try:
-            cache[key] = await check_exits(
+            cache[key, stated] = await check_exits(
                 service,
                 list(key),
                 repo_url,
                 snapshot_id=snapshot_id,
                 timeout=max(timeout or 0, _EXITS_TIMEOUT),
+                stated=stated,
             )
         except Exception as error:  # an answer without exits, never a failed edit
-            cache[key] = {
+            cache[key, stated] = {
                 "data": [],
                 "exits": [],
                 "after": 0,
                 "error": f"{type(error).__name__}: {str(error)[:160]}",
             }
-    found = cache[key]
+    found = cache[key, stated]
     if checks is not None:
         checks.extend(found.get("checks") or ())
     if found.get("error"):
@@ -1084,6 +1086,10 @@ async def _check_exits(
         )
         site["ways"].append(way["said"])
         site["data"].add(way["data"])
+        if way.get("child"):
+            # It reads rows that point at the checked rows, by their key,
+            # without the check: a question the plan must answer.
+            site["child"] = True
         if isinstance(way["line"], int) and (
             not isinstance(site["line"], int) or way["line"] < site["line"]
         ):

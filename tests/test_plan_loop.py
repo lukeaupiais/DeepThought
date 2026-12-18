@@ -1766,6 +1766,112 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app/api.py:34 digest [skips the changed check]", reached)
         self.assertIn("places read the data it checks without it", answer["says"])
 
+    async def test_a_check_added_on_rows_asks_about_reads_of_rows_pointing_at_them(
+        self,
+    ):
+        # Notes point at an account by a foreign key. A step adds a check to
+        # loading an account; the handler that lists an account's notes by
+        # the key never loads the account, so the check never runs there.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE accounts (id int PRIMARY KEY, "
+                "email text, name text);\n"
+                "CREATE TABLE notes (id int PRIMARY KEY, body text, "
+                "account_id int REFERENCES accounts(id));\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def load(conn, key):\n"
+                "    return conn.execute(\n"
+                '        "SELECT id, email, name FROM accounts WHERE id = ?", (key,)\n'
+                "    ).fetchone()\n"
+                "\n"
+                '@app.get("/account")\n'
+                "def show(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    return {'account': load(conn, key)}\n"
+                "\n"
+                '@app.get("/notes")\n'
+                "def notes(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    rows = conn.execute(\n"
+                '        "SELECT body FROM notes WHERE account_id = ?", (key,)\n'
+                "    ).fetchall()\n"
+                "    return {'notes': rows}\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Check view access before loading an account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        # Without a statement the loader is no check: nothing is asked.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["load"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("skips_check", report)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Check view access before loading an account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["load"],
+                    "exactly": [{"kind": "failure", "why": "refuses other users"}],
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("skips_check") or ())
+        self.assertIn("notes", asked)
+        self.assertIn("notes.account_id (rows of accounts)", asked)
+        self.assertNotIn(" show ", asked)
+        self.assertIn("skips_check", report["green"])
+        self.assertIn("skips_check", report["done"])
+        # Asked again in the next report, until answered.
+        again = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertTrue(again.get("skips_check"), again)
+        anchor = next(
+            line.split(" ")[0] for line in report["skips_check"] if "notes [" in line
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="change",
+            reason="the notes route checks the account first",
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("skips_check", report)
+        self.assertNotIn("skips_check", report["green"])
+
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
         # answer no caller looks at: neither can stop anyone, so changing

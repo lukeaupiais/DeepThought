@@ -206,6 +206,8 @@ def _reached(plan):
             )
             if row is not None and row["kind"] == "exit":
                 row["why"] = site["why"]
+                if site.get("child"):
+                    row["child"] = True
                 if site.get("lead") and site.get("way"):
                     row["lead"], row["way"] = site["lead"], site["way"]
     for node, site in forced.items():
@@ -2418,7 +2420,26 @@ def _not_green(reached, decided):
             "depends on, with no answer: change them to pass it, or say why "
             "the old behaviour is right there"
         )
+    skipped = _skips_check(open_.values())
+    if skipped:
+        out.append(
+            f"{len(skipped)} place(s) that read rows pointing at the checked "
+            "rows, by their key, without the changed check, with no answer "
+            "(skips_check): add the check there, or say why those rows need "
+            "none"
+        )
     return out
+
+
+def _skips_check(rows):
+    """Open places that read rows of another table pointing at the rows a
+    changed check guards (a foreign key the schema declares), by that key,
+    and send them out without the check (``blast_radius.check_exits``):
+    each owes an answer."""
+    return sorted(
+        (r for r in rows if r["kind"] == "exit" and r.get("child")),
+        key=lambda r: (r["place"].file or "", r["place"].line or 0),
+    )
 
 
 def _optional(reached, decided):
@@ -5487,6 +5508,19 @@ async def _check_plan(
                 "not change code only to clear this list, and do not wait on "
                 "it to write the code."
             )
+        skipped = _skips_check(open_rows)
+        if skipped:
+            # Each owed an answer: in every report.
+            out["skips_check"] = _exit_lines(skipped)
+            out["skips_check_read"] = (
+                "Places that read rows of another table pointing at the rows "
+                "the changed check guards, by the key that points at them, and "
+                "send them out without the check: a caller can reach the "
+                "guarded data there without ever loading the guarded row. "
+                "Answer each by its file:line: it needs the check (a step, or "
+                'verdict change), or it does not (verdict="not_same", reason='
+                "why those rows are not covered by the check)."
+            )
         missing = _no_input(open_rows)
         if missing:
             # One question per caller, capped: in every report.
@@ -5575,7 +5609,7 @@ _ANSWER_NEXT = (
 
 # Parts that list questions a plan must answer before it is green: where
 # the engine shows new behaviour is lost (``_not_green``).
-_REPORT_OWED = ("no_input", "done")
+_REPORT_OWED = ("no_input", "skips_check", "done")
 
 _REPORT_ALWAYS = (
     "plan",
@@ -5586,6 +5620,8 @@ _REPORT_ALWAYS = (
     "same_work_read",
     "no_input",
     "no_input_read",
+    "skips_check",
+    "skips_check_read",
     "will_use",
     "will_use_read",
     "done",

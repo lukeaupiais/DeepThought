@@ -132,6 +132,10 @@ def session_edit(c, proposed):
         edit["parts"] = c["parts"]
     if c.get("reach"):
         edit["reach"] = c["reach"]
+    if _states_a_check(c.get("exactly")):
+        # A step saying it fails, refuses or checks differently guards the
+        # data its code loads, whether or not the code checks today.
+        edit["checks"] = True
     if op == "add":
         if not target:
             return None
@@ -159,6 +163,17 @@ def session_edit(c, proposed):
     if target in proposed:
         return None
     return {**edit, "op": "change_behaviour", "target": target}
+
+
+def _states_a_check(exactly):
+    """Whether a step's statements (``exactly``) say its code fails,
+    refuses or checks differently (a ``failure`` statement)."""
+    items = exactly if isinstance(exactly, (list, tuple)) else [exactly]
+    return any(
+        str((x.get("kind") if isinstance(x, dict) else x) or "").strip().lower()
+        == "failure"
+        for x in items
+    )
 
 
 # --------------------------------------------------------------- the graph
