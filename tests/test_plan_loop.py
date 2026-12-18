@@ -3699,13 +3699,14 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         # The edit already said where the plan stands.
         self.assertEqual(edited["green"], report["green"])
         # Nothing links list_hashes to the change, but it does the same
-        # work: whether the same change belongs there is open, and keeps
-        # the plan from green. show shares one piece only.
+        # work: whether the same change belongs there is open, an optional
+        # question that does not keep the plan from green.
         same = report["same_work"]
         self.assertEqual(len(same), 1, same)
         self.assertIn("list_hashes", same[0])
         self.assertIn("passes its own input to load", same[0])
-        self.assertIn("doing the same work", report["green"])
+        self.assertIn("doing the same work", report["optional"])
+        self.assertNotIn("doing the same work", report["green"])
         anchor = same[0].split(" ", 1)[0]
         refused = await plan_loop.edit_plan(
             self.service, plan=plan, decide=[anchor], verdict="not_same"
@@ -3719,8 +3720,8 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             reason="lists hashes, which have no pages",
         )
         self.assertEqual(decided["green"], "yes", decided)
-        report = await plan_loop.check_plan(self.service, plan, report=True)
-        self.assertEqual(report["green"], "yes", report)
+        report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
+        self.assertNotIn("same_work", report, report)
         # A step repeating the change on that place does not open the
         # places doing the same work as it (tidy shares trim and wrap with
         # list_hashes only).
@@ -4104,9 +4105,10 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("will use", stated["list_orders"]["how"])
         self.assertEqual(stated["list_orders"]["verdict"], "open")
         # Few places use the piece, so one answer for all of them, wherever
-        # they are, is owed before green.
+        # they are, is asked: optional, never keeping the plan from green.
         report = await plan_loop.check_plan(self.service, plan, report=True)
-        self.assertIn("will use", report["green"], report["green"])
+        self.assertIn("will use", report["optional"], report)
+        self.assertNotIn("will use", report["green"], report["green"])
         self.assertEqual(len(report["will_use"]), 1, report["will_use"])
         group = report["will_use"][0].split(":", 1)[0]
         # A step that only reaches them does not cover them.
@@ -4127,7 +4129,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("not_decided", ruled, ruled)
         report = await plan_loop.check_plan(self.service, plan, report=True)
-        self.assertNotIn("will use", report["green"], report["green"])
+        self.assertNotIn("will use", report.get("optional", ""))
         self.assertNotIn("will_use", report, report.get("will_use"))
 
     async def test_callers_that_pass_no_new_input_are_asked(self):
