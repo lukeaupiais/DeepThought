@@ -4003,12 +4003,14 @@ class DataContractTool(AnalysisTool):
             column_counts["tables_unresolved"] += len(set(schema) - complete)
             for use in uses:
                 column_counts["uses"] += 1
+                # A read says whether the statement picks rows by the
+                # column (compares it with a value it is given).
                 link(
                     "WRITES_COLUMN" if use.writes else "READS_COLUMN",
                     source,
                     f"{table(file, use.table)}::column::{use.column}",
                     rule,
-                    dict(place),
+                    dict(place) if use.writes else {**place, "filters": use.filters},
                     labels=("DbColumn", "Contract"),
                 )
             return complete
@@ -5244,7 +5246,16 @@ class DataContractTool(AnalysisTool):
                         code(use.file, use.caller_id),
                         column_target,
                         PRISMA_COLUMN_KEY_RULE,
-                        {"field": field, "line": line, "column": column},
+                        {
+                            "field": field,
+                            "line": line,
+                            "column": column,
+                            **(
+                                {}
+                                if writes
+                                else {"filters": (line, column) in found.filtering}
+                            ),
+                        },
                         labels=("DbColumn", "Contract"),
                     )
                 for kind, used in (("READS", use.reads), ("WRITES", use.writes)):
