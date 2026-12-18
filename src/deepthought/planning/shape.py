@@ -77,8 +77,16 @@ def _header(signature):
     return text[:start], text[start + 1 : end], text[end + 1 :]
 
 
+# Words that may follow a declaration's name before its parameters:
+# ``const f = async (...) =>``, ``const f = function (...)``.
+_AFTER_NAME = {"async", "function"}
+
+
 def _name(prefix):
     found = re.findall(r"[A-Za-z_$][\w$]*", prefix)
+    if "=" in prefix:
+        while found and found[-1] in _AFTER_NAME:
+            found.pop()
     return found[-1] if found else ""
 
 

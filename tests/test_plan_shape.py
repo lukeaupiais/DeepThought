@@ -68,6 +68,16 @@ class ShapeCompareTests(unittest.TestCase):
             ]
         )
 
+    def test_a_javascript_function_value_keeps_its_name_past_async(self):
+        self.check(
+            [
+                ("const connect = () =>", "const connect = async () =>", "same"),
+                ("const f = function (a) {", "const f = async function (a) {", "same"),
+                ("const f = (a) =>", "const f = (a, b) =>", "changed"),
+                ("const f = (a) =>", "const g = (a) =>", "renamed"),
+            ]
+        )
+
     def test_python(self):
         self.check(
             [

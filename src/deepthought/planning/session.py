@@ -87,6 +87,9 @@ _CODEGEN = (
     "RETURN elementId(s) AS id, s " + _NODE + " AS node"
 )
 
+# JavaScript sources: function values there carry no signature type.
+_UNTYPED_SCRIPT = (".js", ".jsx", ".mjs", ".cjs")
+
 
 # The other readers of a value an edited field holds a copy of: a field
 # copied into it (``dto.Name = row.Name``: row.Name) and what reads that
@@ -981,6 +984,19 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     repo_url,
                     snapshot_id,
                 )
+            passed_on = {}
+            if edit["op"] == "change_signature":
+                # A JavaScript function value carries no signature: code
+                # only passing it on (an export, a registration, a
+                # callback) keeps its text when the header changes; what
+                # calls it breaks, and is reached as a caller.
+                passed_on = {
+                    k: v
+                    for k, v in found.items()
+                    if v["relations"] == {"REFERENCES_FUNCTION"}
+                    and (v["file"] or "").endswith(_UNTYPED_SCRIPT)
+                }
+                found = {k: v for k, v in found.items() if k not in passed_on}
             # Code a step forces to change is changed code too: where it
             # serves a contract, the other side observes the change.
             forced_now = found if edit["op"] in BREAKING else copiers
@@ -1077,7 +1093,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         # after a behaviour change.
         "forced": found if edit["op"] in BREAKING else copiers,
         "retest": (
-            dict(observed)
+            dict(observed) | passed_on
             if edit["op"] in BREAKING
             else {k: v for k, v in found.items() if k not in copiers} | observed
         ),
