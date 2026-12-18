@@ -1138,8 +1138,6 @@ def run_indexer(
             cwd = indexed_root
             if module not in (None, "."):
                 argv += ["--target-only", module]
-            elif part is not None:
-                argv += ["--target-only", part]
         project = None
         if files is not None and spec.name == "scip-go":
             # The packages of the chosen files, named one by one: the go
@@ -1382,8 +1380,12 @@ def run_indexer(
                 spec, copy, environ, platform, dependencies, copy / within_base, tags
             )
             indexed_in = copy
+            if part is not None:
+                # The part's files, named in the copy's pyright configuration.
+                if not _write_part_configuration(root, copy, files):
+                    raise ValueError("No file of the part is one pyright checks")
 
-        if crashed and spec.name == "scip-python":
+        if spec.name == "scip-python" and (crashed or part is not None):
             index_copy()
         while True:
             if whole and spec.name in NODE_INDEXERS:
@@ -1507,15 +1509,6 @@ def run_indexer(
             return run
         parsed = scip_pb2.Index()
         parsed.ParseFromString(temporary.read_bytes())
-        if part is not None and spec.name == "scip-python":
-            # scip-python writes paths relative to its --target-only.
-            for document in parsed.documents:
-                relative = document.relative_path
-                document.relative_path = (
-                    posixpath.normpath(posixpath.join(part, relative))
-                    if relative
-                    else part
-                )
         # scip-go also indexes test mains it generates in the Go build cache;
         # those paths leave the workspace and name the machine, so drop them.
         outside = [d for d in parsed.documents if not is_relative_file(d.relative_path)]
@@ -1797,13 +1790,14 @@ def _probe_fixtures(
         rewrite = plan(sources)
         if shared is not None:
             shared.rewrite = rewrite
-    directory = target(rewrite, {d.relative_path for d in parsed.documents})
+    documents = {d.relative_path for d in parsed.documents}
+    directory = target(rewrite, documents)
     if directory is None:
         return None
     if part is not None:
-        # Every document of a part's run starts with the part: so do the
-        # probes', checked no wider than the part itself was.
-        directory = part
+        # A part's probes check the part's rewritten files, named in the
+        # copy's pyright configuration like the part's own run.
+        directory = "."
     copy = shared.copy if shared is not None else scratch / "fixture-probes"
     if not copy.is_dir():
         for path in inputs:
@@ -1817,6 +1811,12 @@ def _probe_fixtures(
         (copy / HELPERS / "__init__.py").write_text(HELPERS_TEXT, "utf-8")
     for path in crashed:
         (copy / path).write_text("", "utf-8")
+    if part is not None:
+        _write_part_configuration(
+            root,
+            copy,
+            [p for p, edited in rewrite.edited.items() if edited and p in documents],
+        )
     output = scratch / "fixture-probes.scip"
     output.unlink(missing_ok=True)
     outcome = {"parameters": rewrite.parameters}
@@ -2852,43 +2852,98 @@ PART_FLOOR = 200
 PART_DEPTH = 3
 
 
-def _parts(files, most, by_prefix):
-    """``files`` (workspace-relative paths) in groups of at most ``most``
-    (where they can be), each ``(part, files)``.
-
-    With ``by_prefix`` (scip-python, which checks the files whose path
-    starts with its --target-only) a part is every file starting with one
-    string, ``part``: the shortest strings holding at most ``most`` files.
-    Otherwise ``part`` is unused (``"."``) and the sorted files are cut into
-    even groups, so files of one directory mostly stay together."""
+def _parts(files, most):
+    """``files`` (workspace-relative paths) in groups of at most ``most``,
+    each ``(".", files)``: the sorted files cut into even groups, so files
+    of one directory mostly stay together. A part's run names its files
+    (scip-typescript in a tsconfig.json, scip-python in a
+    pyrightconfig.json: ``_part_configuration``)."""
     files = sorted(files)
-    if not by_prefix:
-        count = max(1, math.ceil(len(files) / most))
-        size = math.ceil(len(files) / count)
-        return [(".", files[i : i + size]) for i in range(0, len(files), size)]
-    parts = []
+    count = max(1, math.ceil(len(files) / most))
+    size = math.ceil(len(files) / count)
+    return [(".", files[i : i + size]) for i in range(0, len(files), size)]
 
-    def split(prefix, group):
-        common = posixpath.commonprefix(group)
-        # A path ending in "." or ".." would name another directory.
-        if len(group) <= most and prefix and not {".", ".."} & set(prefix.split("/")):
-            parts.append((prefix, group))
-            return
-        if len(common) > len(prefix):
-            split(common, group)
-            return
-        following = {}
-        for path in group:
-            following.setdefault(path[len(prefix) : len(prefix) + 1], []).append(path)
-        if len(following) == 1:
-            # One file, or files that cannot be told apart by a prefix.
-            parts.append((prefix, group))
-            return
-        for character in sorted(following):
-            split(prefix + character, following[character])
 
-    split("", files)
-    return parts
+# pyright leaves these out when its configuration excludes nothing.
+_PYRIGHT_EXCLUDES = ("**/node_modules", "**/__pycache__", "**/.*")
+
+
+def _pyright_configuration(root):
+    """The pyright configuration scip-python reads in ``root``: its
+    pyrightconfig.json, else pyproject.toml's [tool.pyright], else None."""
+    from deepthought.analysis.tools.components.manifests import _toml
+    from deepthought.analysis.tools.tree_sitter.syntax import _strip_jsonc
+
+    try:
+        text = (Path(root) / "pyrightconfig.json").read_text("utf-8", "replace")
+    except OSError:
+        pass
+    else:
+        try:
+            data = json.loads(_strip_jsonc(text))
+        except ValueError:
+            data = None
+        return data if isinstance(data, dict) else {}
+    try:
+        text = (Path(root) / "pyproject.toml").read_text("utf-8", "replace")
+    except OSError:
+        return None
+    data = ((_toml(text) or {}).get("tool") or {}).get("pyright")
+    return data if isinstance(data, dict) else None
+
+
+def _pyright_pattern(spec):
+    """A regular expression matching the workspace-relative paths a pyright
+    include or exclude entry names: the path itself and everything under
+    it, with ``**`` any directories, ``*`` and ``?`` within one name."""
+    spec = posixpath.normpath(str(spec).replace("\\", "/")).lstrip("/")
+    if spec == ".":
+        return re.compile(".*")
+    pattern = ""
+    for piece in re.split(r"(\*\*/?|\*|\?)", spec):
+        if piece.startswith("**"):
+            pattern += "(?:.*/)?" if piece.endswith("/") else ".*"
+        elif piece == "*":
+            pattern += "[^/]*"
+        elif piece == "?":
+            pattern += "[^/]"
+        else:
+            pattern += re.escape(piece)
+    return re.compile(pattern + "(?:/.*)?")
+
+
+def _part_configuration(root, files):
+    """(the pyrightconfig.json a scip-python part's run checks ``files``
+    with, the files of ``files`` it checks): ``root``'s own configuration
+    with ``files`` as its include, less those its include does not hold
+    or its exclude (pyright's default without one) leaves out. A run limited
+    by --target-only to one path prefix could only name a part as a prefix,
+    and the prefixes of a workspace's files cut it into many small parts,
+    each checking the files they import as long as a large one does."""
+    configuration = _pyright_configuration(root)
+    if configuration is None:
+        # Without a configuration pyright assumes no platform; with one, the
+        # machine's (os.path is then posixpath, not ntpath).
+        configuration = {"pythonPlatform": "All"}
+    include = configuration.get("include") or ["."]
+    exclude = configuration.get("exclude") or _PYRIGHT_EXCLUDES
+    included = [_pyright_pattern(i) for i in include if isinstance(i, str)]
+    excluded = [_pyright_pattern(x) for x in exclude if isinstance(x, str)]
+    chosen = sorted(
+        f
+        for f in files
+        if any(p.fullmatch(f) for p in included)
+        and not any(p.fullmatch(f) for p in excluded)
+    )
+    return {**configuration, "include": chosen}, chosen
+
+
+def _write_part_configuration(root, copy, files):
+    """Write ``_part_configuration`` into the copy of the workspace a part's
+    run indexes; returns the files it names."""
+    configuration, chosen = _part_configuration(root, files)
+    (Path(copy) / "pyrightconfig.json").write_text(json.dumps(configuration), "utf-8")
+    return chosen
 
 
 def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **options):
@@ -2929,7 +2984,17 @@ def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **opt
                 **options,
             )
     options.pop("shared_passes", None)
-    plan = _parts(files, most, spec.name == "scip-python")
+    if spec.name != "scip-python":
+        plan = _parts(files, most)
+    else:
+        # Parts of the files pyright checks (a part naming none would check
+        # them all); the first part is also given the rest, which it leaves
+        # out as the workspace-wide run would have.
+        checked = _part_configuration(root, files)[1]
+        plan = _parts(checked, most) if checked else []
+        if plan:
+            unchecked = sorted(set(files) - set(checked))
+            plan[0] = (plan[0][0], sorted(plan[0][1] + unchecked))
     if depth and len(plan) < 2:
         # Nothing smaller to index: the part that failed stays failed.
         return []

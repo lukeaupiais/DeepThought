@@ -28,8 +28,13 @@ FAKE = textwrap.dedent(
     sys.path.insert(0, {src!r})
     from deepthought.analysis.tools.scip.proto import scip_pb2
     argv = sys.argv[1:]
+    # As scip-python: a pyrightconfig.json's include names the files it checks.
+    named = None
+    if os.path.isfile("pyrightconfig.json"):
+        with open("pyrightconfig.json") as config:
+            named = json.load(config).get("include")
     with open(os.environ.get("FAKE_CALLS", os.devnull), "a") as calls:
-        calls.write(" ".join(argv) + "\\n")
+        calls.write(" ".join(argv) + (" (part)" if named else "") + "\\n")
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     if os.environ.get("FAKE_ADJUST"):
         with open("/proc/self/oom_score_adj") as adjust, open(os.environ["FAKE_ADJUST"], "a") as log:
@@ -39,7 +44,7 @@ FAKE = textwrap.dedent(
         open(os.environ["FAKE_KILLED_ONCE"], "w").close()
         import signal
         os.kill(os.getpid(), signal.SIGKILL)
-    if os.environ.get("FAKE_HEAP_WHOLE") and "--target-only" not in argv:
+    if os.environ.get("FAKE_HEAP_WHOLE") and "--target-only" not in argv and not named:
         # A workspace-wide run too large for any heap this machine has.
         sys.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n")
         sys.exit(134)
@@ -75,6 +80,8 @@ FAKE = textwrap.dedent(
     if os.environ.get("FAKE_SKIP_HIDDEN"):
         # As pyright: no file under a directory whose name starts with a dot.
         documents = [p for p in documents if not any(c.startswith(".") for c in p.split("/")[:-1])]
+    if named:
+        documents = [os.path.normpath(p) for p in named]
     # Only files under the directory it runs in, as a real indexer.
     documents = [path for path in documents if os.path.isfile(path)]
     if "--target-only" in argv:
@@ -287,29 +294,44 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(run["reason"], "indexer_failed", run)
         self.assertIn("heap limit (8192 MB) was too small", run["detail"])
 
-    def test_parts_are_the_shortest_prefixes_that_fit(self):
+    def test_parts_are_even_groups_of_the_sorted_files(self):
         files = [f"a/x/{n}.py" for n in range(3)] + ["a/y/1.py", "a/1.py", "b/1.py"]
-        files += ["top.py", ".hidden/1.py", ".hidden/2.py"]
-        parts = indexers._parts(files, 3, True)
-        self.assertEqual(
-            parts,
-            [
-                (".hidden/", [".hidden/1.py", ".hidden/2.py"]),
-                ("a/1", ["a/1.py"]),
-                ("a/x", ["a/x/0.py", "a/x/1.py", "a/x/2.py"]),
-                ("a/y", ["a/y/1.py"]),
-                ("b", ["b/1.py"]),
-                ("t", ["top.py"]),
-            ],
-        )
-        # Each part holds exactly the files that start with it.
-        for prefix, chosen in parts:
-            self.assertEqual(chosen, [f for f in sorted(files) if f.startswith(prefix)])
-        # Chosen files need no prefix: even groups of the sorted files.
-        self.assertEqual(
-            [len(chosen) for _, chosen in indexers._parts(files, 3, False)],
-            [3, 3, 3],
-        )
+        files += ["top.py", "c/1.py"]
+        parts = indexers._parts(files, 3)
+        self.assertEqual([len(chosen) for _, chosen in parts], [3, 3, 2])
+        self.assertEqual({part for part, _ in parts}, {"."})
+        self.assertEqual(sum((chosen for _, chosen in parts), []), sorted(files))
+
+    def test_a_python_part_names_its_files_in_the_projects_own_configuration(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            files = ["app/a.py", "app/sub/b.py", "tests/t.py", ".github/x.py"]
+            files += ["node_modules/m.py", "app/gen_1.py"]
+            # No configuration: pyright's own excludes.
+            configuration, chosen = indexers._part_configuration(root, files)
+            self.assertEqual(
+                chosen, ["app/a.py", "app/gen_1.py", "app/sub/b.py", "tests/t.py"]
+            )
+            self.assertEqual(
+                configuration, {"pythonPlatform": "All", "include": chosen}
+            )
+            # [tool.pyright]: its settings kept, its include and exclude obeyed.
+            (root / "pyproject.toml").write_text(
+                '[tool.pyright]\ninclude = ["app"]\nexclude = ["app/gen_?.py"]\n'
+                'extraPaths = ["lib"]\n'
+            )
+            configuration, chosen = indexers._part_configuration(root, files)
+            self.assertEqual(chosen, ["app/a.py", "app/sub/b.py"])
+            self.assertEqual(configuration["extraPaths"], ["lib"])
+            self.assertEqual(configuration["exclude"], ["app/gen_?.py"])
+            self.assertEqual(configuration["include"], chosen)
+            # pyrightconfig.json (comments allowed) wins over pyproject.toml.
+            (root / "pyrightconfig.json").write_text(
+                '{\n  // the tests too\n  "include": ["**/t*.py"],\n}\n'
+            )
+            self.assertEqual(
+                indexers._part_configuration(root, files)[1], ["tests/t.py"]
+            )
 
     def test_a_workspace_package_part_compiles_with_its_own_tsconfig(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -466,7 +488,7 @@ class IndexersTest(unittest.TestCase):
                     self.root, self.out, languages=("python",), environ=environ
                 )
             whole = [
-                c for c in calls.read_text().splitlines() if "--target-only" not in c
+                c for c in calls.read_text().splitlines() if not c.endswith("(part)")
             ]
             return report, len(whole)
 
