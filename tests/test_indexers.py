@@ -311,6 +311,25 @@ class IndexersTest(unittest.TestCase):
             [3, 3, 3],
         )
 
+    def test_small_neighbouring_parts_run_together(self):
+        parts = [
+            ("a/1", ["a/1.py"]),
+            ("a/x", ["a/x/0.py", "a/x/1.py", "a/x/2.py"]),
+            ("a/y", ["a/y/1.py"]),
+            ("b", ["b/1.py"]),
+        ]
+        self.assertEqual(
+            indexers._gathered(parts, 3),
+            [
+                ("a/1", ["a/1.py"]),
+                ("a/x", ["a/x/0.py", "a/x/1.py", "a/x/2.py"]),
+                (("a/y", "b"), ["a/y/1.py", "b/1.py"]),
+            ],
+        )
+        self.assertEqual(indexers._common_directory(("a/y", "a/z")), "a")
+        self.assertEqual(indexers._common_directory(("a/sub/y", "a/sub/z")), "a/sub")
+        self.assertEqual(indexers._common_directory(("a/y", "b")), ".")
+
     def test_a_workspace_package_part_compiles_with_its_own_tsconfig(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)

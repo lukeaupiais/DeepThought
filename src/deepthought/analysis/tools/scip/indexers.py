@@ -437,11 +437,23 @@ def python_path(workspace, base):
 # Loaded into every scip-python run: drops the indexer's second whole-program
 # type check, which the index does not read (see the file).
 SCIP_PYTHON_PRELOAD = Path(__file__).with_name("native") / "scip_python.js"
+# The paths a scip-python run checks the files of, when several
+# (``native/scip_python.js``).
+SCIP_PYTHON_TARGETS = "DEEPTHOUGHT_SCIP_PYTHON_TARGETS"
 
 
 def _environment(
-    spec, root, environ, platform=None, dependencies=None, base=None, tags=()
+    spec,
+    root,
+    environ,
+    platform=None,
+    dependencies=None,
+    base=None,
+    tags=(),
+    targets=None,
 ):
+    """The environment ``spec`` runs in. ``targets`` (scip-python): the
+    paths whose files it checks (``native/scip_python.js``)."""
     env = dict(os.environ if environ is None else environ)
     if spec.name == "scip-python":
         roots = [str((root / r).resolve()) for r in python_path(root, base or root)]
@@ -458,6 +470,9 @@ def _environment(
                 None, [env.get("NODE_OPTIONS"), f'--require "{SCIP_PYTHON_PRELOAD}"']
             )
         )
+        env.pop(SCIP_PYTHON_TARGETS, None)
+        if targets is not None:
+            env[SCIP_PYTHON_TARGETS] = json.dumps(list(targets))
     if spec.name == "scip-go":
         env.update(_go_environment(platform or GO_PLATFORM, tags))
         if dependencies is not None:
@@ -1031,8 +1046,8 @@ def run_indexer(
 
     ``part`` (with ``files``) indexes one part of the workspace-wide run, for
     a workspace too large for the indexer's heap in one run: scip-python
-    checks only the files under ``part`` (a directory or a file), with the
-    import path of the whole run; scip-typescript compiles ``files`` with
+    checks only the files whose path starts with ``part`` (or, a tuple, with
+    any of its strings), with the import path of the whole run; scip-typescript compiles ``files`` with
     the options of the tsconfig.json in directory ``part`` (the project the
     whole run compiled them in). Either keeps only ``files``.
     ``installed`` (scip-python) is the workspace's installed environment
@@ -1047,6 +1062,12 @@ def run_indexer(
         files is None or spec.name not in {"scip-typescript", "scip-python"}
     ):
         raise ValueError("Only scip-typescript and scip-python index a part")
+    targets = None
+    if isinstance(part, (tuple, list)):
+        if spec.name != "scip-python":
+            raise ValueError("Only scip-python indexes several parts in one run")
+        targets = tuple(part)
+        part = _common_directory(targets)
     if (
         files is not None
         and part is None
@@ -1310,7 +1331,9 @@ def run_indexer(
             ):
                 run.wall_seconds = time.monotonic() - started
                 return run
-        env = _environment(spec, root, environ, platform, dependencies, base, tags)
+        env = _environment(
+            spec, root, environ, platform, dependencies, base, tags, targets
+        )
         if "--yarn-workspaces" in argv:
             # scip-typescript runs `yarn workspaces info`: the pinned Yarn,
             # which the engine installs itself when it is not on PATH.
@@ -1379,7 +1402,14 @@ def run_indexer(
             argv[argv.index("--cwd") + 1] = str(copy / within_cwd)
             cwd = copy / within_cwd
             env = _environment(
-                spec, copy, environ, platform, dependencies, copy / within_base, tags
+                spec,
+                copy,
+                environ,
+                platform,
+                dependencies,
+                copy / within_base,
+                tags,
+                targets,
             )
             indexed_in = copy
 
@@ -1516,6 +1546,13 @@ def run_indexer(
                     if relative
                     else part
                 )
+            if targets is not None:
+                for document in [
+                    d
+                    for d in parsed.documents
+                    if not d.relative_path.startswith(targets)
+                ]:
+                    parsed.documents.remove(document)
         # scip-go also indexes test mains it generates in the Go build cache;
         # those paths leave the workspace and name the machine, so drop them.
         outside = [d for d in parsed.documents if not is_relative_file(d.relative_path)]
@@ -1563,7 +1600,6 @@ def run_indexer(
                 parsed,
                 before,
                 shared=probes,
-                part=part,
                 crashed=crashed,
             )
             run.protocols = _link_protocols(
@@ -1765,15 +1801,14 @@ def _probe_fixtures(
     inputs,
     *,
     shared=None,
-    part=None,
     crashed=(),
 ):
     """Add to ``parsed`` what scip-python gives the code of tests and fixtures
     once their fixture parameters are typed
     (``deepthought.analysis.adapters.frameworks.pytest.fixture_probes``): a
-    second run over a rewritten copy of the workspace's Python files, limited
-    to the directory holding this run's rewritten files (a part's run: to the
-    part, with the rewrite and copy ``shared`` by every part). Files
+    second run over a rewritten copy of the workspace's Python files that
+    checks only this run's rewritten files (the rewrite and copy ``shared``
+    by every part of a run in parts). Files
     scip-python crashed on are empty in the copy. Returns the counts for the
     receipt, or None when nothing is rewritten."""
     from .proto import scip_pb2
@@ -1797,13 +1832,13 @@ def _probe_fixtures(
         rewrite = plan(sources)
         if shared is not None:
             shared.rewrite = rewrite
-    directory = target(rewrite, {d.relative_path for d in parsed.documents})
+    documents = {d.relative_path for d in parsed.documents}
+    directory = target(rewrite, documents)
     if directory is None:
         return None
-    if part is not None:
-        # Every document of a part's run starts with the part: so do the
-        # probes', checked no wider than the part itself was.
-        directory = part
+    # Only the rewritten files take anything from the probes (``merge``):
+    # the run checks those alone, under the directory holding them.
+    rewritten_files = sorted(documents.intersection(rewrite.files))
     copy = shared.copy if shared is not None else scratch / "fixture-probes"
     if not copy.is_dir():
         for path in inputs:
@@ -1842,7 +1877,13 @@ def _probe_fixtures(
             timeout=timeout,
             check=False,
             env=_environment(
-                spec, copy, environ, None, dependencies, copy / base.relative_to(root)
+                spec,
+                copy,
+                environ,
+                None,
+                dependencies,
+                copy / base.relative_to(root),
+                targets=rewritten_files,
             ),
             preexec_fn=_before_the_analysis,
         )
@@ -2891,6 +2932,31 @@ def _parts(files, most, by_prefix):
     return parts
 
 
+def _common_directory(prefixes):
+    """The deepest directory every path starting with one of ``prefixes``
+    is under ("." for the workspace)."""
+    common = posixpath.commonprefix(list(prefixes))
+    return common[: common.rfind("/")] or "."
+
+
+def _gathered(parts, most):
+    """``parts`` (``_parts``, in order) with neighbours gathered into runs
+    of at most ``most`` files: ``(prefixes, files)``, a tuple of the parts'
+    strings. Every scip-python run loads the whole environment and checks
+    what its files import, whatever their number, so a run of many small
+    parts costs about what a run of one does."""
+    gathered = []
+    for part, chosen in parts:
+        if gathered and len(gathered[-1][1]) + len(chosen) <= most:
+            gathered[-1] = (gathered[-1][0] + (part,), gathered[-1][1] + chosen)
+        else:
+            gathered.append(((part,), list(chosen)))
+    return [
+        (prefixes[0] if len(prefixes) == 1 else prefixes, chosen)
+        for prefixes, chosen in gathered
+    ]
+
+
 def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **options):
     """IndexRuns over ``files`` in parts (``_parts``), each part that Node's
     heap still could not hold split again."""
@@ -2930,6 +2996,8 @@ def _index_in_parts(spec, root, directory, files, *, depth=0, project=".", **opt
             )
     options.pop("shared_passes", None)
     plan = _parts(files, most, spec.name == "scip-python")
+    if spec.name == "scip-python":
+        plan = _gathered(plan, most)
     if depth and len(plan) < 2:
         # Nothing smaller to index: the part that failed stays failed.
         return []
