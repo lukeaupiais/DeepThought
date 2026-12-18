@@ -257,16 +257,57 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
     """Every call edge Jelly finds among ``files`` (workspace-relative)."""
     if not files:
         return []
+    run = _jelly(root, files, binary, environ, timeout, graph=True)
+    if run.returncode or run.graph is None:
+        raise RuntimeError(_failure(run, run.log))
+    if "Time limit reached" in run.log:
+        raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
+    return _edges(run.graph)
+
+
+@dataclass(frozen=True)
+class _JellyRun:
+    returncode: int
+    stdout: str
+    stderr: str
+    log: str
+    # The ``--callgraph-json`` graph, when it was asked for and written.
+    graph: dict | None
+
+
+def _jelly(root, files, binary, environ, timeout, graph, patterns=None):
+    """One Jelly run over ``files`` of ``root``: the call graph when
+    ``graph``, the calls ``patterns`` ({id: pattern}) match when given. A
+    finished run is kept (``jelly-results`` in the cache) under what it
+    reads: Jelly and Node, the options, and the workspace's script and JSON
+    files with the manifests of its installed packages
+    (``--ignore-dependencies``: their code is not analyzed), so the same
+    question of the same workspace is answered without running it again."""
     root = Path(root).resolve()
+    key = _jelly_key(root, files, binary, environ, timeout, graph, patterns)
+    kept = _kept_jelly(key, root)
+    if kept is not None:
+        return kept
     with tempfile.TemporaryDirectory() as scratch:
         output = Path(scratch) / "callgraph.json"
+        given = Path(scratch) / "patterns.json"
+        if patterns:
+            given.write_text(
+                json.dumps(
+                    [{"id": i, "pattern": p} for i, p in sorted(patterns.items())]
+                ),
+                "utf-8",
+            )
         completed = run_node(
             [
                 str(binary),
-                "--callgraph-json",
-                str(output),
+                *(("--patterns", str(given)) if patterns else ()),
+                *(
+                    ("--callgraph-json", str(output), *_CALLGRAPH_OPTIONS)
+                    if graph
+                    else ()
+                ),
                 "--ignore-dependencies",
-                *_CALLGRAPH_OPTIONS,
                 "--no-tty",
                 "--no-print-progress",
                 "--timeout",
@@ -289,12 +330,126 @@ def points_to_calls(root, files, binary, environ=None, timeout=JELLY_TIMEOUT):
             if (Path(scratch) / "jelly.log").is_file()
             else ""
         )
-        if completed.returncode or not output.is_file():
-            raise RuntimeError(_failure(completed, log))
-        if "Time limit reached" in log:
-            raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
-        graph = json.loads(output.read_text("utf-8"))
-    return _edges(graph)
+        found = (
+            json.loads(output.read_text("utf-8"))
+            if graph and not completed.returncode and output.is_file()
+            else None
+        )
+    run = _JellyRun(
+        completed.returncode, completed.stdout, completed.stderr, log, found
+    )
+    if key is not None and not run.returncode and "Time limit reached" not in log:
+        _keep_jelly(key, run, root)
+    return run
+
+
+# Bumped when what a kept Jelly run depends on changes.
+_JELLY_KEY_VERSION = 1
+# The files a Jelly run over a workspace reads: its scripts, and the JSON
+# files (package manifests, TypeScript configurations) naming modules.
+_READ_SUFFIXES = (*_SUFFIXES, ".json")
+
+
+def _jelly_key(root, files, binary, environ, timeout, graph, patterns):
+    """The digest of what a Jelly run reads (``_jelly``), or None when a
+    part of it cannot be read."""
+    from hashlib import sha256
+
+    environ = os.environ if environ is None else environ
+    digest = sha256()
+
+    def add(*parts):
+        for part in parts:
+            digest.update(str(part).encode() + b"\0")
+
+    try:
+        node = shutil.which("node", path=environ.get("PATH"))
+        add(_JELLY_KEY_VERSION, JELLY_VERSION, _file_digest(Path(binary).resolve()))
+        add(node and _program(node), timeout, graph, _CALLGRAPH_OPTIONS)
+        add(json.dumps(sorted((patterns or {}).items())), len(files), *files)
+        for directory, names, found in os.walk(root):
+            names[:] = sorted(n for n in names if n not in (".git", "node_modules"))
+            if "node_modules" in os.listdir(directory):
+                _add_packages(Path(directory) / "node_modules", root, add)
+            for name in sorted(found):
+                if name.endswith(_READ_SUFFIXES):
+                    path = Path(directory) / name
+                    add(path.relative_to(root).as_posix(), _file_digest(path))
+    except (OSError, ValueError):
+        return None
+    return digest.hexdigest()
+
+
+def _add_packages(directory, root, add):
+    """The manifests of the packages installed in ``directory``, by name."""
+    for entry in sorted(os.listdir(directory)):
+        path = directory / entry
+        if entry.startswith("@") and path.is_dir():
+            for scoped in sorted(os.listdir(path)):
+                _add_manifest(path / scoped, f"{entry}/{scoped}", directory, root, add)
+        elif not entry.startswith("."):
+            _add_manifest(path, entry, directory, root, add)
+
+
+def _add_manifest(path, name, directory, root, add):
+    manifest = path / "package.json"
+    if manifest.is_file():
+        add(directory.relative_to(root).as_posix(), name, _file_digest(manifest))
+
+
+def _file_digest(path):
+    from hashlib import sha256
+
+    with open(path, "rb") as stream:
+        return sha256(stream.read()).hexdigest()
+
+
+def _program(path):
+    """A program by its resolved path, size and modification time."""
+    resolved = Path(path).resolve()
+    stat = resolved.stat()
+    return f"{resolved}\0{stat.st_size}\0{stat.st_mtime_ns}"
+
+
+def _jelly_path(key):
+    from deepthought.common.cache import cache_directory
+
+    return cache_directory() / "jelly-results" / key[:2] / f"{key}.json"
+
+
+# Where a kept run's printed paths name the workspace: a later run reads
+# the same files in another copy.
+_ROOT = "\0workspace\0"
+
+
+def _kept_jelly(key, root):
+    if key is None:
+        return None
+    try:
+        kept = json.loads(_jelly_path(key).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    for name in ("stdout", "stderr", "log"):
+        kept[name] = kept[name].replace(_ROOT, str(root))
+    try:
+        return _JellyRun(**kept)
+    except TypeError:
+        return None
+
+
+def _keep_jelly(key, run, root):
+    path = _jelly_path(key)
+    kept = vars(run) | {
+        name: getattr(run, name).replace(str(root), _ROOT)
+        for name in ("stdout", "stderr", "log")
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged = path.with_name(f".{path.name}.{os.getpid()}")
+        staged.write_text(json.dumps(kept), "utf-8")
+        os.replace(staged, path)
+    except OSError:
+        pass
 
 
 # The call graph options both runs use: only calls whose callee value the
@@ -475,53 +630,22 @@ def pattern_matches(
     if not files or not patterns:
         return []
     root = Path(root).resolve()
-    with tempfile.TemporaryDirectory() as scratch:
-        output = Path(scratch) / "callgraph.json"
-        graph = (
-            ("--callgraph-json", str(output), *_CALLGRAPH_OPTIONS)
-            if calls is not None
-            else ()
-        )
-        given = Path(scratch) / "patterns.json"
-        given.write_text(
-            json.dumps([{"id": i, "pattern": p} for i, p in sorted(patterns.items())]),
-            "utf-8",
-        )
-        completed = run_node(
-            [
-                str(binary),
-                "--patterns",
-                str(given),
-                *graph,
-                "--ignore-dependencies",
-                "--no-tty",
-                "--no-print-progress",
-                "--timeout",
-                str(timeout),
-                "--logfile",
-                str(Path(scratch) / "jelly.log"),
-                "--basedir",
-                str(root),
-                *files,
-            ],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=timeout + 300,
-            env=environ,
-            sized=True,
-        )
-        log = (
-            (Path(scratch) / "jelly.log").read_text("utf-8", "replace")
-            if (Path(scratch) / "jelly.log").is_file()
-            else ""
-        )
-        if calls is not None and not completed.returncode and output.is_file():
-            calls.extend(_edges(json.loads(output.read_text("utf-8"))))
-    if completed.returncode:
-        raise RuntimeError(_failure(completed, log))
-    if "Time limit reached" in log:
+    run = _jelly(
+        root,
+        files,
+        binary,
+        environ,
+        timeout,
+        graph=calls is not None,
+        patterns=patterns,
+    )
+    if calls is not None and not run.returncode and run.graph is not None:
+        calls.extend(_edges(run.graph))
+    if run.returncode:
+        raise RuntimeError(_failure(run, run.log))
+    if "Time limit reached" in run.log:
         raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
+    completed, log = run, run.log
     from deepthought.analysis.tools.scip.calls import _Lines, _to_utf8
 
     lines = _Lines(root)

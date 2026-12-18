@@ -277,3 +277,51 @@ class MemoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(_pinned(), "Install the pinned Jelly")
+class KeptRunTests(unittest.TestCase):
+    """A finished Jelly run is kept under what it reads, so another copy of
+    the same workspace is answered without running Jelly again."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        patcher = mock.patch.dict(
+            os.environ, {"DEEPTHOUGHT_CACHE": str(self.base / "cache")}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _copy(self, name, files):
+        root = self.base / name
+        for file, text in files.items():
+            path = root / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return root
+
+    def _calls(self, root):
+        scripts = sorted(f for f in FILES if f.endswith(".ts"))
+        runs = []
+        real = js_callgraph.run_node
+
+        def counted(*args, **kwargs):
+            runs.append(args)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(js_callgraph, "run_node", counted):
+            calls = js_callgraph.points_to_calls(root, scripts, _pinned())
+        return calls, len(runs)
+
+    def test_a_copy_reuses_the_run_and_a_changed_file_runs_again(self):
+        first, ran = self._calls(self._copy("one", FILES))
+        self.assertEqual(ran, 1)
+        self.assertTrue(first)
+        again, ran = self._calls(self._copy("two", FILES))
+        self.assertEqual((again, ran), (first, 0))
+        changed = dict(FILES)
+        changed["src/plugins.ts"] += "export function added(): void {}\n"
+        _, ran = self._calls(self._copy("three", changed))
+        self.assertEqual(ran, 1)
