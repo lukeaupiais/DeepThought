@@ -1083,6 +1083,52 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("not_added", answer, answer)
         self.assertTrue(any("shape stays" in line for line in answer["shape"]), answer)
 
+    async def test_a_same_header_on_code_reached_only_through_an_interface_stays(
+        self,
+    ):
+        # Nobody calls the method directly; the interface call reaches it.
+        # A signature step giving the header it already has (here with the
+        # result named) changes nothing for that call: no follow-on edit.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/store.go": "package store\n\n"
+            "type Loader interface {\n\tLoad(id int) (int, error)\n}\n\n"
+            "type Impl struct{}\n\n"
+            "func (s Impl) Load(id int) (int, error) { return id, nil }\n",
+            "web/web.go": 'package web\n\nimport "example.com/shop/store"\n\n'
+            "func Show(l store.Loader) int { n, _ := l.Load(1); return n }\n",
+        }
+        repo, snapshot, _ = await self.write(files)
+        plan = (
+            await plan_loop.edit_plan(
+                self.service, intent="Load logs", repo_url=repo, snapshot_id=snapshot
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_signature",
+                    "target": "store/store.go",
+                    "parts": ["Impl.Load"],
+                    "signatures": {
+                        "Impl.Load": "func (s Impl) Load(id int) (n int, err error)"
+                    },
+                    "callers": "change",
+                    "uses": [],
+                }
+            ],
+        )
+        self.assertNotIn("not_added", answer, answer)
+        self.assertNotIn("added", answer, answer)
+        self.assertTrue(any("shape stays" in line for line in answer["shape"]), answer)
+
     async def test_a_signature_step_on_a_whole_type_names_its_members(self):
         # A type's shape is its members: a signature step naming a type
         # whole is refused with its members listed; naming the member that

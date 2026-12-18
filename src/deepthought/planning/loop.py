@@ -4871,9 +4871,12 @@ async def _shape_step(plan, c, edit, added, earlier):
             }
         decls = await _shape_decls(plan, c)
         used = [d for d in decls if d["users"]]
-        if not used:
+        # A header given is compared even for code nobody calls directly:
+        # code reached only through an interface or a reference breaks
+        # only when the header really changes.
+        if not used and not any(shape.given_for(c, d) for d in decls):
             return {"steps": [c]}
-        if not any(shape.given_for(c, d) for d in used):
+        if used and not any(shape.given_for(c, d) for d in used):
             # A step that says the shape changes without the headers: it
             # still says how it treats the users that break.
             asks, lines = [], []
