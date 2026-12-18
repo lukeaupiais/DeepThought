@@ -2421,6 +2421,10 @@ export async function add() {
 export async function touch(row: any) {
   return [posts.updatedAt, row.updatedAt];
 }
+export function owned(key: string) {
+  const conditions = [eq(users.email, key), eq(users.$inferSelect, key)];
+  return conditions;
+}
 """,
     "db/migrations/0001_init.sql": "CREATE TABLE users (id text, "
     "email_address text, created_at timestamp, updated_at timestamp);\n"
@@ -2475,6 +2479,10 @@ class DrizzleColumnTests(unittest.TestCase):
                 (8, "posts", schema + "posts.", False, 0),
                 (8, "updatedAt", helpers + "updatedAt0:", False, 0),
                 (8, "updatedAt", helpers + "updatedAt0:", False, 1),
+                # A table typed any: its variable resolves, its properties
+                # do not.
+                (11, "users", schema + "users.", False, 0),
+                (11, "users", schema + "users.", False, 1),
             ],
         }
         index = wire.Index()
@@ -2525,6 +2533,8 @@ class DrizzleColumnTests(unittest.TestCase):
                 ("add", "WRITES_COLUMN", "users::column::id", 6, False),
                 ("find", "READS", "users", 3, True),
                 ("find", "READS_COLUMN", "users::column::email_address", 3, False),
+                # An untyped table's property is the column of its key.
+                ("owned", "READS_COLUMN", "users::column::email_address", 12, False),
                 # The shared property's table is the receiver's.
                 ("touch", "READS_COLUMN", "posts::column::updated_at", 9, False),
             ],
@@ -2547,6 +2557,7 @@ class DrizzleColumnTests(unittest.TestCase):
                 "key_not_a_column": 1,
                 "reads": 2,
                 "reads_unattributed": 1,
+                "untyped_table_reads": 1,
             },
         )
 

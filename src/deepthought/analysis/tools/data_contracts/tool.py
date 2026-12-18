@@ -464,6 +464,17 @@ DRIZZLE_COLUMN_READ_RULE = register_rule(
         "(data-contracts.sql-column).",
     )
 )
+DRIZZLE_UNTYPED_READ_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.drizzle-untyped-table-read",
+        "resolved",
+        "A scip-typescript index resolves the object of a property access to "
+        "a Drizzle table variable but the property to nothing (the checker "
+        "could not type the table: one whose columns reference it is typed "
+        "any), and the property's name is a key of that table's columns "
+        "object: the read is of that key's column.",
+    )
+)
 DRIZZLE_COLUMN_KEY_RULE = register_rule(
     EvidenceRule(
         "data-contracts.drizzle-column-key",
@@ -7048,11 +7059,13 @@ class DataContractTool(AnalysisTool):
             owners_found = {table_at[s] for s in sites if s in table_at}
             return next(iter(owners_found)) if len(owners_found) == 1 else None
 
+        owners = defaultdict(list)
+        for d in result.definitions:
+            owners[d.file].append(d)
+        read_at = set()
         if column_at:
-            owners = defaultdict(list)
-            for d in result.definitions:
-                owners[d.file].append(d)
             for file, line, column, site in references.references_to(column_at):
+                read_at.add((file, line, column))
                 holders = column_at[site]
                 if len(holders) == 1:
                     target = next(iter(holders.values()))
@@ -7074,6 +7087,67 @@ class DataContractTool(AnalysisTool):
                     code(file, _owner_at(owners[file], file, line, column)),
                     target,
                     DRIZZLE_COLUMN_READ_RULE,
+                    {
+                        "line": line,
+                        "column": column,
+                        "indexer": tool,
+                        "receipt": receipt,
+                    },
+                    labels=("DbColumn", "Contract"),
+                )
+        # A table the type checker cannot type (one whose columns point at
+        # itself is typed ``any`` without an annotation): the index resolves
+        # its variable but none of its properties, so ``threads.topicId``
+        # reads no column above. Where the object of a property access
+        # resolves to a table variable and the property itself resolves to
+        # nothing, the property is that table's column of that key.
+        table_names = {
+            name
+            for variables in drizzle_tables.values()
+            for name, items in variables.items()
+            if any(i.table != PLACEHOLDER for i in items)
+        }
+        for file, (_, tree) in parsed_scripts.items() if table_names else ():
+            pending_nodes = [tree.root_node]
+            while pending_nodes:
+                walked = pending_nodes.pop()
+                pending_nodes.extend(walked.children)
+                if walked.type != "member_expression":
+                    continue
+                holder = walked.child_by_field_name("object")
+                accessed = walked.child_by_field_name("property")
+                if (
+                    holder is None
+                    or accessed is None
+                    or holder.type != "identifier"
+                    or holder.text.decode(errors="replace") not in table_names
+                ):
+                    continue
+                line, column = accessed.start_point.row + 1, accessed.start_point.column
+                if (file, line, column) in read_at:
+                    continue
+                if references.definition_sites(file, line, column):
+                    continue
+                holder_sites = (
+                    references.definition_sites(
+                        file, holder.start_point.row + 1, holder.start_point.column
+                    )
+                    or ()
+                )
+                on_table = [s for s in holder_sites if s in table_at]
+                if len({table_at[s] for s in on_table}) != 1:
+                    continue
+                by_key, _ = keys_at.get(on_table[0], ({}, False))
+                column_read = by_key.get(accessed.text.decode(errors="replace"))
+                if column_read is None:
+                    continue
+                drizzle_columns["untyped_table_reads"] += 1
+                tool, receipt = references.tool(file)
+                link(
+                    "READS_COLUMN",
+                    code(file, _owner_at(owners[file], file, line, column)),
+                    column_read,
+                    DRIZZLE_UNTYPED_READ_RULE,
                     {
                         "line": line,
                         "column": column,
