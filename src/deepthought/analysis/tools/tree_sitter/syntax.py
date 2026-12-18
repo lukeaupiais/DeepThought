@@ -4757,6 +4757,122 @@ def argument_parameters(
         _OWN_OBJECT.reset(names)
 
 
+# Where statements sit: a function's body and the blocks inside it.
+_STATEMENT_HOLDERS = {
+    "block",
+    "statement_block",
+    "program",
+    "module",
+    "source_file",
+    "switch_body",
+    "expression_switch_statement",
+    "communication_case",
+    "expression_case",
+    "default_case",
+    "switch_case",
+    "switch_default",
+}
+
+
+def row_parameters(path, source_code, row):
+    """The parameters (indexes, as ``CallSite.value_from`` numbers them)
+    the statement holding ``row`` (0-based in the text) reads values from,
+    through the names the function assigns from them; read from the
+    function's own text ``source_code`` the same way in every language.
+    None when the function or the row is not found."""
+    from ..scip.indexers import LANGUAGE_SUFFIXES
+    from .text_check import _parser
+
+    suffix = "." + path.rpartition(".")[2] if "." in (path or "") else ""
+    language = LANGUAGE_SUFFIXES.get(suffix)
+    parser = _parser(language, suffix) if language else None
+    if parser is None or not source_code:
+        return None
+    import textwrap
+
+    function = None
+    for before, text in (("", textwrap.dedent(source_code)), ("class _ {\n", None)):
+        if text is None:
+            text = before + textwrap.dedent(source_code) + "\n}"
+        content = text.encode()
+        tree = parse_source(parser, language, suffix, content)
+        function = next(
+            (
+                n
+                for n in _walk_down(tree.root_node)
+                if n.type in _FUNCTION_NODES and not n.has_error
+            ),
+            None,
+        )
+        if function is not None:
+            row += before.count("\n")
+            break
+    if function is None or not (
+        function.start_point.row <= row <= function.end_point.row
+    ):
+        return None
+    line = content.split(b"\n")[row] if row < content.count(b"\n") + 1 else b""
+    column = len(line) - len(line.lstrip())
+    node = function.descendant_for_point_range((row, column), (row, column))
+    inner = node
+    while inner is not None and inner != function and inner.type not in _CALL_NODES:
+        inner = inner.parent
+    while (
+        node is not None
+        and node.parent is not None
+        and node.parent.type not in _STATEMENT_HOLDERS
+        and node.parent != function
+    ):
+        node = node.parent
+    if node is None or node == function:
+        return None
+    # The calls the row makes, when it starts any: what they are given and
+    # called on (not what other parts of the statement read, such as the
+    # error a Go ``if`` tests).
+    reads, stack = [], [node]
+    while stack:
+        current = stack.pop()
+        if current.type in _CALL_NODES and current.start_point.row == row:
+            reads.append(current)
+            continue
+        stack.extend(current.named_children)
+    if not reads and inner is not None and inner.type in _CALL_NODES:
+        # A row inside a call that starts above it.
+        reads.append(inner)
+    own = ["self", "cls", "this"]
+    receiver = function.child_by_field_name("receiver")
+    if receiver is not None:
+        own += re.findall(r"\(\s*([A-Za-z_]\w*)\s", _text(receiver, content))
+    names = _OWN_OBJECT.set(tuple(own))
+    try:
+        sources = _value_sources(function, content)
+        found = set()
+        given = []
+        for call in reads:
+            # What a call chain is given: each call's arguments, not the
+            # name it starts from (a connection, a client) unless that is
+            # a call's result.
+            while call is not None and call.type in _CALL_NODES:
+                arguments = call.child_by_field_name("arguments")
+                if arguments is not None:
+                    given.append(arguments)
+                call = _call_receiver(call)
+                while call is not None and call.type in _VALUE_FIELDS:
+                    call = call.child_by_field_name(_VALUE_FIELDS[call.type][0])
+        read = {
+            n
+            for r in (given if reads else [node])
+            for n in _value_names(r, content, sources.scope)
+        }
+        for name in read:
+            for token in sources.of(name):
+                if isinstance(token, str) and token[:1] == "p" and token[1:].isdigit():
+                    found.add(int(token[1:]))
+        return found
+    finally:
+        _OWN_OBJECT.reset(names)
+
+
 def _walk_down(node):
     stack = [node]
     while stack:
