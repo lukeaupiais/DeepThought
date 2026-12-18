@@ -1899,7 +1899,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             plan,
             "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
-        await plan_loop.edit_plan(
+        stepped = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             steps=[
@@ -1910,9 +1910,23 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
+        # Every answer opens with whether the plan is green and the open
+        # questions to answer next.
+        self.assertEqual(list(stepped)[:3], ["plan", "green", "answer_now"])
+        self.assertEqual(stepped["answer_now"]["open"], 2)
         plain = await plan_loop.check_plan(self.service, plan)
+        self.assertEqual(plain["answer_now"]["open"], 2)
         self.assertIn("skips_check", plain["next"])
         report = await plan_loop.check_plan(self.service, plan, report=True)
+        # A report lists the questions whole in their own part; the
+        # questions to answer now name each by its id and places.
+        self.assertEqual(
+            [line.split(":")[0] for line in report["answer_now"]["first"]],
+            [line.split(":")[0] for line in report["skips_check"]],
+        )
+        self.assertTrue(
+            all(" api.py:" in line for line in report["answer_now"]["first"])
+        )
         asked = "\n".join(report.get("skips_check") or ())
         self.assertIn("takes input from GET /notes and reads rows by", asked)
         self.assertIn("notes.account_id in notes without load", asked)
@@ -1941,6 +1955,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("skips_check", report)
         self.assertNotIn("skips_check", report["green"])
+        self.assertNotIn("answer_now", report)
 
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
         # Two routes hand what a request carries to a check, then store it;
