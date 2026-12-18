@@ -341,7 +341,7 @@ def _check_protos(old, new, changed, scratch, environ):
     breaks = []
     old_names, old_files, _ = sides["old"]
     new_names, new_files, _ = sides["new"]
-    for line in completed.stdout.splitlines():
+    for line in filter(None, completed.stdout.split("\n")):
         try:
             found = json.loads(line)
         except ValueError:

@@ -252,7 +252,7 @@ def _compiler_modules(root, files, environ, timeout):
     if completed.returncode:
         raise RuntimeError("TypeScript module resolution failed: " + completed.stderr)
     imports, exports, injections = [], [], set()
-    for row in map(json.loads, completed.stdout.splitlines()):
+    for row in map(json.loads, filter(None, completed.stdout.split("\n"))):
         if "injected" in row:
             # A class in several programs is written once for each.
             injections.add(

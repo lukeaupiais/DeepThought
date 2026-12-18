@@ -96,7 +96,7 @@ def implemented_members(root, files, environ=None, timeout=1800, conversions=())
             row["end_line"] + 1 if "end_line" in row else None,
             row.get("end_character"),
         )
-        for row in map(json.loads, completed.stdout.splitlines())
+        for row in map(json.loads, filter(None, completed.stdout.split("\n")))
     ]
 
 

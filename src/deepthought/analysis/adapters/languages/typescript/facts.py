@@ -318,7 +318,7 @@ def collect(
             timeout=timeout,
             check=True,
         )
-    for line in run.stdout.splitlines():
+    for line in filter(None, run.stdout.split("\n")):
         item = json.loads(line)
         if "proto" in item:
             facts.protos.append((item["file"], item["proto"]))
@@ -605,7 +605,7 @@ def _literal_members_run(root, files, timeout, environ=None):
             },
         )
     found, derived, reads = [], [], []
-    for line in run.stdout.splitlines():
+    for line in filter(None, run.stdout.split("\n")):
         item = json.loads(line)
         if "derived" in item:
             derived.append((item["file"], item["derived"]))
