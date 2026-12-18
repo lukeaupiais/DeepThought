@@ -6449,6 +6449,29 @@ def _owed_short(line):
     return f"{ident}: {places}" if found else text
 
 
+# How a part asked for again starts when it gives only its new lines.
+SINCE_NOTE = "Since this part was last given:"
+SINCE_KEY = "since_last_given"
+
+
+# Parts of an answer that say what this call changed, not how the plan is.
+_CALL_PARTS = ("says", "newly_reached", "not_added", "not_found", "not_decided", "held")
+
+
+def whole_part(part, value):
+    """Whether an answer's ``part`` gives that part of the plan as it is
+    now, whole: not what one call changed, nor only its lines new since it
+    was last given."""
+    if part in _CALL_PARTS:
+        return False
+    if isinstance(value, dict):
+        return SINCE_KEY not in value
+    lines = value.split("\n")[:2] if isinstance(value, str) else value
+    if isinstance(lines, list):
+        return not any(str(x).startswith(SINCE_NOTE) for x in lines[:2])
+    return True
+
+
 def _since(value, lines, before):
     """A part asked for again: its lines new since it was last given, with
     how many of those earlier lines are gone, or the part whole when that is
@@ -6464,7 +6487,7 @@ def _since(value, lines, before):
     if sum(len(x) for x in new) >= sum(len(x) for x in lines[len(head) :]) * 0.8:
         return value
     note = (
-        f"Since this part was last given: {gone} line(s) gone, {len(new)} "
+        f"{SINCE_NOTE} {gone} line(s) gone, {len(new)} "
         "new (below); the lines still there are as given then."
     )
     return "\n".join(head + [note] + new) if isinstance(value, str) else [note] + new
@@ -6480,7 +6503,7 @@ def _since_by_key(value, lines, before):
     if sum(len(x) for x in new) >= sum(len(x) for x in lines) * 0.8:
         return value
     out = {
-        "since_last_given": (
+        SINCE_KEY: (
             f"{gone} entr(ies) gone, {len(new)} new (below, under their keys); "
             "the entries still there are as given then."
         )

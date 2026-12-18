@@ -490,9 +490,9 @@ def create_server(instructions=None):
 
     _held = reply_limit.Held()
 
-    def _fit(reply, plan):
+    def _fit(reply, plan, current=None):
         key = (reply.get("plan") if isinstance(reply, dict) else None) or plan
-        return _held.fit(reply, key, _MORE_HOW.format(plan=key))
+        return _held.fit(reply, key, _MORE_HOW.format(plan=key), current=current)
 
     @server.prompt(name="plan-a-change")
     def plan_a_change(change: str) -> str:
@@ -862,7 +862,9 @@ def create_server(instructions=None):
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
-        return _fit(reply, plan)
+        # A check gives the plan as it is now: lines held from an earlier
+        # reply for a part it gives whole are out of date.
+        return _fit(reply, plan, current=plan_loop.whole_part)
 
     @server.tool()
     async def checkPlanImplementation(

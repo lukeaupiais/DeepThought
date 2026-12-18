@@ -3270,6 +3270,19 @@ class OneCallTests(unittest.TestCase):
     """Fewer, shorter answers: several decisions per call, reports that do
     not repeat what an earlier report gave."""
 
+    def test_a_part_given_whole_is_told_from_its_new_lines(self):
+        lines = [f"s{i}: pkg/a{i}.go:{i}" for i in range(10)]
+        self.assertTrue(plan_loop.whole_part("open", lines))
+        again = plan_loop._report_parts(
+            {"open": lines[:9] + ["s99: pkg/z.go:1"]},
+            False,
+            ["open"],
+            {"last_report": {}, "last_lines": {"open": lines}},
+        )["open"]
+        self.assertFalse(plan_loop.whole_part("open", again))
+        # What one call changed is never the plan as it is now.
+        self.assertFalse(plan_loop.whole_part("newly_reached", lines))
+
     def test_the_answer_names_members_a_removing_step_covers(self):
         # Members of code a step removes are covered by that step: it
         # changes them, so the answer names each with the step's line.
