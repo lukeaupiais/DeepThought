@@ -57,12 +57,24 @@ class Held:
     def __init__(self):
         self._by_plan = OrderedDict()
 
-    def fit(self, reply, key, how, size=None):
+    def fit(self, reply, key, how, size=None, current=None):
         """``reply`` within ``size`` bytes: the longest parts (lists, dicts
         or multi-line text) lose their last entries to the held store under
         ``key`` until it fits. ``how`` tells the model how to list what
-        follows."""
+        follows.
+
+        ``current(part, value)`` says whether a part of ``reply`` gives
+        that part as it is now, whole: lines held from an earlier reply for
+        the same part are then out of date and dropped (the part's lines
+        that still hold are in this reply, or held from it)."""
         size = size if size is not None else limit()
+        if key and current and isinstance(reply, dict) and key in self._by_plan:
+            waiting = self._by_plan[key]
+            for part, value in reply.items():
+                if part in waiting and current(part, value):
+                    del waiting[part]
+            if not waiting:
+                del self._by_plan[key]
         if not size or not isinstance(reply, dict) or _size(reply) <= size:
             return reply
         out = dict(reply)
