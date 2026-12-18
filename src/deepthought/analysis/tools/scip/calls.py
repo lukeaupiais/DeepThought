@@ -38,6 +38,7 @@ SCIP_CALL_OCCURRENCE = "scip.call-occurrence"
 SCIP_CALL_CONSTRUCTOR = "scip.call-constructor"
 SCIP_CALL_OVERLOAD_IMPLEMENTATION = "scip.call-overload-implementation"
 SCIP_CALL_LOCAL_SYMBOL = "scip.call-local-symbol"
+SCIP_CALL_WRAPPED = "scip.call-wrapped-function"
 
 # Why a call site in a covered file has no target.
 NO_OCCURRENCE = "scip_no_occurrence"
@@ -229,6 +230,7 @@ def bind_calls(
     languages = {c.file: c.language for c in result.coverage}
     resolutions, producers, disagreements, kept = [], {}, [], set()
     compiler_kept = set()
+    wrappers = _parameter_callers(result.call_sites, covering, lines, in_file)
     bound_by_index = {
         resolution.call_id: _bind(
             sites[resolution.call_id],
@@ -236,6 +238,7 @@ def bind_calls(
             lines,
             in_file,
             by_symbol,
+            wrappers,
         )
         for resolution in parsed
         if sites[resolution.call_id].file in covering
@@ -1114,7 +1117,9 @@ def _key(file, native):
     return (file, native) if native.startswith("local ") else (native,)
 
 
-def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
+def _bind(
+    site, view, lines, in_file, by_symbol, wrappers=frozenset()
+) -> CallResolution:
     if site.callee_at is None:
         return CallResolution(site.id, "unresolved", reason=NO_OCCURRENCE)
     line, column = site.callee_at
@@ -1163,6 +1168,16 @@ def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
             for held, other in _shorthand_values(scip, reference, view, lines, in_file):
                 targets[held.id] = held
                 local = local or other.startswith("local ")
+    if not targets:
+        # A property or variable set by a wrapper call: what it is passed.
+        wrapped = {
+            held.id: held
+            for scip, _ in undeclared
+            for held in _wrapped_values(scip, view, lines, in_file, wrappers)
+        }
+        if len(wrapped) == 1:
+            (held,) = wrapped.values()
+            return CallResolution(site.id, "linked", held.id, SCIP_CALL_WRAPPED)
     if not targets:
         return CallResolution(
             site.id, "unresolved", reason=EXTERNAL if external else NOT_DECLARATION
@@ -1244,6 +1259,126 @@ def _shorthand_values(scip, reference, view, lines, in_file):
             if parsed is not None:
                 found.append((parsed, other.native_id))
     return found
+
+
+_CALLABLE_KINDS = frozenset({"Function", "Method"})
+# Where a function defined inside another starts, in the languages bound.
+_INNER_FUNCTION = re.compile(rb"=>|\bfunction\b|\bfunc\b|\blambda\b|\bdef\b")
+_IDENTIFIER = re.compile(rb"[A-Za-z_$][A-Za-z0-9_$]*")
+# What follows a name an initializer gives a value: ``= ``, ``: T = ``
+# (TypeScript, Python annotations) or ``:= `` (Go).
+_ASSIGNED = re.compile(rb"\s*(?::=|(?::[^=]*)?=(?!=))\s*")
+
+
+def _text_between(lines, file, start, end):
+    """The source of ``file`` from (line, UTF-8 column) ``start`` to
+    ``end``, at most 40 lines."""
+    (line, column), (last, stop) = start, end
+    if last < line or last - line > 40:
+        return None
+    parts = []
+    for at in range(line, last + 1):
+        text = lines.get(file, at)
+        parts.append(
+            text[column if at == line else 0 : stop if at == last else len(text)]
+        )
+    return b"\n".join(parts)
+
+
+def _parameter_callers(call_sites, covering, lines, in_file):
+    """Ids of declarations that call one of their own parameters inside a
+    function they define (a wrapper: ``w(fn) { return (...a) => fn(...a) }``,
+    ``def w(fn): def inner(*a): return fn(*a)``, ``func w(fn F) F {
+    return func(...) { fn(...) } }``). A parameter is a name the index
+    defines inside the declaration's parameter list (an open parenthesis
+    before it, no body yet); the call is a bare call of that name."""
+    found = set()
+    for site in call_sites:
+        view = covering.get(site.file)
+        if view is None or site.callee_at is None or "." in site.callee:
+            continue
+        line, column = site.callee_at
+        text = lines.get(site.file, line)
+        for encoding in sorted(view.encodings.get(site.file, ())):
+            for reference in view.references.get(
+                (site.file, line, _to_index(text, column, encoding)), ()
+            ):
+                if not reference.native_id.startswith("local "):
+                    continue
+                for scip in view.definitions.get(
+                    _key(site.file, reference.native_id), ()
+                ):
+                    if scip.file != site.file:
+                        continue
+                    at = (
+                        scip.line,
+                        _to_utf8(
+                            lines.get(scip.file, scip.line), scip.column, encoding
+                        ),
+                    )
+                    for d in in_file.get(site.file, ()):
+                        if d.kind not in _CALLABLE_KINDS or d.id in found:
+                            continue
+                        if not (
+                            (d.line, d.column) <= at <= (d.end_line, d.end_column)
+                            and at < (line, column) <= (d.end_line, d.end_column)
+                        ):
+                            continue
+                        head = _text_between(lines, site.file, (d.line, d.column), at)
+                        body = _text_between(lines, site.file, at, (line, column))
+                        if (
+                            head is not None
+                            and body is not None
+                            and head.count(b"(") > head.count(b")")
+                            and b"{" not in head
+                            and _INNER_FUNCTION.search(body)
+                        ):
+                            found.add(d.id)
+    return found
+
+
+def _wrapped_values(scip, view, lines, in_file, wrappers):
+    """The function a property or variable without a declaration of its
+    own holds when its initializer, on its line, calls a wrapper
+    (``_parameter_callers``) with exactly one function: ``find =
+    this.withContext(find.findById)``. A call of it runs what the wrapper
+    returns, which calls that function."""
+    if not wrappers or scip.end_line != scip.line:
+        return []
+    text = lines.get(scip.file, scip.line)
+    encoding = view.encoding(scip)
+    end = _to_utf8(text, scip.end_column, encoding)
+    assigned = _ASSIGNED.match(text, end)
+    if assigned is None:
+        return []
+    callee, functions, depth = None, {}, 0
+    for match in _IDENTIFIER.finditer(text, assigned.end()):
+        before = text[assigned.end() : match.start()]
+        depth += before.count(b"(") - before.count(b")")
+        if callee is not None and depth <= 0:
+            break
+        after = text[match.end() :].lstrip()
+        parsed = [
+            d
+            for r in view.references.get(
+                (scip.file, scip.line, _to_index(text, match.start(), encoding)), ()
+            )
+            if view.encoding(r) == encoding
+            for held in view.definitions.get(_key(scip.file, r.native_id), ())
+            for d in [_declaration(held, view, lines, in_file)]
+            if d is not None
+        ]
+        if callee is None:
+            if after.startswith((b"(", b"<")) and any(d.id in wrappers for d in parsed):
+                callee = match
+            continue
+        if not after.startswith(b"("):
+            for d in parsed:
+                if d.kind in _CALLABLE_KINDS:
+                    functions[d.id] = d
+    return (
+        list(functions.values()) if callee is not None and len(functions) == 1 else []
+    )
 
 
 def _declaration(scip, view, lines, in_file):

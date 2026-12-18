@@ -1187,6 +1187,72 @@ class ScipCallTests(unittest.TestCase):
             [r[:4] for r in rows], [("use.ts", "dal().end", "linked", ("dal.end", 2))]
         )
 
+    def test_a_field_set_by_a_wrapper_runs_the_function_it_wraps(self):
+        # A class field holds what a wrapper returns for a function it is
+        # given; the wrapper returns a function calling that parameter. A
+        # call of the field runs the wrapped function. A field set by a call
+        # that never calls a parameter holds no function the index knows.
+        (self.root / "find.ts").write_text(
+            "export function find(n: number) { return n; }\n"
+        )
+        (self.root / "model.ts").write_text(
+            'import { find } from "./find";\n'
+            "export class Model {\n"
+            "  private wrap(fn: (n: number) => number) {\n"
+            "    return (n: number) => fn(n);\n"
+            "  }\n"
+            "  find = this.wrap(find);\n"
+            "  plain = this.compute(find);\n"
+            "  compute(n: unknown) { return () => n; }\n"
+            "}\n"
+        )
+        (self.root / "use.ts").write_text(
+            'import { Model } from "./model";\n'
+            "export const run = (m: Model) => m.find(1) + m.plain();\n"
+        )
+        model = "scip-typescript npm demo 1 `model.ts`/Model#"
+        found = "scip-typescript npm demo 1 `find.ts`/find()."
+        ingested = self.index(
+            "wrapped",
+            "scip-typescript",
+            [
+                ("find.ts", [(0, "find", found, True, 0)]),
+                (
+                    "model.ts",
+                    [
+                        (0, "find", found, False, 0),
+                        (2, "wrap", model + "wrap().", True, 0),
+                        (2, "fn", "local 1", True, 0),
+                        (3, "fn", "local 1", False, 0),
+                        (5, "find", model + "find.", True, 0),
+                        (5, "wrap", model + "wrap().", False, 0),
+                        (5, "find", found, False, 1),
+                        (6, "plain", model + "plain.", True, 0),
+                        (6, "compute", model + "compute().", False, 0),
+                        (6, "find", found, False, 0),
+                        (7, "compute", model + "compute().", True, 0),
+                    ],
+                ),
+                (
+                    "use.ts",
+                    [
+                        (1, "find", model + "find.", False, 0),
+                        (1, "plain", model + "plain.", False, 0),
+                    ],
+                ),
+            ],
+            2,
+        )
+        result = analyze_repository(
+            self.root, repository_id="r", languages=("typescript",)
+        )
+        binding = scip_calls.bind_calls(result, [ingested], self.root)
+        rows = {r[1]: r[2:4] for r in self.targets(result, binding) if r[0] == "use.ts"}
+        self.assertEqual(rows["m.find"], ("linked", ("find", 1)))
+        wrapped = [r for r in self.targets(result, binding) if r[1] == "m.find"]
+        self.assertEqual(wrapped[0][4], scip_calls.SCIP_CALL_WRAPPED)
+        self.assertEqual(rows["m.plain"][0], "unresolved")
+
     def test_pyright_external_and_non_declaration_answers(self):
         (self.root / "m.py").write_text(PY_MODULE)
         (self.root / "c.py").write_text(
