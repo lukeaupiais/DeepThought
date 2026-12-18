@@ -74,7 +74,7 @@ def _available_mb():
     return min(found) if found else None
 
 
-def jelly_environment(environ=None):
+def jelly_environment(environ=None, share=None):
     """The environment Jelly runs in: Node's heap limit set to a share of
     the memory free now, so a project too large for the machine ends Jelly
     with a heap error (a ``jelly_failed`` warning) instead of the system
@@ -87,7 +87,8 @@ def jelly_environment(environ=None):
     available = _available_mb()
     if available is None:
         return environ
-    heap = max(_MINIMUM_HEAP_MB, int(available * JELLY_MEMORY_SHARE))
+    share = JELLY_MEMORY_SHARE if share is None else share
+    heap = max(_MINIMUM_HEAP_MB, int(available * share))
     environ["NODE_OPTIONS"] = f"{options} --max-old-space-size={heap}".strip()
     return environ
 
@@ -132,11 +133,12 @@ def run_node(argv, *, env=None, sized=False, **options):
     counted as a heavy program (``common.memory.heavy_program``): it starts
     once its heap fits beside the heavy programs running. ``sized``: its
     heap is set to a share of the memory free (``jelly_environment`` of
-    ``env``), so it starts once no other heavy program runs and is sized
-    then."""
-    with heavy_program(None if sized else _need(env), alone=sized) as declare:
+    ``env``; a number is the share), so it starts once no other heavy
+    program runs and is sized then."""
+    with heavy_program(None if sized else _need(env), alone=bool(sized)) as declare:
         if sized:
-            env = jelly_environment(env)
+            share = None if sized is True else sized
+            env = jelly_environment(env, share)
             declare(_need(env))
         try:
             return subprocess.run(argv, env=env, **options)

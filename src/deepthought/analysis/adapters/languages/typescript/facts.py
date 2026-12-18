@@ -556,7 +556,9 @@ def _shared_runs(root, files, timeout, depth=0):
     Node's heap or its time cannot hold is split in halves, SHARED_SPLITS
     times at most, and the files no run holds are left to each call."""
     try:
-        return frozenset(files), _literal_members_run(root, files, timeout, sized=True)
+        return frozenset(files), _literal_members_run(
+            root, files, timeout, sized=SHARED_HEAP_SHARE
+        )
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         split = depth < SHARED_SPLITS and len(files) > 1
         _LOG.warning(
@@ -584,6 +586,11 @@ _SHARED = {}
 # A shared run Node's heap cannot hold is split in halves this many times
 # at most.
 SHARED_SPLITS = 3
+# The share of the free memory a shared run's heap gets: it runs alone
+# (``callgraph.run_node``) while the analysis waits on it, so it may take
+# more than Jelly's share. Over 1,930 files of a large workspace it needed
+# about 8.5 GB, past 60% of a 15 GB machine's free memory.
+SHARED_HEAP_SHARE = 0.85
 # The run over all of an index's files may take as long as this many runs
 # over one part.
 SHARED_TIMEOUT_PARTS = 4
