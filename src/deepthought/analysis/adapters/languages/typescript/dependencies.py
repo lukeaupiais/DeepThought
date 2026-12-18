@@ -135,7 +135,8 @@ def declares_packages(root):
 def _managers(directory):
     """The installs to try in a directory, in order: one per lockfile it
     holds (a stale lockfile fails its frozen install, and the next one is
-    tried), or ``npm install`` when it holds none."""
+    tried); when it holds none, the unfrozen install of the manager the
+    project declares (``_declared_manager``), else ``npm install``."""
     found = []
     for lockfile, manager, arguments in LOCKFILES:
         if (Path(directory) / lockfile).is_file():
@@ -162,7 +163,52 @@ def _managers(directory):
                 found.append((manager, arguments, lockfile))
             else:
                 found.append((manager, arguments, lockfile))
-    return found or [(*NO_LOCKFILE, None)]
+    return found or _without_lockfile(directory)
+
+
+def _without_lockfile(directory):
+    """The installs to try in a directory without a lockfile: the manager
+    the project declares, allowed to write a lockfile (npm stops on the
+    ``workspace:`` ranges pnpm, Yarn and Bun workspaces use), else npm."""
+    declared = _declared_manager(directory)
+    if declared == "pnpm":
+        unfrozen = _UNFROZEN["pnpm"]
+        if _pins_pnpm(directory):
+            # The release the project pins first, then the pnpm on PATH.
+            return [("pnpm", [*unfrozen, _PINNED_PNPM], None), ("pnpm", unfrozen, None)]
+        return [("pnpm", unfrozen, None)]
+    if declared == "yarn":
+        if _declared_release(directory, "yarn") >= 2:
+            return [("yarn", YARN_BERRY_RELOCK, None)]
+        return [("yarn", _UNFROZEN["yarn"], None)]
+    if declared == "bun":
+        return [("bun", _UNFROZEN["bun"], None)]
+    return [(*NO_LOCKFILE, None)]
+
+
+def _declared_manager(directory):
+    """The package manager the project declares: package.json's
+    ``packageManager`` (``pnpm@10.1.0``, ``yarn@4.5.0``, ``bun@1.1.0``,
+    ``npm@10.0.0``), else pnpm for a directory holding
+    pnpm-workspace.yaml; None when it declares none."""
+    pinned = (_package(directory) or {}).get("packageManager")
+    if isinstance(pinned, str):
+        name = pinned.partition("@")[0].strip()
+        if name in _UNFROZEN:
+            return name
+    if (Path(directory) / "pnpm-workspace.yaml").is_file():
+        return "pnpm"
+    return None
+
+
+def _declared_release(directory, manager):
+    """The major release of ``manager`` package.json's packageManager pins,
+    0 when it pins none."""
+    pinned = (_package(directory) or {}).get("packageManager")
+    if not isinstance(pinned, str) or not pinned.startswith(f"{manager}@"):
+        return 0
+    major = pinned.partition("@")[2].split(".", 1)[0]
+    return int(major) if major.isdigit() else 0
 
 
 # pnpm's setting to run the release ``packageManager`` names.

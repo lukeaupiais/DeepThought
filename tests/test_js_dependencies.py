@@ -121,6 +121,57 @@ class InstallDirectoriesTest(unittest.TestCase):
 
 
 class ManagerTest(unittest.TestCase):
+    def without_lockfile(self, files):
+        with tempfile.TemporaryDirectory() as scratch:
+            write(scratch, files)
+            return [(m, a, lock) for m, a, lock in js_dependencies._managers(scratch)]
+
+    def test_a_declared_manager_installs_a_workspace_without_lockfile(self):
+        # npm stops on the workspace: ranges these workspaces use.
+        unfrozen = js_dependencies._UNFROZEN
+        pinned = js_dependencies._PINNED_PNPM
+        cases = {
+            "pnpm pinned": (
+                {"package.json": json.dumps({"packageManager": "pnpm@12.4.1"})},
+                [
+                    ("pnpm", [*unfrozen["pnpm"], pinned], None),
+                    ("pnpm", unfrozen["pnpm"], None),
+                ],
+            ),
+            "pnpm workspace": (
+                {"package.json": "{}", "pnpm-workspace.yaml": "packages: [a]\n"},
+                [("pnpm", unfrozen["pnpm"], None)],
+            ),
+            "yarn classic": (
+                {"package.json": json.dumps({"packageManager": "yarn@1.22.22"})},
+                [("yarn", unfrozen["yarn"], None)],
+            ),
+            "yarn berry": (
+                {"package.json": json.dumps({"packageManager": "yarn@4.5.0"})},
+                [("yarn", js_dependencies.YARN_BERRY_RELOCK, None)],
+            ),
+            "bun": (
+                {"package.json": json.dumps({"packageManager": "bun@1.1.0"})},
+                [("bun", unfrozen["bun"], None)],
+            ),
+            "nothing declared": (
+                {"package.json": "{}"},
+                [(*js_dependencies.NO_LOCKFILE, None)],
+            ),
+        }
+        for name, (files, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.without_lockfile(files), expected)
+
+    def test_a_lockfile_still_decides_the_manager(self):
+        found = self.without_lockfile(
+            {
+                "package.json": json.dumps({"packageManager": "pnpm@12.4.1"}),
+                "package-lock.json": "{}",
+            }
+        )
+        self.assertEqual(found[0][0], "npm")
+
     def manager(self, files):
         with tempfile.TemporaryDirectory() as scratch:
             write(scratch, files)
