@@ -2923,7 +2923,10 @@ def _ask_line(line):
     if len(line) <= _ASK_CHARS:
         return line
     head, found, places = line.rpartition("to decide: ")
-    tail = found + places if found else ""
+    if not found:
+        # No places named apart: the line's start holds its id and place.
+        head, places = line, ""
+    tail = found + places
     room = max(_ASK_CHARS - len(tail) - 5, 40)
     return head[:room].rstrip() + " ... " + tail
 
