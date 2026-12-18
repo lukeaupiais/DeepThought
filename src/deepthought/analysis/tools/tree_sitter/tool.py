@@ -1329,6 +1329,12 @@ CALL_RULES.update(
             scip_calls.SCIP_CALL_LOCAL_SYMBOL: "As scip.call-occurrence, for a "
             "symbol the index declares local to the file (a nested function, "
             "a local class or a variable bound to a function).",
+            scip_calls.SCIP_CALL_WRAPPED: "A call the index resolves to a "
+            "property or variable with no declaration of its own, set on its "
+            "line by a call of a wrapper with exactly one function: the "
+            "wrapper (a declaration calling one of its own parameters inside "
+            "a function it defines) returns a function that calls it, so the "
+            "call links to that function.",
             scip_calls.SCIP_CALL_CONSTRUCTOR: "A construction the index "
             "resolves to a class ('new C()'), or to a class and its "
             "constructor together, links to the one constructor the class "
