@@ -251,6 +251,10 @@ def _reached(plan):
                 f"step {r['step']} {_statement_words(r['statement'])}: {r['use']}"
             )
             row["asked"] = "unchecked"
+            row.setdefault("weakened_by", set()).add(r["step"])
+            row.setdefault("dropped", []).extend(
+                t for t in r.get("dropped") or () if t not in row["dropped"]
+            )
         tier = r.get("tier") or st.tier(r["statement"]["kind"])
         if (
             row is not None
@@ -4425,9 +4429,10 @@ def _next(open_rows, contradicted, before=None, unchecked=None):
             f"{len(unchecked)} place(s) take outside input to a check a step "
             "removes or changes, with no other check on the way (listed in "
             "unchecked_inputs). For each, one answer: keep a check there (a "
-            f'step, or editPlan decide=["{first}"], verdict="change", '
-            "reason=...), or say what still refuses bad input there, or why "
-            'none is needed (verdict="not_same", reason=...).'
+            f'step, then editPlan decide=["{first}"], verdict="change", '
+            "covered_by=that step, reason=...), or say what still refuses bad "
+            'input there, or why none is needed (verdict="not_same", '
+            "reason=...)."
         )
     missing = _no_input(rows)
     if missing:
@@ -5655,6 +5660,38 @@ async def _edit_plan(
                     "with why"
                 ),
             }
+        weakened = [a for a in anchors if before[a].get("weakened_by")]
+        if weakened and verdict == "change":
+            # Input that a changed check refused is kept out only by code
+            # that refuses it: a check on other values, or the step that
+            # weakens the check, does not. The answer names the step that
+            # refuses it on this path now.
+            steps = _steps(record)
+            stale = [
+                a
+                for a in weakened
+                if covered_by not in steps or covered_by in before[a]["weakened_by"]
+            ]
+            if stale:
+                lost = list(
+                    dict.fromkeys(
+                        t for a in stale for t in before[a].get("dropped") or ()
+                    )
+                )
+                return {
+                    "plan": plan,
+                    "not_decided": (
+                        "change on "
+                        + ", ".join(stale[:5])
+                        + " needs covered_by naming the step that refuses here "
+                        "what the changed check refused"
+                        + (": " + "; ".join(lost[:3]) if lost else "")
+                        + " (not the step that changes the check, and not a "
+                        "check on other values). Add that step, or say why "
+                        'nothing needs to refuse it (verdict="not_same", '
+                        "reason=...)"
+                    ),
+                }
         if asked and verdict == "not_same":
             # One answer per question: a reason already given for other
             # places says nothing about these.
@@ -6148,7 +6185,8 @@ async def _check_plan(
                 "removes or changes, with no other check on the way: what the "
                 "check refused there is accepted after the change. Answer each "
                 "by its file:line, even where a step changes it: it gets a "
-                'check of its own (verdict="change", reason=the check), or '
+                'check of its own (verdict="change", covered_by=the step '
+                "refusing what the changed check refused, reason=the check), or "
                 'what it accepts needs none (verdict="not_same", reason=what '
                 "still refuses bad input there, or why none is needed). A "
                 "step reaching or changing the place is not an answer."
