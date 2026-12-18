@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import contextvars
 import json
 import re
 import weakref
@@ -635,29 +636,114 @@ def _timed_out(error):
     return "TransactionTimedOut" in str(getattr(error, "code", "") or "")
 
 
-async def _read_step(service, edit, repo_url, snapshot_id, timeout):
-    """``_read_edit``, read a second time under a longer limit when the
-    database timed the first read out; ``SlowStep`` when that runs out
-    too, so the step is refused on its own and the call's other steps
-    stay."""
-    try:
-        return await _read_edit(
-            service, edit, repo_url, snapshot_id, call_budget.limit(timeout)
-        )
-    except Exception as error:
-        if not _timed_out(error):
+_SLOW_WORDS = (
+    "what this step reaches could not be read in the time a read has; "
+    "split it into smaller steps (fewer parts, or a part instead of the "
+    "whole file) or name a narrower target"
+)
+
+_STILL_READING = (
+    "what this step reaches is still being read when the call's time ran "
+    "out; the read goes on: send the same step again in a later call and it "
+    "is added from that read"
+)
+
+# Reads kept per session, so a step sent again (or added after its call's
+# time ran out) takes the read already made.
+_KEPT_READS = 32
+
+
+async def _read_whole(service, edit, repo_url, snapshot_id, timeout, limit):
+    """``_read_edit`` under the longer of the session's limit and the slow
+    step limit; ``SlowStep`` when the database times that out."""
+    async with limit:
+        try:
+            return await _read_edit(
+                service,
+                edit,
+                repo_url,
+                snapshot_id,
+                max(timeout or 0, _SLOW_STEP_TIMEOUT),
+            )
+        except Exception as error:
+            if _timed_out(error):
+                raise SlowStep(_SLOW_WORDS) from error
             raise
+
+
+def _read_key(edit):
+    return json.dumps(edit, sort_keys=True, default=str)
+
+
+def _reading(service, session, edit):
+    """The read of what ``edit`` reaches, started once and kept until a step
+    takes it.
+
+    A step's reach depends on the step and the snapshot alone, so the read
+    runs on its own, outside any one call's deadline: the steps of a call
+    are read side by side from its start, and a read the call's time does
+    not cover goes on, for the same step sent again later."""
+    reads = session.setdefault("reads", OrderedDict())
+    key = _read_key(edit)
+    if key in reads:
+        reads.move_to_end(key)
+        return reads[key]
+    if "read_limit" not in session:
+        session["read_limit"] = asyncio.Semaphore(_READS)
+    # A fresh context: the read is not cut to the deadline of the call that
+    # started it.
+    task = contextvars.Context().run(
+        asyncio.get_running_loop().create_task,
+        _read_whole(
+            service,
+            edit,
+            session["repo_url"],
+            session["snapshot_id"],
+            session["timeout"],
+            session["read_limit"],
+        ),
+    )
+    reads[key] = task
+    done = [k for k, t in reads.items() if t.done()]
+    while len(reads) > _KEPT_READS and done:
+        reads.pop(done.pop(0))
+    return task
+
+
+def read_ahead(service, session_id, edits):
+    """Start reading each edit's reach, so the edits of one call are read
+    side by side; ``add_edit`` takes the reads in order."""
+    session = _session(service, session_id)
+    for edit in edits:
+        try:
+            _, (parsed,) = parse_plan({"edits": [edit]})
+        except ValueError:
+            continue
+        _reading(service, session, parsed)
+
+
+async def _read_step(service, session, edit):
+    """What ``edit`` reaches, waited for as long as the call has left;
+    ``None`` when its read goes on past that."""
+    task = _reading(service, session, edit)
     try:
-        longer = call_budget.limit(max(timeout or 0, _SLOW_STEP_TIMEOUT))
-        return await _read_edit(service, edit, repo_url, snapshot_id, longer)
-    except Exception as error:
-        if not _timed_out(error):
+        left = call_budget.limit(None)
+    except call_budget.OutOfTime:
+        left = 0
+    try:
+        if left is None:
+            state = await task
+        else:
+            state = await asyncio.wait_for(asyncio.shield(task), left)
+    except asyncio.TimeoutError:
+        if task.done():
             raise
-        raise SlowStep(
-            "what this step reaches could not be read in the time a call has; "
-            "split it into smaller steps (fewer parts, or a part instead of "
-            "the whole file) or name a narrower target"
-        ) from error
+        return None
+    finally:
+        if task.done():
+            # Taken (or failed): a step sent again reads afresh.
+            session["reads"].pop(_read_key(edit), None)
+    return state
 
 
 # The records a file defines: declarations holding members (fields or
@@ -1676,26 +1762,12 @@ async def open_plan(
         _, edits = parse_plan({"edits": list(edits)})
         if len(edits) > MAX_EDITS:
             raise ValueError(f"a plan holds at most {MAX_EDITS} edits")
-        # Each edit's read is independent of the others: read a few at once,
-        # then add them in order.
-        limit = asyncio.Semaphore(_READS)
-
-        async def read(edit):
-            async with limit:
-                try:
-                    return await _read_edit(
-                        service, edit, repo_url, snapshot_id, timeout
-                    )
-                except ValueError:
-                    return None
-
-        read_ahead = await asyncio.gather(*(read(e) for e in edits))
-        store[ident]["read_ahead"] = {
-            e["id"]: state for e, state in zip(edits, read_ahead) if state
-        }
+        # Each edit's read is independent of the others: they run side by
+        # side, and the edits are added in order.
+        for edit in edits:
+            _reading(service, store[ident], edit)
     for edit in edits or ():
         answers.append(await add_edit(service, ident, edit))
-    store[ident].pop("read_ahead", None)
     out = plan_status(service, ident)
     refused = [
         a for a in answers if "did_you_mean" in a or a.get("status") == "unknown_target"
@@ -1840,13 +1912,14 @@ async def add_edit(service, session_id, edit):
     if parsed["id"] in session["edits"]:
         raise ValueError(f"the plan already has an edit {parsed['id']}")
     try:
-        state = session.get("read_ahead", {}).get(parsed["id"]) or await _read_step(
-            service,
-            parsed,
-            session["repo_url"],
-            session["snapshot_id"],
-            session["timeout"],
-        )
+        state = await _read_step(service, session, parsed)
+        if state is None:
+            return {
+                "session_id": session["id"],
+                "edit": parsed["id"],
+                "status": "too_slow",
+                "error": _STILL_READING,
+            }
     except SlowStep as error:
         return {
             "session_id": session["id"],
@@ -2032,35 +2105,12 @@ async def add_edits(service, session_id, edits, *, brief=False):
                 session["numbered"] += 1
             edit["id"] = f"e{session['numbered']}"
     _, parsed = parse_plan({"edits": edits})
-    limit = asyncio.Semaphore(_READS)
-
-    async def read(edit):
-        async with limit:
-            try:
-                return await _read_edit(
-                    service,
-                    edit,
-                    session["repo_url"],
-                    session["snapshot_id"],
-                    call_budget.limit(session["timeout"]),
-                )
-            except ValueError:
-                return None
-            except Exception as error:
-                # Read again, alone and under a longer limit, when added.
-                if _timed_out(error):
-                    return None
-                raise
-
-    states = await asyncio.gather(*(read(e) for e in parsed))
-    session["read_ahead"] = {e["id"]: st for e, st in zip(parsed, states) if st}
+    for edit in parsed:
+        _reading(service, session, edit)
     before = _state(session)
     answers = []
-    try:
-        for edit in parsed:
-            answers.append(await add_edit(service, session_id, edit))
-    finally:
-        session.pop("read_ahead", None)
+    for edit in parsed:
+        answers.append(await add_edit(service, session_id, edit))
     answer = dict(answers[-1])
     answer.pop("edit", None)
     answer["added"] = [

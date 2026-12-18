@@ -1,5 +1,6 @@
 """Plans refined in rounds and kept in the graph like commits."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -2738,8 +2739,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             tries.append((edit["target"], timeout))
             if "top" in (edit.get("parts") or ()):
                 raise TimedOut()
-            if edit["target"] == names["helper"] and timeout < 100:
-                raise TimedOut()  # read again under the longer limit
             return await real(service, edit, repo_url, snapshot_id, timeout)
 
         with mock.patch.object(plan_session, "_read_edit", slow):
@@ -2762,13 +2761,49 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 ],
             )
         refused = answer["not_added"][0]
-        self.assertIn("could not be read in the time a call has", refused["error"])
+        self.assertIn("could not be read in the time a read has", refused["error"])
         self.assertEqual(refused["target"], "app.py")
         exported = await plan_loop.export_plan(self.service, plan)
         self.assertEqual(len(exported["steps"]), 1, exported["steps"])
-        # The second try has what is left of the call's time.
-        second = [t for target, t in tries if target == names["helper"]][-1]
-        self.assertTrue(100 < second <= call_budget.BUDGET, tries)
+        # The slow step is read once, and every read has the slow-step limit,
+        # not what is left of the call's time.
+        self.assertEqual([t for t, _ in tries].count("app.py"), 1, tries)
+        self.assertTrue(all(t >= 300 for _, t in tries), tries)
+
+    async def test_a_read_longer_than_the_call_goes_on_for_the_next_call(self):
+        plan, names = await self.open()
+        real = plan_session._read_edit
+        gate = asyncio.Event()
+        reads = []
+
+        async def held(service, edit, repo_url, snapshot_id, timeout):
+            reads.append(edit["target"])
+            await gate.wait()
+            return await real(service, edit, repo_url, snapshot_id, timeout)
+
+        step = {
+            "op": "change_signature",
+            "target": names["helper"],
+            "callers": "change",
+            "reason": BREAK,
+        }
+        with mock.patch.object(plan_session, "_read_edit", held):
+            with call_budget.started(budget=3):
+                answer = await plan_loop.edit_plan(
+                    self.service, plan=plan, steps=[step]
+                )
+            refused = answer["not_added"][0]
+            self.assertIn("still being read", refused["error"])
+            exported = await plan_loop.export_plan(self.service, plan)
+            self.assertFalse(exported["steps"], exported)
+            # The read went on after the call; the step sent again takes it.
+            gate.set()
+            await asyncio.sleep(0)
+            answer = await plan_loop.edit_plan(self.service, plan=plan, steps=[step])
+        self.assertNotIn("not_added", answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertEqual(len(exported["steps"]), 1, exported["steps"])
+        self.assertEqual(reads, [names["helper"]])
 
     async def test_a_file_step_reaches_from_the_declarations_it_names(self):
         plan, names = await self.open()
