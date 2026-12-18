@@ -2111,7 +2111,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_check_on_its_own_object_asks_what_it_refused(self):
         # The check takes nothing but the object it is called on: routes
         # building the object from a request and saving it reach it through
-        # what the object is made of.
+        # what the object is made of. Each question says when the check
+        # refuses, and once the working copy drops a refusal, which one.
         api = (
             "import sqlite3\n"
             "from fastapi import FastAPI\n"
@@ -2172,6 +2173,33 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         asked = "\n".join(report.get("unchecked_inputs") or ())
         self.assertIn(" create: ", asked, report)
         self.assertIn("takes input from POST /notes", asked)
+        self.assertIn(
+            "Note.check refuses it when len(self.body) > 100; "
+            "self.file > not valid_file(self.file)",
+            asked,
+        )
+        work = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
+        Path(work, "app").mkdir()
+        Path(work, "app", "api.py").write_text(
+            api.replace(
+                "        if self.file:\n"
+                "            if not valid_file(self.file):\n"
+                "                raise ValueError(self.file)\n",
+                "",
+            )
+        )
+        kept = getattr(self.service, "workspace", None)
+        self.service.workspace = work
+        self.addCleanup(setattr, self.service, "workspace", kept)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        line = next(x for x in report["unchecked_inputs"] if " create: " in x)
+        self.assertIn(
+            "Note.check refused it when self.file > not valid_file(self.file), "
+            "and the working copy no longer does",
+            line,
+        )
+        self.assertNotIn("len(self.body)", line)
 
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
