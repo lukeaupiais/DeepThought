@@ -2241,6 +2241,37 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="the route still checks the body",
         )
         self.assertIn("not valid_file(self.file)", refused.get("not_decided", ""))
+        # A step that checks other values does not cover it: its code never
+        # reads what the dropped refusal read. One whose code does, does.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "change_behaviour", "target": names["Note.save"]},
+                {"op": "change_behaviour", "target": names["create"]},
+            ],
+        )
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[line.split(" ")[0]],
+            verdict="change",
+            reason="saving checks the note",
+            covered_by="e2",
+        )
+        self.assertIn(
+            "does not handle what the dropped refusals read (file)",
+            refused.get("not_decided", ""),
+        )
+        decided = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[line.split(" ")[0]],
+            verdict="change",
+            reason="the route checks the file name",
+            covered_by="e3",
+        )
+        self.assertNotIn("not_decided", decided)
 
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose

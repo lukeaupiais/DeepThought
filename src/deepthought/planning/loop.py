@@ -255,6 +255,9 @@ def _reached(plan):
             row.setdefault("dropped", []).extend(
                 t for t in r.get("dropped") or () if t not in row["dropped"]
             )
+            row.setdefault("refuses", []).extend(
+                t for t in r.get("refuses") or () if t not in row["refuses"]
+            )
         tier = r.get("tier") or st.tier(r["statement"]["kind"])
         if (
             row is not None
@@ -984,9 +987,63 @@ async def _lost_checks_of(plan, session):
                     "use": said,
                     "asked": flag,
                     "dropped": dropped,
+                    "refuses": refuses,
                 }
             )
     return rows
+
+
+# Words every language's conditions use that name no value of their own:
+# literals, operators spelled as words, and the object a method runs on.
+_NO_VALUE = frozenset(
+    "and or not in is if else nil None null undefined true false True False "
+    "self this len typeof instanceof new return err error".split()
+)
+
+
+def _words(text):
+    """The identifiers in ``text`` of three letters or more."""
+    return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text or ""))
+
+
+def _dropped_values(row):
+    """What the refusals a working copy dropped at a place read that the
+    refusals it kept do not: the identifiers only they name, as operands
+    (a name called, ``f(...)``, is how a condition reads, not what)."""
+    dropped = row.get("dropped") or ()
+    kept = [t for t in row.get("refuses") or () if t not in dropped]
+    words = set()
+    for t in dropped:
+        words |= _words(t) - set(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", t))
+    for t in kept:
+        words -= _words(t)
+    return words - _NO_VALUE
+
+
+async def _step_text(plan, step):
+    """A step's own words and, where the server has the working copy, the
+    code of the declaration it targets there."""
+    words = json.dumps(
+        {k: v for k, v in step.items() if k not in ("id", "op")}, sort_keys=True
+    )
+    workspace = getattr(plan["service"], "workspace", None)
+    target = str(step.get("target") or "")
+    if not workspace or not target:
+        return words
+    if "::" in target:
+        parts = target.split("::")
+        file, name = parts[1], (parts[2] if len(parts) > 2 else "")
+    else:
+        file, _, name = target.partition(":")
+    name = step.get("name") or name
+    try:
+        text = await asyncio.to_thread(
+            (Path(workspace) / file).read_text, errors="replace"
+        )
+    except (OSError, ValueError):
+        return words
+    code = result_use_mod.declaration_text(file, text, name) if name else None
+    return words + "\n" + (code or "")
 
 
 def _working_stamps(plan, step_ids):
@@ -5714,6 +5771,28 @@ async def _edit_plan(
                         + " (not the step that changes the check, and not a "
                         "check on other values). Add that step, or say why "
                         'nothing needs to refuse it (verdict="not_same", '
+                        "reason=...)"
+                    ),
+                }
+            # The step named must handle what the dropped refusals read: a
+            # step checking other values leaves that input through.
+            text = await _step_text(record, steps[covered_by])
+            missed = {}
+            for a in weakened:
+                words = _dropped_values(before[a])
+                if words and not words & _words(text):
+                    missed[a] = sorted(words)
+            if missed:
+                named = sorted({w for ws in missed.values() for w in ws})
+                return {
+                    "plan": plan,
+                    "not_decided": (
+                        f"change on {', '.join(list(missed)[:5])}: step "
+                        f"{covered_by} does not handle what the dropped "
+                        f"refusals read ({', '.join(named[:5])}): neither its "
+                        "words nor its code in the working copy name it. Name "
+                        "the step that refuses, strips or converts that "
+                        'here, or say why nothing should (verdict="not_same", '
                         "reason=...)"
                     ),
                 }
