@@ -66,6 +66,7 @@ from .tables import (
     GoType,
     _owner_at,
     _descendants,
+    DJANGO_FOREIGN_KEYS,
     DJANGO_NO_COLUMN,
     django_chain,
     django_columns,
@@ -598,6 +599,47 @@ DJANGO_HISTORICAL_RULE = register_rule(
         'written Model to a variable assigned get_model("label", "Model") '
         "(a data migration's historical model): the model with that app label "
         "and class name.",
+    )
+)
+
+SA_FOREIGN_KEY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.sqlalchemy-foreign-key",
+        "resolved",
+        "A column attribute of a SQLAlchemy or SQLModel mapped class whose "
+        'Column or mapped_column takes ForeignKey("table.column") (or a '
+        'SQLModel Field with foreign_key="table.column"): the class\'s table '
+        "holds a foreign key to that table, as SQLAlchemy's documented string "
+        "form names it. A key written as a class attribute "
+        "(ForeignKey(User.id)) is not read.",
+    )
+)
+DJANGO_FOREIGN_KEY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.django-foreign-key",
+        "resolved",
+        "A ForeignKey or OneToOneField of a Django model (or of an abstract "
+        "model it extends) whose related model resolves to one model of the "
+        "project: the model's table holds a foreign key to the related "
+        "model's table, in the column Django's own Field.get_attname_column() "
+        "gives (data-contracts.django-column), to the related model's "
+        "primary key column.",
+    )
+)
+
+GORM_FOREIGN_KEY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.gorm-foreign-key",
+        "resolved",
+        "A field of a GORM model struct whose type (or slice element type) "
+        "is another model struct of the repository, related the way GORM's "
+        "schema parser guesses a relation: has one or has many when the "
+        "related struct has the foreign key field (the gorm tag's "
+        "foreignKey, else the owner's type name followed by its primary "
+        "field name, ID), else belongs to when the struct itself has it "
+        "(foreignKey, else the field's name followed by ID). The table "
+        "holding that field's column holds a foreign key to the other "
+        "model's table, to its references column, else ID's column.",
     )
 )
 
@@ -1323,6 +1365,18 @@ TYPEORM_COLUMN_RULE = register_rule(
         "its options give.",
     )
 )
+TYPEORM_FOREIGN_KEY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.typeorm-foreign-key",
+        "resolved",
+        "A ManyToOne, or a OneToOne with @JoinColumn, of a TypeORM entity "
+        "(or of a class it extends) whose related class is one entity of the "
+        "namespace: the entity's table holds a foreign key to the related "
+        "entity's table, in the join column data-contracts.typeorm-column "
+        "names, to the related entity's primary column (or @JoinColumn's "
+        "referencedColumnName).",
+    )
+)
 TYPEORM_COLUMN_ACCESS_RULE = register_rule(
     EvidenceRule(
         "data-contracts.typeorm-scip-column-access",
@@ -1717,6 +1771,95 @@ def _is_script_test(path):
     return any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1]) or bool(
         re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?$", parts[-1])
     )
+
+
+def _gorm_tag(tag, key):
+    """The value of ``key`` in a raw Go struct tag's ``gorm:"..."``
+    settings (keys are case-insensitive, as GORM reads them), or None."""
+    found = re.search(r'(?:^|\s)gorm:"([^"]*)"', tag or "")
+    for setting in (found.group(1) if found else "").split(";"):
+        name, _, value = setting.partition(":")
+        if name.strip().lower() == key.lower() and value.strip():
+            return value.strip()
+    return None
+
+
+def gorm_foreign_keys(models, structs, targets, attrs, link):
+    """Link each relation of a GORM model struct to another model as the
+    foreign key of the table holding the key column
+    (``GORM_FOREIGN_KEY_RULE``): ``models`` maps a model key to its struct,
+    ``structs`` a type to its struct, ``targets`` and ``attrs`` a model key
+    to its table and its {Go field name: DbColumn}."""
+
+    def key_of(type_):
+        struct = structs.get(type_)
+        if struct is None:
+            return None
+        key = (struct.file.rpartition("/")[0], type_[1])
+        return key if key in targets else None
+
+    def column(key, field):
+        """The DbColumn of a model's field, named as a gorm tag names one:
+        its Go field name or its column name, in any case."""
+        fields = attrs.get(key) or {}
+        # GORM looks a name up as a column name first, then as a field.
+        for c in sorted(fields.values()):
+            if c.rpartition("::column::")[2] == field:
+                return c
+        if field in fields:
+            return fields[field]
+        wanted = field.lower()
+        return next(
+            (
+                c
+                for name, c in sorted(fields.items())
+                if wanted in (name.lower(), c.rpartition("::column::")[2].lower())
+            ),
+            None,
+        )
+
+    seen = set()
+    for owner_key, struct in sorted(models.items()):
+        for f in struct.fields:
+            if f.embedded or f.kind not in ("struct", "many") or f.type is None:
+                continue
+            related_key = key_of(tuple(f.type))
+            if related_key is None or related_key == owner_key:
+                continue
+            named = _gorm_tag(f.tag, "foreignKey")
+            references = _gorm_tag(f.tag, "references") or "ID"
+            # Has one / has many: the related struct holds the key.
+            held = column(related_key, named or struct.type[1] + "ID")
+            if held is not None:
+                child, parent, key_column = related_key, owner_key, held
+                referenced = column(owner_key, references)
+            elif f.kind == "struct":
+                # Belongs to: this struct holds the key.
+                key_column = column(owner_key, named or f.name + "ID")
+                if key_column is None:
+                    continue
+                child, parent = owner_key, related_key
+                referenced = column(related_key, references)
+            else:
+                continue
+            # Both sides of one relation (has many, belongs to) name it.
+            if (child, parent, key_column) in seen:
+                continue
+            seen.add((child, parent, key_column))
+            link(
+                "REFERENCES_TABLE",
+                (["DbTable", "Contract"], targets[child]),
+                targets[parent],
+                GORM_FOREIGN_KEY_RULE,
+                {
+                    "file_path": struct.file,
+                    "line": f.line,
+                    "columns": [key_column.rpartition("::column::")[2]],
+                    "referenced_columns": [referenced.rpartition("::column::")[2]]
+                    if referenced
+                    else [],
+                },
+            )
 
 
 def table_name(repo_url, scope, name):
@@ -2928,10 +3071,19 @@ class DataContractTool(AnalysisTool):
             django_unread = None
         if django_unread:
             django_columns_counts["naming_unread"] = len(django_planned)
+        django_keys_found = []
         for target, owner, field, request in django_planned:
             name = django_names.get(request)
             if name is None:
                 continue
+            if field is not None and field.kind in DJANGO_FOREIGN_KEYS:
+                related = django_models[target]["fields"].get(field.name, (None, None))[
+                    1
+                ]
+                if related is not None:
+                    django_keys_found.append(
+                        (target, related, name, owner.file, field.line)
+                    )
             column_target = column_for(
                 target,
                 name,
@@ -2952,6 +3104,23 @@ class DataContractTool(AnalysisTool):
                 site = (owner.file, field.line, field.column)
                 django_field_at[site][target] = column_target
                 django_field_name[site] = field.name
+        for target, related, name, file, line in django_keys_found:
+            pk = django_models.get(related, {}).get("pk")
+            pk_column = (django_models[related]["fields"].get(pk) or (None,))[0]
+            link(
+                "REFERENCES_TABLE",
+                (["DbTable", "Contract"], target),
+                related,
+                DJANGO_FOREIGN_KEY_RULE,
+                {
+                    "file_path": file,
+                    "line": line,
+                    "columns": [name],
+                    "referenced_columns": [
+                        str(pk_column).rpartition("::")[2] if pk_column else "id"
+                    ],
+                },
+            )
         # A reverse relation's lookup name: related_query_name, else
         # related_name, else the model's name in lower case.
         django_related_query = {}
@@ -3229,6 +3398,20 @@ class DataContractTool(AnalysisTool):
                     field.name,
                     field.line,
                 )
+                if field.references:
+                    *_, referenced, referenced_column = field.references.split(".")
+                    link(
+                        "REFERENCES_TABLE",
+                        (["DbTable", "Contract"], target),
+                        table(owner.file, table_key(referenced)),
+                        SA_FOREIGN_KEY_RULE,
+                        {
+                            "file_path": owner.file,
+                            "line": field.line,
+                            "columns": [field.column_name or field.name],
+                            "referenced_columns": [referenced_column],
+                        },
+                    )
                 if column_target is None:
                     continue
                 sa_models[target][field.name] = column_target
@@ -4650,7 +4833,12 @@ class DataContractTool(AnalysisTool):
                     )
                     if column_target is None:
                         continue
-                    attrs[name] = column_target
+                    if owner_struct is struct:
+                        attrs[name] = column_target
+                    else:
+                        # A promoted field: the struct's own field of the
+                        # same name shadows it (Go's selector rule).
+                        attrs.setdefault(name, column_target)
                     gorm_table_columns[target][
                         column_target.rsplit("::column::", 1)[1]
                     ] = column_target
@@ -4658,6 +4846,9 @@ class DataContractTool(AnalysisTool):
                         site = (owner_struct.file, f.line, f.column)
                         gorm_field_at[site][target] = column_target
                         gorm_field_name[site] = name
+        gorm_foreign_keys(
+            gorm_model_structs, go_structs, gorm_targets, gorm_attrs, link
+        )
         go_tree_map = {file: (content, tree) for file, content, tree in go_trees}
         # Methods whose struct-literal arguments are conditions: all of
         # them, or those after the destination (index 0).
@@ -5470,6 +5661,7 @@ class DataContractTool(AnalysisTool):
         )
         for path, reason in sorted(column_naming_unread.items()):
             typeorm_naming_unread.setdefault(path, reason)
+        typeorm_keys = []  # (table, file, relation, referenced property)
         for owner, cls, prop, custom, request in planned:
             name = (
                 custom
@@ -5525,6 +5717,10 @@ class DataContractTool(AnalysisTool):
                 )
                 typeorm_columns["columns_declared"] += 1
             typeorm_columns["columns"] += 1
+            if prop.kind == "relation":
+                typeorm_keys.append(
+                    (owner, cls.file, prop, request[2] if request else prop.referenced)
+                )
             typeorm_property_at[(cls.file, prop.line, prop.column)][owner] = target
             typeorm_property_name[(cls.file, prop.line, prop.column)] = prop.name
             typeorm_fields[owner][prop.name] = (
@@ -5545,6 +5741,23 @@ class DataContractTool(AnalysisTool):
                     o for _, o in owners
                 ]
                 fields[name] = (column, near[0] if len(set(near)) == 1 else None)
+        # A relation holding a foreign key is its table's foreign key.
+        for owner, file, prop, referenced in typeorm_keys:
+            column, related = typeorm_fields[owner].get(prop.name, (None, None))
+            if column is None or related is None:
+                continue
+            link(
+                "REFERENCES_TABLE",
+                (["DbTable", "Contract"], owner),
+                related,
+                TYPEORM_FOREIGN_KEY_RULE,
+                {
+                    "file_path": file,
+                    "line": prop.line,
+                    "columns": [column.rpartition("::column::")[2]],
+                    "referenced_columns": [referenced] if referenced else [],
+                },
+            )
         # Accesses of a column property, through the index.
         typeorm_unattributed, typeorm_sites = set(), set()
 

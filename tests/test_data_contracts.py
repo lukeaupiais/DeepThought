@@ -6925,6 +6925,21 @@ func UpdateUsage(conn *gorm.DB, records ...Usage) {
             for r in output.relationships
             if r.type == "HAS_COLUMN"
         )
+        # Orders []Order (has many) and Order.User (belongs to) are one
+        # foreign key: orders.user_id to users.id.
+        self.assertEqual(
+            [
+                (
+                    r.source_match["qualified_name"].split("::db-table::")[-1],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties["columns"],
+                    r.properties["referenced_columns"],
+                )
+                for r in output.relationships
+                if r.type == "REFERENCES_TABLE"
+            ],
+            [("orders", "users", ["user_id"], ["id"])],
+        )
         # gorm.Model's fields, the embedded Audit with its prefix, tags and
         # GORM's default names; not the ignored, unexported or relation
         # fields.
@@ -8780,6 +8795,20 @@ class TypeormColumnTests(unittest.TestCase):
             for r in output.relationships
             if r.type in ("READS_COLUMN", "WRITES_COLUMN", "HAS_COLUMN")
         )
+        # A ManyToOne is the table's foreign key, in its join column.
+        self.assertEqual(
+            [
+                (
+                    r.source_match["qualified_name"].split("::db-table::")[-1],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties["columns"],
+                    r.properties["referenced_columns"],
+                )
+                for r in output.relationships
+                if r.type == "REFERENCES_TABLE"
+            ],
+            [("users", "roles", ["roleId"], ["id"])],
+        )
         users = "users::column::"
         roles = "roles::column::"
         key, access = "typeorm-column-key", "typeorm-scip-column-access"
@@ -8986,6 +9015,37 @@ class DjangoColumnTests(unittest.TestCase):
                 "blog_tag::column::label",
             ],
         )
+        # A ForeignKey is the table's foreign key, in Django's own column,
+        # to the related table's primary key.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"].split("::db-table::")[-1],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    tuple(r.properties["columns"]),
+                    tuple(r.properties["referenced_columns"]),
+                    r.properties["rule_id"],
+                )
+                for r in output.relationships
+                if r.type == "REFERENCES_TABLE"
+            ),
+            [
+                (
+                    "blog_comment",
+                    "blog_post",
+                    ("post_id",),
+                    ("id",),
+                    "data-contracts.django-foreign-key",
+                ),
+                (
+                    "blog_post",
+                    "blog_author",
+                    ("author_id",),
+                    ("id",),
+                    "data-contracts.django-foreign-key",
+                ),
+            ],
+        )
         # The class whose field is the column holds it; an abstract base's
         # field is each inheriting table's column. Implicit ids have no field.
         self.assertEqual(
@@ -9173,6 +9233,23 @@ class SqlalchemyColumnTests(unittest.TestCase):
                 "users::column::full_name",
                 "users::column::id",
                 "users::column::level",
+            ],
+        )
+        # ForeignKey("table.column") on a column is the table's foreign key.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"].split("::db-table::")[-1],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    tuple(r.properties["columns"]),
+                    tuple(r.properties["referenced_columns"]),
+                )
+                for r in output.relationships
+                if r.type == "REFERENCES_TABLE"
+            ),
+            [
+                ("posts", "users", ("author_id",), ("id",)),
+                ("solves", "posts", ("id",), ("id",)),
             ],
         )
         users, posts = "users::column::", "posts::column::"
