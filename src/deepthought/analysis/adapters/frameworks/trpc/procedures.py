@@ -653,6 +653,9 @@ def trpc_routes(trpc, repository_id, definitions):
                     path=full,
                     framework="trpc",
                     base_unknown=trpc.endpoint is None,
+                    # The procedure's resolver is a function literal inside
+                    # it: the lines it spans are the handler's.
+                    end_line=node.end_point.row + 1,
                 )
             )
     return routes

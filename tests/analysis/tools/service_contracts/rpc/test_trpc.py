@@ -112,6 +112,16 @@ class TrpcTest(unittest.TestCase):
                 ("packages/api/src/router/post.ts", ("POST",), "/api/trpc/post.create"),
             ],
         )
+        spans = {r.path: (r.line, r.end_line) for r in routes if r.framework == "trpc"}
+        self.assertEqual(spans["/api/trpc/post.byId"], (6, 8))
+        handles = {
+            r.properties["line"]: r.properties.get("end_line")
+            for r in output.relationships
+            if r.type == "HANDLES"
+            and "trpc-procedure" in r.properties.get("rule_id", "")
+        }
+        self.assertEqual(handles[6], 8)
+        self.assertIsNone(handles[5])
         requests = sorted(
             r.properties["request"]
             for r in output.relationships
