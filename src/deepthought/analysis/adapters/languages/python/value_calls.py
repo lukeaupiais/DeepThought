@@ -47,11 +47,16 @@ def parameter_calls(result, parameters, references, targets, linked):
             d = functions.get((path, function["line"], function["name"]))
             if d is not None:
                 by_id[d.id] = function
+    # The first method of each (file, symbol), looked up for every class.
+    methods = {}
+    for d in result.definitions:
+        if d.kind == "Method":
+            methods.setdefault((d.file, d.symbol), d)
     initializers = {
         d.id: found
         for d in result.definitions
         if d.kind == "Class"
-        and (found := _member(result, d, "__init__")) is not None
+        and (found := methods.get((d.file, f"{d.symbol}.__init__"))) is not None
         and found.id in by_id
     }
 
@@ -126,18 +131,6 @@ def parameter_calls(result, parameters, references, targets, linked):
             if site is not None and site.id not in linked:
                 calls[site.id] |= ids
     return {site: tuple(sorted(ids)) for site, ids in sorted(calls.items())}
-
-
-def _member(result, owner, name):
-    symbol = f"{owner.symbol}.{name}"
-    return next(
-        (
-            d
-            for d in result.definitions
-            if d.file == owner.file and d.symbol == symbol and d.kind == "Method"
-        ),
-        None,
-    )
 
 
 def _callee(target, initializers, by_id, call, references, path):
