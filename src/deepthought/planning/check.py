@@ -305,7 +305,13 @@ async def _split_package(tx, root, roots, found, parts, repo_url, snapshot_id):
 
 
 class UnknownParts(ValueError):
-    """An edit names parts its target does not have."""
+    """An edit names parts its target does not have (``missing``, of the
+    declaration ``owner``, when the target is one that holds members)."""
+
+    def __init__(self, message, missing=(), owner=None):
+        super().__init__(message)
+        self.missing = list(missing)
+        self.owner = owner
 
 
 def _part_name(name):

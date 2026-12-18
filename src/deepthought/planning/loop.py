@@ -4204,6 +4204,37 @@ def _retool(value):
     return value
 
 
+def _new_member_steps(c, edit, answer):
+    """The steps a step naming parts its target does not hold becomes: an
+    add step on the target for each missing part (a plain name; a part
+    written as a declaration, ``name?: Type``, by its name), and the step
+    itself with the parts that exist. None when the answer is no such case."""
+    missing = answer.get("missing") or []
+    if answer.get("status") != "unknown_part" or not missing or edit.get("op") == "add":
+        return None
+    names = {}
+    for p in missing:
+        found = re.match(r"\s*([A-Za-z_$][\w$]*)", str(p))
+        if not found:
+            return None
+        names[p] = found.group(1)
+    out = [
+        {
+            "op": "add",
+            "target": answer.get("owner") or edit.get("target"),
+            "name": name,
+            "uses": [],
+            "note": f"member added by the step on {edit.get('target')}",
+        }
+        for name in dict.fromkeys(names.values())
+    ]
+    rest = [p for p in (c.get("parts") or ()) if p not in names]
+    if rest:
+        kept = {k: v for k, v in edit.items() if k != "id"}
+        out.insert(0, {**kept, "parts": rest})
+    return out
+
+
 _ADD_NEEDS_USES = (
     "An add step gives uses: the existing code, data or contracts the new "
     "code will use (names, or names the plan adds; [] when it uses nothing "
@@ -5034,6 +5065,18 @@ async def _edit_plan(
             session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
             if session_edit:
                 answer = await ps.add_edit(service, session_id, session_edit)
+                split = _new_member_steps(c, edit, answer)
+                if split:
+                    # Parts the target does not hold yet are members the
+                    # change adds: each is its own add step, and the step
+                    # keeps the parts that exist.
+                    given.extend(split)
+                    lines.append(
+                        f"{edit.get('target')}: "
+                        + ", ".join(s["name"] for s in split if s["op"] == "add")
+                        + " added as new member(s)"
+                    )
+                    continue
                 if answer.get("status") in (
                     "unknown_target",
                     "unknown_part",
@@ -6717,7 +6760,66 @@ async def merge_plan(service, plan, person):
 async def edit_plan(service, *args, **kwargs):
     # A call's reads share one deadline under a client's tool time limit.
     with call_budget.started():
-        return await _edit_plan(service, *args, **kwargs)
+        parts = _one_change_each(kwargs)
+        if len(parts) < 2:
+            return await _edit_plan(service, *args, **kwargs)
+        # Several kinds of change in one call (a removal, steps, decisions)
+        # are recorded one after the other, each its own commit, so the
+        # agent need not send them in separate calls.
+        replies = []
+        for part in parts:
+            if replies and not part.get("plan"):
+                # A plan opened by the first change takes the rest.
+                part = {**part, "plan": replies[-1]["plan"], "intent": None}
+            reply = await _edit_plan(service, *args, **part)
+            replies.append(reply)
+            if "plan" not in reply or reply.get("status") == "invalid_input":
+                break
+        return _joined(replies)
+
+
+# The changes a call can carry, in the order they are recorded: a removal
+# first, then new steps, then decisions (which may name places the new
+# steps reach).
+_ONE_CALL_ORDER = (("remove_step",), ("step", "steps"), ("decide",))
+
+
+def _one_change_each(kwargs):
+    """``kwargs`` split into one call per kind of change it carries, when it
+    carries more than one of a removal, steps and decisions (a revert or a
+    document stays alone)."""
+    present = [
+        keys for keys in _ONE_CALL_ORDER if any(kwargs.get(k) for k in keys)
+    ]
+    if len(present) < 2 or kwargs.get("revert") or kwargs.get("document"):
+        return [kwargs]
+    every = {k for keys in _ONE_CALL_ORDER for k in keys}
+    decision = ("verdict", "reason", "covered_by")
+    calls = []
+    for keys in present:
+        call = {k: v for k, v in kwargs.items() if k not in every}
+        if keys != ("decide",):
+            for k in decision:
+                call.pop(k, None)
+        call.update({k: kwargs[k] for k in keys if kwargs.get(k)})
+        calls.append(call)
+    return calls
+
+
+def _joined(replies):
+    """One reply for changes recorded one after the other: the last reply,
+    with what each earlier one said and reached kept."""
+    out = dict(replies[-1])
+    out["says"] = "; ".join(str(r.get("says")) for r in replies if r.get("says"))
+    for key in ("newly_reached", "not_added", "not_found", "not_decided", "held"):
+        found = [r[key] for r in replies if r.get(key)]
+        if not found:
+            continue
+        if all(isinstance(f, list) for f in found):
+            out[key] = [x for f in found for x in f]
+        else:
+            out[key] = found[-1] if len(found) == 1 else found
+    return out
 
 
 @functools.wraps(_check_plan)

@@ -1134,6 +1134,35 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         by_name = {p["name"].lower(): p for p in exported["places"]}
         self.assertEqual(by_name["sum"]["auto"], "suggested", exported["places"])
         self.assertNotEqual(by_name.get("who", {}).get("auto"), "suggested")
+        # A part the type does not hold yet is a member the change adds:
+        # it becomes an add step instead of a refusal.
+        grown = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": "store/store.go:3",
+                    "parts": ["Owner", "Currency?: string"],
+                }
+            ],
+        )
+        self.assertNotIn("not_added", grown, grown)
+        self.assertIn("Currency added as new member", grown["says"])
+        steps = (await plan_loop.export_plan(self.service, plan))["steps"]
+        self.assertTrue(
+            any(s["op"] == "add" and s.get("name") == "Currency" for s in steps),
+            steps,
+        )
+        # A step naming a folder is told the files in it to name.
+        folder = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": "store"}],
+        )
+        said = folder["not_added"][0]
+        self.assertIn("store is a folder of 1 file(s)", said["says"], said)
+        self.assertEqual(said["did_you_mean"], ["store/store.go"], said)
 
     async def test_the_engine_decides_a_steps_shape_from_its_header(self):
         # A behaviour step on code used through its signature gives the
@@ -2249,6 +2278,18 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(removed["says"], f"Removed steps {ids[0]}, {ids[1]}.")
         left = (await plan_loop.export_plan(self.service, plan))["steps"]
         self.assertEqual([s["id"] for s in left], ids[2:])
+        # A removal and new steps in one call are recorded one after the
+        # other, removal first.
+        both = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            remove_step=[ids[2]],
+            steps=[{"op": "add", "name": "fourth", "target": "app.py", "uses": []}],
+        )
+        self.assertIn(f"Removed step {ids[2]}", both["says"])
+        left = (await plan_loop.export_plan(self.service, plan))["steps"]
+        self.assertEqual(len(left), 1)
+        self.assertNotEqual(left[0]["id"], ids[2])
 
     async def snapshot_of(self, repo, files):
         """Index ``files`` as a newer snapshot of ``repo``: the code after the
@@ -3110,6 +3151,23 @@ class OneCallTests(unittest.TestCase):
         shown = plan_loop._report_parts({"blind_spots": later}, False, None, record)
         self.assertIn("b.ts:3", json.dumps(shown["blind_spots"]))
         self.assertNotIn("a.ts:4", json.dumps(shown["blind_spots"]))
+
+    def test_a_call_with_several_kinds_of_change_is_split_in_order(self):
+        calls = plan_loop._one_change_each(
+            {
+                "plan": "p",
+                "decide": ["a.py:3"],
+                "verdict": "change",
+                "reason": "r",
+                "steps": [{"op": "add"}],
+                "remove_step": ["e1"],
+            }
+        )
+        self.assertEqual(
+            [sorted(k for k in c if k != "plan") for c in calls],
+            [["remove_step"], ["steps"], ["decide", "reason", "verdict"]],
+        )
+        self.assertEqual(len(plan_loop._one_change_each({"steps": [1]})), 1)
 
     def test_tests_name_each_file_once(self):
         found = [
