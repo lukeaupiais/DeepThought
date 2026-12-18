@@ -940,9 +940,17 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 )
         finally:
             await tx.rollback()
-    checks = []
+    checks, checked_before = [], []
     exits = await _check_exits(
-        service, edit, root, seeds, repo_url, snapshot_id, timeout, checks
+        service,
+        edit,
+        root,
+        seeds,
+        repo_url,
+        snapshot_id,
+        timeout,
+        checks,
+        checked_before,
     )
     deeper = None
     if checks and edit["op"] not in BREAKING:
@@ -993,6 +1001,14 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         # Callers past the direct ones that a changed check's decision
         # reaches through what they hand it (``_deeper_reach``).
         "deeper": deeper,
+        # The step's declarations that are checks in the code as it is: a
+        # step changing or removing one changes what reaches what it
+        # guarded (``loop._lost_checks``).
+        "checked_before": sorted(
+            ident
+            for ident, node in seeds.items()
+            if node.get("qualified_name") in set(checked_before)
+        ),
         # Where the data the target checks leaves the code without it.
         "exits": exits,
         "replacement": replacement,
@@ -1006,7 +1022,15 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
 
 
 async def _check_exits(
-    service, edit, root, seeds, repo_url, snapshot_id, timeout, checks=None
+    service,
+    edit,
+    root,
+    seeds,
+    repo_url,
+    snapshot_id,
+    timeout,
+    checks=None,
+    checked_before=None,
 ):
     """When the step changes existing code that guards data (a check whose
     callers read the data it checks; see ``blast_radius.check_exits``), the
@@ -1060,6 +1084,8 @@ async def _check_exits(
     found = cache[key, stated]
     if checks is not None:
         checks.extend(found.get("checks") or ())
+    if checked_before is not None:
+        checked_before.extend(found.get("checked_before") or ())
     if found.get("error"):
         return {"error": found["error"], "sites": {}}
     unread = found.get("unread") or []

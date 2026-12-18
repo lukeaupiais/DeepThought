@@ -593,6 +593,12 @@ def _statement_words(x):
         "every": "says the change applies to every user of",
         "peers": "will use",
     }[x["kind"]]
+    if x.get("lost"):
+        words = (
+            f"removes {x.get('check')}, a check on what it is given"
+            if x.get("removed")
+            else f"changes {x.get('check')}, a check on what it is given"
+        )
     if x["kind"] == "input" and x.get("engine"):
         words = f"makes new behaviour depend on {x.get('part')}"
     if x["kind"] == "every":
@@ -637,8 +643,18 @@ async def _refresh_stated(plan):
         for x in said:
             if x["kind"] in st.REACHING:
                 wanted.append((c["id"], x, sorted(state.get("seeds") or ())))
+    # A step changing or removing a check asks where outside input reaches
+    # it (``_lost_checks``): its kind of change is part of what is read.
+    lost = [
+        [
+            c["id"],
+            c.get("op"),
+            (session["edits"].get(c["id"]) or {}).get("checked_before"),
+        ]
+        for c in _changes(plan)
+    ]
     key = json.dumps(
-        [plan["snapshot_id"], [[i, x, ids] for i, x, ids in wanted]],
+        [plan["snapshot_id"], [[i, x, ids] for i, x, ids in wanted], lost],
         sort_keys=True,
         default=str,
     )
@@ -787,6 +803,7 @@ async def _refresh_stated(plan):
                 {**r, "step": ident, "statement": x, "tier": st.tier(x["kind"])}
             )
     rows += await _missing_inputs(plan, session)
+    rows += await _lost_checks(plan, session)
     # A place one statement of a step clears and another reaches stays to
     # decide: it is proven unaffected only by everything the step says.
     reached_by = {(r["step"], r["id"]) for r in rows}
@@ -798,6 +815,135 @@ async def _refresh_stated(plan):
         "proven": proven,
         "traced": {k: sorted(v) for k, v in traced.items()},
     }
+
+
+# What code past a request entry does with what it was given, within three
+# calls: stores it (a table or a column written), or sends it to another
+# service (a request or a message out).
+_ENTRY_EFFECTS = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "RETURN id, "
+    "EXISTS { MATCH (d)-[:CALLS*0..3]->()-[:WRITES|WRITES_COLUMN]->(v) "
+    "WHERE v:DbTable OR v:DbColumn OR v:Datastore } AS stores, "
+    "EXISTS { MATCH (d)-[:CALLS*0..3]->()-[:SENDS_VALUE|PUBLISHES|REQUESTS]->() } "
+    "AS sends"
+)
+
+
+async def _lost_checks(plan, session):
+    """Where outside input reaches a check a step removes or changes. A step
+    on code that checks what it is given today (``checked_before``: a
+    declaration ``blast_radius._is_check`` finds refusing on what it takes)
+    changes what every path through it lets in, whatever the step says it
+    does. Each place a request, an RPC call or a message comes in and hands
+    the check its values (``statements.origins``), not passing another
+    check the plan changes on the way, is one question: with the check
+    gone or weakened, does anything still check what it accepts before it
+    is stored, sent on or answered with?"""
+    try:
+        return await _lost_checks_of(plan, session)
+    except Exception:  # noqa: BLE001 - a part of the reach, never a failure
+        return []
+
+
+async def _lost_checks_of(plan, session):
+    rows = []
+    changes = _changes(plan)
+    # Checks other steps state or change: a path passing one is checked by
+    # the plan there.
+    guards = {}
+    for c in changes:
+        state = session["edits"].get(c["id"]) or {}
+        for seed in state.get("checked_before") or ():
+            guards[seed] = c.get("target") or c["id"]
+    for c in changes:
+        if c.get("op") == "add":
+            continue
+        ids = list((session["edits"].get(c["id"]) or {}).get("checked_before") or ())
+        if not ids:
+            continue
+        facts = [
+            f
+            for f in await _seam_facts(plan, ids)
+            if f.get("kind") in st.FUNCTION_KINDS
+        ]
+        if not facts:
+            continue
+        ids = [f["id"] for f in facts]
+        check = next((f["name"] for f in facts if f.get("name")), str(c.get("target")))
+        values = []
+        for f in facts:
+            for n in st.parameter_names(f.get("signature"), f.get("kind")):
+                if n not in values:
+                    values.append(n)
+        traced, _, _ = await _check_origins(
+            plan,
+            ids,
+            "",
+            {k: v for k, v in guards.items() if k not in ids},
+        )
+        entries = [
+            r
+            for r in traced
+            if r["origin"] == st.ORIGIN_SERVES
+            and not r["origin_rank"]
+            and r.get("file")
+            and not ps._is_test(r["file"])
+        ]
+        if not entries:
+            continue
+        effects = {
+            e["id"]: e
+            for e in await _read(
+                plan["service"], _ENTRY_EFFECTS, ids=sorted({r["id"] for r in entries})
+            )
+        }
+        what = f"{check}({', '.join(values[:3])})" if values else check
+        gone = c.get("op") == "remove"
+        flag = "unchecked" if len(entries) <= PEERS_ASKED else None
+        statement = {
+            "kind": "failure",
+            "engine": True,
+            "lost": True,
+            "check": check,
+            "removed": gone,
+        }
+        for r in entries:
+            effect = effects.get(r["id"]) or {}
+            does = (
+                "stores it"
+                if effect.get("stores")
+                else "sends it to another service"
+                if effect.get("sends")
+                else "acts on it and answers"
+            )
+            serves = (
+                "from "
+                + ", ".join(r["serves"][:3])
+                + (f" and {len(r['serves']) - 3} more" if len(r["serves"]) > 3 else "")
+            )
+            if gone:
+                said = f"takes input {serves} and now {does} without {what}"
+            else:
+                said = (
+                    f"takes input {serves} and {does} after {what}, the only "
+                    f"check on this path: if {check} no longer refuses it, "
+                    "nothing here does"
+                )
+            rows.append(
+                {
+                    **{k: r.get(k) for k in ("id", "file", "name", "kind", "line")},
+                    "step": c["id"],
+                    "statement": statement,
+                    "tier": "exact",
+                    "origin": r["origin"],
+                    "origin_rank": 0,
+                    "changed_with": r.get("changed_with", 0),
+                    "use": said,
+                    "asked": flag,
+                }
+            )
+    return rows
 
 
 # Kinds of declaration that hold data for code to read: a member added to
@@ -1148,6 +1294,7 @@ async def _check_origins(plan, ids, part, guards, edited=()):
             **{k: e.get(k) for k in ("id", "file", "name", "kind", "line", "via")},
             "use": st.origin_words(e, check),
             "origin": e["origin"],
+            "serves": e.get("serves") or [],
             "origin_rank": 1 if e.get("guarded") else 0,
             "changed_with": weight.get(e.get("file"), 0),
         }
@@ -2420,6 +2567,14 @@ def _not_green(reached, decided):
             "depends on, with no answer: change them to pass it, or say why "
             "the old behaviour is right there"
         )
+    unchecked = _unchecked(open_.values())
+    if unchecked:
+        out.append(
+            f"{len(unchecked)} place(s) where outside input reaches a check a "
+            "step removes or changes, with no other check on the way, with no "
+            "answer (unchecked_inputs): keep a check there, or say why what "
+            "it accepts needs none"
+        )
     skipped = _skips_check(open_.values())
     if skipped:
         out.append(
@@ -2470,6 +2625,13 @@ def _will_use(rows):
     new code will use, where few do (``PEERS_ASKED``), by group: one
     optional answer each (``_optional``)."""
     return _asked(rows, "uses")
+
+
+def _unchecked(rows):
+    """``{group: [row]}``: open places where outside input comes in and
+    reaches a check a step removes or changes, passing no other check the
+    plan changes (``_lost_checks``), one each."""
+    return _asked(rows, "unchecked")
 
 
 def _no_input(rows):
@@ -3892,6 +4054,17 @@ def _next(open_rows, contradicted, before=None):
             "out). Add a step where one needs the check, or decide it change "
             f'(editPlan decide=["{_anchor(exits[0]["place"])}"], '
             'verdict="change", reason=...).'
+        )
+    unchecked = _unchecked(rows)
+    if unchecked:
+        first = min(unchecked)
+        return (
+            f"{len(unchecked)} place(s) take outside input to a check a step "
+            "removes or changes, with no other check on the way (listed in "
+            "unchecked_inputs). For each, one answer: keep a check there (a "
+            f'step, or editPlan decide=["{first}"], verdict="change", '
+            "reason=...), or say what still refuses bad input there, or why "
+            'none is needed (verdict="not_same", reason=...).'
         )
     missing = _no_input(rows)
     if missing:
@@ -5521,6 +5694,22 @@ async def _check_plan(
                 'verdict change), or it does not (verdict="not_same", reason='
                 "why those rows are not covered by the check)."
             )
+        unchecked = _unchecked(open_rows)
+        if unchecked:
+            # One question per entry, capped: in every report.
+            out["unchecked_inputs"] = _stated_lines(
+                [r for rs in unchecked.values() for r in rs]
+            )
+            out["unchecked_inputs_read"] = (
+                "Places where a request, a call from another service or a "
+                "message comes in and hands its values to a check a step "
+                "removes or changes, with no other check on the way: what the "
+                "check refused there is accepted after the change. Answer each "
+                "by its id: it needs a check of its own (a step, or verdict "
+                'change), or what it accepts needs none (verdict="not_same", '
+                "reason=what still refuses bad input there, or why none is "
+                "needed). A step reaching the place is not an answer."
+            )
         missing = _no_input(open_rows)
         if missing:
             # One question per caller, capped: in every report.
@@ -5609,7 +5798,7 @@ _ANSWER_NEXT = (
 
 # Parts that list questions a plan must answer before it is green: where
 # the engine shows new behaviour is lost (``_not_green``).
-_REPORT_OWED = ("no_input", "skips_check", "done")
+_REPORT_OWED = ("no_input", "skips_check", "unchecked_inputs", "done")
 
 _REPORT_ALWAYS = (
     "plan",
@@ -5622,6 +5811,8 @@ _REPORT_ALWAYS = (
     "no_input_read",
     "skips_check",
     "skips_check_read",
+    "unchecked_inputs",
+    "unchecked_inputs_read",
     "will_use",
     "will_use_read",
     "done",

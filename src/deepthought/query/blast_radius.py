@@ -6493,6 +6493,8 @@ async def check_exits(
     # Each named declaration that is a check (``_is_check``) guards; the
     # rest of a step's code (a loader beside the check) does not.
     seeds, guards, why = {}, [], None
+    # The declarations that check today, whatever a step says.
+    checked_before = []
     for name in [check] if isinstance(check, str) else list(check):
 
         async def read_check(tx, name=name):
@@ -6501,7 +6503,9 @@ async def check_exits(
             if root.get("contract") or root.get("file_node"):
                 return None
             reason = await _is_check(tx, found, exclude_tests, repo_url, snapshot_id)
-            if reason is None and stated:
+            if reason is not None:
+                checked_before.append(root.get("qualified_name") or name)
+            elif stated:
                 reason = "a step says it checks"
             return None if reason is None else (root, found, reason)
 
@@ -6614,6 +6618,7 @@ async def check_exits(
         "logged": logged,
         "check": why,
         "checks": guards,
+        "checked_before": checked_before,
     }
     if unread:
         answer["unread"] = unread
