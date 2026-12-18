@@ -1433,11 +1433,15 @@ def _sqlglot_tables(text):
 @dataclass(frozen=True)
 class ColumnUse:
     """A column a statement reads (names in a read position) or writes
-    (assigns, inserts or sets on conflict)."""
+    (assigns, inserts or sets on conflict). ``filters`` marks a read that
+    picks rows by a value the statement is given: the column compared, in
+    a WHERE, HAVING or join condition, with something that names no column
+    (a placeholder, a literal), as in ``WHERE owner_id = $1``."""
 
     table: str  # table key
     column: str
     writes: bool
+    filters: bool = False
 
 
 def statement_columns(statement, schema):
@@ -1458,7 +1462,7 @@ def statement_columns(statement, schema):
         found = [statement_columns(s, schema) for s in statement.alternatives]
         if any(f is None for f in found):
             return None
-        uses = tuple(dict.fromkeys(u for f in found for u in f[0]))
+        uses = _merged(u for f in found for u in f[0])
         named = [{*s.reads, *s.writes} & set(schema) for s in statement.alternatives]
         complete = frozenset(
             t
@@ -1480,7 +1484,17 @@ def statement_columns(statement, schema):
     for tree in trees:
         state.statement(tree)
     complete = frozenset(t for t in state.seen - state.unresolved if t in schema)
-    return tuple(dict.fromkeys(state.uses)), complete
+    return _merged(state.uses), complete
+
+
+def _merged(uses):
+    """One ColumnUse a column and kind of use, in order: a read filters
+    when any of the statement's reads of the column does."""
+    filters = {}
+    for u in uses:
+        key = (u.table, u.column, u.writes)
+        filters[key] = filters.get(key, False) or u.filters
+    return tuple(ColumnUse(*key, f) for key, f in filters.items())
 
 
 def statement_row(statement, schema):
@@ -1608,13 +1622,49 @@ class _Columns:
     def _key(self, table):
         return table_key(table.name) if table.name else None
 
-    def _use(self, table, column, writes):
+    def _use(self, table, column, writes, filters=False):
         """Record a column of ``table`` (a key), or mark it unresolved."""
         self.seen.add(table)
         if column in self.schema.get(table, ()):
-            self.uses.append(ColumnUse(table, column, writes))
+            self.uses.append(ColumnUse(table, column, writes, filters))
         else:
             self.unresolved.add(table)
+
+    @staticmethod
+    def _filters(column):
+        """Whether ``column`` is compared, in a condition picking rows,
+        with a value that names no column."""
+        from sqlglot import exp
+
+        side, node = column, column.parent
+        while node is not None:
+            if isinstance(
+                node,
+                (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Is, exp.In),
+            ):
+                others = [
+                    x
+                    for v in node.args.values()
+                    if v is not None and v is not side
+                    for x in (v if isinstance(v, list) else [v])
+                ]
+                if not others or any(
+                    isinstance(x, exp.Expression)
+                    and (isinstance(x, exp.Column) or x.find(exp.Column))
+                    for x in others
+                ):
+                    return False
+                within = node.parent
+                while isinstance(within, (exp.And, exp.Or, exp.Paren, exp.Not)):
+                    within = within.parent
+                return isinstance(within, (exp.Where, exp.Having, exp.Join))
+            if isinstance(node, (exp.Paren, exp.Cast, exp.Func)) and not isinstance(
+                node, (exp.Subquery, exp.Select)
+            ):
+                side, node = node, node.parent
+                continue
+            return False
+        return False
 
     def _all_tables(self, tree):
         from sqlglot import exp
@@ -1674,11 +1724,11 @@ class _Columns:
                             self.unresolved |= set(tables.values())
                         continue
                     table = next(iter(tables.values()))
-                    self._use(table, column.name, False)
+                    self._use(table, column.name, False, self._filters(column))
                 elif isinstance(source, exp.Table):
                     table = self._key(source)
                     if table is not None:
-                        self._use(table, column.name, False)
+                        self._use(table, column.name, False, self._filters(column))
 
     @staticmethod
     def _is_output_alias(scope, column):
@@ -5562,6 +5612,9 @@ class PrismaColumns:
     # variable, a call's result) saved or given to update, whose every
     # column the call may write.
     whole: set = _field(default_factory=set)
+    # (line, column) of the uses that pick rows (a WhereInput's fields,
+    # and a relation filter's keys).
+    filtering: set = _field(default_factory=set)
 
 
 def prisma_columns(call, content, method, model, models):
@@ -6189,7 +6242,9 @@ def _prisma_arguments(node, content, model, models, found, root, method=""):
     selected = False
     for key, line, column, value in _prisma_pairs(node, content, found):
         if key in _PRISMA_FILTERS:
+            before = len(found.uses)
             _prisma_filter(value, content, model, models, found)
+            found.filtering.update((u[3], u[4]) for u in found.uses[before:])
         elif key in _PRISMA_WRITES:
             for item in _prisma_items(value, found):
                 _prisma_write(item, content, model, models, found)
@@ -6275,6 +6330,10 @@ def _prisma_filter(node, content, model, models, found, pairs=None):
                 for name in link[2]:
                     found.uses.append((model.model, name, False, line, column))
             else:
+                # Rows are picked through the relation by its foreign key
+                # fields, where this model holds them.
+                for name in link[2]:
+                    found.uses.append((model.model, name, False, line, column))
                 pairs = _prisma_pairs(value, content, PrismaColumns())
                 if pairs and all(k in _PRISMA_RELATION_FILTERS for k, *_ in pairs):
                     for _, _, _, inner in pairs:
@@ -6313,6 +6372,7 @@ def _prisma_select(node, content, model, models, found, root, include=False):
                 inner = PrismaColumns()
                 _prisma_arguments(value_node, content, related, models, inner, False)
                 found.uses.extend(inner.uses)
+                found.filtering |= inner.filtering
                 found.complete = found.complete and inner.complete
                 selects = {k for k, *_ in _prisma_pairs(value_node, content, inner)}
                 if "select" not in selects:

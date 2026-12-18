@@ -954,6 +954,35 @@ CREATE TABLE snapshot AS SELECT * FROM roles;
             [],
         )
         self.assertEqual(columns("SELECT count(*) FROM accounts"), ([], ["accounts"]))
+
+        def filtering(text):
+            uses, _ = statement_columns(statement_tables(text), schema)
+            return sorted((u.table, u.column) for u in uses if u.filters)
+
+        # A read filters when the statement picks rows by the column: it is
+        # compared, in a condition, with a value that names no column.
+        self.assertEqual(
+            filtering("SELECT amount FROM entries WHERE account_id = $1"),
+            [("entries", "account_id")],
+        )
+        self.assertEqual(
+            filtering(
+                "SELECT * FROM entries WHERE account_id = ANY($1::INT[]) "
+                "AND (amount > 0 OR $2 = 0)"
+            ),
+            [("entries", "account_id"), ("entries", "amount")],
+        )
+        # Listed, or joined on another table's column: no filter.
+        self.assertEqual(
+            filtering("SELECT account_id, amount FROM entries ORDER BY id"), []
+        )
+        self.assertEqual(
+            filtering(
+                "SELECT a.owner FROM accounts a JOIN entries e "
+                "ON e.account_id = a.id WHERE a.owner = $1"
+            ),
+            [("accounts", "owner")],
+        )
         # A CTE named like the table it updates: its own body names the
         # table, the query after it names the CTE (sqlc's struct trick).
         shadow = (
@@ -3603,6 +3632,10 @@ export async function seed(names: string[]) {
 export async function short(where: Prisma.UserWhereInput) {
   return prisma.user.count({ where });
 }
+
+export async function byAuthor(email: string) {
+  return prisma.post.findMany({ where: { author: { email } }, select: { title: true } });
+}
 """,
 }
 
@@ -3680,9 +3713,41 @@ class ScriptOrmTests(unittest.TestCase):
             if r.type in ("READS", "WRITES", "READS_COLUMN", "WRITES_COLUMN")
         )
         key, row = "prisma-column-key", "prisma-scip-column-read"
+        # A read picks rows when it is a WhereInput's: a relation filter
+        # picks them by the foreign key the model holds.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::db-table::")[1],
+                )
+                for r in output.relationships
+                if r.type == "READS_COLUMN" and r.properties.get("filters")
+            ),
+            [
+                ("byAuthor", "post::column::author_id"),
+                ("byAuthor", "users::column::email_address"),
+                ("find", "users::column::email_address"),
+                ("find", "users::column::tenant"),
+                ("list", "post::column::title"),
+                ("seed", "users::column::id"),
+            ],
+        )
         self.assertEqual(
             edges,
             [
+                # A relation filter reads the foreign key the model holds.
+                ("byAuthor", "READS", "post", 40, "prisma-client", True),
+                ("byAuthor", "READS_COLUMN", "post::column::author_id", 40, key, False),
+                ("byAuthor", "READS_COLUMN", "post::column::title", 40, key, False),
+                (
+                    "byAuthor",
+                    "READS_COLUMN",
+                    "users::column::email_address",
+                    40,
+                    key,
+                    False,
+                ),
                 # A compound unique key reads its fields' columns; the select
                 # names every column the rows hold.
                 ("find", "READS", "users", 5, "prisma-client", True),
@@ -3754,7 +3819,7 @@ class ScriptOrmTests(unittest.TestCase):
             output.metadata.custom_metrics["prisma_columns"],
             {
                 "columns_declared": 4,
-                "keys": 16,
+                "keys": 19,
                 "typed_inputs": 1,
                 "typed_input_keys": 1,
                 "row_reads": 2,
