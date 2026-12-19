@@ -2079,10 +2079,14 @@ type fact struct {
 	// arguments and results carry, and where its name is written; signature: the named types of a function's parameters and
 	// results.
 	ResultTypes []*namedType `json:"result_types,omitempty"`
-	Messages    []*namedType `json:"messages,omitempty"`
-	NameLine    int          `json:"name_line,omitempty"`
-	NameColumn  int          `json:"name_column,omitempty"`
-	Types       []*namedType `json:"types,omitempty"`
+	// Of a call through an interface the module declares: the import
+	// paths of the types of the interface package's imports that
+	// implement it (what the call may run).
+	Implementers []string     `json:"implementers,omitempty"`
+	Messages     []*namedType `json:"messages,omitempty"`
+	NameLine     int          `json:"name_line,omitempty"`
+	NameColumn   int          `json:"name_column,omitempty"`
+	Types        []*namedType `json:"types,omitempty"`
 	// model: its fields.
 	ModelFields []modelField `json:"model_fields,omitempty"`
 	// "pass": the arguments given to interface parameters.
@@ -2711,6 +2715,38 @@ var builderTableMethods = map[string]bool{
 
 // isQueryBuilder reports whether a package is a SQL query builder: squirrel,
 // goqu, or one with squirrel's API (queryBuilderShape).
+var implementersSeen = map[*types.Interface][]string{}
+
+// importedImplementers is the import paths of the packages, among those
+// pkg (the interface's own) imports, declaring a named type that
+// implements iface (or whose pointer does): a module interface over a
+// library's types (a store's interface sqlx's DB and Tx satisfy).
+func importedImplementers(iface *types.Interface, pkg *types.Package) []string {
+	if pkg == nil || iface.NumMethods() == 0 {
+		return nil
+	}
+	if found, ok := implementersSeen[iface]; ok {
+		return found
+	}
+	found := []string{}
+	for _, imported := range pkg.Imports() {
+		scope := imported.Scope()
+		for _, name := range scope.Names() {
+			tn, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || !tn.Exported() || tn.IsAlias() || types.IsInterface(tn.Type()) {
+				continue
+			}
+			if types.Implements(tn.Type(), iface) || types.Implements(types.NewPointer(tn.Type()), iface) {
+				found = append(found, imported.Path())
+				break
+			}
+		}
+	}
+	sort.Strings(found)
+	implementersSeen[iface] = found
+	return found
+}
+
 func isQueryBuilder(pkg *types.Package) bool {
 	if pkg == nil {
 		return false
@@ -5664,7 +5700,12 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		out.Ellipsis = call.Ellipsis.IsValid()
 		described := 3
 		if method, ok := selection.Obj().(*types.Func); ok {
-			if out.Callee = functionRef(method); out.Callee != "" && routeShaped(method.Type().(*types.Signature)) {
+			if out.Callee = functionRef(method); out.Callee != "" && types.IsInterface(selection.Recv()) {
+				if iface, ok := selection.Recv().Underlying().(*types.Interface); ok {
+					out.Implementers = importedImplementers(iface, method.Pkg())
+				}
+			}
+			if out.Callee != "" && routeShaped(method.Type().(*types.Signature)) {
 				// A module method that may register routes: every argument
 				// (the paths a helper takes as variadic strings).
 				described = len(call.Args)
@@ -6221,6 +6262,86 @@ func joinedPath(args []ast.Expr, info *types.Info, variable func(*ast.Ident) (va
 	out := []string{}
 	for _, c := range combos {
 		out = append(out, pathpkg.Join(c...))
+	}
+	return known(out...)
+}
+
+// sprintfValue is the text fmt.Sprintf(format, args...) gives for each
+// path's format and arguments: a verb's argument is its string text (or a
+// constant's printed value), quoted for %q, and Placeholder when not known.
+// Unknown when the format is not known, uses explicit argument indexes or
+// has more verbs than arguments.
+func sprintfValue(args []ast.Expr, info *types.Info, variable func(*ast.Ident) (value, bool), depth int) value {
+	format := valueOf(args[0], info, variable, depth+1)
+	if !format.known {
+		return unknown
+	}
+	argument := func(e ast.Expr, verb byte) []string {
+		if c := info.Types[e].Value; c != nil && c.Kind() != constant.String {
+			return []string{c.ExactString()}
+		}
+		v := valueOf(e, info, variable, depth+1)
+		if !v.known {
+			return []string{Placeholder}
+		}
+		if verb == 'q' {
+			out := []string{}
+			for _, t := range v.texts {
+				out = append(out, strconv.Quote(t))
+			}
+			return out
+		}
+		return v.texts
+	}
+	out := []string{}
+	for _, f := range format.texts {
+		combos := []string{""}
+		next, ok := 1, true
+		for i := 0; i < len(f) && ok; i++ {
+			if f[i] != '%' {
+				for k := range combos {
+					combos[k] += f[i : i+1]
+				}
+				continue
+			}
+			j := i + 1
+			for j < len(f) && strings.IndexByte("+-# 0123456789.", f[j]) >= 0 {
+				j++
+			}
+			if j >= len(f) || f[j] == '[' || f[j] == '*' {
+				ok = false
+				break
+			}
+			if f[j] == '%' {
+				for k := range combos {
+					combos[k] += "%"
+				}
+				i = j
+				continue
+			}
+			if next >= len(args) {
+				ok = false
+				break
+			}
+			texts := argument(args[next], f[j])
+			next++
+			var grown []string
+			for _, c := range combos {
+				for _, t := range texts {
+					grown = append(grown, c+t)
+				}
+			}
+			if len(grown) > paths {
+				ok = false
+				break
+			}
+			combos = grown
+			i = j
+		}
+		if !ok {
+			return unknown
+		}
+		out = append(out, combos...)
 	}
 	return known(out...)
 }
@@ -7490,6 +7611,11 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 			} else {
 				callee, _ = info.Uses[fun.Sel].(*types.Func)
 			}
+		}
+		if callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "fmt" && callee.Name() == "Sprintf" && len(e.Args) > 0 && !e.Ellipsis.IsValid() {
+			// fmt.Sprintf of a known format: each verb's argument text,
+			// Placeholder for one not known.
+			return sprintfValue(e.Args, info, variable, depth)
 		}
 		if callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "path" && callee.Name() == "Join" && !e.Ellipsis.IsValid() {
 			// path.Join of texts: Placeholder for an element not known,

@@ -5321,7 +5321,8 @@ func Mail() {
         # GetContext, the columns are read there and fill the destination's
         # fields by db tag (an embedded struct's too); where a module helper
         # runs it, the columns are linked at the builder. sqlx's package
-        # function Get fills its destination the same way.
+        # function Get fills its destination the same way: the struct
+        # argument nearest before the SQL, not the module's store first.
         files = {
             **go_stub_files(),
             "app/go.mod": go_mod(
@@ -5382,10 +5383,19 @@ func run(db *sqlx.DB, query string, args []interface{}) {
 \tdb.Exec(query, args...)
 }
 
-func Find(db *sqlx.DB) (Post, error) {
-\tvar post Post
-\terr := sqlx.Get(db, &post, "SELECT id, body FROM posts LIMIT 1")
-\treturn post, err
+type Store struct {
+\t*sqlx.DB
+}
+
+type Summary struct {
+\tID   int
+\tBody string
+}
+
+func (s *Store) Find() (Summary, error) {
+\tvar summary Summary
+\terr := sqlx.Get(s, &summary, "SELECT id, body FROM posts LIMIT 1")
+\treturn summary, err
 }
 """,
         }
@@ -5406,12 +5416,14 @@ func Find(db *sqlx.DB) (Post, error) {
                 ("MAPS_COLUMN", "Base", "posts::column::id", "go-named-row"),
                 ("MAPS_COLUMN", "Post", "posts::column::body", "go-named-row"),
                 ("MAPS_COLUMN", "Post", "posts::column::title", "go-named-row"),
-                ("READS_COLUMN", "Find", "posts::column::body", "go-sql-types"),
-                ("READS_COLUMN", "Find", "posts::column::id", "go-sql-types"),
+                ("MAPS_COLUMN", "Summary", "posts::column::body", "go-named-row"),
+                ("MAPS_COLUMN", "Summary", "posts::column::id", "go-named-row"),
                 ("READS_COLUMN", "Load", "posts::column::body", "go-sql-types"),
                 ("READS_COLUMN", "Load", "posts::column::draft", "go-sql-types"),
                 ("READS_COLUMN", "Load", "posts::column::id", "go-sql-types"),
                 ("READS_COLUMN", "Load", "posts::column::title", "go-sql-types"),
+                ("READS_COLUMN", "Store.Find", "posts::column::body", "go-sql-types"),
+                ("READS_COLUMN", "Store.Find", "posts::column::id", "go-sql-types"),
                 ("WRITES_COLUMN", "Rename", "posts::column::title", "go-query-builder"),
                 ("WRITES_COLUMN", "Tag", "tags::column::post_id", "go-query-builder"),
                 ("WRITES_COLUMN", "Tag", "tags::column::tag", "go-query-builder"),
@@ -5641,6 +5653,135 @@ func Load(db *sql.DB, other dep.Conn) {
         )
         self.assertEqual(
             output.metadata.custom_metrics["go_type_facts"]["files_partly_checked"], 1
+        )
+
+    def test_schema_statements_go_code_runs_build_tables(self):
+        # A migration list written in code: the CREATE TABLE and ALTER TABLE
+        # texts its calls run are replayed in the order they are written,
+        # so a query's columns resolve against the result.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/migrations.go": """package store
+
+import "database/sql"
+
+func Migrate(db *sql.DB) {
+\tdb.Exec(`CREATE TABLE accounts (
+\t\tid INT PRIMARY KEY,
+\t\tname TEXT
+\t)`)
+\tdb.Exec("ALTER TABLE accounts ADD COLUMN tenant INT")
+\tdb.Exec("CREATE TABLE scratch (id INT)")
+\tdb.Exec("DROP TABLE scratch")
+}
+""",
+            "store/store.go": """package store
+
+import "database/sql"
+
+func Load(db *sql.DB) {
+\tdb.Query("SELECT name, tenant FROM accounts")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            sorted(
+                (
+                    r.type,
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties.get("line"),
+                )
+                for r in output.relationships
+                if r.type == "READS_COLUMN"
+                or (
+                    r.type == "DECLARES"
+                    and "::column::" in r.target_match["qualified_name"]
+                )
+            ),
+            [
+                ("DECLARES", "store/migrations.go", "accounts::column::id", 7),
+                ("DECLARES", "store/migrations.go", "accounts::column::name", 8),
+                ("DECLARES", "store/migrations.go", "accounts::column::tenant", 10),
+                ("READS_COLUMN", "Load", "accounts::column::name", 6),
+                ("READS_COLUMN", "Load", "accounts::column::tenant", 6),
+            ],
+        )
+
+    def test_calls_through_a_module_interface_over_sqlx(self):
+        # The module's own interface, which sqlx's DB satisfies: a call
+        # through it runs SQL. One no SQL package type satisfies is not a
+        # SQL call (its text is still SQL written anywhere: sql-text).
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("example.com/app", "github.com/jmoiron/sqlx"),
+            "app/store/store.go": """package store
+
+import (
+\t"context"
+
+\t"github.com/jmoiron/sqlx"
+)
+
+type getter interface {
+\tGetContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error
+}
+
+type cache interface {
+\tGetContext(ctx context.Context, dest interface{}, key string, args ...interface{}) error
+\tFlush()
+}
+
+var _ getter = (*sqlx.DB)(nil)
+
+func Load(ctx context.Context, db getter, c cache) {
+\tvar n int
+\tdb.GetContext(ctx, &n, "SELECT count(*) FROM hours")
+\tc.GetContext(ctx, &n, "SELECT count(*) FROM cached")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Load", "cached", "sql-text"),
+                ("READS", "Load", "hours", "go-sql-types"),
+            ],
+        )
+
+    def test_sprintf_built_sql(self):
+        # fmt.Sprintf of a known format gives the SQL: each verb takes its
+        # argument's text (a constant's printed value), an argument not
+        # known leaves text the code does not fix.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/store.go": """package store
+
+import (
+\t"database/sql"
+\t"fmt"
+)
+
+const usersTable = "users"
+const limit = 10
+
+func Load(db *sql.DB, column string) {
+\tq := fmt.Sprintf("SELECT id FROM %s ul JOIN %s o ON o.user_id = ul.id LIMIT %d", usersTable, "orders", limit)
+\tdb.Query(q)
+\tdb.Query(fmt.Sprintf("DELETE FROM %q WHERE %s = 1", "sessions", column))
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Load", "orders", "go-sql-types"),
+                ("READS", "Load", "users", "go-sql-types"),
+                ("WRITES", "Load", "sessions", "go-sql-types"),
+            ],
         )
 
     def test_generated_files_with_line_directives(self):
