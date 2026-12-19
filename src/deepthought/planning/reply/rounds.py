@@ -129,6 +129,34 @@ _NAMED = (
     "RETURN elementId(n) AS id, (n.name = $name OR n.qualified_name = $name) AS exact "
     "LIMIT 50"
 )
+# Code that loads a value of a type (or of a type holding it) from stored
+# data, where one caller loads it and then hands a value of the type to
+# code that writes stored data: a load-then-save round trip. When the
+# type gains a member, a loader that does not load it makes the save
+# drop it.
+_ROUND_TRIPS = (
+    "UNWIND $types AS tid MATCH (t) WHERE elementId(t) = tid "
+    "AND (t:Struct OR t:Class OR t:Interface OR t:TypeAlias OR t:Type) "
+    "OPTIONAL MATCH (hd)-[:CONTAINS]->(:Symbol)-[:USES_TYPE|SIGNATURE_USES]->(t) "
+    "WITH t, collect(DISTINCT hd) AS hs WITH hs + [t] AS ts "
+    "MATCH (h)-[:CALLS|USES_DEPENDENCY*1..2]->(l0)-[rl:SIGNATURE_USES]->(x) "
+    "WHERE x IN ts AND 'returns' IN rl.roles "
+    "MATCH (h)-[:CALLS*1..2]->(w0)-[rw:SIGNATURE_USES]->(y) "
+    "WHERE y IN ts AND 'takes' IN rw.roles AND w0 <> l0 "
+    "MATCH (w0)-[:CALLS|DISPATCHES_TO*0..3]->()-[:WRITES|WRITES_COLUMN]->(wd) "
+    "WHERE wd:DbTable OR wd:DbColumn "
+    "OPTIONAL MATCH (wt:DbTable)-[:HAS_COLUMN]->(wd) "
+    "WITH ts, h, l0, w0, collect(DISTINCT coalesce(wt, wd)) AS saved "
+    "MATCH (l0)-[:CALLS|DISPATCHES_TO*0..3]->(l)-[rr:SIGNATURE_USES]->(z) "
+    "WHERE z IN ts AND 'returns' IN rr.roles "
+    "AND EXISTS { MATCH (l)-[:READS|READS_COLUMN]->(d) "
+    "WHERE d IN saved OR EXISTS { MATCH (s)-[:HAS_COLUMN]->(d) WHERE s IN saved } } "
+    "AND NOT EXISTS { MATCH (l)-[:WRITES|WRITES_COLUMN]->(d) WHERE d:DbTable OR d:DbColumn } "
+    "AND l.file_path IS NOT NULL "
+    "RETURN elementId(l) AS id, l.name AS name, l.file_path AS file, "
+    "l.start_line AS line, h.name AS via, h.file_path AS via_file, "
+    "w0.name AS saves, [x IN ts WHERE x = z][0].name AS type"
+)
 # Other implementations of the interface method a place implements.
 _SAME_METHOD = (
     "UNWIND $ids AS uid MATCH (i)-[:DISPATCHES_TO]->(u) WHERE elementId(u) = uid "
@@ -338,6 +366,32 @@ async def on_goal_data(service, ids, about, seeds):
         service, _ON_GOAL_DATA, ids=ids, about=sorted(about), seeds=sorted(seeds)
     )
     return {r["pid"] for r in rows}
+
+
+async def round_trips(service, types, seeds):
+    """Loaders a type's new member must reach (``_ROUND_TRIPS``), for the
+    types among ``types`` a step changes the shape of; places a step
+    already changes are left out. Rows ``{id, file, line, name, why}``."""
+    if not types:
+        return []
+    out = {}
+    for r in await _read(service, _ROUND_TRIPS, types=sorted(types)):
+        if (
+            r["id"] in seeds
+            or br._is_test(r["file"])
+            or br._is_test(r["via_file"] or "")
+        ):
+            continue
+        out.setdefault(
+            r["id"],
+            {
+                **r,
+                "why": f"loads {r['type']} that {fmt.short_name(r['via']) or r['via']} "
+                f"then saves through {fmt.short_name(r['saves']) or r['saves']}: "
+                "load the new member too, or the save drops it",
+            },
+        )
+    return list(out.values())
 
 
 # Reply keys that say a change was refused or needs more.
@@ -551,9 +605,14 @@ async def _boundaries(service, step_nodes):
             )
         elif r["contract"]:
             lines.append(f"{r['name']}: served contract changes; its outside callers")
+    served = {}
     for r in await _read(service, _CONTRACT_TYPES, ids=ids):
+        served.setdefault(r["type"], set()).add(r["contract"])
+    for type_, contracts in served.items():
+        names = sorted(contracts)
+        more = f" +{len(names) - 4}" if len(names) > 4 else ""
         lines.append(
-            f"{r['type']}: changes what {r['contract']} takes or answers; "
-            "its outside callers"
+            f"{type_}: changes what {', '.join(names[:4])}{more} take or answer; "
+            "their outside callers"
         )
     return list(dict.fromkeys(lines))

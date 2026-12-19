@@ -271,7 +271,9 @@ _MEMBER_COPIERS = (
     "MATCH (d)-[r:READS_FIELD]->(f) "
     "WHERE d.member_copies IS NOT NULL AND d.repo_url = $repo_url "
     "AND d.snapshot_id = $snapshot_id AND NOT elementId(d) IN $ids "
-    "RETURN elementId(f) AS target, f.qualified_name AS changed, "
+    "OPTIONAL MATCH (rec)-[:CONTAINS]->(f) "
+    "WITH f, d, r, COUNT { MATCH (rec)-[:CONTAINS]->(:Field) } AS fields "
+    "RETURN elementId(f) AS target, f.qualified_name AS changed, fields, "
     "elementId(d) AS dependent, 'COPIES_MEMBERS' AS type, r.line AS line, "
     "r.evidence_type AS evidence, r.rule_id AS rule, null AS via, "
     "d.member_copies AS copies, last(split(f.name, '.')) AS member, "
@@ -304,7 +306,12 @@ def member_copiers(rows):
                 and first <= r["line"] <= last
                 and (r["member"] or "").lower() in named
             ]
-            if len({r["member"] for r in inside}) >= 2:
+            # A literal naming a few of a large record's members builds
+            # something else from them (a reply, a summary): a copy names
+            # at least half of them.
+            copied = len({r["member"] for r in inside})
+            fields = max((r.get("fields") or 0) for r in reads)
+            if copied >= 2 and copied * 2 >= fields:
                 kept.append({**inside[0], "line": first, "names": sorted(named)})
                 break
     return kept

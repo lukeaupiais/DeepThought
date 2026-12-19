@@ -675,11 +675,29 @@ async def _refresh_siblings(plan):
             if r["kind"] in ("forced", "member") and isinstance(r.get("node"), str)
         }
     )
+    # A type that gains or changes members: code loading it for a later
+    # save must load them too.
+    shaped = {
+        state["root"].get("id")
+        for state in session["edits"].values()
+        if state["root"].get("id")
+        and (
+            state["edit"]["op"] in ("add", "change_signature")
+            or state["edit"].get("aspect") == "signature"
+            or state["edit"].get("parts")
+        )
+    }
+    shaped |= {
+        n
+        for state in session["edits"].values()
+        if state["edit"]["op"] == "add"
+        for n in state.get("seeds") or ()
+    }
     adds = await _added_uses(plan, session)
     key = "|".join(
         [
             plan["snapshot_id"],
-            *(",".join(sorted(x)) for x in (seeds, about, held, adds)),
+            *(",".join(sorted(x)) for x in (seeds, about, held, adds, shaped)),
         ]
     )
     if prior.get("key") == key:
@@ -733,6 +751,10 @@ async def _refresh_siblings(plan):
         except Exception:  # noqa: BLE001, S110 - an addition to the plan, never a failure
             pass
         found += pattern
+    try:
+        found += await rounds.round_trips(plan["service"], shaped, set(seeds))
+    except Exception:  # noqa: BLE001, S110 - an addition to the plan, never a failure
+        pass
     seen = set()
     found = [r for r in found if not (r["id"] in seen or seen.add(r["id"]))]
     plan["siblings"] = {
