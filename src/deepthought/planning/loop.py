@@ -7882,10 +7882,9 @@ def _about_lookup(record):
     """Resolve a subject the goal is about to element ids."""
 
     async def lookup(subject):
-        _, ids = await ov.lookup(
-            record["service"], subject, record["repo_url"], record["snapshot_id"]
+        return await rounds.named(
+            record["service"], record["repo_url"], record["snapshot_id"], subject
         )
-        return list(ids or ())
 
     return lookup
 
@@ -8877,17 +8876,27 @@ async def round_text(service, plan_id, reply):
     if "picture" in reply or not _steps(record):
         lines = [f"GOAL  {record.get('title') or ''}"]
         lines += reply.get("picture") or []
-        for key in ("not_added", "refused", "error"):
-            if reply.get(key):
-                lines.append(f"REFUSED  {str(reply[key])[:600]}")
+        lines += rounds.refusals(reply)
         lines += ["", _FIRST_STEP]
     else:
         await _refresh_siblings(record)
+        reached, decided = _reached(record), _decisions(record)
+        blocking, _ = _questions(reached, decided)
+        # Places a step provably breaks are shown as MUST CHANGE.
+        blocking = [
+            (text, anchors)
+            for text, anchors in blocking
+            if not any(
+                (reached.get(a) or {}).get("kind") in ("forced", "member")
+                for a in anchors
+            )
+        ]
         lines = await rounds.render(
             record,
             reply,
-            reached=_reached(record),
-            decisions=_decisions(record),
+            reached=reached,
+            decisions=decided,
+            blocking=blocking,
             steps=_steps(record),
             step_nodes=_step_nodes(record),
         )
