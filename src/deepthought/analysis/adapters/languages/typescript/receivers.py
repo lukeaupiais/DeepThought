@@ -115,8 +115,11 @@ def _positions(items):
 
 def _run(root, request, environ, timeout):
     node, typescript = locate_typescript(environ)
+    from deepthought.analysis.tools.scip.indexers import typescript_environment
+
     completed = run_node(
         [node, str(_HELPER), typescript],
+        env=typescript_environment(),
         input=json.dumps({"root": str(root), **request}),
         capture_output=True,
         text=True,

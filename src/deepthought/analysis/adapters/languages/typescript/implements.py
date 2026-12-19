@@ -68,8 +68,11 @@ def implemented_members(root, files, environ=None, timeout=1800, conversions=())
         return []
     node, typescript = locate_typescript(environ)
     root = Path(root).resolve()
+    from deepthought.analysis.tools.scip.indexers import typescript_environment
+
     completed = run_node(
         [node, str(_HELPER), typescript],
+        env=typescript_environment(),
         input=json.dumps(
             {
                 "root": str(root),
