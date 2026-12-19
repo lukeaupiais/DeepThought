@@ -34,10 +34,9 @@ the depth or size limit cut the walk.
 """
 
 import asyncio
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import contextlib
 import contextvars
-import copy
 import math
 import json
 import re
@@ -1253,10 +1252,21 @@ async def _memo_rows(tx, memo, query, parameters, name, others, form):
                 if key in seen:
                     continue
                 seen.add(key)
-            out.append(copy.deepcopy(row))
+            out.append(_fresh(row))
     if form["order"]:
         out.sort(key=lambda row: tuple(_order_key(row, k) for k in form["order"]))
     return out
+
+
+def _fresh(value):
+    """A copy of a kept row a caller may change: its dicts and lists are
+    new, its values (strings, numbers, the database's temporal types) are
+    shared, as nothing changes them in place."""
+    if type(value) is dict:
+        return {k: _fresh(v) for k, v in value.items()}
+    if type(value) is list:
+        return [_fresh(v) for v in value]
+    return value
 
 
 def _order_key(row, key):
@@ -1670,33 +1680,64 @@ _STORED_TYPES = (
     "OR startNode(r).start_line IS NULL OR r.line = startNode(r).start_line))) "
     "RETURN DISTINCT elementId(t) AS id"
 )
-# ``_STORED_TYPES`` of the snapshots read lately, by their complete
+# Facts read once per snapshot (``snapshot_cached``), by their complete
 # marker's node and content hash: a complete snapshot never changes, and a
 # snapshot deleted and written again gets a new marker node.
-_STORED_CACHE = {}
-_STORED_CACHED = 8
+_SNAPSHOT_CACHE = OrderedDict()
+_SNAPSHOT_CACHED = 32
+
+
+async def snapshot_cached(tx, repo_url, snapshot_id, name, read):
+    """``await read()`` for a complete snapshot, read once and kept: a
+    question asking about every declaration (or every unlinked call) of a
+    snapshot answers the same until the snapshot is written again. Reads
+    started at once share one read. A snapshot not marked complete is read
+    every time."""
+    marker = await _rows(
+        tx,
+        "MATCH (s:AnalysisSnapshot {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id, status: 'complete'}) "
+        "RETURN elementId(s) AS id, s.content_hash AS hash",
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    if len(marker) != 1:
+        return await read()
+    key = (repo_url, snapshot_id, marker[0]["id"], marker[0]["hash"], name)
+    held = _SNAPSHOT_CACHE.get(key)
+    if held is not None:
+        try:
+            return await asyncio.shield(held)
+        except asyncio.CancelledError:
+            if not held.done():
+                raise
+        except Exception:  # noqa: BLE001 - the read that failed was another's
+            pass
+        # The question that started the read failed (its transaction
+        # closed): this one reads on its own.
+        return await read()
+    held = asyncio.get_running_loop().create_task(read())
+    _SNAPSHOT_CACHE[key] = held
+    while len(_SNAPSHOT_CACHE) > _SNAPSHOT_CACHED:
+        _SNAPSHOT_CACHE.popitem(last=False)
+    try:
+        return await held
+    except BaseException:
+        # A failed read is not kept: the next question reads again.
+        if _SNAPSHOT_CACHE.get(key) is held:
+            _SNAPSHOT_CACHE.pop(key, None)
+        raise
 
 
 async def _stored_types(tx, repo_url, snapshot_id):
     """The ids of ``_STORED_TYPES`` in a snapshot, read once per snapshot:
     the query scans every declaration of it."""
     scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
-    marker = await _rows(
-        tx,
-        "MATCH (s:AnalysisSnapshot {repo_url: $repo_url, "
-        "snapshot_id: $snapshot_id, status: 'complete'}) "
-        "RETURN elementId(s) AS id, s.content_hash AS hash",
-        **scope,
-    )
-    if len(marker) != 1:
-        return {row["id"] for row in await _rows(tx, _STORED_TYPES, **scope)}
-    key = (repo_url, snapshot_id, marker[0]["id"], marker[0]["hash"])
-    if key not in _STORED_CACHE:
-        found = frozenset(row["id"] for row in await _rows(tx, _STORED_TYPES, **scope))
-        while len(_STORED_CACHE) >= _STORED_CACHED:
-            _STORED_CACHE.pop(next(iter(_STORED_CACHE)))
-        _STORED_CACHE[key] = found
-    return _STORED_CACHE[key]
+
+    async def read():
+        return frozenset(row["id"] for row in await _rows(tx, _STORED_TYPES, **scope))
+
+    return await snapshot_cached(tx, repo_url, snapshot_id, "stored types", read)
 
 
 # How many calls down a stopped service's outputs are looked for, and how
