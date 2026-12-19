@@ -486,14 +486,52 @@ class BelongsInTest(unittest.TestCase):
                         "siblings": ["workers/observer"],
                     }
                 ]
-            if query == suspects._ROUTE_LISTS:
+            if query == suspects._ROUTE_LISTINGS:
                 return [
                     {
                         "file": "web/server.js",
                         "line": 7,
-                        "siblings": ["/api/v1/client/{id}", "/health"],
-                        "entries": [r"^\/api\/v[12]\/client\/"],
-                    }
+                        "members": [
+                            {
+                                "id": "a",
+                                "path": "/api/v1/client/{id}",
+                                "service": None,
+                                "entry": r"^\/api\/v[12]\/client\/",
+                            },
+                            {
+                                "id": "b",
+                                "path": "/health",
+                                "service": None,
+                                "entry": None,
+                            },
+                            # Another service's route is no sibling.
+                            {
+                                "id": "c",
+                                "path": "/api/v2/other",
+                                "service": "billing",
+                                "entry": None,
+                            },
+                        ],
+                    },
+                    # A list already naming the route leaves nothing out.
+                    {
+                        "file": "web/other.js",
+                        "line": 3,
+                        "members": [
+                            {
+                                "id": "r",
+                                "path": "/api/v3/hooks/{t}",
+                                "service": None,
+                                "entry": None,
+                            },
+                            {
+                                "id": "a",
+                                "path": "/api/v1/client/{id}",
+                                "service": None,
+                                "entry": None,
+                            },
+                        ],
+                    },
                 ]
             return [
                 {
@@ -510,6 +548,8 @@ class BelongsInTest(unittest.TestCase):
         self.assertEqual(out[0]["subject"], "workers/socket")
         # Only routes that share the first path segment are siblings.
         self.assertEqual(out[1]["siblings"], ["/api/v1/client/{id}"])
+        self.assertEqual(out[1]["entries"], [r"^\/api\/v[12]\/client\/"])
+        self.assertEqual(len(out), 3)
         self.assertEqual(out[2]["siblings"], ["APP_KEY", "APP_URL"])
         text = suspects.belongs_in_lines(out, more)
         self.assertEqual(

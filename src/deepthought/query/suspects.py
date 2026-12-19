@@ -203,15 +203,44 @@ _LIST_REACHED = (
     "RETURN elementId(n) AS id, n:HttpRoute AS route, "
     "coalesce(n.path, n.name) AS name, n.service AS service"
 )
-_ROUTE_LISTS = (
-    "MATCH (r) WHERE elementId(r) = $id "
+# Every list of routes, read once per question whatever number of routes
+# it is asked about: each route's lists are the ones naming routes of its
+# service but not it.
+_ROUTE_LISTINGS = (
     "MATCH (l:Listing {repo_url: $repo_url, snapshot_id: $snapshot_id, "
     "kind: 'route'})-[e:LISTS]->(s:HttpRoute) "
-    "WHERE s <> r AND NOT (l)-[:LISTS]->(r) "
-    "AND coalesce(s.service, '') = coalesce(r.service, '') "
     "RETURN l.file_path AS file, l.line AS line, "
-    "collect(DISTINCT s.path) AS siblings, collect(DISTINCT e.entry) AS entries"
+    "collect({id: elementId(s), path: s.path, service: s.service, "
+    "entry: e.entry}) AS members"
 )
+
+
+def _route_lists(route, listings):
+    """The lists naming other routes of ``route``'s service but not it."""
+    service = route.get("service") or ""
+    out = []
+    for listing in listings:
+        members = listing["members"]
+        if any(m["id"] == route["id"] for m in members):
+            continue
+        same = [m for m in members if (m["service"] or "") == service]
+        if not same:
+            continue
+        out.append(
+            {
+                "file": listing["file"],
+                "line": listing["line"],
+                "siblings": list(
+                    dict.fromkeys(m["path"] for m in same if m["path"] is not None)
+                ),
+                "entries": list(
+                    dict.fromkeys(m["entry"] for m in same if m["entry"] is not None)
+                ),
+            }
+        )
+    return out
+
+
 _VARIABLE_LISTS = (
     "MATCH (v) WHERE elementId(v) = $id "
     "MATCH ()-[read:READS_ENV]->(v) "
@@ -263,18 +292,16 @@ async def belongs_in(tx, ids, repo_url, snapshot_id, rows=None, limit=LIST_LIMIT
     how many more."""
     run = rows or _rows
     found = {}
+    listings = None
     for row in await run(tx, _LIST_REACHED, ids=sorted(ids)):
         if row["route"]:
             first = _first_segment(row["name"])
             if first is None:
                 continue
-            listed = await run(
-                tx,
-                _ROUTE_LISTS,
-                id=row["id"],
-                repo_url=repo_url,
-                snapshot_id=snapshot_id,
-            )
+            if listings is None:
+                listings = await run(
+                    tx, _ROUTE_LISTINGS, repo_url=repo_url, snapshot_id=snapshot_id
+                )
             listed = [
                 {
                     **r,
@@ -282,7 +309,7 @@ async def belongs_in(tx, ids, repo_url, snapshot_id, rows=None, limit=LIST_LIMIT
                         s for s in r["siblings"] if _first_segment(s) == first
                     ),
                 }
-                for r in listed
+                for r in _route_lists(row, listings)
             ]
         else:
             listed = await run(
