@@ -4142,10 +4142,18 @@ class DataContractTool(AnalysisTool):
             call = named_row_calls.get((item.file, item.line, item.column))
             if call is None:
                 return
+            # The destination is the struct argument nearest before the SQL
+            # (sqlx.Get(store, &dest, query) passes a module type first).
+            query = next(
+                (i for i, t in enumerate(call.texts[:4]) if t is not None),
+                len(call.types),
+            )
             kind = next(
                 (
                     t
-                    for t, interface in zip(call.types[:4], call.interfaces[:4])
+                    for t, interface in reversed(
+                        list(zip(call.types[:query], call.interfaces[:query]))
+                    )
                     if t in go_models and not interface
                 ),
                 None,
