@@ -6761,7 +6761,7 @@ def _owner_at(definitions, file, line, column):
     return best[1] if best else None
 
 
-def go_sql_from_facts(calls, definitions, text_params=None):
+def go_sql_from_facts(calls, definitions, text_params=None, built=()):
     """SQL uses of Go calls the type checker resolved (``go_facts``): a
     method of GO_SQL_METHODS declared in a Go SQL package, or returning one
     of its types (an interface such as sqlc's DBTX), passed SQL text that
@@ -6769,17 +6769,39 @@ def go_sql_from_facts(calls, definitions, text_params=None):
     may hold there, one per path; the call may run any of them. SQL passed
     as a parameter of the module's function or method holding the call
     (a helper such as ``fetch(ctx, query)``) is the text each of its calls
-    passes there, where gofacts knows it (``text_params``)."""
+    passes there, where gofacts knows it (``text_params``). SQL a query
+    builder built (``built``, go_builder_statements) is the text of the
+    last statement assigned to the variable above the call."""
+    held = defaultdict(list)
+    for statement in built:
+        for ref, line in statement.texts:
+            held[(statement.file, ref)].append((line, statement.statement.text))
     uses = []
     for call in calls:
         if call.method not in GO_SQL_METHODS or not (
             _sql_package(call.declared) or any(map(_sql_package, call.results))
         ):
             continue
-        texts = next((t for t in call.texts[:3] if t is not None), None)
+        # A package function takes the database first (sqlx's
+        # GetContext(ctx, db, &dest, query)): one argument further.
+        first = 3 if call.receiver else 4
+        texts = next((t for t in call.texts[:first] if t is not None), None)
+        if texts is None and held:
+            assigned = next(
+                (
+                    held[(call.file, r)]
+                    for r in call.refs[:first]
+                    if r is not None and (call.file, r) in held
+                ),
+                (),
+            )
+            above = [(line, text) for line, text in assigned if line <= call.line]
+            if above:
+                texts = (max(above)[1],)
         if texts is None and text_params:
             passed = next(
-                (text_params[r] for r in call.refs[:3] if r in text_params), None
+                (text_params[r] for r in call.refs[:first] if r in text_params),
+                None,
             )
             if passed:
                 texts = tuple(
@@ -6828,6 +6850,37 @@ def go_sql_from_facts(calls, definitions, text_params=None):
             )
         )
     return uses
+
+
+# sqlx's methods that fill a destination struct (or slice of structs) from a
+# query's rows by output name: Get, Select and their Context forms.
+GO_NAMED_ROW_METHODS = {"Get", "GetContext", "Select", "SelectContext"}
+_GO_DB_TAG = re.compile(r'(?:^|\s)db:"([^"]*)"')
+
+
+def go_named_fields(models, kind, seen=()):
+    """{output name: (model, field)} of the struct ``kind`` (import path,
+    name) as sqlx's mapper reads it: each exported field under the name
+    its db tag gives, else its name in lower case; a field tagged ``-``
+    is skipped, and an embedded struct with no tag name holds its fields at
+    the same level (the outer struct's own fields first)."""
+    model = models.get(kind)
+    if model is None or kind in seen:
+        return {}
+    own, inner = {}, {}
+    for field in model.fields:
+        tag = _GO_DB_TAG.search(field.tag or "")
+        name = tag.group(1).split(",")[0] if tag else ""
+        if name == "-":
+            continue
+        if field.embedded and not name:
+            for key, value in go_named_fields(
+                models, field.type, (*seen, kind)
+            ).items():
+                inner.setdefault(key, value)
+        elif field.name[:1].isupper():
+            own.setdefault(name or field.name.lower(), (model, field))
+    return {**inner, **own}
 
 
 def go_row_scans(calls):
@@ -7052,6 +7105,186 @@ def go_query_builder_from_facts(calls, definitions, shaped=(), wrapped=()):
             )
         )
     return uses
+
+
+# Clauses of a query builder that name the statement's columns: the select
+# list (or, on a writing statement, the inserted columns), assignments (a
+# column and its value, a raw ``col = expr`` or a map of columns) and
+# conditions (raw SQL, or a map of columns compared with values). They are
+# named for the SQL clause they write, as the builders name them.
+_BUILDER_COLUMNS = {"Select", "SelectMore", "Columns", "Column", "Cols"}
+_BUILDER_ASSIGNMENTS = {"Set", "SetMore", "SetMap", "Assign"}
+_BUILDER_CONDITIONS = {"Where", "Having"}
+
+
+@dataclass(frozen=True)
+class BuilderStatement:
+    """The SQL a Go query builder's calls build together, written out for
+    its columns, and the variables the built text is assigned to."""
+
+    file: str
+    owner_id: str | None
+    line: int
+    column: int
+    statement: Statement
+    texts: tuple  # ((variable reference, line), ...)
+
+
+def go_builder_statements(calls, definitions, shaped=()):
+    """The statements Go query builder calls build (see
+    go_query_builder_from_facts for the calls), written out as SQL so its
+    columns are read like any statement's. The calls of one statement are
+    tied by the type checker's references: a call on the builder another
+    call returned or a variable holds (``sb.Select(...)``, ``sb.From(...)``,
+    ``sq.Select(...).From(...)``). Its tables are the table clauses'; its
+    columns the arguments of the clauses that name them
+    (``_BUILDER_COLUMNS``, ``_BUILDER_ASSIGNMENTS``,
+    ``_BUILDER_CONDITIONS``) whose text gofacts computes, or the constant
+    keys of a map literal; anything the code does not fix is left out. A
+    statement with no column, mixed kinds of statement or a table the code
+    does not fix is not written."""
+    builder = [c for c in calls if _query_builder_package(c.declared, shaped)]
+    parent = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def own(kind):
+        return kind is not None and _query_builder_package(kind[0], shaped)
+
+    def holds_builder(call):
+        # A package function starts a statement; a method returning one of
+        # the builder's types goes on with it (Where returns the builder,
+        # Build returns the text).
+        return not call.result_types or own(call.result_types[0])
+
+    for call in builder:
+        refs = [call.reference, call.operand]
+        if holds_builder(call):
+            refs.append(call.assigned)
+        refs = [r for r in refs if r is not None]
+        for r in refs[1:]:
+            parent[find(r)] = find(refs[0])
+    groups = defaultdict(list)
+    for call in builder:
+        key = call.reference or call.operand
+        if key is not None:
+            groups[(call.file, find(key))].append(call)
+
+    def strings(call, index):
+        """The texts an argument may be: each path's text, a string
+        slice's elements, else a map literal's constant keys."""
+        if index < len(call.texts) and call.texts[index]:
+            return list(call.texts[index]), False
+        value = call.values[index] if index < len(call.values) else None
+        if value is not None and value.strings:
+            return [s for s in value.strings if s], False
+        entries = call.entries[index] if index < len(call.entries) else None
+        return [e[0] for e in entries or () if e[0]], True
+
+    statements = []
+    for (file, _), members in groups.items():
+        members.sort(key=lambda c: (c.line, c.column))
+        kinds, tables, joins = set(), [], []
+        columns, assignments, conditions = [], [], []
+        fixed = True
+        for call in members:
+            receiver = call.receiver[1] if call.receiver else ""
+            writes = _builder_writes(call.method, receiver)
+            texts = [
+                (i, t)
+                for i, kind in enumerate(call.types or (None,) * len(call.texts))
+                if not own(kind)
+                for t in [strings(call, i)]
+                if t[0] and not t[1]
+            ]
+            if writes is not None:
+                if not texts or len(texts[0][1][0]) != 1:
+                    fixed = False
+                    continue
+                table = texts[0][1][0][0]
+                if writes:
+                    named = call.method + receiver
+                    kinds.add(
+                        next(
+                            (k for k in _WRITING_STATEMENTS if k in named),
+                            "Insert" if call.method == "Into" else None,
+                        )
+                    )
+                    tables.append(table)
+                elif call.method == "From" and not joins:
+                    tables.append(table)
+                else:
+                    on = [t for _, (ts, _) in texts[1:] for t in ts]
+                    joins.append(
+                        table
+                        + (" ON " + " AND ".join(f"({t})" for t in on) if on else "")
+                    )
+                continue
+            for index in range(len(call.texts)):
+                values, keys = strings(call, index)
+                if call.method in _BUILDER_COLUMNS and not keys:
+                    columns.extend(values)
+                elif call.method in _BUILDER_ASSIGNMENTS:
+                    if keys:
+                        assignments.extend(f"{k} = ?" for k in values)
+                    elif index == 0:
+                        assignments.extend(
+                            v if "=" in v else f"{v} = ?" for v in values
+                        )
+                elif call.method in _BUILDER_CONDITIONS:
+                    conditions.extend(f"{v} = ?" if keys else v for v in values)
+        kinds.discard(None)
+        if not fixed or len(kinds) > 1 or not tables:
+            continue
+        kind = next(iter(kinds), "Select")
+        where = (
+            " WHERE " + " AND ".join(f"({c})" for c in dict.fromkeys(conditions))
+            if conditions
+            else ""
+        )
+        columns = list(dict.fromkeys(columns))
+        if kind == "Select" and columns:
+            text = (
+                f"SELECT {', '.join(columns)} FROM {', '.join(tables)}"
+                + "".join(f" JOIN {j}" for j in joins)
+                + where
+            )
+        elif kind == "Update" and assignments and len(tables) == 1:
+            text = f"UPDATE {tables[0]} SET {', '.join(assignments)}{where}"
+        elif kind in ("Insert", "Replace") and columns and len(tables) == 1:
+            text = (
+                f"INSERT INTO {tables[0]} ({', '.join(columns)}) "
+                f"VALUES ({', '.join('?' * len(columns))})"
+            )
+        elif kind == "Delete" and conditions and len(tables) == 1:
+            text = f"DELETE FROM {tables[0]}{where}"
+        else:
+            continue
+        if PLACEHOLDER in text:
+            continue
+        statement = statement_tables(text)
+        if statement.reader != "sqlglot":
+            continue
+        first = members[0]
+        statements.append(
+            BuilderStatement(
+                file,
+                _owner_at(definitions, file, first.line, first.column),
+                first.line,
+                first.column,
+                statement,
+                tuple(
+                    (c.assigned, c.line)
+                    for c in members
+                    if c.assigned is not None and not holds_builder(c)
+                ),
+            )
+        )
+    return statements
 
 
 # Ruby on Rails: ActiveRecord models and db/schema.rb -------------------------
