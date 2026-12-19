@@ -3510,6 +3510,54 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             answer = await plan_loop.edit_plan(self.service, plan=plan, steps=[step])
         self.assertNotIn("not_added", answer)
 
+    async def test_a_change_answers_at_once_and_lands_in_the_next_answer(self):
+        plan, names = await self.open()
+        real = plan_session._read_edit
+
+        async def slow(service, edit, repo_url, snapshot_id, timeout):
+            await asyncio.sleep(1)
+            return await real(service, edit, repo_url, snapshot_id, timeout)
+
+        step = {
+            "op": "change_signature",
+            "target": names["helper"],
+            "callers": "change",
+            "reason": BREAK,
+        }
+        with (
+            mock.patch.object(plan_session, "_read_edit", slow),
+            mock.patch.object(plan_loop, "ANSWER_WAIT", 0.1),
+        ):
+            answer = await plan_loop.edit_plan_soon(
+                self.service, plan=plan, steps=[step]
+            )
+            self.assertEqual(answer["reading"], 1, answer)
+            self.assertIn("recorded in the background", answer["says"])
+            # A second change is recorded after the first.
+            again = await plan_loop.edit_plan_soon(
+                self.service,
+                plan=plan,
+                steps=[{"op": "change_behaviour", "target": names["use"]}],
+            )
+            self.assertEqual(again["reading"], 2, again)
+            checked = await plan_loop.check_plan_soon(self.service, plan)
+        self.assertNotIn("reading", checked)
+        self.assertEqual(len(checked["landed"]), 2, checked)
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertEqual(
+            [s["target"] for s in exported["steps"]],
+            [names["helper"], names["use"]],
+        )
+        # Said once: the next answer carries nothing landed.
+        checked = await plan_loop.check_plan_soon(self.service, plan)
+        self.assertNotIn("landed", checked)
+        # A change recorded within the wait answers as it always did.
+        answer = await plan_loop.edit_plan_soon(
+            self.service, plan=plan, remove_step="e2"
+        )
+        self.assertNotIn("reading", answer)
+        self.assertNotIn("landed", answer)
+
     async def test_a_file_step_reaches_from_the_declarations_it_names(self):
         plan, names = await self.open()
         # Naming only the file says nothing about what in it changes: the
