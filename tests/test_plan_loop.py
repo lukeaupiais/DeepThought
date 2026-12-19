@@ -2154,6 +2154,84 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("reading rows by notes.account_id", report["skips_check"][0])
         self.assertIn("skips_check", report["green"])
 
+    async def test_a_check_added_on_rows_asks_about_writes_of_rows_pointing_at_them(
+        self,
+    ):
+        # A route adds a note under the account a request names, never
+        # loading the account: the check a step adds there does not run.
+        # A script adding notes under an account its own code picks is no
+        # input from outside.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE accounts (id int PRIMARY KEY, "
+                "email text);\n"
+                "CREATE TABLE notes (id int PRIMARY KEY, body text, "
+                "account_id int REFERENCES accounts(id));\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def load(conn, key):\n"
+                "    return conn.execute(\n"
+                '        "SELECT id, email FROM accounts WHERE id = ?", (key,)\n'
+                "    ).fetchone()\n"
+                "\n"
+                '@app.get("/account")\n'
+                "def show(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    return {'account': load(conn, key)}\n"
+                "\n"
+                "def add_note(conn, owner, body):\n"
+                "    conn.execute(\n"
+                '        "INSERT INTO notes (body, account_id) VALUES (?, ?)", (body, owner)\n'
+                "    )\n"
+                "\n"
+                '@app.post("/notes")\n'
+                "def post_note(key: int, body: str):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    add_note(conn, key, body)\n"
+                "    return {}\n",
+                "app/seed.py": "import sqlite3\n"
+                "from app.api import add_note\n"
+                "\n"
+                "def seed():\n"
+                '    add_note(sqlite3.connect("shop.db"), 1, "welcome")\n',
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Check view access before loading an account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["load"],
+                    "exactly": [{"kind": "failure", "why": "refuses other users"}],
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("skips_check") or ())
+        self.assertIn("input from POST /notes reaches add_note", asked)
+        self.assertIn("reading or writing rows by notes.account_id", asked)
+        self.assertIn("post_note", asked)
+        self.assertNotIn("seed", asked)
+
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
         # Two routes hand what a request carries to a check, then store it;
         # a third stores without it. A step changes the check and says
