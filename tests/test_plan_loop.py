@@ -5625,6 +5625,44 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("with no without", report["green"], report["green"])
 
+        # A parameter whose type now also takes a type the plan adds: the
+        # code takes what that type carries, and no caller gives it yet.
+        plan = await opened()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["build"],
+                    "signature": "def build(query: str, deps: Deps | LinkedDeps) -> str",
+                    "uses": [],
+                    "without": "builds the query from the zone alone",
+                },
+                {"op": "add", "target": "deps.py", "name": "LinkedDeps", "uses": []},
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = " ".join(report.get("no_input") or [])
+        self.assertIn("pass no LinkedDeps", asked, report)
+        self.assertIn("web_view", asked, report)
+        # Taking nothing more (a value of no type, a language type) asks none.
+        plan = await opened()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["build"],
+                    "signature": "def build(query: str, deps: Deps | None) -> str",
+                    "uses": [],
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("no_input", report, report.get("no_input"))
+
     async def test_a_function_is_one_place_and_tests_that_run_it_are_apart(self):
         # A function reached on several lines is one place to decide, and a
         # test that only runs the changed code is listed with the tests,

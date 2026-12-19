@@ -163,6 +163,46 @@ def _go_result(result):
     return ",".join(_norm(t or "") for t in types)
 
 
+def _takes_more(pa, pb, prefix, go):
+    """Whether each parameter of ``pb`` takes what the one at its place in
+    ``pa`` took, and some take more: same names and count, each type the
+    same or a union (``A | B``, ``Union[A, B]``, ``Optional[A]``) holding
+    every alternative the old type had. Callers passing what they pass
+    today still fit."""
+    if go or len(pa) != len(pb):
+        return False
+    old_names = [p.split(":", 1)[0].strip() for p in pa]
+    new_names = [p.split(":", 1)[0].strip() for p in pb]
+    if old_names != new_names:
+        return False
+    old_types = _param_types(pa, go)
+    new_types = _param_types(pb, go)
+    wider = False
+    for (old, _), (new, _) in zip(old_types, new_types):
+        if old == new:
+            continue
+        if not old or not new:
+            return False
+        before, after = _alternatives(old), _alternatives(new)
+        if not before <= after:
+            return False
+        wider = True
+    return wider
+
+
+def _alternatives(written):
+    """The alternatives a written type allows: its top-level ``|`` parts,
+    or the arguments of ``Union[...]`` / ``Optional[...]``."""
+    text = written.strip()
+    found = re.fullmatch(r"(?:typing\.)?(Union|Optional)\[(.*)\]", text)
+    if found:
+        parts = set(_norm(x) for x in _split_top(found.group(2)))
+        if found.group(1) == "Optional":
+            parts.add("None")
+        return parts
+    return {_norm(x) for x in _split_top(text, "|")}
+
+
 def _without_default(param):
     """A parameter with its default value left out (the default kept as a
     mark): callers that leave it out still may."""
@@ -214,6 +254,8 @@ def compare(old, new):
         return "compatible", "only default values changed"
     if pb[: len(pa)] == pa and all(_optional(p) for p in pb[len(pa) :]):
         return "compatible", "only parameters callers may leave out were added"
+    if _takes_more(pa, pb, a[0], go):
+        return "compatible", "parameter types only take more (each takes what it took)"
     return "changed", f"parameters ({', '.join(pa)}) -> ({', '.join(pb)})"
 
 
@@ -337,8 +379,7 @@ def _body(header):
                 depth += 1
             elif header[i] in _CLOSE and not (
                 # The ``>`` of an arrow (``=>``, ``->``) closes nothing.
-                header[i] == ">"
-                and header[i - 1] in "=-"
+                header[i] == ">" and header[i - 1] in "=-"
             ):
                 depth -= 1
                 if depth == 0:
