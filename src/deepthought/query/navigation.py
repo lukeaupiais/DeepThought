@@ -189,11 +189,17 @@ _CODE = (
 # A bare name declared in more places than this lists them instead of
 # printing each one's code.
 CODE_SHOWN = 3
+# A declaration longer than this is shown this many lines at a time: around
+# the line asked for, else from its start (a reply over a client's output
+# limit is cut in the middle, and the agent asks again for the same text).
+CODE_LINES = 200
 
 
-def code_text(subject, rows):
+def code_text(subject, rows, at=None):
     """Each declaration ``subject`` names: ``file:start-end kind name`` then
-    its code, one numbered line each, as ``nl``/``sed -n`` would print it."""
+    its code, one numbered line each, as ``nl``/``sed -n`` would print it.
+    Of a declaration over ``CODE_LINES`` lines, the ``CODE_LINES`` around
+    line ``at`` (or its first), with how to ask for others."""
     rows = [r for r in rows if r.get("code")]
     if not rows:
         return (
@@ -218,7 +224,20 @@ def code_text(subject, rows):
         span = f"{r['line']}-{r['end']}" if r.get("end") else str(r["line"])
         kind = f"{r['kind']} " if r.get("kind") else ""
         out.append(f"{r['file']}:{span} {kind}{r['name']}")
-        out += [f"{start + i}\t{text}" for i, text in enumerate(lines)]
+        first = 0
+        if len(lines) > CODE_LINES:
+            if isinstance(at, int) and at > start:
+                first = max(
+                    0, min(at - start - CODE_LINES // 2, len(lines) - CODE_LINES)
+                )
+            last = first + CODE_LINES
+            out.append(
+                f"{len(lines)} lines; showing {start + first}-{start + last - 1}. "
+                f"For others, code={r['file']}:N shows the {CODE_LINES} around "
+                "line N."
+            )
+            lines = lines[first:last]
+        out += [f"{start + first + i}\t{text}" for i, text in enumerate(lines)]
     return "\n".join(out)
 
 
@@ -265,4 +284,4 @@ async def code(service, repo_url, snapshot_id, subject):
     rows, _ = await _rows(
         service, query, repo_url=repo_url, snapshot_id=snapshot_id, **params
     )
-    return code_text(subject, rows)
+    return code_text(subject, rows, at if file is not None else None)
