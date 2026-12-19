@@ -4,6 +4,10 @@
 header and how many places outside the file use it (instead of grepping the
 file for ``def``/``func``/``class`` lines and reading ranges).
 
+``code(subject)``: the code of one declaration, with its line numbers
+(instead of printing a range of a file to find where the declaration starts
+and ends).
+
 ``users(subject)``: every place outside the declaration itself that uses it
 (or, for a type, any of its members), each with the line of code where the use
 happens (instead of
@@ -176,6 +180,48 @@ def users_text(subject, rows, truncated=False):
     return "\n".join(out)
 
 
+_CODE = (
+    "RETURN t.name AS name, t.kind AS kind, t.file_path AS file, "
+    "t.start_line AS line, t.end_line AS end, "
+    "coalesce(t.source_start_line, t.start_line) AS code_start, "
+    "t.source_code AS code ORDER BY file, line"
+)
+# A bare name declared in more places than this lists them instead of
+# printing each one's code.
+CODE_SHOWN = 3
+
+
+def code_text(subject, rows):
+    """Each declaration ``subject`` names: ``file:start-end kind name`` then
+    its code, one numbered line each, as ``nl``/``sed -n`` would print it."""
+    rows = [r for r in rows if r.get("code")]
+    if not rows:
+        return (
+            f"{subject}: the graph holds no code for it. Give file:line of the "
+            "declaration (as outline lists it), or a name it declares."
+        )
+    if len(rows) > CODE_SHOWN:
+        listed = "\n".join(
+            f"{r['file']}:{r['line']} {r.get('kind') or ''} {r['name']}".replace(
+                "  ", " "
+            )
+            for r in rows
+        )
+        return (
+            f"{subject} names {len(rows)} declarations; give code=file:line of "
+            f"one:\n{listed}"
+        )
+    out = []
+    for r in rows:
+        start = r.get("code_start") or r["line"]
+        lines = r["code"].split("\n")
+        span = f"{r['line']}-{r['end']}" if r.get("end") else str(r["line"])
+        kind = f"{r['kind']} " if r.get("kind") else ""
+        out.append(f"{r['file']}:{span} {kind}{r['name']}")
+        out += [f"{start + i}\t{text}" for i, text in enumerate(lines)]
+    return "\n".join(out)
+
+
 # At most this many rows are read: declarations of one file, or uses of one
 # subject. Uses are shown up to ``USES_SHOWN`` places with the total.
 ROWS = 600
@@ -208,3 +254,15 @@ async def users(service, repo_url, snapshot_id, subject):
         service, query, repo_url=repo_url, snapshot_id=snapshot_id, **params
     )
     return users_text(subject, rows, more)
+
+
+async def code(service, repo_url, snapshot_id, subject):
+    file, at = _subject(subject)
+    if file is not None:
+        query, params = _AT + _CODE, {"file": file, "line": at}
+    else:
+        query, params = _NAMED + "WITH t " + _CODE, {"name": at}
+    rows, _ = await _rows(
+        service, query, repo_url=repo_url, snapshot_id=snapshot_id, **params
+    )
+    return code_text(subject, rows)
