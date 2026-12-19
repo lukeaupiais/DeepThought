@@ -652,6 +652,10 @@ _STILL_READING = (
     "is added from that read"
 )
 
+# Seconds of a call's time kept, past waiting on its steps' reads, for
+# what the plan reads around them (at most half of what is left).
+_AFTER_READS = 100
+
 # Reads kept per session, so a step sent again (or added after its call's
 # time ran out) takes the read already made.
 _KEPT_READS = 32
@@ -734,6 +738,11 @@ async def _read_step(service, session, edit):
         left = call_budget.limit(None)
     except call_budget.OutOfTime:
         left = 0
+    if left is not None:
+        # The rest of the call (who uses each step, its groups, the
+        # questions the plan asks) runs after the reads: the call keeps
+        # time for it, and a read still going on is taken by the next call.
+        left = max(0, left - min(_AFTER_READS, left / 2))
     try:
         if left is None:
             state = await task

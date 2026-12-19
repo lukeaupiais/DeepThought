@@ -3477,6 +3477,32 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(exported["steps"]), 1, exported["steps"])
         self.assertEqual(reads, [names["helper"]])
 
+    async def test_a_call_keeps_time_after_its_reads(self):
+        # Waiting on a step's read leaves the call time for what the plan
+        # reads around it: a read past that goes on for the next call.
+        plan, names = await self.open()
+        real = plan_session._read_edit
+
+        async def slow(service, edit, repo_url, snapshot_id, timeout):
+            await asyncio.sleep(3)
+            return await real(service, edit, repo_url, snapshot_id, timeout)
+
+        step = {
+            "op": "change_signature",
+            "target": names["helper"],
+            "callers": "change",
+            "reason": BREAK,
+        }
+        with mock.patch.object(plan_session, "_read_edit", slow):
+            with call_budget.started(budget=4):
+                answer = await plan_loop.edit_plan(
+                    self.service, plan=plan, steps=[step]
+                )
+            self.assertIn("still being read", answer["not_added"][0]["error"])
+            await asyncio.sleep(3)
+            answer = await plan_loop.edit_plan(self.service, plan=plan, steps=[step])
+        self.assertNotIn("not_added", answer)
+
     async def test_a_file_step_reaches_from_the_declarations_it_names(self):
         plan, names = await self.open()
         # Naming only the file says nothing about what in it changes: the
