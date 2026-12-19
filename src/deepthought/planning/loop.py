@@ -1454,6 +1454,86 @@ _ORIGINS_SEEN = weakref.WeakKeyDictionary()
 _ORIGINS_KEPT = 20000
 
 
+async def _widened_types(plan, fact, signature, changes):
+    """``(type name, position)`` for each parameter ``signature`` keeps
+    whose written type names a record type it did not name before: a type
+    the plan adds (one the snapshot does not hold) or a record type of the
+    snapshot (``_RECORD_KINDS``). The changed code then takes what that
+    type carries, which callers passing what they pass today give none of
+    (``Omit<Filter, 'id'> | LinkedFilter``, ``Deps | LinkedDeps``, an
+    interface parameter swapped for a wider one). Language words for
+    types (``_TYPE_WORDS``) and names already written are not new."""
+    from .shape import _header, _param_types, _split_top, _go
+
+    kind = fact.get("kind")
+    old_names = st.parameter_names(fact["signature"], kind)
+    new_names = st.parameter_names(signature, kind)
+    old_h, new_h = _header(fact["signature"]), _header(signature)
+    if old_h is None or new_h is None:
+        return []
+    old_params, new_params = _split_top(old_h[1]), _split_top(new_h[1])
+    if kind == "Method" and re.search(r"(^|\s)def\s", " " + new_h[0]):
+        old_params, new_params = old_params[1:], new_params[1:]
+    old_types = _param_types(old_params, _go(old_h[0]))
+    new_types = _param_types(new_params, _go(new_h[0]))
+    if len(old_names) != len(old_types) or len(new_names) != len(new_types):
+        return []
+    before = dict(zip(old_names, (t for t, _ in old_types)))
+    added = {
+        str(c.get("name") or "").rsplit(".", 1)[-1]
+        for c in changes
+        if c.get("op") == "add"
+    }
+    out = []
+    for position, (name, (written, _)) in enumerate(zip(new_names, new_types)):
+        if name not in before or not written:
+            continue
+        fresh = _type_names(written) - _type_names(before[name] or "")
+        for word in sorted(fresh):
+            if word in added:
+                out.append((word, position))
+                continue
+            node, found = await ov.lookup(
+                plan["service"], word, plan["repo_url"], plan["snapshot_id"]
+            )
+            if node is None or any(
+                f.get("kind") in _RECORD_KINDS
+                for f in await _seam_facts(plan, sorted(found or ()))
+            ):
+                out.append((word, position))
+    return out
+
+
+def _type_names(written):
+    """The names a written type uses, its quoted literals and the
+    languages' own type words left out."""
+    text = re.sub(r"'[^']*'|\"[^\"]*\"|`[^`]*`", " ", written)
+    return {
+        w.rsplit(".", 1)[-1]
+        for w in re.findall(r"[A-Za-z_$][\w$.]*", text)
+        if w.rsplit(".", 1)[-1] not in _TYPE_WORDS
+    }
+
+
+# The type words of the focus languages (and their standard generic
+# wrappers): naming one adds no data a caller could give.
+_TYPE_WORDS = frozenset(
+    # TypeScript / JavaScript
+    "string number boolean bigint symbol object any unknown never void null "
+    "undefined true false keyof typeof readonly infer extends is in "
+    "Array ReadonlyArray Record Partial Required Readonly Pick Omit Exclude "
+    "Extract NonNullable Promise Map Set WeakMap WeakSet Date Function "
+    # Python
+    "None str int float bool bytes complex list dict set frozenset tuple "
+    "type object Optional Union Any List Dict Set FrozenSet Tuple Type "
+    "Callable Iterable Iterator Sequence Mapping Literal Annotated "
+    # Go
+    "int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 uintptr "
+    "float32 float64 complex64 complex128 byte rune error chan func map "
+    "struct interface".split()
+)
+
+
 # Kinds of declaration that hold data for code to read: a member added to
 # one is a new input to the code that takes it.
 _RECORD_KINDS = ("Interface", "TypeAlias", "Struct", "Class", "DataClass", "Type")
@@ -1502,6 +1582,10 @@ async def _missing_inputs_of(plan, session):
                 ]
                 for name in new:
                     wanted.append((c, name, {i: None}, ()))
+                for name, position in await _widened_types(
+                    plan, f, c["signature"], changes
+                ):
+                    wanted.append((c, name, {i: position}, ()))
         if c.get("op") == "add" and c.get("name") and c.get("target"):
             _, found = await ov.lookup(
                 plan["service"], str(c["target"]), plan["repo_url"], plan["snapshot_id"]
