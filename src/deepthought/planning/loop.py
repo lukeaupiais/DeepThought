@@ -711,7 +711,7 @@ async def _refresh_stated(plan):
             plan["snapshot_id"],
             [[i, x, ids] for i, x, ids in wanted],
             lost,
-            _working_stamps(plan, [c for c, _, ids, _ in lost if ids]),
+            _working_stamps(plan, session, [c for c, _, ids, _ in lost if ids]),
         ],
         sort_keys=True,
         default=str,
@@ -1179,19 +1179,28 @@ async def _step_text(plan, step):
     return words + "\n" + (code or "")
 
 
-def _working_stamps(plan, step_ids):
-    """When the working copy's files of the steps ``step_ids`` target last
-    changed: what a changed check still refuses is read from them
-    (``_refusals``), so an edit there is read again."""
+def _working_stamps(plan, session, step_ids):
+    """When the working copy's files that the steps ``step_ids`` change were
+    last written: what a changed check still refuses is read from them
+    (``_refusals``), so an edit there is read again. A step's files are
+    those of the declarations it holds (its target may be a bare name)."""
     workspace = getattr(plan["service"], "workspace", None)
     if not workspace or not step_ids:
         return []
     steps = _steps(plan)
-    stamps = []
+    files = []
     for ident in step_ids:
-        target = str((steps.get(ident) or {}).get("target") or "")
-        # ``file:Name`` or a qualified name (``repo::file::Name::digest``).
-        file = target.split("::")[1] if "::" in target else target.partition(":")[0]
+        held = (session["edits"].get(ident) or {}).get("held") or {}
+        named = [h.get("file") for h in held.values() if h.get("file")]
+        if not named:
+            # ``file:Name`` or a qualified name (``repo::file::Name::digest``).
+            target = str((steps.get(ident) or {}).get("target") or "")
+            named = [
+                target.split("::")[1] if "::" in target else target.partition(":")[0]
+            ]
+        files += [f for f in named if f not in files]
+    stamps = []
+    for file in files:
         try:
             stat = (Path(workspace) / file).stat()
         except (OSError, ValueError):

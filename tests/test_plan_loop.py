@@ -2719,6 +2719,95 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("not_decided", decided)
 
+    async def test_an_edit_after_the_answer_reopens_a_check_named_by_name(self):
+        # The working copy is there from the start and the step names the
+        # check by name, not file:name. Answered while the check still
+        # refuses everything, the place is asked again once the code being
+        # written drops a refusal, with no other plan change in between.
+        api = (
+            "import sqlite3\n"
+            "from fastapi import FastAPI\n"
+            "\n"
+            "app = FastAPI()\n"
+            "\n"
+            "def valid_file(name):\n"
+            "    return name.isalnum()\n"
+            "\n"
+            "def check(body, file):\n"
+            "    if len(body) > 100:\n"
+            "        raise ValueError(body)\n"
+            "    if file and not valid_file(file):\n"
+            "        raise ValueError(file)\n"
+            "\n"
+            '@app.post("/notes")\n'
+            "def create(body: str, file: str):\n"
+            "    check(body, file)\n"
+            '    conn = sqlite3.connect("shop.db")\n'
+            '    conn.execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
+        )
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text);\n",
+                "app/api.py": api,
+            },
+            contracts=True,
+            data=True,
+        )
+        work = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
+        Path(work, "app").mkdir()
+        Path(work, "app", "api.py").write_text(api)
+        kept = getattr(self.service, "workspace", None)
+        self.service.workspace = work
+        self.addCleanup(setattr, self.service, "workspace", kept)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Drop attached files from notes",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": "check",
+                    "reason": "notes no longer carry a file",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        first = next(x for x in report["unchecked_inputs"] if " create: " in x)
+        decided = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[first.split(" ")[0]],
+            verdict="change",
+            covered_by="e1",
+            reason="the check keeps refusing long bodies",
+        )
+        self.assertNotIn("not_decided", decided)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn(" create: ", "\n".join(report.get("unchecked_inputs") or ()))
+        Path(work, "app", "api.py").write_text(
+            api.replace(
+                "    if file and not valid_file(file):\n"
+                "        raise ValueError(file)\n",
+                "",
+            )
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        line = next(x for x in report["unchecked_inputs"] if " create: " in x)
+        self.assertIn("and the working copy no longer does", line)
+
     async def test_changing_code_that_only_shapes_checked_data_opens_no_exits(self):
         # A formatter both handlers run on the account, and a "check" whose
         # answer no caller looks at: neither can stop anyone, so changing
