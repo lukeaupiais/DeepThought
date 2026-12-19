@@ -1319,7 +1319,7 @@ async def _child_reads_of(plan, session):
             elif positions.get(r["id"], set()) is not None:
                 positions[r["id"]] = positions.get(r["id"], set()) | given
         ids = sorted(key_of)
-        guards = {i: check for i in state.get("seeds") or ()}
+        guards = frozenset(state.get("seeds") or ())
         name_of = {r["id"]: r for r in readers}
         entries = []
         async with service.driver.session(
@@ -1346,13 +1346,15 @@ async def _child_reads_of(plan, session):
             # rows it reaches through it.
             for i in ids:
                 traced = await _reader_origins(
-                    service, s, i, positions.get(i), repo, snap, guards
+                    service, s, i, positions.get(i), repo, snap
                 )
+                # A place every way from which passes the step's own code
+                # is checked there.
                 entries += [
                     {**e, "reader": i}
                     for e in traced["entries"]
                     if e["origin"] == st.ORIGIN_SERVES
-                    and not e.get("guarded")
+                    and not all(t & guards for t in e.get("trails") or ())
                     and e.get("file")
                     and not ps._is_test(e["file"])
                 ]
@@ -1403,11 +1405,12 @@ async def _child_reads_of(plan, session):
     return rows
 
 
-async def _reader_origins(service, tx, ident, positions, repo, snap, guards):
-    """``statements.origins`` of one reader of child rows, kept per database
-    and snapshot: the trace reads only the snapshot's graph, so a plan read
-    again (a later step or decision) takes the traces it already made
-    instead of walking every reader of every step again."""
+async def _reader_origins(service, tx, ident, positions, repo, snap):
+    """``statements.origins`` of one reader of child rows, with the callers
+    each way passes (``trails``), kept per database and snapshot: the trace
+    reads only the snapshot's graph and is the same whatever step's code
+    guards it, so a plan read again (a later step or decision) and every
+    step reaching the same reader take the trace already made."""
     memo = _ORIGINS_SEEN.setdefault(service, OrderedDict())
     key = json.dumps(
         [
@@ -1415,14 +1418,13 @@ async def _reader_origins(service, tx, ident, positions, repo, snap, guards):
             snap,
             ident,
             None if positions is None else sorted(positions, key=str),
-            sorted(guards.items()),
         ],
         default=str,
     )
     if key in memo:
         memo.move_to_end(key)
         return memo[key]
-    traced = await st.origins(tx, [ident], positions, repo, snap, guards=guards)
+    traced = await st.origins(tx, [ident], positions, repo, snap, trails=True)
     memo[key] = traced
     while len(memo) > _ORIGINS_KEPT:
         memo.popitem(last=False)
