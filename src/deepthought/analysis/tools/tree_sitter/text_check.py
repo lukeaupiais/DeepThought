@@ -27,14 +27,15 @@ _parsers = {}
 
 
 def _parser(language, suffix):
+    """The parser of ``language``, or None for a language no grammar is
+    listed for. A listed grammar that cannot be loaded raises
+    ``GrammarMissing``: reading code without it would answer differently,
+    not fail."""
     key = (language, suffix == ".tsx")
     if key not in _parsers:
-        from .syntax import make_parser
+        from .syntax import LANGUAGES, load_parser
 
-        try:
-            _parsers[key] = make_parser(language, suffix)
-        except (ImportError, KeyError, ValueError):
-            _parsers[key] = None
+        _parsers[key] = load_parser(language, suffix) if language in LANGUAGES else None
     return _parsers[key]
 
 

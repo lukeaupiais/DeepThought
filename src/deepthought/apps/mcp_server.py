@@ -1602,6 +1602,20 @@ def create_server(instructions=None):
 
 
 def main():
+    from deepthought.analysis.tools.tree_sitter.syntax import (
+        GrammarMissing,
+        require_grammars,
+    )
+
+    try:
+        # Without a grammar the planner reads code differently and asks
+        # different questions: refuse to serve rather than answer so.
+        require_grammars()
+    except GrammarMissing as error:
+        import sys
+
+        print(f"DeepThought: cannot start: {error}", file=sys.stderr)
+        raise SystemExit(1) from error
     try:
         instructions = asyncio.run(startup_instructions())
     except Exception as error:  # The tools still work; say why there is no map.
