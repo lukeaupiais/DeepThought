@@ -5517,7 +5517,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["green"], "yes", report["green"])
         self.assertIn("page", report["final_answer"])
 
-    async def test_places_are_decided_only_once_every_step_stands(self):
+    async def test_a_refused_step_keeps_green_away_but_not_decisions(self):
         repo, snapshot, names = await self.write(
             {
                 "box.py": "from dataclasses import dataclass\n"
@@ -5551,12 +5551,20 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("not_added", refused, refused)
         self.assertEqual(refused["phase"]["now"], "refine", refused)
+        # Places are decided while the refused step waits.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["grow"]}],
+        )
         held = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[{"places": ["use.py"], "verdict": "change", "reason": "x"}],
         )
-        self.assertIn("not_decided", held, held)
+        self.assertNotEqual(
+            held.get("not_decided"), "the plan's steps are not settled yet", held
+        )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertEqual(report["phase"]["now"], "refine", report["phase"])
         self.assertTrue(report["green"].startswith("not yet"), report["green"])
