@@ -1342,22 +1342,25 @@ async def _child_reads_of(plan, session):
                 for i, serves in serving.items()
                 if i in key_of
             ]
-            # Each reader is traced on its own, so each place names the
-            # rows it reaches through it.
-            for i in ids:
-                traced = await _reader_origins(
-                    service, s, i, positions.get(i), repo, snap
-                )
-                # A place every way from which passes the step's own code
-                # is checked there.
-                entries += [
-                    {**e, "reader": i}
-                    for e in traced["entries"]
-                    if e["origin"] == st.ORIGIN_SERVES
-                    and not all(t & guards for t in e.get("trails") or ())
-                    and e.get("file")
-                    and not ps._is_test(e["file"])
-                ]
+        # Each reader is traced on its own, so each place names the rows it
+        # reaches through it; the traces are read side by side.
+        limit = asyncio.Semaphore(_READER_TRACES)
+
+        async def trace(i):
+            async with limit:
+                return await _reader_origins(service, i, positions.get(i), repo, snap)
+
+        for i, traced in zip(ids, await asyncio.gather(*(trace(i) for i in ids))):
+            # A place every way from which passes the step's own code
+            # is checked there.
+            entries += [
+                {**e, "reader": i}
+                for e in traced["entries"]
+                if e["origin"] == st.ORIGIN_SERVES
+                and not all(t & guards for t in e.get("trails") or ())
+                and e.get("file")
+                and not ps._is_test(e["file"])
+            ]
         statement = {
             "kind": "failure",
             "engine": True,
@@ -1405,7 +1408,7 @@ async def _child_reads_of(plan, session):
     return rows
 
 
-async def _reader_origins(service, tx, ident, positions, repo, snap):
+async def _reader_origins(service, ident, positions, repo, snap):
     """``statements.origins`` of one reader of child rows, with the callers
     each way passes (``trails``), kept per database and snapshot: the trace
     reads only the snapshot's graph and is the same whatever step's code
@@ -1424,12 +1427,18 @@ async def _reader_origins(service, tx, ident, positions, repo, snap):
     if key in memo:
         memo.move_to_end(key)
         return memo[key]
-    traced = await st.origins(tx, [ident], positions, repo, snap, trails=True)
+    async with service.driver.session(
+        database=service.database, default_access_mode="READ"
+    ) as tx:
+        traced = await st.origins(tx, [ident], positions, repo, snap, trails=True)
     memo[key] = traced
     while len(memo) > _ORIGINS_KEPT:
         memo.popitem(last=False)
     return traced
 
+
+# Reader traces read at once (``_child_reads_of``).
+_READER_TRACES = 8
 
 # Reader traces kept per database (``_reader_origins``).
 _ORIGINS_SEEN = weakref.WeakKeyDictionary()
