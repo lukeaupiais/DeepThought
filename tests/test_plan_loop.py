@@ -3484,8 +3484,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1 drop to re-test", dropped[0])
         # What helper's users do with its changed behaviour is listed to
         # check, grouped by the step that reaches them.
-        # A question an earlier answer asked whole is named by its id and
-        # places when asked again.
+        # A question an earlier answer asked whole is named by its id, the
+        # end of what it asks and its places when asked again.
         plan_loop._plans(self.service)[plan].pop("asked_lines", None)
         check = await plan_loop.check_plan(self.service, plan)
         lines = [r for r in check["answer_now"]["also"] if "app.py" in r]
@@ -3493,7 +3493,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(lines[0], r"^s[0-9a-f]{8}: grouped: ")
         again = await plan_loop.check_plan(self.service, plan)
         short = [r for r in again["answer_now"]["also"] if "app.py" in r]
-        self.assertRegex(short[0], r"^s[0-9a-f]{8}: app\.py:")
+        self.assertRegex(short[0], r"^s[0-9a-f]{8}: .*, to decide: app\.py:")
+        self.assertLess(len(short[0]), len(lines[0]))
 
     async def test_a_step_too_slow_to_read_is_refused_alone(self):
         plan, names = await self.open()
@@ -3989,7 +3990,13 @@ class OneCallTests(unittest.TestCase):
         self.assertEqual(first["first"], [line, group])
         self.assertEqual(first["how"], "Answer by id.")
         again = plan_loop._lead(json.loads(json.dumps(reply)), service)["answer_now"]
-        self.assertEqual(again["first"], ["api/a.go:19 API.post", "s1: a.go:3, b.go:4"])
+        self.assertEqual(
+            again["first"],
+            [
+                "api/a.go:19 API.post",
+                "s1: grouped: step e1 changes what it uses, to decide: a.go:3, b.go:4",
+            ],
+        )
         self.assertNotEqual(again["how"], "Answer by id.")
         # A report names the owed questions it gave before short, and gives
         # the new ones whole.
@@ -4023,7 +4030,25 @@ class OneCallTests(unittest.TestCase):
         )
         for _ in range(3):
             again = plan_loop._lead(json.loads(json.dumps(named)), service)
-            self.assertEqual(again["answer_now"]["first"], ["s1: a.go:3, b.go:4"])
+            self.assertEqual(
+                again["answer_now"]["first"],
+                [
+                    "s1: grouped: step e1 changes what it uses, to decide: a.go:3, b.go:4"
+                ],
+            )
+
+    def test_a_group_question_named_short_keeps_what_it_asks(self):
+        line = (
+            "s9: exact: step e1 makes load guard the rows it loads: input from "
+            "POST /a, POST /b and 3 more reaches A.get, B.list and 4 more, "
+            "reading rows by notes.owner_id by it, without load: 2 place(s) to "
+            "decide: a.py:3 a, b.go:9 b"
+        )
+        self.assertEqual(
+            plan_loop._owed_short(line),
+            "s9: reading rows by notes.owner_id by it, without load, "
+            "to decide: a.py:3 a, b.go:9 b",
+        )
 
     def test_a_part_given_whole_is_told_from_its_new_lines(self):
         lines = [f"s{i}: pkg/a{i}.go:{i}" for i in range(10)]

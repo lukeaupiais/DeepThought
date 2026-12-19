@@ -7426,10 +7426,34 @@ def _owed_short(line):
     question about one place is named by the place it starts with."""
     text = str(line)
     ident, sep, rest = text.partition(": ")
-    _, found, places = rest.rpartition("to decide: ")
+    asked, found, places = rest.rpartition("to decide: ")
     if found:
-        return f"{ident}: {places}"
+        gist = _gist(asked)
+        return f"{ident}: {gist}, to decide: {places}" if gist else f"{ident}: {places}"
     return ident if sep and len(ident) <= _SHORT_IDENT else text
+
+
+# The most of what a group question asks that its short form keeps.
+_GIST = 72
+
+
+def _gist(asked):
+    """The end of what a group question asks (what is read, by what, past
+    which check), its last clauses up to ``_GIST`` characters: named short,
+    a question still says what it asks, not only where."""
+    asked = re.sub(r"[:,]?\s*\d+ place\(s\)[^:]*$", "", asked.strip()).strip(" :,")
+    kept = []
+    for clause in reversed(asked.split(", ")):
+        # A list's tail ("X and 4 more") names where, not what.
+        if re.search(r"and \d+ more$", clause) or (
+            sum(len(c) + 2 for c in kept) + len(clause) > _GIST
+        ):
+            break
+        kept.insert(0, clause)
+    if kept:
+        return ", ".join(kept)
+    tail = asked[-_GIST:]
+    return "..." + tail[tail.find(" ") + 1 :] if " " in tail else ""
 
 
 # The longest start of a question that names it short (an id, or a place
