@@ -2064,9 +2064,11 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # Every answer opens with whether the plan is green and the open
         # questions to answer next.
         self.assertEqual(list(stepped)[:3], ["plan", "green", "answer_now"])
-        self.assertEqual(stepped["answer_now"]["open"], 2)
+        # Both routes give the key to code reading the same rows: one
+        # question.
+        self.assertEqual(stepped["answer_now"]["open"], 1)
         plain = await plan_loop.check_plan(self.service, plan)
-        self.assertEqual(plain["answer_now"]["open"], 2)
+        self.assertEqual(plain["answer_now"]["open"], 1)
         self.assertIn("skips_check", plain["next"])
         report = await plan_loop.check_plan(self.service, plan, report=True)
         # A report lists the questions whole in their own part; the
@@ -2079,11 +2081,11 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             all(" api.py:" in line for line in report["answer_now"]["first"])
         )
         asked = "\n".join(report.get("skips_check") or ())
-        self.assertIn("takes input from GET /notes and reads rows by", asked)
-        self.assertIn("notes.account_id in notes without load", asked)
+        self.assertIn("input from GET /notes, GET /feed reaches", asked)
+        self.assertIn("reading rows by notes.account_id", asked)
+        self.assertIn("without load", asked)
         # A key handed on to code reading by it is asked where it comes in.
-        self.assertIn("takes input from GET /feed and reads rows by", asked)
-        self.assertIn("in notes_of without load", asked)
+        self.assertIn("notes_of", asked)
         # Reading every row, by no key anyone gives, is not.
         self.assertNotIn("/all", asked)
         # Given a parameter, but its read takes none: all rows, not rows by
@@ -2109,8 +2111,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # Nothing keeps the plan from green; questions that do not may
         # still be asked.
         self.assertFalse(report.get("answer_now", {}).get("first"), report)
-        # Too many places to ask one by one: each reader is asked, and the
-        # readers of the same rows are one question, never none.
+        # However many places there are, the places reaching the same rows
+        # stay one question, never none.
         with mock.patch.object(plan_loop, "PEERS_ASKED", 1):
             opened = await plan_loop.edit_plan(
                 self.service,
@@ -2139,7 +2141,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(report.get("skips_check") or ()), 1, report)
         self.assertIn("2 place(s) to decide", report["skips_check"][0])
         # Named by the rows read, not by where one of the readers sits.
-        self.assertIn("code reading rows by notes.account_id", report["skips_check"][0])
+        self.assertIn("reading rows by notes.account_id", report["skips_check"][0])
         self.assertIn("skips_check", report["green"])
 
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):

@@ -320,8 +320,7 @@ def _reached(plan):
                 # rows, wherever each reader sits: one check on the rows
                 # answers for all of them.
                 f"{row['tier']}: step {r['step']} {_statement_words(r['statement'])}"
-                f": code reading rows by {r['child_key']} by a key from "
-                "outside, wherever it sits"
+                f": {r['use']}"
                 if r.get("child_key")
                 else f"{row['tier']}: step {r['step']} {_statement_words(r['statement'])}"
                 + (f", via {r['via']}" if r.get("via") else "")
@@ -1262,7 +1261,8 @@ async def _child_reads(plan, session):
     the key never loads the guarded row. Each place a request, an RPC call
     or a message comes in and hands its input to code reading such rows by
     a key it is given (``statements.origins`` from the readers), without
-    passing the check, is one question."""
+    passing the check, is asked; the places reaching the same rows are one
+    question, naming the readers."""
     try:
         return await _child_reads_of(plan, session)
     except Exception:  # noqa: BLE001 - a part of the reach, never a failure
@@ -1361,50 +1361,29 @@ async def _child_reads_of(plan, session):
             "child": True,
             "check": check,
         }
-        # One question a place, naming every reader its input reaches.
+        # The places are where the key comes in (the routes, handlers and
+        # consumers); one question per rows read, naming the readers that
+        # read them: a check on those rows answers for every place.
         first, through = {}, {}
         for e in entries:
             first.setdefault(e["id"], e)
             through.setdefault(e["id"], []).append(e["reader"])
-        if len(first) > PEERS_ASKED:
-            # Too many places to ask one by one: a row a reader, naming the
-            # places its key comes from, asked together by the rows they
-            # read (``_child_questions``).
-            served = {}
-            for e in entries:
-                served.setdefault(e["reader"], []).extend(e["serves"])
-            flag = "child"
-            for i, serves in served.items():
-                r = name_of[i]
-                serves = list(dict.fromkeys(serves))
-                named = ", ".join(serves[:3]) + (
-                    f" and {len(serves) - 3} more" if len(serves) > 3 else ""
-                )
-                rows.append(
-                    {
-                        **{k: r.get(k) for k in ("id", "file", "name", "kind", "line")},
-                        "step": c["id"],
-                        "statement": statement,
-                        "tier": "exact",
-                        "origin": st.ORIGIN_SERVES,
-                        "origin_rank": 0,
-                        "use": f"reads rows by {', '.join(sorted(set(key_of[i]))[:2])} "
-                        f"for input from {named} without {check}",
-                        "asked": flag,
-                        "child_key": ", ".join(sorted(set(key_of[i]))),
-                    }
-                )
-            continue
-        flag = "child"
+        read_at, by_rows = {}, {}
         for ident, e in first.items():
             readers_here = list(dict.fromkeys(through[ident]))
-            read = sorted({k for r in readers_here for k in key_of[r]})
-            by = ", ".join(name_of[r]["name"] for r in readers_here[:3]) + (
-                f" and {len(readers_here) - 3} more" if len(readers_here) > 3 else ""
+            read = ", ".join(sorted({k for r in readers_here for k in key_of[r]}))
+            read_at[ident] = read
+            group = by_rows.setdefault(read, {"serves": [], "readers": []})
+            group["serves"] += [x for x in e["serves"] if x not in group["serves"]]
+            group["readers"] += [r for r in readers_here if r not in group["readers"]]
+
+        def listed(names):
+            return ", ".join(names[:3]) + (
+                f" and {len(names) - 3} more" if len(names) > 3 else ""
             )
-            serves = ", ".join(e["serves"][:3]) + (
-                f" and {len(e['serves']) - 3} more" if len(e["serves"]) > 3 else ""
-            )
+
+        for ident, e in first.items():
+            group = by_rows[read_at[ident]]
             rows.append(
                 {
                     **{k: e.get(k) for k in ("id", "file", "name", "kind", "line")},
@@ -1413,9 +1392,11 @@ async def _child_reads_of(plan, session):
                     "tier": "exact",
                     "origin": st.ORIGIN_SERVES,
                     "origin_rank": 0,
-                    "use": f"takes input from {serves} and reads rows by "
-                    f"{', '.join(read[:2])} in {by} without {check}",
-                    "asked": flag,
+                    "use": f"input from {listed(group['serves'])} reaches "
+                    f"{listed([name_of[r]['name'] for r in group['readers']])}, "
+                    f"reading rows by {read_at[ident]} by it, without {check}",
+                    "asked": "child",
+                    "child_key": read_at[ident],
                 }
             )
     return rows
