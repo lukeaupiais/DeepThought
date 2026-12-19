@@ -33,7 +33,11 @@ listing it as a candidate, and unresolved ones with its name), and whether
 the depth or size limit cut the walk.
 """
 
+import asyncio
 from collections import defaultdict
+import contextlib
+import contextvars
+import copy
 import math
 import json
 import re
@@ -339,27 +343,33 @@ _STEP = (
     "MATCH (t) WHERE elementId(t) = id "
     "CALL { WITH t "
     "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) "
-    "WHERE NOT elementId(d) IN $seen RETURN d, r, type(r) AS kind "
+    "RETURN d, r, type(r) AS kind, true AS up "
     "UNION WITH t "
-    "MATCH (t)-[r:" + "|".join(FORWARD) + "]->(d) RETURN d, r, type(r) AS kind "
+    "MATCH (t)-[r:"
+    + "|".join(FORWARD)
+    + "]->(d) RETURN d, r, type(r) AS kind, false AS up "
     "UNION WITH t "
     "MATCH (t)-[:CALLS]->(w)-[r:WRITES|WRITES_COLUMN]->(d) "
     "WHERE NOT (t)-[:WRITES|WRITES_COLUMN]->(d) "
-    "RETURN d, r, '" + WRITES_VIA + "' AS kind "
+    "RETURN d, r, '" + WRITES_VIA + "' AS kind, false AS up "
     "UNION WITH t "
-    "MATCH (d:Field)-[r:COPIES_FIELD]->(t) RETURN d, r, '" + COPIED_FROM + "' AS kind "
+    "MATCH (d:Field)-[r:COPIES_FIELD]->(t) RETURN d, r, '"
+    + COPIED_FROM
+    + "' AS kind, false AS up "
     "UNION WITH t "
-    "MATCH (t)-[r:COPIES_FIELD]->(d:Field) RETURN d, r, '" + COPIED_TO + "' AS kind "
+    "MATCH (t)-[r:COPIES_FIELD]->(d:Field) RETURN d, r, '"
+    + COPIED_TO
+    + "' AS kind, false AS up "
     "UNION WITH t "
-    "MATCH (t:Symbol)-[r:SETS_ENV]->(d) RETURN d, r, type(r) AS kind "
+    "MATCH (t:Symbol)-[r:SETS_ENV]->(d) RETURN d, r, type(r) AS kind, false AS up "
     "UNION WITH t "
     "MATCH (t:Datastore)<-[:ON_DATASTORE]-(:MessageDestination)<-[r:PUBLISHES]-(d) "
-    "RETURN d, r, '" + PUBLISHES_ON + "' AS kind "
+    "RETURN d, r, '" + PUBLISHES_ON + "' AS kind, false AS up "
     "UNION WITH t "
     "MATCH (t)-[:CONSUMES]->(:MessageDestination) "
     "MATCH (o:Symbol)-[:CONTAINS]->(t) WHERE o:Class OR o:Struct "
     "MATCH (o)-[:CONTAINS]->(d:Method) WHERE d <> t "
-    "RETURN d, null AS r, '" + DELIVERS + "' AS kind "
+    "RETURN d, null AS r, '" + DELIVERS + "' AS kind, false AS up "
     "UNION WITH t "
     # The call sites of the target first, then only the calls that say
     # they run there: a target with many callers has many more calls
@@ -373,10 +383,11 @@ _STEP = (
     "MATCH (h)-[r:CALLS]->(i) "
     "WHERE r.runs_in IS NOT NULL AND any(site IN r.runs_in WHERE site IN sites) "
     "MATCH (i)-[:DISPATCHES_TO]->(d) "
-    "RETURN d, r, '" + RUNS + "' AS kind } "
-    "WITH t, d, r, kind "
+    "RETURN d, r, '" + RUNS + "' AS kind, false AS up } "
+    "WITH t, d, r, kind, up "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
+    "up AS backward, "
     "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
     "r.catch_handling AS handling, r.result_use AS result_use, "
     "r.returned AS returned, r.name AS call_name, r.dispatch AS dispatch, "
@@ -594,14 +605,36 @@ _CALLED_BY_SEEN = (
     "UNWIND $frontier AS id "
     "MATCH (t) WHERE elementId(t) = id "
     "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) "
-    "WHERE elementId(d) IN $seen "
-    "AND d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "WITH t, type(r) AS type, coalesce(d.file_path, d.path) AS file, "
-    "collect(elementId(d))[0] AS dependent "
-    "RETURN elementId(t) AS target, dependent, type, null AS line, "
-    "null AS evidence, null AS caught, {file: file} AS node "
-    "ORDER BY target, file, type"
+    "collect(elementId(d)) AS dependents "
+    "RETURN elementId(t) AS target, dependents, type, file"
 )
+
+
+def _called_by_seen(rows, seen):
+    """``_CALLED_BY_SEEN`` rows kept to dependents the walk reached before
+    (``seen``): one per target, file and kind, ordered so."""
+    out = []
+    for r in rows:
+        dependent = next((d for d in r["dependents"] if d in seen), None)
+        if dependent is None:
+            continue
+        out.append(
+            {
+                "target": r["target"],
+                "dependent": dependent,
+                "type": r["type"],
+                "line": None,
+                "evidence": None,
+                "caught": None,
+                "node": {"file": r["file"]},
+            }
+        )
+    out.sort(key=lambda r: (r["target"], r["node"]["file"] or "", r["type"]))
+    return out
+
+
 _NODE = (
     "{.qualified_name, .name, .kind, file: coalesce(s.file_path, s.path), "
     ".start_line, file_node: s:File, contract: " + _NOT_CODE.replace("n:", "s:") + ", "
@@ -719,7 +752,7 @@ async def blast_radius(
     """``_blast_radius`` (what depends on ``subject``), read a second time
     under ``SLOW_READ_TIMEOUT`` when the database timed the first read out,
     both within the call's time (``call_budget``)."""
-    with call_budget.started():
+    with call_budget.started(), _snapshot_reads(service, repo_url, snapshot_id):
         try:
             return await _blast_radius(
                 service,
@@ -928,6 +961,13 @@ async def group_members(
     id, with the impact group it falls in (``view="groups"``):
     ``{id: {key, label, depth}}``. The planner lists and decides a plan's
     places by these groups."""
+    with _snapshot_reads(service, repo_url, snapshot_id):
+        return await _group_members(
+            service, subject, repo_url, snapshot_id, max_depth, timeout
+        )
+
+
+async def _group_members(service, subject, repo_url, snapshot_id, max_depth, timeout):
     async with service.driver.session(
         database=service.database,
         default_access_mode="READ",
@@ -1015,8 +1055,221 @@ async def _text_search(service, tx, answer, trace, exclude, repo_url, snapshot_i
 
 
 async def _rows(tx, query, **parameters):
+    memo = _SNAPSHOT_ROWS.get()
+    if memo is not None:
+        per_node = _per_node(query, parameters)
+        if per_node is not None:
+            return await _memo_rows(tx, memo, query, parameters, *per_node)
     result = await tx.run(query, parameters)
     return [record.data() async for record in result]
+
+
+# Rows of a snapshot's graph kept per node while a read that only reads
+# the snapshot runs (``check_exits``): ``{(query, other parameters, node):
+# rows}``. A walk asks for the same nodes' neighbours again and again (the
+# same callers from every check and every level); the snapshot does not
+# change, so each node is read once.
+_SNAPSHOT_ROWS = contextvars.ContextVar("snapshot_rows", default=None)
+_ROWS_KEPT = 400000
+_PER_NODE = {}
+_UNWOUND = re.compile(r"^\s*UNWIND \$(frontier|ids) AS id\b")
+
+
+def _per_node(query, parameters):
+    """``(parameter, other parameters key, form)`` when ``query`` answers
+    each node of its list parameter on its own (``_node_form``), else
+    None."""
+    found = _UNWOUND.match(query)
+    if not found or not isinstance(parameters.get(found.group(1)), list):
+        return None
+    name = found.group(1)
+    if query not in _PER_NODE:
+        _PER_NODE[query] = _node_form(query)
+    form = _PER_NODE[query]
+    if form is None:
+        return None
+    try:
+        others = json.dumps(
+            {k: v for k, v in parameters.items() if k != name},
+            sort_keys=True,
+            default=str,
+        )
+    except (TypeError, ValueError):
+        return None
+    return name, others, form
+
+
+_CLAUSE = re.compile(
+    r"\b(OPTIONAL MATCH|MATCH|WHERE|RETURN|UNWIND|CALL|WITH|ORDER BY|LIMIT|SKIP|"
+    r"UNION)\b"
+)
+
+
+def _node_form(query):
+    """How to read ``query`` node by node, or None. It must unwind its
+    list as ``id`` and combine no rows across nodes outside its subqueries:
+    no aggregation, limit, skip or union, no ``WITH DISTINCT`` dropping
+    ``id``, one ``RETURN``. Each ``WITH`` outside a subquery is given
+    ``id`` too, and the ``RETURN`` gives it as ``__node``. A final
+    ``ORDER BY`` on returned columns (``alias`` or ``alias.key``, rising)
+    is done after the nodes' rows are put together: ``{"query", "distinct",
+    "order"}``."""
+    # Clauses outside subqueries, with where each starts.
+    clauses, depth, quote = [], 0, None
+    for i, ch in enumerate(query):
+        if quote:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif depth == 0:
+            m = _CLAUSE.match(query, i)
+            if m and (i == 0 or not (query[i - 1].isalnum() or query[i - 1] == "_")):
+                clauses.append((i, m.group(1)))
+    kinds = [k for _, k in clauses]
+    if kinds.count("RETURN") != 1 or {"LIMIT", "SKIP", "UNION"} & set(kinds):
+        return None
+    # The node each listed id names: rows grouped by it are one node's.
+    bound = re.search(r"MATCH \((\w+)\) WHERE elementId\(\1\) = id\b", query)
+    own = {"id"} | ({bound.group(1)} if bound else set())
+    ends = [i for i, _ in clauses[1:]] + [len(query)]
+    out, last, order = [], 0, None
+    for (start, kind), end in zip(clauses, ends):
+        text = query[start:end]
+        if kind in ("WITH", "RETURN") and _AGGREGATE.search(text):
+            # Rows combined per the node are still that node's alone.
+            items = _items(re.sub(r"^(WITH|RETURN)\s+(DISTINCT\s+)?", "", text.strip()))
+            keys = [x for x in items if not _AGGREGATE.search(x)]
+            if not any(_names_own(k, own) for k in keys):
+                return None
+        if kind == "WITH":
+            items = re.sub(r"^WITH\s+(DISTINCT\s+)?", "", text.strip())
+            kept = any(x.strip() in ("*", "id") for x in _items(items))
+            if not kept:
+                if re.match(r"WITH\s+DISTINCT\b", text):
+                    return None
+                out.append(query[last:start] + "WITH id, " + query[start + 4 : end])
+                last = end
+        elif kind == "RETURN":
+            out.append(query[last:end].rstrip() + ", id AS __node ")
+            last = end
+        elif kind == "ORDER BY":
+            order = []
+            for key in query[start + 8 : end].split(","):
+                m = re.fullmatch(
+                    r"\s*([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?(\s+ASC)?\s*", key
+                )
+                if not m:
+                    return None
+                order.append((m.group(1), m.group(2)))
+            last = end
+    out.append(query[last:])
+    tail = query[clauses[kinds.index("RETURN")][0] :]
+    return {
+        "query": "".join(out),
+        "distinct": bool(re.match(r"RETURN\s+DISTINCT\b", tail)),
+        "order": order,
+    }
+
+
+def _names_own(item, own):
+    """Whether a projection item is the listed node itself (its variable,
+    ``elementId`` or a property of it), so grouping by it groups by node."""
+    m = re.fullmatch(
+        r"\s*(?:(\w+)|elementId\((\w+)\)|(\w+)\.\w+)(?:\s+AS\s+\w+)?\s*", item
+    )
+    return bool(m) and (m.group(1) or m.group(2) or m.group(3)) in own
+
+
+_AGGREGATE = re.compile(
+    r"\b(count|collect|sum|avg|min|max|percentile\w*|stDev\w*)\s*\(", re.I
+)
+
+
+def _items(text):
+    """The comma-separated items of a projection, commas inside brackets
+    kept."""
+    out, depth, cur = [], 0, []
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
+async def _memo_rows(tx, memo, query, parameters, name, others, form):
+    asked = parameters[name]
+    # Nodes another read is reading now are waited for, not read again.
+    missing, waiting = [], {}
+    for i in dict.fromkeys(asked):
+        held = memo.get((query, others, i))
+        if held is None:
+            missing.append(i)
+        elif isinstance(held, asyncio.Future):
+            waiting[i] = held
+    if missing:
+        loop = asyncio.get_running_loop()
+        pending = {i: loop.create_future() for i in missing}
+        for i, future in pending.items():
+            memo[query, others, i] = future
+        try:
+            result = await tx.run(form["query"], {**parameters, name: missing})
+            got = {i: [] for i in missing}
+            async for record in result:
+                row = record.data()
+                got.setdefault(row.pop("__node"), []).append(row)
+        except BaseException as error:
+            for i, future in pending.items():
+                memo.pop((query, others, i), None)
+                future.set_exception(error)
+                future.exception()  # read here: a waiter may not exist
+            raise
+        for i, future in pending.items():
+            memo[query, others, i] = got.get(i, [])
+            future.set_result(got.get(i, []))
+        while len(memo) > _ROWS_KEPT:
+            memo.pop(next(iter(memo)))
+    for i, future in waiting.items():
+        await future
+    out, seen = [], set()
+    for i in asked:
+        held = memo.get((query, others, i))
+        rows = held.result() if isinstance(held, asyncio.Future) else held or ()
+        for row in rows:
+            if form["distinct"]:
+                key = json.dumps(row, sort_keys=True, default=str)
+                if key in seen:
+                    continue
+                seen.add(key)
+            out.append(copy.deepcopy(row))
+    if form["order"]:
+        out.sort(key=lambda row: tuple(_order_key(row, k) for k in form["order"]))
+    return out
+
+
+def _order_key(row, key):
+    """A sort key as Cypher orders values rising: nulls last."""
+    alias, prop = key
+    value = row.get(alias)
+    if prop is not None:
+        value = value.get(prop) if isinstance(value, dict) else None
+    if value is None:
+        return (2, "")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (0, value)
+    return (1, str(value))
 
 
 _FILE_NAME = re.compile(r"(?P<file>[^:]+\.[A-Za-z0-9]+):(?P<name>[A-Za-z_$][\w$.]*)")
@@ -3884,12 +4137,19 @@ async def _walk(
                 tx,
                 _STEP,
                 frontier=frontier[start : start + 2000],
-                seen=seen,
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
                 literal_rule=LITERAL_VALUE,
             )
+        # Dependents already reached are not met again going backward (the
+        # step reads every dependent; the walk drops those it has).
+        reached = set(seen)
+        rows = [
+            r
+            for r in rows
+            if not (r.pop("backward", False) and r["dependent"] in reached)
+        ]
         if level == 1 and not walking_behind:
             rows += produced
         rows += await _value_rows(
@@ -4260,10 +4520,10 @@ async def _walk(
                     tx,
                     _CALLED_BY_SEEN,
                     frontier=waiting[start : start + 2000],
-                    seen=seen,
                     repo_url=repo_url,
                     snapshot_id=snapshot_id,
                 )
+            batch = _called_by_seen(batch, set(seen))
             seen = []
         if capped:
             break
@@ -6481,6 +6741,55 @@ async def check_exits(
     table (a foreign key the schema declares) are its data too: code that
     reads them by that key, without the check, reaches what the check
     guards without loading the guarded row (``_CHILD_KEYS``)."""
+    # The walks read only the snapshot: nodes read once are not read again,
+    # by this check or any later one on the same snapshot.
+    with _snapshot_reads(service, repo_url, snapshot_id):
+        return await _check_exits(
+            service,
+            check,
+            repo_url,
+            snapshot_id=snapshot_id,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+            timeout=timeout,
+            exclude_tests=exclude_tests,
+            stated=stated,
+        )
+
+
+@contextlib.contextmanager
+def _snapshot_reads(service, repo_url, snapshot_id):
+    """Reads within keep what each node gave (``_SNAPSHOT_ROWS``), for this
+    database and snapshot: the walks read the snapshot's own nodes and
+    links only (a plan's layers keep theirs apart, as ``LAYER_`` links),
+    which a snapshot never changes once indexed."""
+    try:
+        by_snapshot = _SNAPSHOT_KEPT.setdefault(service, {})
+    except TypeError:  # no database to keep rows for
+        yield
+        return
+    token = _SNAPSHOT_ROWS.set(by_snapshot.setdefault((repo_url, snapshot_id), {}))
+    try:
+        yield
+    finally:
+        _SNAPSHOT_ROWS.reset(token)
+
+
+_SNAPSHOT_KEPT = weakref.WeakKeyDictionary()
+
+
+async def _check_exits(
+    service,
+    check,
+    repo_url,
+    *,
+    snapshot_id,
+    max_depth,
+    max_nodes,
+    timeout,
+    exclude_tests,
+    stated,
+):
     unread = []
 
     async def each(read, what):
