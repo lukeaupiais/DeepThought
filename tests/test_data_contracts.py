@@ -5268,6 +5268,53 @@ func Birds() {
             ],
         )
 
+    def test_a_statement_builder_names_its_tables(self):
+        # A library type whose Build gives the SQL text and its bind
+        # arguments is a statement builder whatever its path: its clause
+        # methods name tables (a join's option before the table is skipped).
+        # A type with a From but no bind arguments is not one.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod(
+                "example.com/app", "github.com/acme/stmt", "github.com/acme/textfmt"
+            ),
+            "app/store/store.go": """package store
+
+import (
+\t"github.com/acme/stmt"
+\t"github.com/acme/textfmt"
+)
+
+func Posts() {
+\tsb := stmt.NewSelectBuilder()
+\tsb.Select("p.id").From("posts p")
+\tsb.JoinWithOption(stmt.InnerJoin, "tags t", "t.post_id = p.id")
+\tsb.Build()
+}
+
+func Save() {
+\tstmt.NewInsertBuilder().InsertInto("audit")
+\tstmt.NewUpdateBuilder().Update("posts")
+\tstmt.DeleteFrom("drafts")
+}
+
+func Mail() {
+\ttextfmt.New().From("alice")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Posts", "posts", "go-query-builder"),
+                ("READS", "Posts", "tags", "go-query-builder"),
+                ("WRITES", "Save", "audit", "go-query-builder"),
+                ("WRITES", "Save", "drafts", "go-query-builder"),
+                ("WRITES", "Save", "posts", "go-query-builder"),
+            ],
+        )
+
     def test_a_wrapper_passing_a_builder_its_table_names_it_at_each_call(
         self,
     ):

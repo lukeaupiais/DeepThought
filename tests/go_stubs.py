@@ -1319,6 +1319,54 @@ func (n Nest) From(tree string) Nest { return n }
 """,
 }
 
+# A statement builder with no squirrel-shaped entry points: builder types
+# whose Build returns the SQL text and its bind arguments, with methods named
+# for the clauses that name a table (go-sqlbuilder's API, another path).
+STUBS["github.com/acme/stmt"] = {
+    "stmt.go": """package stmt
+
+type JoinOption string
+
+const InnerJoin JoinOption = "INNER"
+
+type SelectBuilder struct{}
+type InsertBuilder struct{}
+type UpdateBuilder struct{}
+type DeleteBuilder struct{}
+
+func NewSelectBuilder() *SelectBuilder { return &SelectBuilder{} }
+func NewInsertBuilder() *InsertBuilder { return &InsertBuilder{} }
+func NewUpdateBuilder() *UpdateBuilder { return &UpdateBuilder{} }
+func DeleteFrom(table ...string) *DeleteBuilder { return &DeleteBuilder{} }
+
+func (b *SelectBuilder) Select(col ...string) *SelectBuilder { return b }
+func (b *SelectBuilder) From(table ...string) *SelectBuilder { return b }
+func (b *SelectBuilder) JoinWithOption(option JoinOption, table string, onExpr ...string) *SelectBuilder {
+\treturn b
+}
+func (b *SelectBuilder) Build() (sql string, args []interface{}) { return "", nil }
+func (b *InsertBuilder) InsertInto(table string) *InsertBuilder  { return b }
+func (b *InsertBuilder) Build() (sql string, args []interface{}) { return "", nil }
+func (b *UpdateBuilder) Update(table ...string) *UpdateBuilder   { return b }
+func (b *UpdateBuilder) Build() (sql string, args []interface{}) { return "", nil }
+func (b *DeleteBuilder) Build() (sql string, args []interface{}) { return "", nil }
+""",
+}
+
+# Clause-named methods without a statement's bind arguments: a text
+# formatter, not a statement builder.
+STUBS["github.com/acme/textfmt"] = {
+    "textfmt.go": """package textfmt
+
+type Line struct{}
+
+func New() *Line { return &Line{} }
+
+func (l *Line) From(sender string) *Line { return l }
+func (l *Line) String() string           { return "" }
+""",
+}
+
 STUBS["github.com/doug-martin/goqu/v9"] = {
     "goqu.go": """package goqu
 

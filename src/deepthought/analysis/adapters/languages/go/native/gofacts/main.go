@@ -2703,6 +2703,7 @@ var builderTableMethods = map[string]bool{
 	"From": true, "Join": true, "LeftJoin": true, "RightJoin": true, "InnerJoin": true,
 	"CrossJoin": true, "FullJoin": true, "FullOuterJoin": true, "JoinClause": true,
 	"Insert": true, "Replace": true, "Into": true, "Update": true, "Table": true, "Delete": true,
+	"InsertInto": true, "ReplaceInto": true, "DeleteFrom": true,
 }
 
 // isQueryBuilder reports whether a package is a SQL query builder: squirrel,
@@ -5870,7 +5871,7 @@ var builderShapes = map[*types.Package]bool{}
 // functions Insert, Update and Delete each taking a string (or ...string)
 // and returning a named type of the package, and Select taking ...string
 // and returning a named type whose From method takes a string and returns
-// that type.
+// that type; or a statement builder type (statementBuilderShape).
 func queryBuilderShape(pkg *types.Package) bool {
 	if pkg == nil {
 		return false
@@ -5931,8 +5932,83 @@ func queryBuilderShape(pkg *types.Package) bool {
 			}
 		}
 	}
+	if !shaped {
+		shaped = statementBuilderShape(pkg, isString)
+	}
 	builderShapes[pkg] = shaped
 	return shaped
+}
+
+// builderClauseMethods are the SQL clauses whose builder method names, by
+// its first parameter, the table a statement reads or writes.
+var builderClauseMethods = map[string]bool{
+	"From": true, "InsertInto": true, "ReplaceInto": true, "Into": true,
+	"Update": true, "DeleteFrom": true, "Insert": true, "Delete": true, "Table": true,
+}
+
+// statementBuilderShape reports whether a package declares a SQL statement
+// builder type, whatever its API's entry points: a named type with a
+// method that returns the statement's SQL text and its bind arguments
+// (string, []any), with or without an error after them, and a method named
+// after a SQL clause that names a table (builderClauseMethods) whose first
+// parameter is a string (or ...string). go-sqlbuilder's SelectBuilder.Build,
+// squirrel's ToSql and goqu's ToSQL return that pair; a type that only
+// formats text returns no argument list, and an ORM session taking the
+// models it saves (xorm's Insert(beans ...any)) names no table.
+func statementBuilderShape(pkg *types.Package, isString func(types.Type) bool) bool {
+	anyList := func(t types.Type) bool {
+		slice, ok := t.(*types.Slice)
+		if !ok {
+			return false
+		}
+		iface, ok := slice.Elem().Underlying().(*types.Interface)
+		return ok && iface.Empty()
+	}
+	isError := func(t types.Type) bool {
+		return types.Identical(t, types.Universe.Lookup("error").Type())
+	}
+	stringParameter := func(sig *types.Signature) bool {
+		if sig.Params().Len() == 0 {
+			return false
+		}
+		t := sig.Params().At(0).Type()
+		if slice, ok := t.(*types.Slice); ok && sig.Variadic() && sig.Params().Len() == 1 {
+			t = slice.Elem()
+		}
+		return isString(t)
+	}
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		tn, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok || !tn.Exported() {
+			continue
+		}
+		named, ok := types.Unalias(tn.Type()).(*types.Named)
+		if !ok {
+			continue
+		}
+		methods := types.NewMethodSet(types.NewPointer(named))
+		builds, clause := false, false
+		for i := 0; i < methods.Len(); i++ {
+			fn, ok := methods.At(i).Obj().(*types.Func)
+			if !ok {
+				continue
+			}
+			sig := fn.Type().(*types.Signature)
+			results := sig.Results()
+			if (results.Len() == 2 || (results.Len() == 3 && isError(results.At(2).Type()))) &&
+				isString(results.At(0).Type()) && anyList(results.At(1).Type()) {
+				builds = true
+			}
+			if builderClauseMethods[fn.Name()] && stringParameter(sig) {
+				clause = true
+			}
+		}
+		if builds && clause {
+			return true
+		}
+	}
+	return false
 }
 
 // describedFunction is how many arguments of a package function call to
@@ -5974,7 +6050,8 @@ func describedFunction(path, name string, shaped bool) int {
 	}
 	switch {
 	case path == "github.com/Masterminds/squirrel" || shaped:
-		if name == "Insert" || name == "Replace" || name == "Update" || name == "Delete" {
+		if name == "Insert" || name == "Replace" || name == "Update" || name == "Delete" ||
+			name == "InsertInto" || name == "ReplaceInto" || name == "DeleteFrom" {
 			return 1
 		}
 	case path == "github.com/doug-martin/goqu" || strings.HasPrefix(path, "github.com/doug-martin/goqu/"):
