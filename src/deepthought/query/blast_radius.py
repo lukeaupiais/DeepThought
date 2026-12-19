@@ -38,6 +38,7 @@ import math
 import json
 import re
 from pathlib import PurePosixPath
+import weakref
 
 from . import answer_format as fmt
 from ..common import call_budget
@@ -6566,11 +6567,17 @@ async def check_exits(
                 exclude_tests,
                 None,
             )
-            guarded, out = {}, {}
-            for trace, walk_stops, failure in (
-                (guarded, stops, None),
-                (out, None, False),
-            ):
+            # The walk following the value read from the table stops at no
+            # guard: it is the same for every check guarding the table, and
+            # is read once per database and snapshot.
+            walked = _TABLE_WALKS.setdefault(service, {})
+            key = (repo_url, snapshot_id, table, max_depth, max_nodes, exclude_tests)
+            guarded, out = {}, walked.get(key)
+            walks = [(guarded, stops, None)]
+            if out is None:
+                out = {}
+                walks.append((out, None, False))
+            for trace, walk_stops, failure in walks:
                 await _walk(
                     tx,
                     table,
@@ -6589,6 +6596,8 @@ async def check_exits(
                     reached_only=True,
                     trace=trace,
                 )
+            if len(walks) > 1:
+                walked[key] = out
             found = []
             await _goes_out(
                 tx,
@@ -6633,6 +6642,10 @@ async def check_exits(
     if unread:
         answer["unread"] = unread
     return answer
+
+
+# Unguarded walks from a table (``check_exits``), per database.
+_TABLE_WALKS = weakref.WeakKeyDictionary()
 
 
 def timed_out(error):
