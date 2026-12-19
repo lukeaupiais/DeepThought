@@ -257,6 +257,46 @@ def declaration_owners(definitions):
             yield inner, owner
 
 
+class GrammarMissing(RuntimeError):
+    """A grammar the code needs is not installed or does not load."""
+
+
+# The languages every plan and graph answer reads code in; their grammars
+# are checked before a server answers anything (``require_grammars``).
+REQUIRED_GRAMMARS = ("go", "javascript", "python", "typescript")
+
+
+def load_parser(language: str, suffix: str):
+    """``make_parser``, raising ``GrammarMissing`` with what to install
+    when the grammar's package is missing or does not load."""
+    try:
+        return make_parser(language, suffix)
+    except (ImportError, ValueError, AttributeError) as error:
+        package = LANGUAGES[language][1].replace("_", "-")
+        raise GrammarMissing(
+            f"the {language} grammar ({package}) does not load: {error}. "
+            "Install deepthought[languages]."
+        ) from error
+
+
+def require_grammars(languages=REQUIRED_GRAMMARS):
+    """Load each grammar ``languages`` names (TypeScript's TSX one too),
+    raising ``GrammarMissing`` naming every one that does not load."""
+    missing = []
+    for language in languages:
+        suffixes = (
+            (".ts", ".tsx") if language == "typescript" else LANGUAGES[language][0][:1]
+        )
+        for suffix in suffixes:
+            try:
+                load_parser(language, suffix)
+            except GrammarMissing as error:
+                missing.append(str(error))
+                break
+    if missing:
+        raise GrammarMissing("; ".join(missing))
+
+
 def make_parser(language: str, suffix: str):
     from tree_sitter import Language, Parser
 
