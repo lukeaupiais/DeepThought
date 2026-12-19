@@ -40,6 +40,7 @@ from ..query.blast_radius import (
     blast_radius,
     check_exits,
     passed_on_callers,
+    snapshot_cached,
 )
 from ..analysis.engine.edge_coverage import EXTERNAL_REASONS
 from .check import (
@@ -67,11 +68,12 @@ _READS = 8
 # migration can hold thousands of steps (one per declaration it changes).
 MAX_EDITS = 5000
 
+# The candidates of every call linked to more than one declaration, read
+# once per snapshot (``_ambiguous``).
 _AMBIGUOUS = (
     "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
     "WHERE u.candidates IS NOT NULL "
-    "AND any(c IN u.candidates WHERE c IN $qualified) "
-    "RETURN count(u) AS n"
+    "RETURN u.candidates AS candidates"
 )
 # The code a code generator writes for a service: the declarations in
 # generated files whose names carry the service's name (its client and
@@ -214,13 +216,50 @@ def _scope(repo_url, snapshot_id):
 _NOT_CALLED = frozenset(
     {"field", "property", "typealias", "interface", "enum", "namespace", "variable"}
 )
+# Unlinked calls by the last part of the name they call, counted once per
+# snapshot (``_unresolved``): calls left unlinked because they reach
+# outside the repository are not counted.
 _UNRESOLVED = (
     "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
     "WHERE u.candidates IS NULL AND u.name IS NOT NULL "
     "AND NOT coalesce(u.reason, '') IN $external "
-    "WITH u, last(split(u.name, '.')) AS last WHERE last IN $names "
-    "RETURN last AS name, count(u) AS n ORDER BY n DESC, name"
+    "RETURN last(split(u.name, '.')) AS name, count(u) AS n"
 )
+
+
+async def _ambiguous(tx, repo_url, snapshot_id, qualified):
+    """``[{"n": calls}]``: the calls linked to more than one declaration
+    of which one is in ``qualified``."""
+
+    async def read():
+        return [
+            frozenset(r["candidates"])
+            for r in await _rows(tx, _AMBIGUOUS, **_scope(repo_url, snapshot_id))
+        ]
+
+    every = await snapshot_cached(tx, repo_url, snapshot_id, "ambiguous calls", read)
+    wanted = set(qualified)
+    return [{"n": sum(1 for c in every if c & wanted)}]
+
+
+async def _unresolved(tx, repo_url, snapshot_id, names):
+    """``[{"name", "n"}]``: the unlinked calls of each of ``names``, the
+    most called first."""
+
+    async def read():
+        return {
+            r["name"]: r["n"]
+            for r in await _rows(
+                tx,
+                _UNRESOLVED,
+                external=sorted(EXTERNAL_REASONS),
+                **_scope(repo_url, snapshot_id),
+            )
+        }
+
+    counts = await snapshot_cached(tx, repo_url, snapshot_id, "unlinked calls", read)
+    found = [{"name": n, "n": counts[n]} for n in set(names) if n in counts]
+    return sorted(found, key=lambda r: (-r["n"], r["name"]))
 
 
 # The code that copies a record member by member (``member_copies``, see
@@ -927,21 +966,13 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 }
                 - {"", "constructor"}
             )
-            ambiguous = await _rows(
+            ambiguous = await _ambiguous(
                 tx,
-                _AMBIGUOUS,
-                repo_url=repo_url,
-                snapshot_id=snapshot_id,
-                qualified=sorted({n["qualified_name"] for n in declared}),
+                repo_url,
+                snapshot_id,
+                {n["qualified_name"] for n in declared},
             )
-            unresolved = await _rows(
-                tx,
-                _UNRESOLVED,
-                repo_url=repo_url,
-                snapshot_id=snapshot_id,
-                names=names,
-                external=sorted(EXTERNAL_REASONS),
-            )
+            unresolved = await _unresolved(tx, repo_url, snapshot_id, names)
             files = sorted({r["node"]["file"] for r in rows if r["node"].get("file")})
             component = await _components(tx, files, repo_url, snapshot_id)
             generated = await _rows(

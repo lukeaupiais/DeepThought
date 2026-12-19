@@ -28,6 +28,7 @@ matches (Neo4j's ``=~``), so a query can filter what ``source_roles``
 classifies.
 """
 
+import functools
 import re
 
 _TEST_DIRECTORIES = ("test", "tests", "__tests__", "spec", "testdata")
@@ -83,11 +84,17 @@ def source_roles(path):
     """The roles of a repository path, sorted; empty for other code."""
     if not path:
         return []
-    return [
+    return list(_roles(path))
+
+
+@functools.lru_cache(maxsize=65536)
+def _roles(path):
+    # A walk asks about the same paths again and again.
+    return tuple(
         role
         for role, pattern in sorted(ROLE_PATTERNS.items())
         if re.fullmatch(pattern, path)
-    ]
+    )
 
 
 def exclusion_pattern(roles):

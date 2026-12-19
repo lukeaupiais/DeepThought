@@ -122,3 +122,63 @@ class NodeRowsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotCachedTest(unittest.TestCase):
+    def test_reads_once_per_written_snapshot(self):
+        marker = {"id": "m1", "hash": "h1"}
+
+        class Tx:
+            async def run(self, query, parameters=None, **kw):
+                return _Result([dict(marker)])
+
+        reads = []
+
+        async def read():
+            reads.append(1)
+            await asyncio.sleep(0)
+            return len(reads)
+
+        async def main():
+            tx = Tx()
+            # Questions asked at once share one read.
+            first = await asyncio.gather(
+                *(
+                    blast_radius.snapshot_cached(tx, "r-cache", "s", "facts", read)
+                    for _ in range(3)
+                )
+            )
+            again = await blast_radius.snapshot_cached(
+                tx, "r-cache", "s", "facts", read
+            )
+            # Written again: a new marker, read afresh.
+            marker["id"] = "m2"
+            fresh = await blast_radius.snapshot_cached(
+                tx, "r-cache", "s", "facts", read
+            )
+            return first, again, fresh
+
+        first, again, fresh = asyncio.run(main())
+        self.assertEqual(first, [1, 1, 1])
+        self.assertEqual(again, 1)
+        self.assertEqual(fresh, 2)
+
+    def test_a_failed_read_is_not_kept(self):
+        class Tx:
+            async def run(self, query, parameters=None, **kw):
+                return _Result([{"id": "m", "hash": "h"}])
+
+        calls = []
+
+        async def read():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("closed")
+            return "ok"
+
+        async def main():
+            with self.assertRaises(RuntimeError):
+                await blast_radius.snapshot_cached(Tx(), "r-fail", "s", "f", read)
+            return await blast_radius.snapshot_cached(Tx(), "r-fail", "s", "f", read)
+
+        self.assertEqual(asyncio.run(main()), "ok")
