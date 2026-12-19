@@ -1677,6 +1677,7 @@ async def _missing_inputs_of(plan, session):
     }
     changed = sorted(i for i, f in facts.items() if f.get("kind") in st.FUNCTION_KINDS)
     wanted = []  # (step, input name, function ids, {function id: position})
+    saved = []  # (step, type name, {function id: position}): values widened
     for c in changes:
         ids = seeds[c["id"]]
         if c.get("signature"):
@@ -1696,6 +1697,7 @@ async def _missing_inputs_of(plan, session):
                     plan, f, c["signature"], changes
                 ):
                     wanted.append((c, name, {i: position}, ()))
+                    saved.append((c, name, {i: position}, _param_at(f, position)))
             records = [
                 i for i in ids if (facts.get(i) or {}).get("kind") in _RECORD_KINDS
             ]
@@ -1708,6 +1710,7 @@ async def _missing_inputs_of(plan, session):
                 at = await _taking_positions(plan, [i], changed)
                 if at:
                     wanted.extend((c, name, at, ()) for name, _ in widened)
+                    saved.extend((c, name, at, member) for name, member in widened)
         if c.get("op") == "add" and c.get("name") and c.get("target"):
             _, found = await ov.lookup(
                 plan["service"], str(c["target"]), plan["repo_url"], plan["snapshot_id"]
@@ -1853,10 +1856,106 @@ async def _missing_inputs_of(plan, session):
         questions = {a.get("source") or a["id"] for a in asked}
         flag = "input" if len(questions) <= PEERS_ASKED else None
         rows += [r | {"asked": flag, "absent": absent} for r in asked] + listed
+    rows += await _saved_readers(plan, saved, changed)
     # A step owes ``without`` only where some caller passes no such input.
     asked_steps = {(r["step"], r["statement"]["part"]) for r in rows}
     plan["unsaid"] = sorted({u for u in unsaid if u in asked_steps})
     return _one_question_a_place(rows)
+
+
+async def _saved_readers(plan, saved, changed):
+    """Readers of stored data the code taking a widened value saves it to
+    (``st.SAVED_READERS``): once the step's code takes values of a new
+    type in a member or parameter, what it saves from that member can hold
+    them, and code elsewhere reading that data (another service included)
+    was written for the old form. Only data written from the widened member
+    counts: a column of the member's name, or other data whose write's key
+    is the member's name or whose writing statement names it. Each reader is a question: one per file and data, like
+    callers passing no input."""
+    rows, seen = [], set()
+    for c, name, at, member in saved:
+        if not member:
+            continue
+        found = await _read(
+            plan["service"],
+            st.SAVED_READERS,
+            ids=sorted(at),
+            changed=changed,
+            repo_url=plan["repo_url"],
+            snapshot_id=plan["snapshot_id"],
+        )
+        # A table whose columns the code writes one by one is read through
+        # those columns: the column named like the member is the one.
+        by_column = {str(r["via"]).rsplit(".", 1)[0] for r in found if r.get("column")}
+        found = [
+            r
+            for r in found
+            if r.get("file")
+            and not ps._is_test(r["file"])
+            and (c["id"], name, r["id"], r["via"]) not in seen
+            and (
+                _names_column(r["via"], member)
+                if r.get("column")
+                else r["via"] not in by_column
+                and any(_writes_member(w, member) for w in r.get("writes") or ())
+            )
+        ]
+        statement = {"kind": "input", "part": name, "engine": True}
+        flag = "input" if len({r["file"] for r in found}) <= PEERS_ASKED else None
+        for r in found:
+            seen.add((c["id"], name, r["id"], r["via"]))
+            rows.append(
+                {k: r[k] for k in ("id", "file", "line", "name", "kind", "via")}
+                | {
+                    "step": c["id"],
+                    "statement": statement,
+                    "tier": "exact",
+                    "gives": f"read {r['via']}, which the step's code now saves "
+                    f"from {member}, holding {name}",
+                    "input_rank": 2,
+                    "asked": flag,
+                }
+            )
+    return rows
+
+
+def _names_column(column, member):
+    """Whether the stored column ``column`` (``table.column``) is the one
+    ``member`` is saved to: the same name, compared as SQL compares
+    unquoted identifiers (case does not matter)."""
+    return str(column).rsplit(".", 1)[-1].casefold() == str(member).casefold()
+
+
+def _writes_member(write, member):
+    """Whether a write (``SAVED_READERS`` ``writes``) saves ``member``: its
+    key is that name, or the writing statement (from its line until its
+    brackets close) names it."""
+    if str(write.get("field") or "").rsplit(".", 1)[-1] == member:
+        return True
+    code, start, line = write.get("code"), write.get("start"), write.get("line")
+    if not code or not isinstance(start, int) or not isinstance(line, int):
+        return False
+    lines = code.splitlines()
+    if not 0 <= line - start < len(lines):
+        return False
+    text, depth = [], 0
+    for one in lines[line - start : line - start + _WRITE_LINES]:
+        text.append(one)
+        depth += sum(one.count(o) for o in "([{") - sum(one.count(o) for o in ")]}")
+        if depth <= 0:
+            break
+    named = rf"(?<![\w$]){re.escape(member)}(?![\w$])"
+    return re.search(named, "\n".join(text)) is not None
+
+
+# Lines of one writing statement read for the member it saves.
+_WRITE_LINES = 40
+
+
+def _param_at(fact, position):
+    """The name of the parameter at ``position`` of ``fact``'s header."""
+    names = st.parameter_names(fact.get("signature"), fact.get("kind"))
+    return names[position] if position is not None and position < len(names) else None
 
 
 def _one_question_a_place(rows):
