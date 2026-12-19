@@ -2245,6 +2245,17 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="a step reaches it",
         )
         self.assertIn("not_decided", refused)
+        # The step changing the check answers for itself while its code
+        # drops nothing the check refused.
+        kept = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[anchor],
+            verdict="change",
+            covered_by="e1",
+            reason="the changed check still refuses long bodies",
+        )
+        self.assertNotIn("not_decided", kept, kept)
         # A lost check closes only with a check the graph shows on the
         # input's path: words alone, or a declaration that checks nothing,
         # never close it.

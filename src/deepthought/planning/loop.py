@@ -3400,9 +3400,10 @@ def _unchecked_questions(unchecked):
             (
                 f"{gid}: {changes}: {len(anchors)} place(s) where outside input "
                 "reaches it with no other check on the way, one answer for "
-                "all by this id (not_same with checked_by= the check when the "
-                "step keeps what it refuses, or change with covered_by= the "
-                f"step refusing it there); at {anchors[0]} "
+                "all by this id (change with covered_by= the step when it "
+                "keeps what the check refuses, or the step refusing it there "
+                "instead; not_same with checked_by= another check that still "
+                f"runs); at {anchors[0]} "
                 f"{first['place'].name}: {said}; to decide: "
                 + ", ".join(f"{a} {unchecked[a]['place'].name}" for a in anchors),
                 anchors,
@@ -6214,11 +6215,21 @@ async def _edit_plan(
             # that refuses it: a check on other values, or the step that
             # weakens the check, does not. The answer names the step that
             # refuses it on this path now.
+            # The step changing the check answers for itself while it keeps
+            # what the check refused: until its working copy drops a
+            # refusal there (which reopens the place), it is no weakening.
             steps = _steps(record)
             stale = [
                 a
                 for a in weakened
-                if covered_by not in steps or covered_by in before[a]["weakened_by"]
+                if covered_by not in steps
+                or (
+                    covered_by in before[a]["weakened_by"]
+                    and (
+                        before[a].get("dropped")
+                        or steps[covered_by].get("op") in _TAKES_AWAY
+                    )
+                )
             ]
             if stale:
                 lost = list(
