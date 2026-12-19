@@ -28,6 +28,7 @@ one language, framework or codebase.
 from __future__ import annotations
 
 import asyncio
+import copy
 import contextvars
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
@@ -8444,15 +8445,25 @@ async def check_plan_soon(service, plan, *args, **kwargs):
                 left = 0
             await asyncio.wait(set(queue["pending"]), timeout=max(0, left - 30))
         if queue["pending"]:
-            return _with_landed(
-                queue,
-                {
-                    "plan": plan,
-                    "green": "not yet: a change is still being recorded",
-                    "reading": len(queue["pending"]),
-                    "says": "still being recorded; check again for the answer",
-                },
-            )
-        return _with_landed(
-            queue, _lead(await _check_plan(service, plan, *args, **kwargs), service)
-        )
+            waiting = len(queue["pending"])
+            said = {
+                "plan": plan,
+                "green": "not yet: a change is still being recorded",
+                "reading": waiting,
+                "says": "still being recorded; check again for the answer",
+            }
+            last = queue.get("report")
+            if last is not None:
+                # The last answer stays worth working on: its questions are
+                # answered by id while the newer changes are recorded.
+                said = {
+                    **copy.deepcopy(last),
+                    **said,
+                    "says": f"the answer below is the plan's before the {waiting} "
+                    "change(s) still being recorded: answer its questions now, "
+                    "and check again for the answer with them",
+                }
+            return _with_landed(queue, said)
+        reply = _lead(await _check_plan(service, plan, *args, **kwargs), service)
+        queue["report"] = copy.deepcopy(reply)
+        return _with_landed(queue, reply)
