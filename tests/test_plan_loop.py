@@ -3749,6 +3749,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 steps=[{"op": "change_behaviour", "target": names["use"]}],
             )
             self.assertEqual(again["reading"], 2, again)
+            # Behind: told plainly to stop sending and wait.
+            self.assertIn("stop sending changes", again["says"])
+            self.assertIn("Wait", again["next"])
             checked = await plan_loop.check_plan_soon(self.service, plan)
         self.assertNotIn("reading", checked)
         self.assertEqual(len(checked["landed"]), 2, checked)
@@ -3766,8 +3769,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("reading", answer)
         self.assertNotIn("landed", answer)
-        # A check while a change is still being recorded answers with the
-        # last answer, to work on meanwhile.
+        # A check while a change is still being recorded says to wait, with
+        # no older answer to work on as if it were the plan's.
         last = await plan_loop.check_plan_soon(self.service, plan)
         with (
             mock.patch.object(plan_session, "_read_edit", slow),
@@ -3781,10 +3784,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(call_budget, "limit", lambda *a: 30.2):
                 meanwhile = await plan_loop.check_plan_soon(self.service, plan)
             self.assertEqual(meanwhile["reading"], 1, meanwhile)
-            self.assertIn(
-                "before the 1 change(s) still being recorded", meanwhile["says"]
-            )
-            self.assertEqual(meanwhile.get("summary"), last.get("summary"))
+            self.assertIn("1 change(s) still being recorded", meanwhile["says"])
+            self.assertIn("Wait", meanwhile["next"])
+            self.assertNotIn("summary", meanwhile)
+            self.assertIn("summary", last)
             # Then the change lands as before.
             checked = await plan_loop.check_plan_soon(self.service, plan)
         self.assertNotIn("reading", checked)

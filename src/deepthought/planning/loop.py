@@ -28,7 +28,6 @@ one language, framework or codebase.
 from __future__ import annotations
 
 import asyncio
-import copy
 import contextvars
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
@@ -268,8 +267,7 @@ def _reached(plan):
             and (
                 # A place an exact rule reaches is decided by that rule, at its
                 # line: a grouped statement reaching it too does not regroup it.
-                row.get("tier") != "exact"
-                or tier == "exact"
+                row.get("tier") != "exact" or tier == "exact"
             )
         ):
             peers = r["statement"]["kind"] == "peers"
@@ -318,7 +316,9 @@ def _reached(plan):
                                 + (
                                     ["from", r["source"]]
                                     if r.get("source")
-                                    else [r["id"]] if r.get("origin") or own else []
+                                    else [r["id"]]
+                                    if r.get("origin") or own
+                                    else []
                                 )
                             )
                         )
@@ -8579,17 +8579,31 @@ async def edit_plan_soon(service, **kwargs):
         _took(queue, job)
         return _with_landed(queue, _lead(reply, service))
     waiting = len(queue["pending"])
+    said = (
+        "recorded in the background; checkPlan waits for it and answers with "
+        "what it adds"
+        if waiting == 1
+        else f"recorded behind {waiting - 1} earlier change(s) still being "
+        "read: stop sending changes and call checkPlan, which waits for them"
+    )
     return _with_landed(
         queue,
         {
             "plan": plan,
             "green": "not yet: a change is still being recorded",
             "reading": waiting,
-            "says": f"recorded in the background ({waiting} change(s) being "
-            "read); checkPlan waits for them and answers with what they "
-            "add; more changes can be sent now and are recorded after them",
+            "says": said,
+            **({"next": _WAIT_FOR_CHANGES} if waiting > 1 else {}),
         },
     )
+
+
+# What an answer says while changes are still being recorded: the plan's
+# questions are not known until they are in.
+_WAIT_FOR_CHANGES = (
+    "Wait: send no more changes or decisions until the ones sent are in. "
+    "checkPlan waits for them and then answers with the plan as it is."
+)
 
 
 def _landed(queue, job):
@@ -8656,25 +8670,18 @@ async def check_plan_soon(service, plan, *args, **kwargs):
                 left = 0
             await asyncio.wait(set(queue["pending"]), timeout=max(0, left - 30))
         if queue["pending"]:
+            # An older answer would be worked on as if it were the plan's:
+            # the agent is told to wait instead.
             waiting = len(queue["pending"])
-            said = {
-                "plan": plan,
-                "green": "not yet: a change is still being recorded",
-                "reading": waiting,
-                "says": "still being recorded; check again for the answer",
-            }
-            last = queue.get("report")
-            if last is not None:
-                # The last answer stays worth working on: its questions are
-                # answered by id while the newer changes are recorded.
-                said = {
-                    **copy.deepcopy(last),
-                    **said,
-                    "says": f"the answer below is the plan's before the {waiting} "
-                    "change(s) still being recorded: answer its questions now, "
-                    "and check again for the answer with them",
-                }
-            return _with_landed(queue, said)
+            return _with_landed(
+                queue,
+                {
+                    "plan": plan,
+                    "green": "not yet: a change is still being recorded",
+                    "reading": waiting,
+                    "says": f"{waiting} change(s) still being recorded",
+                    "next": _WAIT_FOR_CHANGES,
+                },
+            )
         reply = _lead(await _check_plan(service, plan, *args, **kwargs), service)
-        queue["report"] = copy.deepcopy(reply)
         return _with_landed(queue, reply)
