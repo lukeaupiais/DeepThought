@@ -5480,6 +5480,28 @@ no file (`"files": []` with no `include`, `references` or `extends`: only
 compiler options, kept for editors) is indexed the same way, extending it;
 the compiler would stop with `error TS18002` instead (uptime-kuma, 527
 files `indexer_failed`; now covered).
+The pinned scip-typescript, and the engine's own checker programs on the
+same `typescript` package (`receivers.js`, `resolve.js`, `implements.js`),
+compile with TypeScript 6, which changed two defaults that decide what a
+name resolves to: `types` is `[]` (no `@types` package's globals, such as
+Node's `process`) and `moduleResolution` is `bundler` for CommonJS, which
+finds no declarations in a package whose `exports` map lists its entry
+under a `node` condition only. A configuration whose project is on an earlier
+TypeScript (the `typescript` package installed nearest above it, else the
+range the nearest package.json declares; for a configuration the engine
+writes outside the workspace, its first file's project) gets those
+options' earlier defaults back where it leaves them unset: every `@types`
+package, and `node10` (with JSON modules) for CommonJS, `classic` for other
+modules, as TypeScript 5 chose. A project on TypeScript 6 or later, or with
+no known TypeScript, keeps the new defaults; options a configuration sets
+are never changed. The preload `tools/scip/native/scip_typescript.js` does
+this as each configuration is parsed, so workspace runs (pnpm, Yarn) and
+referenced projects are covered too. nestjs-realworld (TypeScript 3.8,
+typeorm 0.2.45, whose `exports` lists `node` entries only) resolved no call
+on its injected `Repository<Entity>` fields, and its services read or wrote
+no table but through their constructors; it now links 48 (rule
+`data-contracts.typeorm-scip`). express-typescript-boilerplate and
+node-express-boilerplate lose no resolved occurrence.
 A configuration the compiler cannot read (`error TS5083`) that an `extends`
 names inside the workspace, outside `node_modules`, and that does not exist
 is written as an empty `{}` in the scratch copy and the run repeated; the

@@ -237,8 +237,11 @@ def compiler_modules(root, files, environ=None, timeout=1800):
 def _compiler_modules(root, files, environ, timeout):
     node, typescript = locate_typescript(environ)
     root = Path(root).resolve()
+    from deepthought.analysis.tools.scip.indexers import typescript_environment
+
     completed = run_node(
         [node, str(_HELPER), typescript],
+        env=typescript_environment(),
         input=json.dumps(
             {
                 "root": str(root),

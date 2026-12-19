@@ -440,6 +440,21 @@ SCIP_PYTHON_PRELOAD = Path(__file__).with_name("native") / "scip_python.js"
 # The paths a scip-python run checks the files of, when several
 # (``native/scip_python.js``).
 SCIP_PYTHON_TARGETS = "DEEPTHOUGHT_SCIP_PYTHON_TARGETS"
+# Loaded into every scip-typescript run: a project written for a TypeScript
+# before 6.0 keeps that compiler's defaults for the options it leaves unset
+# that decide what its names resolve to (see the file).
+SCIP_TYPESCRIPT_PRELOAD = Path(__file__).with_name("native") / "scip_typescript.js"
+
+
+def typescript_environment(environ=None):
+    """``environ`` (else this process's) for a Node program running the
+    TypeScript scip-typescript bundles: with the preload that keeps a
+    project's earlier compiler defaults (``native/scip_typescript.js``)."""
+    env = dict(os.environ if environ is None else environ)
+    preload = f'--require "{SCIP_TYPESCRIPT_PRELOAD}"'
+    if preload not in env.get("NODE_OPTIONS", ""):
+        env["NODE_OPTIONS"] = " ".join(filter(None, [env.get("NODE_OPTIONS"), preload]))
+    return env
 
 
 def _environment(
@@ -473,6 +488,8 @@ def _environment(
         env.pop(SCIP_PYTHON_TARGETS, None)
         if targets is not None:
             env[SCIP_PYTHON_TARGETS] = json.dumps(list(targets))
+    if spec.name == "scip-typescript":
+        env = typescript_environment(env)
     if spec.name == "scip-go":
         env.update(_go_environment(platform or GO_PLATFORM, tags))
         if dependencies is not None:
@@ -2008,6 +2025,8 @@ def _dependency_steps(spec):
 
         for step in _STAND_IN_STEPS:
             digest.update(inspect.getsource(step).encode())
+        # So do the earlier compiler defaults its preload puts back.
+        digest.update(SCIP_TYPESCRIPT_PRELOAD.read_bytes())
     return digest.hexdigest()
 
 
