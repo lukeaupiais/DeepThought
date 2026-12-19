@@ -84,13 +84,18 @@ class _Graph:
                 [
                     {
                         "id": i,
+                        "qualified_name": self.functions[i]["name"],
                         "serves": self.functions[i]["serves"],
-                        "guards": [],
                         "called": any(c[1] == i for c in self.calls),
                     }
                     for i in params["ids"]
                 ]
             )
+        if query == st._ROUTE_MIDDLEWARE:
+            return _Result([{"pairs": []}])
+        if "AnalysisSnapshot" in query:
+            # No complete snapshot: facts read each time.
+            return _Result([])
         raise AssertionError(query)
 
 
@@ -364,3 +369,26 @@ class EntryOrderTest(unittest.TestCase):
         self.assertEqual(
             [line.split(":")[0] for line in lines], ["warm", "cold", "guarded"]
         )
+
+
+class RouteGuardsTests(unittest.TestCase):
+    def test_each_function_lists_the_routes_running_it_first(self):
+        class Tx:
+            async def run(self, query, params):
+                if query == st._ROUTE_MIDDLEWARE:
+                    return _Result(
+                        [
+                            {
+                                "pairs": [
+                                    ["auth", "GET /a"],
+                                    ["auth", "GET /b"],
+                                    ["log", "GET /a"],
+                                ]
+                            }
+                        ]
+                    )
+                return _Result([])
+
+        scope = {"repo_url": "r", "snapshot_id": "s"}
+        guards = asyncio.run(st._route_guards(Tx(), scope))
+        self.assertEqual(guards, {"auth": ["GET /a", "GET /b"], "log": ["GET /a"]})

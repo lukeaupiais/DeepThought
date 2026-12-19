@@ -987,36 +987,47 @@ _ORIGIN_CALLERS = (
 # code in the graph calls it or hands it on.
 _ORIGIN_ENTRY = (
     "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
-    "OPTIONAL MATCH (d)-[:HANDLES|CONSUMES]->(c:Contract) "
-    "WITH d, collect(DISTINCT c.name) AS serves "
+    "CALL (d) { OPTIONAL MATCH (d)-[:HANDLES|CONSUMES]->(c:Contract) "
+    "RETURN collect(DISTINCT c.name) AS serves } "
     # A function literal registered within the call registering a route
     # (``router.get(path, (req, res) => ...)``): the module registering it
     # HANDLES the route on the call's lines, the function serves it.
-    "OPTIONAL MATCH (m)-[f:REFERENCES_FUNCTION]->(d) "
+    "CALL (d) { OPTIONAL MATCH (m)-[f:REFERENCES_FUNCTION]->(d) "
     "OPTIONAL MATCH (m)-[h:HANDLES|CONSUMES]->(r:Contract) "
     "WHERE h.line <= f.line <= coalesce(h.end_line, h.line) "
-    "WITH d, serves, collect(DISTINCT r.name) AS registered "
-    "WITH d, serves + registered AS serves "
-    # The routes running any of them first as middleware, read once for
-    # all of them: the routes' middleware lists are read once per call,
-    # not once per function asked about.
-    "WITH collect({d: d, serves: serves}) AS found, "
-    "collect(DISTINCT d.qualified_name) AS names "
-    "CALL (names) { "
-    "MATCH (m:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id})"
-    "<-[g:HANDLES]-() "
-    "WHERE g.middleware IS NOT NULL "
-    "UNWIND [x IN g.middleware WHERE x IN names] AS mw "
-    "RETURN collect(DISTINCT [mw, m.name]) AS pairs } "
-    "UNWIND found AS x "
-    "WITH x.d AS d, x.serves AS serves, "
-    "[p IN pairs WHERE p[0] = x.d.qualified_name | p[1]] AS guards "
-    "RETURN elementId(d) AS id, serves, guards, "
+    "RETURN collect(DISTINCT r.name) AS registered } "
+    "RETURN id, d.qualified_name AS qualified_name, serves + registered AS serves, "
     "EXISTS { MATCH (u)-[:CALLS|REFERENCES_FUNCTION]->(d) "
     "WHERE u.repo_url = $repo_url AND u.snapshot_id = $snapshot_id } "
     "OR EXISTS { MATCH (u)-[:CALLS]->(:Symbol)-[:DISPATCHES_TO]->(d) "
     "WHERE u.repo_url = $repo_url AND u.snapshot_id = $snapshot_id } AS called"
 )
+
+# The routes running a function first as middleware: every route's
+# middleware list, read once per snapshot (``_route_guards``).
+_ROUTE_MIDDLEWARE = (
+    "MATCH (m:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id})"
+    "<-[g:HANDLES]-() "
+    "WHERE g.middleware IS NOT NULL "
+    "UNWIND g.middleware AS mw "
+    "RETURN collect(DISTINCT [mw, m.name]) AS pairs"
+)
+
+
+async def _route_guards(tx, scope):
+    """``{function qualified name: [routes running it first]}``."""
+
+    async def read():
+        guards = {}
+        for row in await _rows(tx, _ROUTE_MIDDLEWARE, **scope):
+            for mw, name in row["pairs"]:
+                guards.setdefault(mw, []).append(name)
+        return guards
+
+    return await br.snapshot_cached(
+        tx, scope["repo_url"], scope["snapshot_id"], "route middleware", read
+    )
+
 
 ORIGIN_SERVES = "serves"
 ORIGIN_UNCALLED = "uncalled"
@@ -1233,7 +1244,9 @@ async def origins(
         answering = await _answering_rows(tx, rows, scope)
         callers = sorted({r["id"] for r in rows if r["id"] not in entry_facts})
         if callers:
+            guards_of = await _route_guards(tx, scope)
             for f in await _rows(tx, _ORIGIN_ENTRY, ids=callers, **scope):
+                f["guards"] = list(guards_of.get(f.pop("qualified_name"), ()))
                 entry_facts[f["id"]] = f
         nxt = []
         for ident, items in wanted.items():
