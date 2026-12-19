@@ -102,3 +102,35 @@ class UsersTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CodeTests(unittest.TestCase):
+    def row(self, file="svc/store.py", line=7, name="Store.get"):
+        return {
+            "name": name,
+            "kind": "Method",
+            "file": file,
+            "line": line,
+            "end": line + 2,
+            "code_start": line,
+            "code": "def get(self, key):\n    found = self.rows[key]\n    return found",
+        }
+
+    def test_a_declaration_is_printed_with_its_line_numbers(self):
+        self.assertEqual(
+            navigation.code_text("svc/store.py:8", [self.row()]),
+            "svc/store.py:7-9 Method Store.get\n"
+            "7\tdef get(self, key):\n"
+            "8\t    found = self.rows[key]\n"
+            "9\t    return found",
+        )
+
+    def test_a_name_declared_in_many_places_lists_them(self):
+        rows = [self.row(file=f"svc/s{i}.py") for i in range(5)]
+        text = navigation.code_text("get", rows)
+        self.assertTrue(text.startswith("get names 5 declarations"), text)
+        self.assertIn("svc/s4.py:7 Method Store.get", text)
+        self.assertNotIn("return found", text)
+
+    def test_no_code_says_how_to_name_a_declaration(self):
+        self.assertIn("file:line", navigation.code_text("nope", []))

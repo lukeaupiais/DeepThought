@@ -7037,8 +7037,13 @@ def _report_parts(out, full, parts, record=None):
             # them is not where the agent looks when it decides it is
             # done. Unchanged since given whole, each is named short: its
             # id and its places.
-            if last.get(key) == digest and isinstance(value, list):
-                shown[key] = [_owed_short(line) for line in value]
+            if isinstance(value, list):
+                # Lines given whole in an earlier report are named short;
+                # the questions new since then are given whole.
+                before = set(seen.get(key) or ())
+                shown[key] = [
+                    _owed_short(line) if line in before else line for line in value
+                ]
             else:
                 shown[key] = value
             given[key] = digest
@@ -7101,11 +7106,19 @@ def _report_parts(out, full, parts, record=None):
 
 
 def _owed_short(line):
-    """An open question already given whole, named by its id and places."""
+    """An open question already given whole, named by its id and places: a
+    question about one place is named by the place it starts with."""
     text = str(line)
-    ident, _, rest = text.partition(": ")
+    ident, sep, rest = text.partition(": ")
     _, found, places = rest.rpartition("to decide: ")
-    return f"{ident}: {places}" if found else text
+    if found:
+        return f"{ident}: {places}"
+    return ident if sep and len(ident) <= _SHORT_IDENT else text
+
+
+# The longest start of a question that names it short (an id, or a place
+# with its declaration).
+_SHORT_IDENT = 200
 
 
 # How a part asked for again starts when it gives only its new lines.
@@ -7872,7 +7885,7 @@ async def edit_plan(service, *args, **kwargs):
     with call_budget.started():
         parts = _one_change_each(kwargs)
         if len(parts) < 2:
-            return _lead(await _edit_plan(service, *args, **kwargs))
+            return _lead(await _edit_plan(service, *args, **kwargs), service)
         # Several kinds of change in one call (a removal, steps, decisions)
         # are recorded one after the other, each its own commit, so the
         # agent need not send them in separate calls.
@@ -7885,7 +7898,7 @@ async def edit_plan(service, *args, **kwargs):
             replies.append(reply)
             if "plan" not in reply or reply.get("status") == "invalid_input":
                 break
-        return _lead(_joined(replies))
+        return _lead(_joined(replies), service)
 
 
 # What every answer opens with: the plan, whether it is green, and the open
@@ -7893,13 +7906,39 @@ async def edit_plan(service, *args, **kwargs):
 _LEAD = ("plan", "green", "answer_now")
 
 
-def _lead(out):
+def _lead(out, service=None):
     if not isinstance(out, dict):
         return out
+    if service is not None:
+        out = _asked_before(service, out)
     return {
         **{k: out[k] for k in _LEAD if k in out},
         **{k: v for k, v in out.items() if k not in _LEAD},
     }
+
+
+def _asked_before(service, out):
+    """``out`` with each question of its ``answer_now`` that an earlier
+    answer for the plan gave whole named short (its id or place), and the
+    instructions on how to answer left out when an earlier answer gave the
+    same: answers stay in the conversation, so a question asked again is
+    read again at every later step."""
+    now = out.get("answer_now")
+    record = _plans(service).get(out.get("plan"))
+    if not isinstance(now, dict) or record is None:
+        return out
+    given = record.setdefault("asked_lines", set())
+    now = dict(now)
+    for key in ("first", "also"):
+        if now.get(key):
+            lines = now[key]
+            now[key] = [_owed_short(x) if x in given else x for x in lines]
+            given.update(lines)
+    if now.get("how") and now["how"] == record.get("asked_how"):
+        now["how"] = "as before: answer by id in one editPlan call"
+    else:
+        record["asked_how"] = now.get("how")
+    return {**out, "answer_now": now}
 
 
 # The changes a call can carry, in the order they are recorded: a removal
@@ -7947,4 +7986,4 @@ def _joined(replies):
 @functools.wraps(_check_plan)
 async def check_plan(service, *args, **kwargs):
     with call_budget.started():
-        return _lead(await _check_plan(service, *args, **kwargs))
+        return _lead(await _check_plan(service, *args, **kwargs), service)

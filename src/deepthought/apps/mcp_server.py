@@ -1496,6 +1496,17 @@ def create_server(instructions=None):
                     )
                 ),
             ] = None,
+            code: Annotated[
+                str | None,
+                Field(
+                    description=(
+                        "file:line inside a declaration, or a name it "
+                        "declares: that declaration's code with its line "
+                        "numbers. Instead of printing a range of the file "
+                        "with the shell. No query needed."
+                    )
+                ),
+            ] = None,
         ):  # No return annotation: FastMCP would wrap a dict-or-text union;
             # JSON rows are returned with their structured content below.
             """Run bounded read-only Cypher in an explicitly dedicated snapshot database.
@@ -1519,10 +1530,14 @@ def create_server(instructions=None):
                 if not listed["items"]:
                     raise ValueError(f"no complete snapshot of {repository_id}")
                 snapshot_id = listed["items"][0]["snapshot_id"]
-            if outline or uses:
+            if outline or uses or code:
                 from ..query import navigation
 
                 parts = []
+                if code:
+                    parts.append(
+                        await navigation.code(service, repository_id, snapshot_id, code)
+                    )
                 if outline:
                     parts.append(
                         await navigation.outline(
@@ -1537,7 +1552,9 @@ def create_server(instructions=None):
                     )
                 return "\n\n".join(parts)
             if not query:
-                raise ValueError("Give a query, or outline=file, or uses=file:line")
+                raise ValueError(
+                    "Give a query, or outline=file, uses=file:line or code=file:line"
+                )
             parameters = parameters or {}
             if (format or default_format) == "text":
                 text = await service.query_cypher_text(

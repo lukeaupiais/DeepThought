@@ -2219,7 +2219,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             plan,
             "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
-        await plan_loop.edit_plan(
+        answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             steps=[{"op": "change_behaviour", "target": names["validate"]}],
@@ -2232,8 +2232,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("takes input from POST /notes", asked)
         self.assertIn("stores it after validate(body)", asked)
         self.assertIn("unchecked_inputs", report["green"])
-        # The routes past the one changed check are one question to answer.
-        answer = await plan_loop.check_plan(self.service, plan)
+        # The routes past the one changed check are one question to answer,
+        # asked whole in the answer that first asks it.
         grouped = [
             line
             for line in answer["answer_now"]["first"]
@@ -2326,12 +2326,13 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         asked = "\n".join(report.get("unchecked_inputs") or ())
-        self.assertIn(" patch: ", asked)
+        # Still asked; named by its place, as the last report gave it whole.
+        self.assertRegex(asked, r"(?m) patch(: |$)")
         self.assertIn("unchecked_inputs", report["done"])
         anchor = next(
             line.split(" ")[0]
             for line in report["unchecked_inputs"]
-            if " patch: " in line
+            if line.split(": ")[0].endswith(" patch")
         )
         refused = await plan_loop.edit_plan(
             self.service,
@@ -3394,10 +3395,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1 drop to re-test", dropped[0])
         # What helper's users do with its changed behaviour is listed to
         # check, grouped by the step that reaches them.
+        # A question an earlier answer asked whole is named by its id and
+        # places when asked again.
+        plan_loop._plans(self.service)[plan].pop("asked_lines", None)
         check = await plan_loop.check_plan(self.service, plan)
         lines = [r for r in check["answer_now"]["also"] if "app.py" in r]
         self.assertTrue(lines, check)
         self.assertRegex(lines[0], r"^s[0-9a-f]{8}: grouped: ")
+        again = await plan_loop.check_plan(self.service, plan)
+        short = [r for r in again["answer_now"]["also"] if "app.py" in r]
+        self.assertRegex(short[0], r"^s[0-9a-f]{8}: app\.py:")
 
     async def test_a_step_too_slow_to_read_is_refused_alone(self):
         plan, names = await self.open()
@@ -3807,6 +3814,32 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
 class OneCallTests(unittest.TestCase):
     """Fewer, shorter answers: several decisions per call, reports that do
     not repeat what an earlier report gave."""
+
+    def test_a_question_asked_before_is_named_short(self):
+        service = type("S", (), {})()
+        plan_loop._plans(service)["p"] = {}
+        line = (
+            "api/a.go:19 API.post: step e2 changes check, a check on what it is given"
+        )
+        group = "s1: grouped: step e1 changes what it uses: 2 place(s) to decide: a.go:3, b.go:4"
+        reply = {
+            "plan": "p",
+            "answer_now": {"open": 2, "first": [line, group], "how": "Answer by id."},
+        }
+        first = plan_loop._lead(reply, service)["answer_now"]
+        self.assertEqual(first["first"], [line, group])
+        self.assertEqual(first["how"], "Answer by id.")
+        again = plan_loop._lead(json.loads(json.dumps(reply)), service)["answer_now"]
+        self.assertEqual(again["first"], ["api/a.go:19 API.post", "s1: a.go:3, b.go:4"])
+        self.assertNotEqual(again["how"], "Answer by id.")
+        # A report names the owed questions it gave before short, and gives
+        # the new ones whole.
+        record = {"last_report": {}, "last_lines": {"no_input": [line]}}
+        new_line = "api/b.go:7 API.get: passes no input the new behaviour needs"
+        shown = plan_loop._report_parts(
+            {"green": "not yet", "no_input": [line, new_line]}, False, [], record
+        )
+        self.assertEqual(shown["no_input"], ["api/a.go:19 API.post", new_line])
 
     def test_a_part_given_whole_is_told_from_its_new_lines(self):
         lines = [f"s{i}: pkg/a{i}.go:{i}" for i in range(10)]
