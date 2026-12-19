@@ -40,7 +40,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from ...analysis.engine.edge_coverage import EXTERNAL_REASONS
-from .walk import Reader, hops, is_test, processes, reach, snapshot_reader
+from .walk import Reader, hops, is_test, per_node, processes, reach, snapshot_reader
 
 __all__ = ["Reader", "flow_cards", "select", "snapshot_reader"]
 
@@ -127,6 +127,11 @@ _CONTRACT_USERS = (
 _FACT_LINKS = list(READ_LINKS + WRITE_LINKS + SEND_LINKS + CHECK_LINKS) + [
     "HAS_UNRESOLVED_CALL",
 ]
+
+
+per_node(_MIDDLEWARE, "names", "qualified_name", "key")
+per_node(_CALLERS, "ids", "id")
+per_node(_FACTS, "ids", "id")
 
 
 def _place(file, line):
@@ -439,6 +444,7 @@ _LINKED_SITES = (
     "MATCH (d)-[c:CALLS]->() WHERE elementId(d) IN $ids AND c.call_id IS NOT NULL "
     "RETURN elementId(d) AS id, collect(DISTINCT c.call_id) AS sites"
 )
+per_node(_LINKED_SITES, "ids", "id")
 
 
 async def _drop_linked(read, ids, facts):
@@ -463,12 +469,14 @@ _KEYED = (
     "MATCH (n) WHERE n.qualified_name IN $keys "
     "RETURN n.qualified_name AS key, elementId(n) AS id"
 )
+per_node(_KEYED, "keys", "key", "key")
 
 
 _HOLDER_CALLS = (
     "MATCH (d)-[r:CALLS|DISPATCHES_TO]->(x) WHERE elementId(d) IN $ids "
     "RETURN elementId(d) AS id, r.line AS line, elementId(x) AS callee"
 )
+per_node(_HOLDER_CALLS, "ids", "id")
 
 
 async def _facts_of(read, ids):
@@ -573,6 +581,7 @@ _FIELD_READS = (
     "RETURN elementId(d) AS id, r.line AS line, r.lines AS lines, f.name AS name, "
     "elementId(f) AS field"
 )
+per_node(_FIELD_READS, "ids", "id")
 
 _FIELD_WRITES = (
     "MATCH (f:Field) WHERE elementId(f) IN $ids "
@@ -582,6 +591,7 @@ _FIELD_WRITES = (
     "RETURN elementId(f) AS id, f.writes_complete AS complete, writes, "
     "collect(c {.file_path, .line, .sites, source: elementId(g)}) AS copies"
 )
+per_node(_FIELD_WRITES, "ids", "id")
 
 
 async def _empty_fields(read, fields):

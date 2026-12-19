@@ -642,3 +642,88 @@ class SnapshotFlowsOnceTests(unittest.TestCase):
         tx = _Tx(complete=False)
         reads = asyncio.run(twice(tx))
         self.assertEqual(tx.reads, 2 * reads)
+
+
+class OverlayReaderTests(unittest.TestCase):
+    """A checkout asks only about what its layer can change; the rest is
+    the snapshot's."""
+
+    def test_only_changed_nodes_keys_and_paths_are_asked_of_the_checkout(self):
+        from deepthought.query.shape.walk import OverlayReader, per_node
+
+        query = per_node("MATCH (d) WHERE elementId(d) IN $ids RETURN d", "ids", "id")
+        keyed = per_node(
+            "MATCH (m) WHERE m.qualified_name IN $names RETURN m",
+            "names",
+            "key",
+            "key",
+        )
+        pathed = per_node(
+            "MATCH (f:File) WHERE f.path IN $files RETURN f", "files", "path", "path"
+        )
+        asked = []
+
+        async def base(q, **parameters):
+            asked.append(("base", q, parameters))
+            return [{"from": "base"}]
+
+        class Plan(OverlayReader):
+            async def _run(self, q, parameters):
+                asked.append(("plan", q, parameters))
+                return [{"from": "plan"}]
+
+        read = Plan(None, {}, base, {"b"}, {"pkg.f"}, structure=False)
+        rows = asyncio.run(read(query, ids=["a", "b", "c"], links=["CALLS"]))
+        self.assertEqual(rows, [{"from": "base"}, {"from": "plan"}])
+        self.assertEqual(
+            asked,
+            [
+                ("base", query, {"ids": ["a", "c"], "links": ["CALLS"]}),
+                ("plan", query, {"ids": ["b"], "links": ["CALLS"]}),
+            ],
+        )
+        asked.clear()
+        asyncio.run(read(keyed, names=["pkg.f", "pkg.g"]))
+        self.assertEqual(
+            [(side, p) for side, _, p in asked],
+            [("base", {"names": ["pkg.g"]}), ("plan", {"names": ["pkg.f"]})],
+        )
+        asked.clear()
+        asyncio.run(read(pathed, files=["a.py"]))
+        self.assertEqual([side for side, _, _ in asked], ["base"])
+        asked.clear()
+        read.structure = True
+        asyncio.run(read(pathed, files=["a.py"]))
+        self.assertEqual([side for side, _, _ in asked], ["plan"])
+
+    def test_snapshot_rows_are_read_once_per_node_and_copied(self):
+        from deepthought.query.shape.flows import snapshot_reader
+        from deepthought.query.shape.walk import per_node
+
+        query = per_node("MATCH (d) WHERE elementId(d) IN $ids RETURN d", "ids", "id")
+
+        class Tx(_Tx):
+            def __init__(self):
+                super().__init__()
+                self.asked = []
+
+            async def run(self, q, parameters=None):
+                if "AnalysisSnapshot" in q:
+                    return await super().run(q, parameters)
+                self.asked.append(sorted(parameters["ids"]))
+                return _Result([{"id": i, "n": i} for i in parameters["ids"]])
+
+        async def go(tx):
+            read = snapshot_reader(tx, "https://example.com/" + uuid4().hex, "s1")
+            first = await read(query, ids=["a", "b"])
+            first[0]["marked"] = True
+            second = await read(query, ids=["b", "a", "c"])
+            return second
+
+        tx = Tx()
+        second = asyncio.run(go(tx))
+        self.assertEqual(tx.asked, [["a", "b"], ["c"]])
+        self.assertEqual(
+            second,
+            [{"id": "b", "n": "b"}, {"id": "a", "n": "a"}, {"id": "c", "n": "c"}],
+        )
