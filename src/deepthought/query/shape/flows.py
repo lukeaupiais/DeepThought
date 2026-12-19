@@ -401,14 +401,16 @@ def build_cards(
     _join(cards)
     for card in cards:
         del card["_node"], card["_contract"]
-    cards.sort(
-        key=lambda c: (
-            c["start"]["how"] == "no known caller",
-            c["flow"] or "",
-            c["start"]["at"],
-        )
-    )
+    cards.sort(key=_card_order)
     return cards
+
+
+def _card_order(card):
+    return (
+        card["start"]["how"] == "no known caller",
+        card["flow"] or "",
+        card["start"]["at"],
+    )
 
 
 def _join(cards):
@@ -490,14 +492,15 @@ async def _facts_of(read, ids):
     return found
 
 
-async def _literal_holders(read, facts, max_depth, max_nodes):
+async def _literal_holders(read, facts, max_depth, max_nodes, deps=None):
     """Turn each unlinked call's ``literal_in`` (keys of the declarations
     holding the function literals it runs) into those declarations' ids,
     and give it ``literal_facts``: what its literals do, for a flow that
     does not run the declarations holding them (a callback set up at
     startup): the facts on the literals' own lines, and those of the code
     the literals call, walked as a flow's is. None where a literal's lines
-    are unknown."""
+    are unknown. ``deps`` ({node: set}) gets, for each node, the keys and
+    nodes its rows' answer read beyond the node itself."""
     keys = sorted(
         {k for rows in facts.values() for r in rows for k in r.get("literal_in") or ()}
     )
@@ -506,11 +509,15 @@ async def _literal_holders(read, facts, max_depth, max_nodes):
         for row in await read(_KEYED, keys=keys[at : at + 500]):
             ids[row["key"]] = row["id"]
     holders = set()
-    for rows in facts.values():
+    for node, rows in facts.items():
         for r in rows:
             if r.get("literal_in"):
+                if deps is not None:
+                    deps[node].update(r["literal_in"])
                 r["literal_in"] = [ids.get(k, k) for k in r["literal_in"]]
                 holders.update(r["literal_in"])
+                if deps is not None:
+                    deps[node].update(r["literal_in"])
     if not holders:
         return
     held = await _facts_of(read, holders)
@@ -538,7 +545,7 @@ async def _literal_holders(read, facts, max_depth, max_nodes):
             sorted(starts), callees, info, bounds, max_depth, max_nodes
         )
         more = await _facts_of(read, {n for order in walked.values() for n in order})
-    for rows in facts.values():
+    for node, rows in facts.items():
         for r in rows:
             if not r.get("literal_in"):
                 continue
@@ -548,6 +555,10 @@ async def _literal_holders(read, facts, max_depth, max_nodes):
                 continue
             out = []
             for holder, first, last in found:
+                if deps is not None:
+                    for line, callee in calls[holder]:
+                        if first <= line <= last:
+                            deps[node].update(walked.get(callee, {callee: []}))
                 out += [
                     f
                     for f in held.get(holder, ())
@@ -594,7 +605,7 @@ _FIELD_WRITES = (
 per_node(_FIELD_WRITES, "ids", "id")
 
 
-async def _empty_fields(read, fields):
+async def _empty_fields(read, fields, rows=None):
     """The ``fields`` (element ids) that never hold a value: the index has
     all their writes (``writes_complete``) and each write assigns a null
     literal (``empty_sites``) or copies a field that never holds one
@@ -610,6 +621,8 @@ async def _empty_fields(read, fields):
                 info[row["id"]] = row
                 ask |= {c["source"] for c in row["copies"] if c.get("source")}
         ask -= set(info)
+    if rows is not None:
+        rows.update(info)
 
     empty = {}
 
@@ -646,7 +659,8 @@ async def _empty_fields(read, fields):
     return {f for f in fields if holds_nothing(f, frozenset())}
 
 
-async def _runs_nothing(read, facts):
+async def _runs_nothing(read, facts, deps=None):
+    # ``deps`` ({node: set}) gets the fields each node's answer read.
     """Mark the unlinked calls whose callee is read from a field that never
     holds a value (``runs_nothing``): the call, or the loop over the field
     it sits in, never runs a function."""
@@ -677,7 +691,26 @@ async def _runs_nothing(read, facts):
             ]
             if len(matched) == 1:
                 candidates[id(r)] = (r, matched[0])
-    empty = await _empty_fields(read, {f for _, f in candidates.values()})
+    info = {}
+    empty = await _empty_fields(read, {f for _, f in candidates.values()}, info)
+    if deps is not None:
+        for node in asked:
+            for r in facts[node]:
+                held = candidates.get(id(r))
+                if held is None:
+                    continue
+                # The field and every field it copies, however far.
+                todo = [held[1]]
+                while todo:
+                    field = todo.pop()
+                    if field in deps[node]:
+                        continue
+                    deps[node].add(field)
+                    todo += [
+                        c["source"]
+                        for c in (info.get(field) or {}).get("copies") or ()
+                        if c.get("source")
+                    ]
     for r, field in candidates.values():
         if field in empty:
             r["runs_nothing"] = True
@@ -696,21 +729,56 @@ async def flow_cards(
     A stored snapshot read as it is (``walk.snapshot_reader``) is walked
     once and kept while it stays complete (``snapshot_cached``): every
     plan change compares its checkout with the same snapshot's flows. The
-    result is shared, so callers read it and never change it."""
+    result is shared, so callers read it and never change it. A checkout
+    read over a snapshot (``walk.OverlayReader``) takes from the
+    snapshot's walk every flow its layer cannot reach (``_walk_flows``)."""
+    return (await _flow_parts(read, max_depth, max_nodes, max_roots, keep_nodes))[0]
+
+
+async def _flow_parts(read, max_depth, max_nodes, max_roots, keep_nodes):
+    """``(flow_cards result, parts)``, the parts what ``_walk_flows`` takes
+    from an earlier walk of the snapshot under a checkout."""
+    options = (max_depth, max_nodes, max_roots, keep_nodes)
     snapshot = getattr(read, "snapshot", None)
-    if snapshot is None:
-        return await _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes)
-    from ..blast_radius import snapshot_cached
+    if snapshot is not None:
+        from ..blast_radius import snapshot_cached
 
-    return await snapshot_cached(
-        read.tx,
-        *snapshot,
-        ("flow cards", max_depth, max_nodes, max_roots, keep_nodes),
-        lambda: _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes),
-    )
+        return await snapshot_cached(
+            read.tx,
+            *snapshot,
+            ("flow parts", *options),
+            lambda: _walk_flows(read, *options, None),
+        )
+    base = getattr(read, "base", None)
+    prior = None
+    if getattr(base, "snapshot", None) is not None:
+        prior = (await _flow_parts(base, *options))[1]
+    return await _walk_flows(read, *options, prior)
 
 
-async def _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes):
+async def _walk_flows(read, max_depth, max_nodes, max_roots, keep_nodes, prior):
+    """``(flow_cards result, parts)`` of the graph ``read`` reads.
+
+    ``prior``: the parts of a walk of the snapshot under the checkout
+    ``read`` reads (an ``OverlayReader``, whose ``changed`` names the nodes
+    its layer can change, links of nodes it touches included). A start
+    whose walk there met no changed node walks the same here; a flow whose
+    start, middleware and contract are unchanged and all walk the same is
+    the snapshot's card. Facts a card takes from beyond its own nodes (the
+    code holding function literals it runs, the fields a call's function is
+    read from) are kept per node with the parts (``deps``): a node whose
+    any of them the layer changes counts as changed for its cards."""
+    changed = getattr(read, "changed", None)
+    if prior is not None and changed is None:
+        prior = None
+    stale = set()
+    if prior is not None:
+        touched = getattr(read, "touched", set())
+        stale = {
+            node
+            for node, used in prior["deps"].items()
+            if not changed.isdisjoint(used) or not touched.isdisjoint(used)
+        }
     entries = [e for e in await read(_ENTRIES) if not is_test(e["file"])]
     names = sorted({n for e in entries for n in e.get("middleware") or ()})
     found = defaultdict(list)
@@ -724,16 +792,44 @@ async def _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes):
     starts = sorted(
         {e["id"] for e in entries} | {n for ids in before.values() for n in ids}
     )
-    callees, info = await hops(read, starts, max_depth)
+    reached_by, truncated, left = {}, set(), {}
+
+    def same_walk(start):
+        # The snapshot's walk from ``start``, when it met nothing changed.
+        if prior is None or start in changed:
+            return None
+        order = prior["reach"].get(start)
+        if order is None or not changed.isdisjoint(order):
+            return None
+        return order
+
+    def walk_from_prior(nodes):
+        fresh = []
+        for start in nodes:
+            order = same_walk(start)
+            if order is None:
+                fresh.append(start)
+                continue
+            reached_by[start] = order
+            if start in prior["truncated"]:
+                truncated.add(start)
+            left[start] = prior["left"].get(start, 0)
+        return fresh
+
+    fresh = walk_from_prior(starts)
+    callees, info = await hops(read, fresh, max_depth)
     for e in entries:
         info.setdefault(e["id"], (e["name"], e["file"], e["line"]))
     for rows in found.values():
         for r in rows:
             info.setdefault(r["id"], (r["name"], r["file"], r["line"]))
     bounds = await processes(read, {i[1] for i in info.values()})
-    reached_by, truncated, left = reach(
-        starts, callees, info, bounds, max_depth, max_nodes
+    more, more_truncated, more_left = reach(
+        fresh, callees, info, bounds, max_depth, max_nodes
     )
+    reached_by.update(more)
+    truncated |= more_truncated
+    left.update(more_left)
     reached = set()
     for order in reached_by.values():
         reached.update(order)
@@ -747,20 +843,60 @@ async def _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes):
     ordered = sorted(roots, key=lambda n: (roots[n][1] or "", roots[n][2] or 0))
     omitted = max(0, len(ordered) - max_roots)
     roots = {n: roots[n] for n in ordered[:max_roots]}
-    more_callees, more_info = await hops(read, sorted(roots), max_depth)
+    fresh_roots = walk_from_prior(sorted(roots))
+    more_callees, more_info = await hops(read, fresh_roots, max_depth)
     callees.update(more_callees)
     info.update(more_info)
     info.update(roots)
     bounds = await processes(read, {i[1] for i in info.values()})
     more, more_truncated, more_left = reach(
-        sorted(roots), callees, info, bounds, max_depth, max_nodes
+        fresh_roots, callees, info, bounds, max_depth, max_nodes
     )
     reached_by.update(more)
     truncated |= more_truncated
     left.update(more_left)
+    # Cards the snapshot's walk made that this one makes the same.
+    kept = []
+    walked = set(fresh) | set(fresh_roots)
+    if prior is not None:
+        moved = {e["contract"] for e in entries if e["contract_id"] in changed}
+
+        def same_card(start, flow, ahead):
+            card = prior["cards"].get((start, flow))
+            if card is None or flow in moved or start in walked:
+                return None
+            if stale and not stale.isdisjoint(card["_nodes"]):
+                return None
+            if prior["before"].get((start, flow), []) != list(ahead):
+                return None
+            if any(n in walked for n in ahead):
+                return None
+            return card
+
+        fresh_entries = []
+        for e in entries:
+            ahead = before.get((e["id"], e["contract_id"]), ())
+            card = same_card(e["id"], e["contract"], ahead)
+            if card is None:
+                fresh_entries.append(e)
+            else:
+                kept.append(card)
+        fresh_root_nodes = {}
+        for n, place in roots.items():
+            name, file, _ = place
+            card = same_card(n, f"{file}:{name}" if name else file, ())
+            if card is None:
+                fresh_root_nodes[n] = place
+            else:
+                kept.append(card)
+    else:
+        fresh_entries, fresh_root_nodes = entries, roots
     nodes = set()
-    for order in reached_by.values():
-        nodes.update(order)
+    for e in fresh_entries:
+        for start in (e["id"], *before.get((e["id"], e["contract_id"]), ())):
+            nodes.update(reached_by.get(start, {start: []}))
+    for n in fresh_root_nodes:
+        nodes.update(reached_by.get(n, {n: []}))
     facts = defaultdict(list)
     ids = sorted(nodes)
     for chunk in range(0, len(ids), 500):
@@ -771,10 +907,11 @@ async def _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes):
             checks=list(CHECK_LINKS),
         ):
             facts[row["id"]].append(row)
+    deps = defaultdict(set)
     await _drop_linked(read, ids, facts)
-    await _literal_holders(read, facts, max_depth, max_nodes)
-    await _runs_nothing(read, facts)
-    contracts = sorted({e["contract_id"] for e in entries})
+    await _literal_holders(read, facts, max_depth, max_nodes, deps)
+    await _runs_nothing(read, facts, deps)
+    contracts = sorted({e["contract_id"] for e in fresh_entries})
     carries, users = defaultdict(list), defaultdict(list)
     for row in await read(_CONTRACT_USERS, ids=contracts):
         if not is_test(row["file"]):
@@ -788,7 +925,7 @@ async def _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes):
         | {r["file"] for rows in carried.values() for r in rows}
         | {r["file"] for rows in users.values() for r in rows},
     )
-    for e in entries:
+    for e in fresh_entries:
         home = bounds.component_of.get(e["file"])
         clients = [u["file"] for u in users[e["contract_id"]]]
         carries[(e["id"], e["contract_id"])] = [
@@ -797,8 +934,34 @@ async def _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes):
             if bounds.serves(home, row["file"], clients)
         ]
     cards = build_cards(
-        entries, roots, reached_by, facts, carries, users, truncated, left, before
+        fresh_entries,
+        fresh_root_nodes,
+        reached_by,
+        facts,
+        carries,
+        users,
+        truncated,
+        left,
+        before,
     )
+    parts = None
+    if prior is None:
+        ahead_of = {
+            (e["id"], e["contract"]): before.get((e["id"], e["contract_id"]), [])
+            for e in entries
+        }
+        parts = {
+            "reach": reached_by,
+            "truncated": truncated,
+            "left": left,
+            "cards": {(c["_start"], c["id"]): dict(c) for c in cards},
+            "before": ahead_of,
+            "deps": dict(deps),
+        }
+    if kept:
+        cards += [dict(card) for card in kept]
+        _join(cards)
+        cards.sort(key=_card_order)
     for card in cards:
         nodes = card.pop("_nodes")
         start = card.pop("_start")
@@ -806,7 +969,7 @@ async def _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes):
             card["start_node"] = start
             # The declarations the flow runs, for comparing two checkouts.
             card["nodes"] = nodes
-    return {"flows": cards, "uncalled_omitted": omitted}
+    return {"flows": cards, "uncalled_omitted": omitted}, parts
 
 
 def select(result, subject):
