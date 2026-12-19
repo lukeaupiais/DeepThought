@@ -88,11 +88,41 @@ _STORED_AS = (
     "WHERE table IS NOT NULL "
     "RETURN n.name AS type, collect(DISTINCT table) AS tables"
 )
-# Contracts whose handler takes or answers a type among nodes.
+_TYPE_NAMES = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "AND (t:Class OR t:Struct OR t:Interface OR t:Type) RETURN t.name AS name"
+)
+# The type a member belongs to.
+_OWNERS = (
+    "UNWIND $ids AS i MATCH (o)-[:CONTAINS]->(m) WHERE elementId(m) = i "
+    "AND NOT o:File RETURN DISTINCT elementId(o) AS id"
+)
+# Types holding one of the types: a member of that type (an embedded
+# struct, a field of a response model) or inheriting from it.
+_HOLDERS = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "CALL (t) { MATCH (h)-[:CONTAINS]->(:Field)-[:USES_TYPE]->(t) RETURN h "
+    "UNION MATCH (h)-[:INHERITS_FROM]->(t) RETURN h } "
+    # A holder stored in a table of its own is another record that links
+    # to this one, not a view of it.
+    "WITH h WHERE NOT (h)-[:MAPS_TO|MAPS_COLUMN]->() "
+    "RETURN DISTINCT elementId(h) AS id, h.name AS name, h.file_path AS file"
+)
+# Entry points whose handler takes or answers one of the types (its
+# header uses it), or gets one back from code it calls (a Go handler
+# writing what a call returned).
 _CONTRACT_TYPES = (
     "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
-    "MATCH (h)-[:SIGNATURE_USES]->(t) MATCH (h)-[:HANDLES|CONSUMES]->(c:Contract) "
-    "RETURN DISTINCT t.name AS type, c.name AS contract"
+    "CALL (t) { MATCH (h)-[:SIGNATURE_USES]->(t) RETURN h, null AS g "
+    "UNION MATCH (h)-[:CALLS]->(g)-[:SIGNATURE_USES]->(t) RETURN h, g } "
+    "CALL (h) { MATCH (h)-[:HANDLES|CONSUMES]->(c:Contract) RETURN c "
+    "UNION MATCH (h)<-[ref:REFERENCES_FUNCTION]-() "
+    "MATCH (f:File {repo_url: h.repo_url, snapshot_id: h.snapshot_id, "
+    "path: ref.file_path})-[k:HANDLES|CONSUMES]->(c:Contract) "
+    "WHERE ref.line >= k.line AND ref.line <= coalesce(k.end_line, k.line) "
+    "RETURN c } "
+    "RETURN DISTINCT t.name AS type, c.name AS contract, "
+    "g.source_code AS code, g.file_path AS file"
 )
 # Same data, same way: declarations reading or writing a node a step's
 # code reads or writes, where the node is (or is part of) what the goal is
@@ -206,12 +236,41 @@ def _short_why(why, most=200):
     return why[:most].rsplit(" ", 1)[0] + " ..."
 
 
+def fold(names, most=3):
+    """Entry points in a short line: up to ``most`` as they are; past that,
+    those sharing a path folded into one ``N under /api/articles``."""
+    names = sorted(set(names or ()))
+    if len(names) <= most:
+        return ", ".join(names)
+    groups = {}
+    for n in names:
+        path = n.split(" ", 1)[-1]
+        parts = [p for p in path.split("/") if p]
+        groups.setdefault(
+            "/" + "/".join(parts[:2]) if len(parts) >= 2 else n, []
+        ).append(path)
+    pieces = []
+    for key, paths in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        if len(paths) == 1:
+            pieces.append(next(n for n in names if n.endswith(paths[0])))
+            continue
+        common = paths[0].split("/")
+        for p in paths[1:]:
+            q = p.split("/")
+            i = 0
+            while i < min(len(common), len(q)) and common[i] == q[i]:
+                i += 1
+            common = common[:i]
+        pieces.append(f"{len(paths)} under {'/'.join(common) or key}")
+    more = f" +{len(pieces) - most}" if len(pieces) > most else ""
+    return ", ".join(pieces[:most]) + more
+
+
 def _entries_text(serves, most=3):
     s = sorted(serves or ())
     if not s:
         return ""
-    more = f" +{len(s) - most}" if len(s) > most else ""
-    return "  <- " + ", ".join(s[:most]) + more
+    return "  <- " + fold(s, most)
 
 
 def _line(name, file, line, why="", serves=()):
@@ -314,7 +373,39 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
                     f"    (+ helpers they call: {', '.join(helpers[:8])}{more})"
                 )
         lines += _ways_in(users, serving, lookups)
+        lines += await _unseen(service, ids, users, serving)
     return lines
+
+
+# Types stored in the tables or columns among ids (an ORM model, a struct
+# filled by column), and the ids that are types themselves.
+_TYPES_OF = (
+    "UNWIND $ids AS i MATCH (d) WHERE elementId(d) = i "
+    "CALL (d) { MATCH (t)-[:MAPS_TO|MAPS_COLUMN]->(d) RETURN t "
+    "UNION MATCH (d)-[:HAS_COLUMN]->(:DbColumn)<-[:MAPS_COLUMN]-(t) RETURN t "
+    "UNION MATCH (t) WHERE t = d AND (t:Class OR t:Struct OR t:Interface) RETURN t } "
+    "RETURN DISTINCT elementId(t) AS id"
+)
+
+
+async def _unseen(service, ids, users, serving):
+    """Entry points that take or answer the subject's type but have no
+    read or write of it under them in the graph: a link it may miss."""
+    types = [r["id"] for r in await _read(service, _TYPES_OF, ids=sorted(ids))]
+    if not types:
+        return []
+    served, _ = await _served_types(service, set(types))
+    seen = set()
+    for u in users:
+        seen |= set(serving.get(u["id"]) or ())
+    unseen = sorted(served - seen)
+    if not unseen:
+        return []
+    head = (
+        "  not on this map  (take or answer its type, but no read or write of "
+        "it is found under them; the graph may miss a link)"
+    )
+    return [head, "    " + fold(unseen)]
 
 
 # The code and the declared types of declarations: read for what each
@@ -380,7 +471,11 @@ async def record_lookups(service, ids):
         if r["writes"]:
             continue
         back = _returns_text(r["code"], r["file"] or "")
-        if any(re.search(rf"(?<![\w]){re.escape(t)}(?![\w])", back) for t in r["types"] if t):
+        if any(
+            re.search(rf"(?<![\w]){re.escape(t)}(?![\w])", back)
+            for t in r["types"]
+            if t
+        ):
             out.add(r["uid"])
     return out
 
@@ -393,7 +488,11 @@ def _ways_in(users, serving, lookups):
     readers = [
         u for u in users if u["rel"].startswith("READS") and u["id"] not in writers
     ]
-    reached = set().union(*(serving.get(u["id"]) or () for u in readers)) if readers else set()
+    reached = (
+        set().union(*(serving.get(u["id"]) or () for u in readers))
+        if readers
+        else set()
+    )
     found = sorted(
         (u for u in readers if u["id"] in lookups and serving.get(u["id"])),
         key=lambda u: (-len(serving[u["id"]]), u["name"]),
@@ -407,12 +506,17 @@ def _ways_in(users, serving, lookups):
                 "entry points reading it reads it in its own code"
             )
         ]
-    lines = ["  handed out by  (lookups returning it, with the entry points above each)"]
+    lines = [
+        "  handed out by  (lookups returning it, with the entry points above each)"
+    ]
     covered = set()
     # Fewest lookups that reach the most entry points: each next one adds
     # entry points the ones before it do not reach.
     while found:
-        u = max(found, key=lambda x: (len(set(serving[x["id"]]) - covered), -(x["line"] or 0)))
+        u = max(
+            found,
+            key=lambda x: (len(set(serving[x["id"]]) - covered), -(x["line"] or 0)),
+        )
         new = set(serving[u["id"]]) - covered
         if not new or (covered and len(new) < 2 and len(found) > 3):
             break
@@ -424,10 +528,7 @@ def _ways_in(users, serving, lookups):
         )
     past = sorted(reached - covered)
     if past:
-        more = f" +{len(past) - 4}" if len(past) > 4 else ""
-        lines.append(
-            "    reading it past all of these: " + ", ".join(past[:4]) + more
-        )
+        lines.append("    reading it past all of these: " + fold(past, 4))
     else:
         lines.append("    every entry point reading it passes one of these")
     return lines
@@ -715,7 +816,7 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
             by_entry.setdefault(key, []).append(place)
         for key, places in sorted(by_entry.items(), key=lambda kv: -len(kv[1]))[:8]:
             names = sorted({fmt.short_name(p.name) or p.name for p in places})
-            shown = ", ".join(key[:3]) + (f" +{len(key) - 3}" if len(key) > 3 else "")
+            shown = fold(key)
             out.append(
                 f"  {shown}: {', '.join(names[:4])}"
                 + (f" +{len(names) - 4}" if len(names) > 4 else "")
@@ -824,11 +925,13 @@ async def goal_check(service, about, step_nodes, steps):
         left = sorted(mine - on_way - shown)
         shown |= set(left)
         if left:
-            more = f" +{len(left) - 3}" if len(left) > 3 else ""
             out.append(
                 f"  {title} it: "
-                + ", ".join(_by(e, users, serving, prefix) for e in left[:3])
-                + more
+                + (
+                    ", ".join(_by(e, users, serving, prefix) for e in left)
+                    if len(left) <= 3
+                    else fold(left)
+                )
             )
     if not out:
         return []
@@ -921,14 +1024,59 @@ async def _boundaries(service, step_nodes, steps=None):
             f"{r['type']}: stored in {tables}; a new or changed member needs "
             "its column and a migration, or stays out of the table on purpose"
         )
-    served = {}
-    for r in await _read(service, _CONTRACT_TYPES, ids=ids):
-        served.setdefault(r["type"], set()).add(r["contract"])
-    for type_, contracts in served.items():
-        names = sorted(contracts)
-        more = f" +{len(names) - 4}" if len(names) > 4 else ""
-        lines.append(
-            f"{type_}: changes what {', '.join(names[:4])}{more} take or answer; "
-            "their outside callers"
-        )
+    lines += await _contracts(service, shaped)
     return list(dict.fromkeys(lines))
+
+
+async def _served_types(service, start):
+    """``(entry points, holder names)``: the entry points that take or
+    answer one of the types ``start``, or a type holding one of them."""
+    via, seen, frontier = {}, set(start), set(start)
+    for _ in range(3):
+        if not frontier:
+            break
+        nxt = set()
+        for r in await _read(service, _HOLDERS, ids=sorted(frontier)):
+            if r["id"] not in seen and not br._is_test(r["file"] or ""):
+                seen.add(r["id"])
+                nxt.add(r["id"])
+                via[r["name"]] = True
+        frontier = nxt
+    served, holders = set(), set()
+    for r in await _read(service, _CONTRACT_TYPES, ids=sorted(seen)):
+        # A call counts when what it returns is the type.
+        if r["code"] is not None and not re.search(
+            rf"(?<![\w]){re.escape(r['type'] or '')}(?![\w])",
+            _returns_text(r["code"], r["file"] or ""),
+        ):
+            continue
+        served.add(r["contract"])
+        if r["type"] in via:
+            holders.add(r["type"])
+    return served, holders
+
+
+async def _contracts(service, shaped):
+    """Entry points that take or answer a reshaped type, or a type holding
+    it, with the holder named: what their outside callers send or get may
+    change."""
+    if not shaped:
+        return []
+    start = set(shaped) | {r["id"] for r in await _read(service, _OWNERS, ids=shaped)}
+    served, holders = await _served_types(service, start)
+    if not served:
+        return []
+    names = sorted(served)
+    held = f" (through {_listed(holders, 3)})" if holders else ""
+    named = sorted(
+        {
+            fmt.short_name(r["name"]) or r["name"]
+            for r in await _read(service, _TYPE_NAMES, ids=sorted(start))
+            if r["name"]
+        }
+    )
+    line = (
+        f"{_listed(named, 2)}: {len(names)} entry point(s) take or answer it{held}: "
+        f"{fold(names)}; their outside callers see the change"
+    )
+    return [line]
