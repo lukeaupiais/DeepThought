@@ -139,9 +139,10 @@ analyzed commit. Pass values as $parameters; at most max_elements (up to \
 What the graph is for. It answers relationship questions that text search \
 answers badly: who uses this declaration, in every way (calls, \
 function values, types, fields, interfaces); what lies on the call chains between two places; everything up \
-the callers to an entry point. Find code with the graph (outline=file, \
-uses=file:line); read only bodies it names. Do not fetch source text through \
-the graph (s.source_code): it fills the reply.
+the callers to an entry point. Find code with the graph: outline=file, \
+uses=file:line, code=file:line (one declaration's code, not a file range \
+from the shell). Do not fetch source text through the graph (s.source_code) \
+in a query.
 
 Working out what a change touches:
 1. Find where the change starts: call getBlastRadius(subject) first.
@@ -173,7 +174,7 @@ call (query 7) shows the setup the change may need.
 it changes.
 
 Keep replies small: return declarations and links, not source; give $top \
-(30) where taken (the total comes back too). A cut reply says so: \
+(30) where taken (the total comes back too). A cut reply says so first: \
 narrow it.
 
 What the graph holds:
@@ -214,8 +215,8 @@ another service of the same deployment.
 says how completely each family of links was found.
 - $test_path_pattern (always set) matches test file paths.
 
-Replies (format "text") read "A calls B at line N", test files last; the \
-first line says if the limit cut the result. "Coverage:" says whether the \
+Replies (format "text") read "A calls B at line N", test files last. \
+"Coverage:" says whether the \
 link families are complete and compiler-checked (then do not search for \
 more) or may be incomplete (then check the source). A "Text check" line \
 lists any lines a text search would add: read only those.
