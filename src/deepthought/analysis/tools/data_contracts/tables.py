@@ -6912,6 +6912,8 @@ def _query_builder_package(path, shaped=()):
 # Methods (or package functions) whose first argument names a table, with
 # whether the statement writes it. A From on a delete builder names the
 # table deleted from; on an update builder (UPDATE ... FROM), a table read.
+# A method named for a join clause with its options after it (Join...:
+# JoinWithOption) reads its table too.
 _BUILDER_READS = {
     "From",
     "Join",
@@ -6924,7 +6926,35 @@ _BUILDER_READS = {
     "LeftOuterJoin",
     "RightOuterJoin",
 }
-_BUILDER_WRITES = {"Insert", "Replace", "Into", "Update", "Table", "Delete"}
+_BUILDER_WRITES = {
+    "Insert",
+    "Replace",
+    "Into",
+    "Update",
+    "Table",
+    "Delete",
+    "InsertInto",
+    "ReplaceInto",
+    "DeleteFrom",
+}
+# The statements that write, as a builder type's name spells them.
+_WRITING_STATEMENTS = ("Insert", "Replace", "Update", "Delete")
+
+
+def _builder_writes(method, receiver):
+    """Whether a query builder's ``method`` on a ``receiver`` type (its name)
+    writes the table it names, False when it reads it, None when it names
+    none."""
+    if method in _BUILDER_READS or method.startswith("Join"):
+        return method == "From" and "Delete" in receiver
+    if method == "Table":
+        # A writing statement's table (squirrel's UpdateBuilder.Table);
+        # elsewhere the table a query selects from (ent's
+        # DialectBuilder.Table, its package function).
+        return any(k in receiver for k in _WRITING_STATEMENTS)
+    if method in _BUILDER_WRITES:
+        return True
+    return None
 
 
 def _builder_table(text):
@@ -6953,24 +6983,26 @@ def go_query_builder_from_facts(calls, definitions, shaped=(), wrapped=()):
         # names a column's qualifier).
         if _query_builder_package(call.declared, shaped) is None:
             continue
-        receiver = call.receiver[1] if call.receiver else ""
-        if call.method in _BUILDER_READS:
-            writes = call.method == "From" and "Delete" in receiver
-        elif call.method in _BUILDER_WRITES:
-            writes = True
-        else:
+        writes = _builder_writes(call.method, call.receiver[1] if call.receiver else "")
+        if writes is None:
             continue
-        texts = call.texts[0] if call.texts else None
-        # Text gofacts gives for an expression of the builder's own types
-        # (goqu.T("t").As("x")) is not a table name.
-        kind = call.types[0] if call.types else None
-        if not texts or (
-            kind
-            and (
+
+        def builders_own(kind):
+            return kind and (
                 _query_builder_package(kind[0], shaped) is not None
                 or (kind[0] + "/").startswith(tuple(p + "/" for p in GO_QUERY_BUILDERS))
             )
-        ):
+
+        # The table is the first argument; one of the builder's own types
+        # before it is an option (a join's kind: JoinWithOption(InnerJoin,
+        # "t", ...)). Text gofacts gives for an expression of the builder's
+        # own types (goqu.T("t").As("x")) is not a table name.
+        at = 0
+        while at < len(call.types) - 1 and builders_own(call.types[at]):
+            at += 1
+        texts = call.texts[at] if at < len(call.texts) else None
+        kind = call.types[at] if at < len(call.types) else None
+        if not texts or builders_own(kind):
             continue
         tables = tuple(dict.fromkeys(t for t in map(_builder_table, texts) if t))
         if not tables:
@@ -6999,11 +7031,8 @@ def go_query_builder_from_facts(calls, definitions, shaped=(), wrapped=()):
     for use in wrapped:
         if _query_builder_package(use.declared, shaped) is None:
             continue
-        if use.method in _BUILDER_READS:
-            writes = use.method == "From" and "Delete" in use.receiver
-        elif use.method in _BUILDER_WRITES:
-            writes = True
-        else:
+        writes = _builder_writes(use.method, use.receiver or "")
+        if writes is None:
             continue
         table = _builder_table(use.text)
         if not table or (use.file, use.line, use.column, table) in named:

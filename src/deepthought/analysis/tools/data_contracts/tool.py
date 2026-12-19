@@ -964,12 +964,16 @@ SQL_RULES = {
         ),
         (
             "go-query-builder",
-            "The Go type checker (go/types) resolves the call to a squirrel "
-            "or goqu method or package function naming a statement's table "
-            "(From and the Join methods read it; Insert, Replace, Into, "
-            "Update, Table, Delete and a delete builder's From write it) and "
-            "computes the argument's text (constants, locals, + joins); its "
-            "first word, without schema or alias, is this table.",
+            "The Go type checker (go/types) resolves the call to a method or "
+            "package function of a SQL query builder (squirrel, goqu, or a "
+            "package with squirrel's API or a statement builder type: a "
+            "method giving the SQL text and its bind arguments, and a "
+            "table-naming clause method) naming a statement's table (From "
+            "and the Join methods read it; Insert, Replace, Into, InsertInto, "
+            "ReplaceInto, Update, Delete, DeleteFrom, a writing builder's "
+            "Table and a delete builder's From write it; another Table reads "
+            "it) and computes the argument's text (constants, locals, + "
+            "joins); its first word, without schema or alias, is this table.",
         ),
         (
             "mybatis-annotation",
