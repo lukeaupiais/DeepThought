@@ -191,6 +191,9 @@ class GoCall:
     # itself such a literal, (file, line, column) of the key, (line, column)
     # of the literal; columns 0-based bytes); None for any other argument.
     entries: tuple = ()
+    # Of a call through an interface the module declares: the import paths
+    # of the packages its package imports whose types implement it.
+    implementers: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -1546,6 +1549,7 @@ def _read(text, directory, members, facts):
                     bool(item.get("ellipsis")),
                     ref(item.get("inside")),
                     tuple(_entries(a.get("entries"), relative) for a in arguments),
+                    tuple(item.get("implementers") or ()),
                 )
             )
         elif kind == "text_param":
