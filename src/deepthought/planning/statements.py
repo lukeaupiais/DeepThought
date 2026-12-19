@@ -68,6 +68,7 @@ from __future__ import annotations
 import re
 
 from ..analysis.tools.tree_sitter.syntax import argument_parameters
+from ..query import blast_radius as br
 from ..query.blast_radius import _is_test
 
 # What a step can state changes, as one precise rule each:
@@ -434,8 +435,9 @@ def seams(facts):
 
 
 async def _rows(tx, query, **params):
-    result = await tx.run(query, params)
-    return [r.data() async for r in result]
+    # Read node by node and kept while a read of the snapshot alone runs
+    # (``blast_radius._snapshot_reads``); read as asked otherwise.
+    return await br._rows(tx, query, **params)
 
 
 async def reached(tx, statement, ids, of_ids, repo_url, snapshot_id, cleared=None):
