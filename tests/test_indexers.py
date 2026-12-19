@@ -31,6 +31,9 @@ FAKE = textwrap.dedent(
     with open(os.environ.get("FAKE_CALLS", os.devnull), "a") as calls:
         calls.write(" ".join(argv) + "\\n")
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
+    if "--target-only" not in argv:
+        # A workspace-wide run slower than its parts.
+        time.sleep(float(os.environ.get("FAKE_SLEEP_WHOLE", "0")))
     if os.environ.get("FAKE_ADJUST"):
         with open("/proc/self/oom_score_adj") as adjust, open(os.environ["FAKE_ADJUST"], "a") as log:
             log.write(adjust.read().strip() + "\\n")
@@ -721,6 +724,25 @@ class IndexersTest(unittest.TestCase):
         failure = indexers.IndexerFailure(report, indexers.failed_files(report))
         self.assertIn("timed out: scip-python", str(failure))
         self.assertIn("stopped after 2 s", str(failure))
+
+    def test_a_workspace_run_out_of_time_is_indexed_in_parts(self):
+        self.fake("scip-python")
+        environ = self.environ(
+            FAKE_SLEEP_WHOLE="30",
+            FAKE_DOCUMENTS="src/pkg/a.py,src/pkg/b.py",
+            **{indexers.TIMEOUT_VARIABLE: "2"},
+        )
+        with mock.patch.object(indexers, "PART_FLOOR", 1):
+            report = indexers.index_workspace(
+                self.root, self.out, languages=("python",), environ=environ
+            )
+        whole, *parts = report["runs"]
+        self.assertEqual(whole["reason"], "indexer_timeout")
+        self.assertTrue(parts)
+        self.assertTrue(all(r["status"] == "indexed" for r in parts), parts)
+        for path in ("src/pkg/a.py", "src/pkg/b.py"):
+            self.assertEqual(report["coverage"][path]["status"], "covered", path)
+        self.assertEqual(indexers.failed_files(report), {})
 
     def test_go_without_a_module_is_unavailable(self):
         (self.root / "main.go").write_text("package main\n")

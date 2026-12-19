@@ -955,8 +955,9 @@ class IndexRun:
     index_passes: dict | None = None
     # Files left out of the index because the indexer crashed on them.
     crashed: tuple = ()
-    # Node's heap limit stopped it, with no room for a larger one: the
-    # workspace-wide run is then indexed in parts (``_index_in_parts``).
+    # Node's heap limit stopped it, with no room for a larger one, or it ran
+    # past its time limit: the workspace-wide run is then indexed in parts
+    # (``_index_in_parts``).
     heap_exhausted: bool = False
     # A part of a workspace-wide run (_index_in_parts): the files it was given.
     part_files: tuple = ()
@@ -1442,6 +1443,10 @@ def run_indexer(
                     _forget_heap_exhausted(spec, root)
                 run.reason = "indexer_timeout"
                 run.detail = timeout_detail(timeout)
+                # A workspace-wide run too large to finish in time is
+                # indexed in parts instead, as one too large for Node's heap
+                # is: each part gets the time limit of its own.
+                run.heap_exhausted = whole and spec.name in NODE_INDEXERS
                 run.wall_seconds = time.monotonic() - started
                 return run
             log = (result.stdout + result.stderr)[-4000:]
