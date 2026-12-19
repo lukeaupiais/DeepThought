@@ -53,7 +53,7 @@ _USERS = (
 # refers to it.
 _ENTRIES = (
     "UNWIND $ids AS uid MATCH (u) WHERE elementId(u) = uid "
-    "OPTIONAL MATCH (h)-[:CALLS|USES_DEPENDENCY*0..6]->(u) "
+    "OPTIONAL MATCH (h)-[:CALLS|USES_DEPENDENCY|DISPATCHES_TO*0..6]->(u) "
     "WHERE h.repo_url = u.repo_url AND h.snapshot_id = u.snapshot_id "
     "WITH uid, h WHERE h IS NOT NULL "
     "CALL (h) { MATCH (h)-[:HANDLES|CONSUMES]->(c:Contract) RETURN c "
@@ -270,6 +270,9 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
         }
         if not users:
             lines.append("  nothing in the graph writes, reads or calls it")
+        lookups = await record_lookups(
+            service, [u["id"] for u in users if u["rel"].startswith("READS")]
+        )
         for title, roles in (
             ("written by", ("WRITES",)),
             ("read by", ("READS",)),
@@ -310,7 +313,173 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
                 lines.append(
                     f"    (+ helpers they call: {', '.join(helpers[:8])}{more})"
                 )
+        lines += _ways_in(users, serving, lookups)
     return lines
+
+
+# The code and the declared types of declarations: read for what each
+# hands back.
+_SIGNATURE_TYPES = (
+    "UNWIND $ids AS uid MATCH (u) WHERE elementId(u) = uid "
+    "OPTIONAL MATCH (u)-[:SIGNATURE_USES]->(t) "
+    "RETURN uid, u.source_code AS code, u.file_path AS file, "
+    "collect(DISTINCT t.name) AS types, "
+    "EXISTS { (u)-[:WRITES|WRITES_COLUMN]->() } AS writes"
+)
+_OPEN = {"(": ")", "[": "]", "{": "}"}
+
+
+def _returns_text(code, path):
+    """What a declaration's header says it hands back: the text after its
+    parameter list, up to its body (``-> Article``, ``: Promise<ArticleRO>``,
+    ``([]model.BookmarkDTO, error)``)."""
+    code = code or ""
+    start = code.find("(")
+    if start < 0:
+        return ""
+    if path.endswith(".go") and code.lstrip().startswith("func ("):
+        start = code.find("(", _close(code, start) + 1)
+        if start < 0:
+            return ""
+    end = _close(code, start)
+    if end < 0:
+        return ""
+    python = path.endswith(".py")
+    depth, out = 0, []
+    for ch in code[end + 1 :]:
+        if depth == 0 and (ch == "{" and not python or ch == ":" and python and out):
+            break
+        if depth == 0 and ch == "=" and not python:
+            break
+        if ch in _OPEN:
+            depth += 1
+        elif ch in _OPEN.values():
+            depth -= 1
+        out.append(ch)
+    return "".join(out)
+
+
+def _close(text, i):
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] in _OPEN:
+            depth += 1
+        elif text[j] in _OPEN.values():
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+async def record_lookups(service, ids):
+    """Of ``ids``, those handing back a type of the repository (a record,
+    a list of them), not a count, a flag or plain values: where the data
+    leaves for the code that shows it."""
+    out = set()
+    for r in await _read(service, _SIGNATURE_TYPES, ids=sorted(ids)):
+        if r["writes"]:
+            continue
+        back = _returns_text(r["code"], r["file"] or "")
+        if any(re.search(rf"(?<![\w]){re.escape(t)}(?![\w])", back) for t in r["types"] if t):
+            out.add(r["uid"])
+    return out
+
+
+def _ways_in(users, serving, lookups):
+    """Lines saying which lookups hand the data out and to which entry
+    points, then the entry points reaching the data past all of them: a
+    rule on reading it belongs where most of them pass."""
+    writers = {u["id"] for u in users if u["rel"].startswith("WRITES")}
+    readers = [
+        u for u in users if u["rel"].startswith("READS") and u["id"] not in writers
+    ]
+    reached = set().union(*(serving.get(u["id"]) or () for u in readers)) if readers else set()
+    found = sorted(
+        (u for u in readers if u["id"] in lookups and serving.get(u["id"])),
+        key=lambda u: (-len(serving[u["id"]]), u["name"]),
+    )
+    if not found or not reached:
+        return []
+    if max(len(serving[u["id"]]) for u in found) < 2:
+        return [
+            (
+                f"  handed out by  no shared lookup: each of the {len(reached)} "
+                "entry points reading it reads it in its own code"
+            )
+        ]
+    lines = ["  handed out by  (lookups returning it, with the entry points above each)"]
+    covered = set()
+    # Fewest lookups that reach the most entry points: each next one adds
+    # entry points the ones before it do not reach.
+    while found:
+        u = max(found, key=lambda x: (len(set(serving[x["id"]]) - covered), -(x["line"] or 0)))
+        new = set(serving[u["id"]]) - covered
+        if not new or (covered and len(new) < 2 and len(found) > 3):
+            break
+        found = [x for x in found if x["id"] != u["id"]]
+        covered |= new
+        lines.append(
+            f"    {u['name']}  {u['file']}:{u['line']}  {len(new)} of "
+            f"{len(reached)}" + _entries_text(new)
+        )
+    past = sorted(reached - covered)
+    if past:
+        more = f" +{len(past) - 4}" if len(past) > 4 else ""
+        lines.append(
+            "    reading it past all of these: " + ", ".join(past[:4]) + more
+        )
+    else:
+        lines.append("    every entry point reading it passes one of these")
+    return lines
+
+
+# What a place does with stored data, read for a same-job reason: the
+# other tables it uses beside the goal's, the columns of the goal's data
+# and the members it reads, and its code (for what it hands back).
+_PEER_FACTS = (
+    "UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid "
+    "OPTIONAL MATCH (p)-[:READS|WRITES]->(o:DbTable) WHERE NOT elementId(o) IN $about "
+    "WITH p, pid, collect(DISTINCT o.name) AS others "
+    "OPTIONAL MATCH (p)-[:READS_COLUMN]->(c)<-[:HAS_COLUMN]-(t) "
+    "WHERE elementId(t) IN $about OR elementId(c) IN $about "
+    "WITH p, pid, others, collect(DISTINCT c.name) AS columns "
+    "OPTIONAL MATCH (p)-[:READS_FIELD]->(f) "
+    "RETURN pid, p.source_code AS code, p.file_path AS file, others, columns, "
+    "collect(DISTINCT f.name) AS fields"
+)
+
+
+def _returns_short(code, file):
+    back = _returns_text(code, file).strip()
+    back = re.sub(r"^(->|:)\s*", "", back)
+    back = re.sub(r"\s+", " ", back).strip()
+    return back if len(back) <= 40 else back[:40].rsplit(" ", 1)[0] + " ..."
+
+
+def _listed(names, most=4):
+    names = sorted(n for n in names if n)
+    more = f" +{len(names) - most}" if len(names) > most else ""
+    return ", ".join(names[:most]) + more
+
+
+async def peer_facts(service, about, ids):
+    """``{id: text}``: what each place does with the data, as facts the
+    agent judges a same job by (``reads articles.id, articles.slug; with
+    users; returns Comment``)."""
+    out = {}
+    for r in await _read(service, _PEER_FACTS, ids=sorted(ids), about=sorted(about)):
+        bits = []
+        if r["columns"]:
+            bits.append("reads " + _listed(r["columns"]))
+        elif r["fields"]:
+            bits.append("reads " + _listed(r["fields"]))
+        if r["others"]:
+            bits.append("with " + _listed(r["others"]))
+        back = _returns_short(r["code"], r["file"] or "")
+        if back:
+            bits.append("returns " + back)
+        out[r["pid"]] = "; ".join(bits)
+    return out
 
 
 async def peers(service, repo_url, snapshot_id, about, seeds, listed):
@@ -339,6 +508,11 @@ async def peers(service, repo_url, snapshot_id, about, seeds, listed):
                     f"like {fmt.short_name(r['like']) or r['like']}",
                 },
             )
+    if out and about:
+        facts = await peer_facts(service, about, list(out))
+        for ident, row in out.items():
+            if facts.get(ident):
+                row["why"] += f" ({facts[ident]})"
     ids = sorted(set(seeds) | set(listed))
     if ids:
         for r in await _read(service, _SAME_METHOD, ids=ids):
@@ -561,6 +735,8 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
             )
         if len(decided) > 8:
             out.append(f"  +{len(decided) - 8} more")
+    checked = await goal_check(service, plan.get("about") or (), step_nodes, steps)
+    out.extend(checked)
     open_ = (
         len(blocking)
         + len(same)
@@ -579,11 +755,110 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
             else "NEXT  the refused change(s) above are not in the plan: send "
             "them again as the refusal says"
             if refused
+            else "NEXT  no question open; the entry points above have no step on "
+            "their way. checkPlan(report=true) gives the final plan"
+            if checked
             else "NEXT  nothing left to answer: walk the plan against the goal, "
             "then checkPlan(report=true) for the final plan",
         ]
     )
     return out
+
+
+# Steps' code and the code it calls a few calls down: whether a step
+# changes how a user of the goal's data works.
+_STEP_REACH = (
+    "UNWIND $seeds AS sid MATCH (s) WHERE elementId(s) = sid "
+    "MATCH (s)-[:CALLS|DISPATCHES_TO*0..3]->(u) WHERE elementId(u) IN $users "
+    "RETURN DISTINCT elementId(u) AS id"
+)
+
+
+async def goal_check(service, about, step_nodes, steps):
+    """Lines walking the plan against the goal: the entry points reading or
+    writing the goal's data with no step on their way, and, when no step
+    yet changes any code using that data (only its shape), the places
+    handing it out where a rule could go. Empty when every entry point
+    passes a step."""
+    if not about:
+        return []
+    users = [
+        u
+        for u in await _read(service, _USERS, ids=sorted(about), kinds=FUNCTION_KINDS)
+        if not br._is_test(u["file"])
+    ]
+    if not users:
+        return []
+    serving = await entries(service, [u["id"] for u in users])
+    behaviour = sorted(
+        {
+            i
+            for sid, (nodes, op) in step_nodes.items()
+            if op in ("change_behaviour", "remove", "replace", "move")
+            for i in nodes
+        }
+    )
+    touched = (
+        {
+            r["id"]
+            for r in await _read(
+                service,
+                _STEP_REACH,
+                seeds=behaviour,
+                users=[u["id"] for u in users],
+            )
+        }
+        if behaviour
+        else set()
+    )
+    on_way = set()
+    step_entries = await entries(service, behaviour) if behaviour else {}
+    for names in step_entries.values():
+        on_way |= set(names)
+    out, shown = [], set()
+    for title, prefix in (("reading", "READS"), ("writing", "WRITES")):
+        mine = set()
+        for u in users:
+            if u["rel"].startswith(prefix):
+                mine |= set(serving.get(u["id"]) or ())
+        left = sorted(mine - on_way - shown)
+        shown |= set(left)
+        if left:
+            more = f" +{len(left) - 3}" if len(left) > 3 else ""
+            out.append(
+                f"  {title} it: "
+                + ", ".join(_by(e, users, serving, prefix) for e in left[:3])
+                + more
+            )
+    if not out:
+        return []
+    head = ["", "NO STEP ON THE WAY  (entry points using it that no step's code is on)"]
+    if not touched:
+        # Only its shape changes: where the data is handed out says more
+        # than every entry point above it.
+        head.append("  no step changes code that reads or writes it, only its shape")
+        lookups = await record_lookups(
+            service, [u["id"] for u in users if u["rel"].startswith("READS")]
+        )
+        ways = _ways_in(users, serving, lookups)
+        if ways:
+            return head + ways
+    return head + out
+
+
+def _by(entry, users, serving, prefix):
+    """An entry point with the code under it that uses the data:
+    ``GET /api/articles (filter_articles)``."""
+    names = sorted(
+        {
+            fmt.short_name(u["name"]) or u["name"]
+            for u in users
+            if u["rel"].startswith(prefix) and entry in (serving.get(u["id"]) or ())
+        }
+    )
+    if not names or len(names) > 2:
+        return entry
+    return f"{entry} ({', '.join(names)})"
 
 
 _ASPECT = {
