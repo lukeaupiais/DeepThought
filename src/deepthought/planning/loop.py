@@ -7217,19 +7217,22 @@ def _report_parts(out, full, parts, record=None):
     unknown = sorted(asked - set(out))
     shown, named, same = {}, [], []
     open_ = str(out.get("green", "yes")) != "yes"
+    now = out.get("answer_now")
+    blocking = {
+        _ident(line)
+        for line in ((now.get("first") or ()) if isinstance(now, dict) else ())
+    }
     for key, value in out.items():
         digest = json.dumps(value, sort_keys=True)
         if key == "answer_now" and isinstance(value, dict):
             # The questions are listed whole in their own parts below: here
             # each is named by its id and places.
-            shown[key] = {
-                **value,
-                **(
-                    {"first": [_owed_short(line) for line in value["first"]]}
-                    if value.get("first")
-                    else {}
-                ),
-            }
+            named_short = [_owed_short(line) for line in value.get("first") or ()]
+            shown[key] = {**value, **({"first": named_short} if named_short else {})}
+            if record is not None:
+                record.setdefault("short_lines", set()).update(
+                    y for x, y in zip(value.get("first") or (), named_short) if y != x
+                )
             given[key] = digest
         elif open_ and key in _REPORT_OWED:
             # Questions the plan still owes answers to are named in every
@@ -7240,9 +7243,17 @@ def _report_parts(out, full, parts, record=None):
             if isinstance(value, list):
                 # Lines given whole in an earlier report are named short;
                 # the questions new since then are given whole.
+                # The questions keeping the plan from green are given whole
+                # every time: what each asks is what the agent acts on when
+                # it settles them, and they are at most a page.
                 before = set(seen.get(key) or ())
                 shown[key] = [
-                    _owed_short(line) if line in before else line for line in value
+                    (
+                        _owed_short(line)
+                        if line in before and _ident(line) not in blocking
+                        else line
+                    )
+                    for line in value
                 ]
             else:
                 shown[key] = value
@@ -7303,6 +7314,11 @@ def _report_parts(out, full, parts, record=None):
     if unknown:
         shown["parts_not_in_report"] = unknown
     return shown
+
+
+def _ident(line):
+    """The id or place a question line starts with."""
+    return str(line).partition(": ")[0]
 
 
 def _owed_short(line):
@@ -8134,12 +8150,19 @@ def _asked_before(service, out):
     if not isinstance(now, dict) or record is None:
         return out
     given = record.setdefault("asked_lines", set())
+    # A line already named short (a report names its questions by id and
+    # places) stays as it is: shortened again it would be a bare id, which
+    # says neither what is asked nor where.
+    short = record.setdefault("short_lines", set())
     now = dict(now)
     for key in ("first", "also"):
         if now.get(key):
             lines = now[key]
-            now[key] = [_owed_short(x) if x in given else x for x in lines]
+            now[key] = [
+                _owed_short(x) if x in given and x not in short else x for x in lines
+            ]
             given.update(lines)
+            short.update(y for x, y in zip(lines, now[key]) if y != x)
     if now.get("how") and now["how"] == record.get("asked_how"):
         now["how"] = "as before: answer by id in one editPlan call"
     else:

@@ -3977,6 +3977,31 @@ class OneCallTests(unittest.TestCase):
             {"green": "not yet", "no_input": [line, new_line]}, False, [], record
         )
         self.assertEqual(shown["no_input"], ["api/a.go:19 API.post", new_line])
+        # A question keeping the plan from green is given whole every time.
+        shown = plan_loop._report_parts(
+            {
+                "green": "not yet",
+                "answer_now": {"open": 1, "first": [line]},
+                "no_input": [line, new_line],
+            },
+            False,
+            [],
+            record,
+        )
+        self.assertEqual(shown["no_input"], [line, "api/b.go:7 API.get"])
+        self.assertEqual(shown["answer_now"]["first"], ["api/a.go:19 API.post"])
+        # Named short by a report, a question is not cut to a bare id when the
+        # same reply names it again.
+        record = plan_loop._plans(service)["p"]
+        named = plan_loop._report_parts(
+            {"green": "not yet", "plan": "p", "answer_now": {"first": [group]}},
+            False,
+            [],
+            record,
+        )
+        for _ in range(3):
+            again = plan_loop._lead(json.loads(json.dumps(named)), service)
+            self.assertEqual(again["answer_now"]["first"], ["s1: a.go:3, b.go:4"])
 
     def test_a_part_given_whole_is_told_from_its_new_lines(self):
         lines = [f"s{i}: pkg/a{i}.go:{i}" for i in range(10)]
