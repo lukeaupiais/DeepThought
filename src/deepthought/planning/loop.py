@@ -266,8 +266,7 @@ def _reached(plan):
             and (
                 # A place an exact rule reaches is decided by that rule, at its
                 # line: a grouped statement reaching it too does not regroup it.
-                row.get("tier") != "exact"
-                or tier == "exact"
+                row.get("tier") != "exact" or tier == "exact"
             )
         ):
             peers = r["statement"]["kind"] == "peers"
@@ -291,7 +290,9 @@ def _reached(plan):
                     + (
                         ["from", r["source"]]
                         if r.get("source")
-                        else [r["id"]] if r.get("origin") or own else []
+                        else [r["id"]]
+                        if r.get("origin") or own
+                        else []
                     )
                 ),
                 default=str,
@@ -3116,8 +3117,8 @@ def _phase_refine(waiting):
         "next": (
             f"{len(waiting)} refused step(s) wait for an answer. Add each "
             "again with what its refusal asks, or withdraw it "
-            "(editPlan remove_step=[its target]). Places are decided once "
-            "every step stands."
+            "(editPlan remove_step=[its target]). The plan is green once "
+            "every step stands; answer the places it reaches meanwhile."
         ),
     }
 
@@ -6118,16 +6119,9 @@ async def _edit_plan(
         if forgot:
             out["forgot"] = forgot
     elif kinds == ["decide"]:
-        waiting = record.get("refused") or {}
-        if waiting:
-            # One phase at a time: places are decided once the steps they
-            # come from stand, so a decision is never made on a reach a
-            # refused step would still change.
-            return {
-                "plan": plan,
-                "not_decided": "the plan's steps are not settled yet",
-                "phase": _phase_refine(waiting),
-            }
+        # A refused step is not in the plan: the places the standing steps
+        # reach are decided now; whatever the refused step reaches once it
+        # stands is asked then.
         if verdict == "not_affected":
             # What the change does not affect is the graph's to say: a place
             # leaves the plan only when the plan's design no longer reaches
@@ -6677,11 +6671,9 @@ async def _check_plan(
         missing = _unsaid(record) + _not_green(reached, decided)
         waiting = record.get("refused") or {}
         if waiting:
-            # Refine phase: the only next move is the refused steps; no
-            # place is asked about until every step stands.
+            # Refine phase: the refused steps keep the plan from green; the
+            # places the standing steps reach are asked and decided meanwhile.
             missing = [f"{len(waiting)} refused step(s) wait for an answer"] + missing
-            out.pop("group_questions", None)
-            group_questions = None
             out["phase"] = _phase_refine(waiting)
         else:
             out["phase"] = {"now": "green" if not missing else "decide"}
