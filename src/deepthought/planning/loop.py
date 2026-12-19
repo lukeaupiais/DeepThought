@@ -299,7 +299,10 @@ def _reached(plan):
                             # question per rows they read: a check on those rows
                             # answers for every reader.
                             else (
-                                ["child", r["step"], r["child_key"]]
+                                # Rows read without any step guarding
+                                # them are one question, whichever step
+                                # found them (``_guarding_steps``).
+                                ["child", r["child_key"]]
                                 if r.get("asked") == "child" and r.get("child_key")
                                 # What new code will use is one question per piece, wherever
                                 # its users are.
@@ -1343,16 +1346,10 @@ async def _child_reads(plan, session):
 async def _child_reads_of(plan, session):
     rows = []
     service, repo, snap = plan["service"], plan["repo_url"], plan["snapshot_id"]
-    for c in _changes(plan):
-        state = session["edits"].get(c["id"]) or {}
-        # Rows a step it replaced guarded, while it keeps that guard
-        # (``_carry_children``).
-        carried = (session.get("carried_children") or {}).get(c["id"]) or []
-        children = (state.get("children") or []) + carried
-        if not children:
-            continue
+    for c, children, guards in _guarding_steps(plan, session):
         keys = {x["column"]: x["key"] for x in children}
-        check = children[0].get("check") or str(c.get("target"))
+        checks = list(dict.fromkeys(x.get("check") for x in children if x.get("check")))
+        check = " or ".join(checks[:3]) or str(c.get("target"))
         readers = [
             r
             for r in await _read(
@@ -1409,9 +1406,6 @@ async def _child_reads_of(plan, session):
             elif positions.get(r["id"], set()) is not None:
                 positions[r["id"]] = positions.get(r["id"], set()) | given
         ids = sorted(key_of)
-        # Code a step adds is in no caller yet: where it goes guards
-        # nothing.
-        guards = frozenset(() if c["op"] == "add" else state.get("seeds") or ())
         name_of = {r["id"]: r for r in readers}
         written = {r["id"] for r in writers}
         entries = []
@@ -1444,8 +1438,8 @@ async def _child_reads_of(plan, session):
                 return await _reader_origins(service, i, positions.get(i), repo, snap)
 
         for i, traced in zip(ids, await asyncio.gather(*(trace(i) for i in ids))):
-            # A place every way from which passes the step's own code
-            # is checked there.
+            # A place every way from which passes the code of a step
+            # guarding the same rows is checked there.
             entries += [
                 {**e, "reader": i}
                 for e in traced["entries"]
@@ -1454,6 +1448,11 @@ async def _child_reads_of(plan, session):
                 and e.get("file")
                 and not ps._is_test(e["file"])
             ]
+        # A place whose own code runs a guarding step's code on its way
+        # (it calls it, a few calls deep, or has it applied as a decorator,
+        # middleware or wrapper) checks the rows before it reads the rows
+        # pointing at them: the request reaches them past the check.
+        entries = await _past_guards(service, entries, guards, repo, snap)
         statement = {
             "kind": "failure",
             "engine": True,
@@ -1520,6 +1519,104 @@ async def _child_reads_of(plan, session):
                 }
             )
     return rows
+
+
+def _guarding_steps(plan, session):
+    """``[(step, children, guards)]``: the steps whose checks guard rows
+    other rows point at (``_child_reads``), taken together where they guard
+    the same rows: steps sharing a key column of pointing rows check the
+    same rows, so a way passing any of them is checked, and the rows read
+    without all of them are one question, not one a step. ``guards`` is
+    the code of those steps (code a step adds is in no caller yet: where
+    it goes guards nothing); the step named is the first of them."""
+    found = []
+    for c in _changes(plan):
+        state = session["edits"].get(c["id"]) or {}
+        # Rows a step it replaced guarded, while it keeps that guard
+        # (``_carry_children``).
+        carried = (session.get("carried_children") or {}).get(c["id"]) or []
+        children = (state.get("children") or []) + carried
+        if children:
+            seeds = () if c["op"] == "add" else state.get("seeds") or ()
+            found.append((c, children, set(seeds)))
+    groups = []
+    for c, children, seeds in found:
+        columns = {x["column"] for x in children}
+        joined = [g for g in groups if g["columns"] & columns]
+        group = {"step": c, "children": [], "columns": set(), "guards": set()}
+        for g in joined:
+            groups.remove(g)
+            if _step_order(g["step"]) < _step_order(group["step"]):
+                group["step"] = g["step"]
+            group["children"] += g["children"]
+            group["columns"] |= g["columns"]
+            group["guards"] |= g["guards"]
+        group["children"] += children
+        group["columns"] |= columns
+        group["guards"] |= seeds
+        groups.append(group)
+    out = []
+    for g in groups:
+        first, seen = [], set()
+        for x in g["children"]:
+            if x["column"] not in seen:
+                seen.add(x["column"])
+                first.append(x)
+        checks = list(dict.fromkeys(x.get("check") for x in g["children"]))
+        out.append(
+            (
+                g["step"],
+                [
+                    {**x, "check": " or ".join(n for n in checks[:3] if n) or None}
+                    for x in first
+                ],
+                frozenset(g["guards"]),
+            )
+        )
+    return out
+
+
+async def _past_guards(service, entries, guards, repo, snap):
+    """``entries`` without those whose code runs one of ``guards`` on its
+    way (``_GUARD_ON_WAY``, or a guard applied to it as a decorator,
+    middleware or wrapper): the same in every language, only calls and
+    the links a framework's checks are applied by."""
+    ids = sorted({e["id"] for e in entries if e.get("id")})
+    if not ids or not guards:
+        return entries
+    async with service.driver.session(
+        database=service.database, default_access_mode="READ"
+    ) as tx:
+        rows = await (
+            await tx.run(
+                _GUARD_ON_WAY,
+                ids=ids,
+                guards=sorted(guards),
+                repo_url=repo,
+                snapshot_id=snap,
+            )
+        ).data()
+        passed = {r["id"] for r in rows}
+        found = sorted(guards)
+        for applied in (br._guard_decorated, br._guard_middleware, br._guard_wrapped):
+            passed |= set(await applied(tx, found, repo, snap)) & set(ids)
+    return [e for e in entries if e.get("id") not in passed]
+
+
+# Entries calling, a few calls deep, code a guarding step changes.
+_GUARD_ON_WAY = (
+    "UNWIND $ids AS id MATCH (e) WHERE elementId(e) = id "
+    "MATCH (e)-[:CALLS*0..4]->(g) "
+    "WHERE g.repo_url = $repo_url AND g.snapshot_id = $snapshot_id "
+    "AND elementId(g) IN $guards "
+    "RETURN DISTINCT id"
+)
+
+
+def _step_order(c):
+    """A step's place in the plan, by the number its id carries."""
+    digits = "".join(ch for ch in str(c.get("id")) if ch.isdigit())
+    return (int(digits) if digits else 0, str(c.get("id")))
 
 
 async def _reader_origins(service, ident, positions, repo, snap):

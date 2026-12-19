@@ -2154,6 +2154,92 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("reading rows by notes.account_id", report["skips_check"][0])
         self.assertIn("skips_check", report["green"])
 
+    async def test_steps_guarding_the_same_rows_ask_about_their_children_once(
+        self,
+    ):
+        # Two loaders of an account each get a check. Notes point at
+        # accounts: a route reading notes past one loader's check is
+        # guarded, whichever loader it passes, and the notes read past both
+        # are one question, not one a step.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE accounts (id int PRIMARY KEY, "
+                "email text);\n"
+                "CREATE TABLE notes (id int PRIMARY KEY, body text, "
+                "account_id int REFERENCES accounts(id));\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def load(conn, key):\n"
+                "    return conn.execute(\n"
+                '        "SELECT id, email FROM accounts WHERE id = ?", (key,)\n'
+                "    ).fetchone()\n"
+                "\n"
+                "def owner(conn, key):\n"
+                "    return conn.execute(\n"
+                '        "SELECT id FROM accounts WHERE id = ?", (key,)\n'
+                "    ).fetchone()\n"
+                "\n"
+                "def notes_of(conn, account):\n"
+                "    return conn.execute(\n"
+                '        "SELECT body FROM notes WHERE account_id = ?", (account,)\n'
+                "    ).fetchall()\n"
+                "\n"
+                '@app.get("/feed")\n'
+                "def feed(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    owner(conn, key)\n"
+                "    return {'feed': notes_of(conn, key)}\n"
+                "\n"
+                '@app.get("/notes")\n'
+                "def notes(key: int):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    return {'notes': notes_of(conn, key)}\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Check view access before loading an account",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        checked = [{"kind": "failure", "why": "refuses other users"}]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "change_behaviour", "target": names["load"], "exactly": checked}
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("skips_check") or ())
+        self.assertIn("GET /feed", asked)
+        self.assertIn("GET /notes", asked)
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "change_behaviour", "target": names["owner"], "exactly": checked}
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertEqual(len(report.get("skips_check") or ()), 1, report)
+        asked = report["skips_check"][0]
+        self.assertIn("GET /notes", asked)
+        self.assertNotIn("GET /feed", asked)
+        self.assertIn("without load or owner", asked)
+
     async def test_a_check_added_on_rows_asks_about_writes_of_rows_pointing_at_them(
         self,
     ):
