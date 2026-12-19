@@ -5380,6 +5380,122 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("will use", report.get("optional", ""))
         self.assertNotIn("will_use", report, report.get("will_use"))
 
+    async def test_readers_of_data_saved_from_a_widened_member_are_asked(self):
+        # A record member taking a new type: the code taking the record saves
+        # that member, so code reading the saved column was written for the
+        # old form and is asked; readers of other columns are not.
+        repo, snapshot, names = await self.write(
+            {
+                "notes.py": "class Note:\n    title: str = ''\n    body: str = ''\n"
+                "    tags: str = ''\n",
+                "store.py": "import sqlite3\n"
+                "from notes import Note\n"
+                "\n"
+                "def save(note: Note):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    conn.execute(\n"
+                '        "INSERT INTO notes (title, body) VALUES (?, ?)",\n'
+                "        (note.title, note.body),\n"
+                "    )\n",
+                "feed.py": "import sqlite3\n"
+                "\n"
+                "def titles():\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    return conn.execute("SELECT title FROM notes").fetchall()\n',
+                "export.py": "import sqlite3\n"
+                "\n"
+                "def bodies():\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    return conn.execute("SELECT body FROM notes").fetchall()\n',
+                "web.py": "from notes import Note\n"
+                "from store import save\n"
+                "\n"
+                "def post():\n"
+                "    return save(Note())\n",
+            },
+            data=True,
+        )
+        plan = (
+            await plan_loop.edit_plan(
+                self.service,
+                intent="Notes take rich bodies",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["save"],
+                    "signature": "def save(note: Note)",
+                    "uses": [],
+                    "without": "saves the plain body",
+                },
+                {
+                    "op": "change_signature",
+                    "target": names["Note"],
+                    "signature": "class Note:\n    title: str = ''\n"
+                    "    body: str | RichBody = ''\n    tags: str = ''\n",
+                    "parts": ["body"],
+                    "uses": [],
+                },
+                {"op": "add", "target": "store.py", "name": "RichBody", "uses": []},
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = " ".join(report.get("no_input") or [])
+        self.assertIn("read notes, which the step's code now saves", asked, asked)
+        self.assertIn("export.py:5 bodies", asked, asked)
+        self.assertIn("feed.py:5 titles", asked, asked)
+
+        # A member the code does not save: its readers see no new form.
+        plan = (
+            await plan_loop.edit_plan(
+                self.service,
+                intent="Notes take rich tags",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+        )["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["save"],
+                    "signature": "def save(note: Note)",
+                    "uses": [],
+                    "without": "saves the plain body",
+                },
+                {
+                    "op": "change_signature",
+                    "target": names["Note"],
+                    "signature": "class Note:\n    title: str = ''\n"
+                    "    body: str = ''\n    tags: str | RichTags = ''\n",
+                    "parts": ["tags"],
+                    "uses": [],
+                },
+                {"op": "add", "target": "store.py", "name": "RichTags", "uses": []},
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = " ".join(report.get("no_input") or [])
+        self.assertNotIn("read notes", asked, asked)
+
     async def test_callers_that_pass_no_new_input_are_asked(self):
         # New behaviour that depends on a new input (a parameter, or a
         # member of a record the code takes) reaches no caller that does

@@ -211,6 +211,30 @@ _READERS = (
 )
 
 
+# Code reading stored data (a table, column, datastore or configuration
+# key) that the given code saves: itself or within two calls, or the code
+# serving a contract it requests (another service saving what it sends).
+SAVED_READERS = (
+    "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
+    "CALL (x) { "
+    "MATCH (x)-[:CALLS*0..2]->(w)-[r:WRITES|WRITES_COLUMN|SETS_CONFIG]->(v) "
+    "RETURN v, w, r "
+    "UNION "
+    "MATCH (x)-[:CALLS*0..2]->()-[:REQUESTS]->(:Contract)<-[:HANDLES]-(h) "
+    "MATCH (h)-[:CALLS*0..2]->(w)-[r:WRITES|WRITES_COLUMN|SETS_CONFIG]->(v) "
+    "RETURN v, w, r } "
+    "WITH v, w, r WHERE v:DbTable OR v:DbColumn OR v:Datastore OR v:ConfigKey "
+    "WITH v, collect(DISTINCT {field: r.field, line: r.line, start: w.start_line, "
+    "code: w.source_code}) AS writes "
+    "MATCH (d)-[k:READS|READS_COLUMN|READS_CONFIG]->(v) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "AND NOT elementId(d) IN $changed "
+    "AND d.file_path IS NOT NULL AND d.kind IS NOT NULL "
+    "RETURN DISTINCT v.name AS via, v:DbColumn AS column, writes, "
+    "k.line AS line, " + _NODE
+)
+
+
 def names_data(part, name):
     """Whether a change to the data ``part`` can show in a read of the data
     ``name`` (a field, column, table or configuration key): the same name,
