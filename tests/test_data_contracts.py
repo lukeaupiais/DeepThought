@@ -5643,6 +5643,39 @@ func Load(db *sql.DB, other dep.Conn) {
             output.metadata.custom_metrics["go_type_facts"]["files_partly_checked"], 1
         )
 
+    def test_sprintf_built_sql(self):
+        # fmt.Sprintf of a known format gives the SQL: each verb takes its
+        # argument's text (a constant's printed value), an argument not
+        # known leaves text the code does not fix.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/store.go": """package store
+
+import (
+\t"database/sql"
+\t"fmt"
+)
+
+const usersTable = "users"
+const limit = 10
+
+func Load(db *sql.DB, column string) {
+\tq := fmt.Sprintf("SELECT id FROM %s ul JOIN %s o ON o.user_id = ul.id LIMIT %d", usersTable, "orders", limit)
+\tdb.Query(q)
+\tdb.Query(fmt.Sprintf("DELETE FROM %q WHERE %s = 1", "sessions", column))
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Load", "orders", "go-sql-types"),
+                ("READS", "Load", "users", "go-sql-types"),
+                ("WRITES", "Load", "sessions", "go-sql-types"),
+            ],
+        )
+
     def test_generated_files_with_line_directives(self):
         # A //line directive names a template's lines (no column, another
         # file): facts keep the positions of the Go file read.
