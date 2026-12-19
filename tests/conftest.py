@@ -9,3 +9,5 @@ os.environ.setdefault("DEEPTHOUGHT_REUSE_TOOL_OUTPUTS", "0")
 # (deepthought.query.blast_radius): tests hand them out read-only, so code
 # changing one fails where it does.
 os.environ.setdefault("DEEPTHOUGHT_FROZEN_ROWS", "1")
+# Tests read no snapshot store a server left on this machine, and leave none.
+os.environ.setdefault("DEEPTHOUGHT_SNAPSHOT_STORE", "off")
