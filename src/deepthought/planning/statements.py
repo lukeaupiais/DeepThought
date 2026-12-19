@@ -1246,8 +1246,10 @@ async def origins(
         if callers:
             guards_of = await _route_guards(tx, scope)
             for f in await _rows(tx, _ORIGIN_ENTRY, ids=callers, **scope):
-                f["guards"] = list(guards_of.get(f.pop("qualified_name"), ()))
-                entry_facts[f["id"]] = f
+                entry_facts[f["id"]] = {
+                    **f,
+                    "guards": list(guards_of.get(f["qualified_name"], ())),
+                }
         nxt = []
         for ident, items in wanted.items():
             if ident in outers and not any(r["callee"] == ident for r in rows):

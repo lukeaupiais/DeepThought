@@ -38,6 +38,7 @@ from collections import OrderedDict, defaultdict
 import contextlib
 import contextvars
 import math
+import os
 import json
 import re
 from pathlib import PurePosixPath
@@ -1235,7 +1236,13 @@ async def _memo_rows(tx, memo, query, parameters, name, others, form):
                     if form["distinct"]
                     else None
                 )
-                got.setdefault(node, []).append((key, row))
+                # And with where it sorts, made once too.
+                order = (
+                    tuple(_order_key(row, k) for k in form["order"])
+                    if form["order"]
+                    else None
+                )
+                got.setdefault(node, []).append((key, order, row))
         except BaseException as error:
             for i, future in pending.items():
                 memo.pop((query, others, i), None)
@@ -1249,33 +1256,54 @@ async def _memo_rows(tx, memo, query, parameters, name, others, form):
             memo.pop(next(iter(memo)))
     for i, future in waiting.items():
         await future
-    out, seen = [], set()
+    kept, seen = [], set()
     for i in asked:
         held = memo.get((query, others, i))
         rows = held.result() if isinstance(held, asyncio.Future) else held or ()
-        for key, row in rows:
+        for key, order, row in rows:
             if key is not None:
                 if key in seen:
                     continue
                 seen.add(key)
-            out.append(_fresh(row))
+            kept.append((order, row))
     if form["order"]:
-        out.sort(key=lambda row: tuple(_order_key(row, k) for k in form["order"]))
-    return out
+        kept.sort(key=_first)
+    if _FROZEN:
+        return [_frozen(row) for _, row in kept]
+    return [row for _, row in kept]
 
 
-def _fresh(value):
-    """A copy of a kept row a caller may change: its dicts and lists are
-    new, its values (strings, numbers, the database's temporal types) are
-    shared, as nothing changes them in place."""
+def _first(pair):
+    return pair[0]
+
+
+# Kept rows are shared by every read asking for them: callers read them
+# and never change them. ``DEEPTHOUGHT_FROZEN_ROWS`` hands out read-only
+# copies instead, so a caller changing one fails where it does (tests).
+_FROZEN = bool(os.environ.get("DEEPTHOUGHT_FROZEN_ROWS"))
+
+
+class _FrozenDict(dict):
+    def _refuse(self, *args, **kwargs):
+        raise TypeError("a kept row is shared: copy it before changing it")
+
+    __setitem__ = __delitem__ = _refuse
+    pop = popitem = clear = update = setdefault = _refuse
+
+
+class _FrozenList(list):
+    def _refuse(self, *args, **kwargs):
+        raise TypeError("a kept row is shared: copy it before changing it")
+
+    __setitem__ = __delitem__ = __iadd__ = _refuse
+    append = extend = insert = pop = remove = clear = sort = reverse = _refuse
+
+
+def _frozen(value):
     if type(value) is dict:
-        out = dict(value)
-        for k, v in out.items():
-            if type(v) is dict or type(v) is list:
-                out[k] = _fresh(v)
-        return out
+        return _FrozenDict({k: _frozen(v) for k, v in value.items()})
     if type(value) is list:
-        return [_fresh(v) if type(v) is dict or type(v) is list else v for v in value]
+        return _FrozenList(_frozen(v) for v in value)
     return value
 
 
@@ -4282,9 +4310,7 @@ async def _walk(
         # step reads every dependent; the walk drops those it has).
         reached = set(seen)
         rows = [
-            r
-            for r in rows
-            if not (r.pop("backward", False) and r["dependent"] in reached)
+            r for r in rows if not (r.get("backward") and r["dependent"] in reached)
         ]
         if level == 1 and not walking_behind:
             rows += produced
@@ -4982,7 +5008,7 @@ async def _owners(tx, ids, repo_url, snapshot_id):
         repo_url=repo_url,
         snapshot_id=snapshot_id,
     )
-    return {row.pop("id"): row for row in rows}
+    return {row["id"]: {k: v for k, v in row.items() if k != "id"} for row in rows}
 
 
 def _owned_role(owner):
