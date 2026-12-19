@@ -5196,6 +5196,31 @@ _PEER_HOW = {
 _PEER_LIMIT = 5
 # Callers of a callee few code calls: those calling it do one job.
 _SAME_CALLEE_FAN = 5
+# Callers of a callee two calls away, when the callee between is called by
+# few (``$fan``) and the far callee too: the change's declarations reach
+# that one job through a helper of their own, as its other callers reach
+# it directly.
+_PEER_FAR_CALLEE = (
+    "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+    "MATCH (d)-[:CALLS|REFERENCES_FUNCTION]->(m)-[:CALLS|REFERENCES_FUNCTION]->"
+    "(t:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE m <> d AND t <> d AND t <> m "
+    "AND COUNT { MATCH (x)-[:CALLS|REFERENCES_FUNCTION]->(m) RETURN DISTINCT x } "
+    "<= $fan "
+    "WITH t, collect(DISTINCT d.file_path) AS own, "
+    "collect(DISTINCT elementId(m)) AS via "
+    "MATCH (o)-[:CALLS|REFERENCES_FUNCTION]->(t) "
+    "WITH t, own, via, collect(DISTINCT o) AS users WHERE size(users) <= $fan "
+    "UNWIND users AS o "
+    "WITH t, own, via, size(users) AS n, o "
+    "WHERE NOT elementId(o) IN via AND NOT elementId(o) IN $ids "
+    "AND o.file_path IS NOT NULL AND NOT o.file_path IN own "
+    "AND o.file_path <> t.file_path "
+    "RETURN DISTINCT elementId(o) AS id, o.name AS name, o.file_path AS file, "
+    "o.start_line AS line, t.qualified_name AS piece, t.name AS piece_name, n, "
+    "COUNT { MATCH (o)-[:CALLS|REFERENCES_FUNCTION|READS_VALUE|"
+    "USES_TYPE]->(x:Symbol) RETURN DISTINCT x } AS uses"
+)
 # The declarations among ``ids`` calling any of ``adds``.
 _CALLS_ANY = (
     "UNWIND $ids AS id MATCH (o)-[:CALLS|REFERENCES_FUNCTION]->(a) "
@@ -5220,7 +5245,9 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id, adds=()):
     ``adds``: code the change makes its declarations call that they do not
     call yet (a new behaviour). Code calling one of the same few callees
     (``_SAME_CALLEE_FAN`` callers at most) on the same job without calling
-    what the change adds may need the behaviour too, on one shared piece."""
+    what the change adds may need the behaviour too, on one shared piece;
+    so may code calling a few-caller callee the change's declarations reach
+    through a helper of their own that few call."""
     peers = {}
     scope = {
         "ids": sorted(ids),
@@ -5270,6 +5297,17 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id, adds=()):
         peer["shared"][r["piece"]] = (r["piece_name"], r["n"], run, how)
     lacking = set()
     if adds:
+        for r in await _rows(tx, _PEER_FAR_CALLEE, **scope, fan=_SAME_CALLEE_FAN):
+            if _is_test(r["file"] or "") or r["id"] in peers:
+                continue
+            peers[r["id"]] = {
+                "id": r["id"],
+                "name": r["name"],
+                "file": r["file"],
+                "line": r["line"],
+                "uses": r["uses"],
+                "shared": {r["piece"]: (r["piece_name"], r["n"], True, "calls")},
+            }
         lacking = {
             i
             for i, p in peers.items()
