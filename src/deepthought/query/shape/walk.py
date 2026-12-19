@@ -65,9 +65,12 @@ def is_test(path):
 class Reader:
     """Runs one read query at a time on a snapshot or a checkout."""
 
-    def __init__(self, tx, params):
+    def __init__(self, tx, params, snapshot=None):
         self.tx = tx
         self.params = params
+        # (repo, snapshot id) when it reads a stored snapshot as it is, not
+        # a checkout over it: what it reads is then the snapshot's alone.
+        self.snapshot = snapshot
 
     async def __call__(self, query, **parameters):
         result = await self.tx.run(
@@ -78,7 +81,11 @@ class Reader:
 
 def snapshot_reader(tx, repo_url, snapshot_id):
     """A ``Reader`` over one stored snapshot."""
-    return Reader(tx, checkout_cypher.checkout_params(repo_url, snapshot_id, [], []))
+    return Reader(
+        tx,
+        checkout_cypher.checkout_params(repo_url, snapshot_id, [], []),
+        (repo_url, snapshot_id),
+    )
 
 
 async def hops(read, starts, max_depth):

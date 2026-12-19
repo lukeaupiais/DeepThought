@@ -681,7 +681,26 @@ async def flow_cards(
     Returns {"flows": [...], "uncalled_omitted": N}: flows that nothing
     calls past ``max_roots`` are counted, not built. With ``keep_nodes``
     each card names the declarations it runs (``nodes``) and the one it
-    starts at (``start_node``), as element ids."""
+    starts at (``start_node``), as element ids.
+
+    A stored snapshot read as it is (``walk.snapshot_reader``) is walked
+    once and kept while it stays complete (``snapshot_cached``): every
+    plan change compares its checkout with the same snapshot's flows. The
+    result is shared, so callers read it and never change it."""
+    snapshot = getattr(read, "snapshot", None)
+    if snapshot is None:
+        return await _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes)
+    from ..blast_radius import snapshot_cached
+
+    return await snapshot_cached(
+        read.tx,
+        *snapshot,
+        ("flow cards", max_depth, max_nodes, max_roots, keep_nodes),
+        lambda: _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes),
+    )
+
+
+async def _flow_cards(read, max_depth, max_nodes, max_roots, keep_nodes):
     entries = [e for e in await read(_ENTRIES) if not is_test(e["file"])]
     names = sorted({n for e in entries for n in e.get("middleware") or ()})
     found = defaultdict(list)
