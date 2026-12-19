@@ -316,7 +316,14 @@ def _reached(plan):
             if r.get("child_key"):
                 row["child_key"] = r["child_key"]
             row["group_label"] = (
+                # Readers asked by the rows they read are named by those
+                # rows, wherever each reader sits: one check on the rows
+                # answers for all of them.
                 f"{row['tier']}: step {r['step']} {_statement_words(r['statement'])}"
+                f": code reading rows by {r['child_key']} by a key from "
+                "outside, wherever it sits"
+                if r.get("child_key")
+                else f"{row['tier']}: step {r['step']} {_statement_words(r['statement'])}"
                 + (f", via {r['via']}" if r.get("via") else "")
                 + ("" if peers else f", in {_area(place)}")
                 + (f", calls that {r['gives']}" if r.get("gives") else "")

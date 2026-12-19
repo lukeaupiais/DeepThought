@@ -2138,6 +2138,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertEqual(len(report.get("skips_check") or ()), 1, report)
         self.assertIn("2 place(s) to decide", report["skips_check"][0])
+        # Named by the rows read, not by where one of the readers sits.
+        self.assertIn("code reading rows by notes.account_id", report["skips_check"][0])
         self.assertIn("skips_check", report["green"])
 
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
