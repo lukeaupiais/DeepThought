@@ -1479,28 +1479,119 @@ async def _widened_types(plan, fact, signature, changes):
     if len(old_names) != len(old_types) or len(new_names) != len(new_types):
         return []
     before = dict(zip(old_names, (t for t, _ in old_types)))
-    added = {
-        str(c.get("name") or "").rsplit(".", 1)[-1]
-        for c in changes
-        if c.get("op") == "add"
-    }
+    added = _added_names(changes)
     out = []
     for position, (name, (written, _)) in enumerate(zip(new_names, new_types)):
         if name not in before or not written:
             continue
         fresh = _type_names(written) - _type_names(before[name] or "")
-        for word in sorted(fresh):
-            if word in added:
-                out.append((word, position))
-                continue
-            node, found = await ov.lookup(
-                plan["service"], word, plan["repo_url"], plan["snapshot_id"]
-            )
-            if node is None or any(
-                f.get("kind") in _RECORD_KINDS
-                for f in await _seam_facts(plan, sorted(found or ()))
-            ):
-                out.append((word, position))
+        for word in await _new_record_types(plan, fresh, added):
+            out.append((word, position))
+    return out
+
+
+def _added_names(changes):
+    return {
+        str(c.get("name") or "").rsplit(".", 1)[-1]
+        for c in changes
+        if c.get("op") == "add"
+    }
+
+
+async def _new_record_types(plan, words, added):
+    """The ``words`` naming a record type: one the plan adds (``added``,
+    or a name the snapshot does not hold) or a record type of the
+    snapshot (``_RECORD_KINDS``)."""
+    out = []
+    for word in sorted(words):
+        if word in added:
+            out.append(word)
+            continue
+        node, found = await ov.lookup(
+            plan["service"], word, plan["repo_url"], plan["snapshot_id"]
+        )
+        if node is None or any(
+            f.get("kind") in _RECORD_KINDS
+            for f in await _seam_facts(plan, sorted(found or ()))
+        ):
+            out.append(word)
+    return out
+
+
+async def _widened_members(plan, fact, signature, changes):
+    """``(type name, member)`` for each member of a record type that
+    ``signature`` (the step's new text of the type) writes with a type
+    naming a record type its current text does not (``_new_record_types``):
+    the code taking the record then reads what that type carries, which
+    callers building the record as they do today give none of. The same
+    reading as ``_widened_types``, one level down: a parameter's members
+    instead of the parameter."""
+    python = str(fact.get("file") or "").endswith((".py", ".pyi"))
+    before = _member_types(fact.get("code") or fact.get("signature") or "", python)
+    after = _member_types(signature, python)
+    added = _added_names(changes)
+    out = []
+    for name, written in after.items():
+        if name not in before:
+            continue
+        fresh = _type_names(written) - _type_names(before[name])
+        for word in await _new_record_types(plan, fresh, added):
+            out.append((word, name))
+    return out
+
+
+def _member_types(text, python=False):
+    """``{member: written type}`` of a record type's text: the entries of
+    its outermost braces (TS/JS ``name?: T``, Go ``Name T `tag```), or a
+    Python class body's annotated names (``name: T = default``). Methods,
+    embedded types and comments are left out."""
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", " ", text, flags=re.S)
+    if python:
+        text = re.sub(r"#[^\n]*", " ", text)
+        entries = [
+            line
+            for line in text.splitlines()[1:]
+            if re.match(r"\s+[A-Za-z_]\w*\s*:", line)
+        ]
+    else:
+        start = text.find("{")
+        if start < 0:
+            return {}
+        depth, end, body = 0, len(text), ""
+        for i in range(start, len(text)):
+            if text[i] in "{([<":
+                depth += 1
+            elif text[i] in "})]>" and not (text[i] == ">" and text[i - 1] == "="):
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        body = text[start + 1 : end]
+        entries, depth, cur = [], 0, []
+        for i, ch in enumerate(body):
+            if ch in "{([<":
+                depth += 1
+            elif ch in "})]>" and not (ch == ">" and body[i - 1] == "="):
+                depth -= 1
+            if depth == 0 and ch in ";,\n":
+                entries.append("".join(cur))
+                cur = []
+            else:
+                cur.append(ch)
+        entries.append("".join(cur))
+    out = {}
+    for entry in entries:
+        entry = entry.strip()
+        m = re.match(r"(?:readonly\s+)?([A-Za-z_$][\w$]*)\??\s*:(?!:)\s*(.+)", entry)
+        if m:
+            written = m.group(2)
+            if python:
+                written = written.split("=", 1)[0]
+            out[m.group(1)] = written.strip()
+            continue
+        m = re.match(r"([A-Za-z_]\w*)\s+([^`(][^`]*?)\s*(`.*`)?$", entry)
+        if m and not python:
+            out[m.group(1)] = m.group(2).strip()
     return out
 
 
@@ -1555,6 +1646,25 @@ async def _missing_inputs(plan, session):
         return []
 
 
+async def _taking_positions(plan, types, changed):
+    """``{function id: position}`` of the ``changed`` code taking one of
+    ``types`` (in its header, or as a member of a type its header takes),
+    the position being the parameter that carries it."""
+    takers = await _read(
+        plan["service"],
+        st.TAKERS,
+        types=types,
+        changed=changed,
+        repo_url=plan["repo_url"],
+        snapshot_id=plan["snapshot_id"],
+    )
+    at = {}
+    for t in takers:
+        names = {str(n).rsplit(".", 1)[-1] for n in (t["through"], t["type_name"]) if n}
+        at[t["id"]] = st.carrying_position(t["signature"], t["kind"], names)
+    return at
+
+
 async def _missing_inputs_of(plan, session):
     changes = _changes(plan)
     edits = session["edits"]
@@ -1586,6 +1696,18 @@ async def _missing_inputs_of(plan, session):
                     plan, f, c["signature"], changes
                 ):
                     wanted.append((c, name, {i: position}, ()))
+            records = [
+                i for i in ids if (facts.get(i) or {}).get("kind") in _RECORD_KINDS
+            ]
+            for i in records if changed else ():
+                widened = await _widened_members(
+                    plan, facts[i], c["signature"], changes
+                )
+                if not widened:
+                    continue
+                at = await _taking_positions(plan, [i], changed)
+                if at:
+                    wanted.extend((c, name, at, ()) for name, _ in widened)
         if c.get("op") == "add" and c.get("name") and c.get("target"):
             _, found = await ov.lookup(
                 plan["service"], str(c["target"]), plan["repo_url"], plan["snapshot_id"]
@@ -1597,22 +1719,7 @@ async def _missing_inputs_of(plan, session):
             ]
             if not types or not changed:
                 continue
-            takers = await _read(
-                plan["service"],
-                st.TAKERS,
-                types=types,
-                changed=changed,
-                repo_url=plan["repo_url"],
-                snapshot_id=plan["snapshot_id"],
-            )
-            at = {}
-            for t in takers:
-                names = {
-                    str(n).rsplit(".", 1)[-1]
-                    for n in (t["through"], t["type_name"])
-                    if n
-                }
-                at[t["id"]] = st.carrying_position(t["signature"], t["kind"], names)
+            at = await _taking_positions(plan, types, changed)
             if at:
                 members = [
                     str(m["name"]).rsplit(".", 1)[-1]
