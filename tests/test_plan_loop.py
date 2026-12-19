@@ -2009,6 +2009,49 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("expire [same change here?]", same)
         self.assertNotIn("sweep", same)
         self.assertNotIn("use_1", same)
+    async def test_a_step_calling_a_check_guards_what_its_code_reads(self):
+        # A step makes the account loader call the view check, saying
+        # nothing else: the loader now guards the accounts, so code reading
+        # them without it is asked, as for a step saying it refuses. A step
+        # using no check opens nothing.
+        repo, snapshot, names = await self.write(
+            {
+                **SHOP,
+                "app/report.py": "import sqlite3\n"
+                "import requests\n"
+                "\n"
+                "def export():\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    rows = conn.execute("SELECT email FROM accounts").fetchall()\n'
+                '    requests.post("http://shop/mail", json={"to": rows})\n',
+            },
+            contracts=True,
+            data=True,
+        )
+        for uses, opens in ((["can_view"], True), (["sqlite3.connect"], False)):
+            opened = await plan_loop.edit_plan(
+                self.service,
+                intent="Check view access when loading an account",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+            plan = opened["plan"]
+            self.addAsyncCleanup(
+                self.plan_nodes,
+                plan,
+                "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+            )
+            answer = await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                steps=[
+                    {"op": "change_behaviour", "target": names["load"], "uses": uses}
+                ],
+            )
+            said = "places read the data it checks without it" in answer["says"]
+            self.assertEqual(said, opens, answer["says"])
+            if opens:
+                self.assertIn("export [skips the changed check]", asked(answer))
 
     async def test_a_check_added_on_rows_asks_about_reads_of_rows_pointing_at_them(
         self,

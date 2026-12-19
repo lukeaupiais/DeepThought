@@ -136,6 +136,10 @@ def session_edit(c, proposed):
         # A step saying it fails, refuses or checks differently guards the
         # data its code loads, whether or not the code checks today.
         edit["checks"] = True
+    elif c.get("uses") and op != "add":
+        # Code it will call: when one of them is a check, the step adds a
+        # check to its code (``session._uses_a_check``).
+        edit["uses"] = list(c["uses"])
     if op == "add":
         if not target:
             return None
@@ -301,14 +305,16 @@ def entries(steps, edits):
             "op": c["op"],
             "aspect": c.get("aspect"),
             "target": c.get("target"),
-            "node": {
-                "name": root.get("name"),
-                "qualified_name": root.get("qualified_name"),
-                "file": root.get("file"),
-                "line": root.get("start_line"),
-            }
-            if root
-            else None,
+            "node": (
+                {
+                    "name": root.get("name"),
+                    "qualified_name": root.get("qualified_name"),
+                    "file": root.get("file"),
+                    "line": root.get("start_line"),
+                }
+                if root
+                else None
+            ),
             "name": c.get("name"),
             "to": c.get("to"),
             "links": c.get("links") or [],
@@ -403,9 +409,9 @@ def proposed_links(items):
             out.append(
                 {
                     "from": source,
-                    "to": to.get("qualified_name")
-                    if isinstance(to, dict)
-                    else link["to"],
+                    "to": (
+                        to.get("qualified_name") if isinstance(to, dict) else link["to"]
+                    ),
                     "type": link.get("type"),
                     "step": e["step"],
                 }

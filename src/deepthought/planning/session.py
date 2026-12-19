@@ -36,6 +36,7 @@ from ..query.blast_radius import (
     _components,
     _is_test,
     _rows,
+    _is_check,
     _seeds,
     blast_radius,
     check_exits,
@@ -1174,6 +1175,35 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     }
 
 
+async def _uses_a_check(service, names, repo_url, snapshot_id):
+    """Whether code the step will call (``uses``) is a check today: a step
+    making its code call a check gains that check, so it guards what its
+    code reads, as a step saying it refuses does. Names the plan adds have
+    no code yet and say nothing."""
+    names = [str(n) for n in names if n][:_USES_CHECKED]
+    if not names:
+        return False
+
+    async def read(tx):
+        for name in names:
+            _, found = await _seeds(tx, name, repo_url, snapshot_id)
+            if found and await _is_check(tx, found, True, repo_url, snapshot_id):
+                return True
+        return False
+
+    try:
+        async with service.driver.session(
+            database=service.database, default_access_mode="READ"
+        ) as s:
+            return await s.execute_read(read)
+    except Exception:  # noqa: BLE001 - a hint for the walk, never a failure
+        return False
+
+
+# Names a step uses read for whether one is a check.
+_USES_CHECKED = 8
+
+
 async def _check_exits(
     service,
     edit,
@@ -1216,7 +1246,9 @@ async def _check_exits(
     if not named:
         return None
     cache = _EXITS_SEEN.setdefault(service, {}).setdefault((repo_url, snapshot_id), {})
-    stated = bool(edit.get("checks"))
+    stated = bool(edit.get("checks")) or await _uses_a_check(
+        service, edit.get("uses") or (), repo_url, snapshot_id
+    )
     key = tuple(q for q, _ in named)
     if (key, stated) not in cache:
         try:

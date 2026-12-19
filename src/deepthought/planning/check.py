@@ -417,6 +417,7 @@ def parse_plan(plan):
                 "reach",
                 "name",
                 "checks",
+                "uses",
             }
         )
         if unknown:
@@ -463,9 +464,15 @@ def parse_plan(plan):
         checks = edit.get("checks")
         if checks is not None and not isinstance(checks, bool):
             raise ValueError(f"edit {number}: checks must be true or false")
+        uses = edit.get("uses")
+        if uses is not None and (
+            not isinstance(uses, list) or not all(isinstance(u, str) for u in uses)
+        ):
+            raise ValueError(f"edit {number}: uses must be a list of names")
         parsed.append(
             {"id": ident, "op": op, "target": target.strip()}
             | ({"checks": True} if checks else {})
+            | ({"uses": [u.strip() for u in uses if u.strip()]} if uses else {})
             | ({"parts": sorted({p.strip() for p in parts})} if parts else {})
             | ({"replacement": replacement.strip()} if replacement else {})
             | ({"note": note} if note else {})
