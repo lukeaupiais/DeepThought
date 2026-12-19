@@ -5315,6 +5315,159 @@ func Mail() {
             ],
         )
 
+    def test_a_statement_builder_names_its_columns(self):
+        # A builder's calls on one builder are one statement, written out as
+        # SQL for its columns. Where the built text runs through sqlx's
+        # GetContext, the columns are read there and fill the destination's
+        # fields by db tag (an embedded struct's too); where a module helper
+        # runs it, the columns are linked at the builder. sqlx's package
+        # function Get fills its destination the same way.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod(
+                "example.com/app", "github.com/acme/stmt", "github.com/jmoiron/sqlx"
+            ),
+            "app/migrations/001_init.sql": (
+                "CREATE TABLE posts (id int, title text, body text, draft bool);\n"
+                "CREATE TABLE tags (post_id int, tag text);\n"
+            ),
+            "app/store/store.go": """package store
+
+import (
+\t"context"
+
+\t"github.com/acme/stmt"
+\t"github.com/jmoiron/sqlx"
+)
+
+type Base struct {
+\tID int `db:"id"`
+}
+
+type Post struct {
+\tBase
+\tTitle  string `db:"title"`
+\tBody   string
+\tHidden string `db:"-"`
+}
+
+func Load(ctx context.Context, db *sqlx.DB) (Post, error) {
+\tcolumns := []string{"p.id", "p.title", "p.body"}
+\tsb := stmt.NewSelectBuilder()
+\tsb.Select(columns...)
+\tsb.From("posts p")
+\tsb.Where("p.draft = false")
+\tquery, args := sb.Build()
+\tvar post Post
+\terr := db.GetContext(ctx, &post, query, args...)
+\treturn post, err
+}
+
+func Rename(db *sqlx.DB, title string) {
+\tub := stmt.NewUpdateBuilder()
+\tub.Update("posts")
+\tub.Set(ub.Assign("title", title))
+\tquery, args := ub.Build()
+\trun(db, query, args)
+}
+
+func Tag(db *sqlx.DB, id int) {
+\tib := stmt.NewInsertBuilder()
+\tib.InsertInto("tags").Cols("post_id", "tag").Values(id, "new")
+\tquery, args := ib.Build()
+\trun(db, query, args)
+}
+
+func run(db *sqlx.DB, query string, args []interface{}) {
+\tdb.Exec(query, args...)
+}
+
+func Find(db *sqlx.DB) (Post, error) {
+\tvar post Post
+\terr := sqlx.Get(db, &post, "SELECT id, body FROM posts LIMIT 1")
+\treturn post, err
+}
+""",
+        }
+        output = self.analyze(files)
+        self.maxDiff = None
+        self.assertEqual(
+            sorted(
+                (
+                    r.type,
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties["rule_id"].split(".", 1)[1],
+                )
+                for r in output.relationships
+                if r.type in ("READS_COLUMN", "WRITES_COLUMN", "MAPS_COLUMN")
+            ),
+            [
+                ("MAPS_COLUMN", "Base", "posts::column::id", "go-named-row"),
+                ("MAPS_COLUMN", "Post", "posts::column::body", "go-named-row"),
+                ("MAPS_COLUMN", "Post", "posts::column::title", "go-named-row"),
+                ("READS_COLUMN", "Find", "posts::column::body", "go-sql-types"),
+                ("READS_COLUMN", "Find", "posts::column::id", "go-sql-types"),
+                ("READS_COLUMN", "Load", "posts::column::body", "go-sql-types"),
+                ("READS_COLUMN", "Load", "posts::column::draft", "go-sql-types"),
+                ("READS_COLUMN", "Load", "posts::column::id", "go-sql-types"),
+                ("READS_COLUMN", "Load", "posts::column::title", "go-sql-types"),
+                ("WRITES_COLUMN", "Rename", "posts::column::title", "go-query-builder"),
+                ("WRITES_COLUMN", "Tag", "tags::column::post_id", "go-query-builder"),
+                ("WRITES_COLUMN", "Tag", "tags::column::tag", "go-query-builder"),
+            ],
+        )
+
+    def test_a_builder_chain_names_its_columns_in_maps(self):
+        # One chain is one statement: a map literal's constant keys are the
+        # columns it compares or sets, and the text ToSql builds is the SQL
+        # the call running it reads.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("example.com/app", "github.com/Masterminds/squirrel"),
+            "app/schema.sql": "CREATE TABLE accounts (id int, name text, tenant int);\n",
+            "app/store/store.go": """package store
+
+import (
+\t"database/sql"
+
+\tsq "github.com/Masterminds/squirrel"
+)
+
+func Accounts(db *sql.DB) {
+\tq, args, _ := sq.Select("name").From("accounts").Where(sq.Eq{"tenant": 1}).ToSql()
+\tdb.Query(q, args...)
+}
+
+func Rename(db *sql.DB) {
+\tq, args, _ := sq.Update("accounts").
+\t\tSetMap(map[string]interface{}{"name": "x"}).
+\t\tWhere("id = ?", 1).
+\t\tToSql()
+\tdb.Exec(q, args...)
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            sorted(
+                (
+                    r.type,
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties["rule_id"].split(".", 1)[1],
+                )
+                for r in output.relationships
+                if r.type in ("READS_COLUMN", "WRITES_COLUMN")
+            ),
+            [
+                ("READS_COLUMN", "Accounts", "accounts::column::name", "go-sql-types"),
+                ("READS_COLUMN", "Accounts", "accounts::column::tenant", "go-sql-types"),
+                ("READS_COLUMN", "Rename", "accounts::column::id", "go-sql-types"),
+                ("WRITES_COLUMN", "Rename", "accounts::column::name", "go-sql-types"),
+            ],
+        )
+
     def test_a_wrapper_passing_a_builder_its_table_names_it_at_each_call(
         self,
     ):

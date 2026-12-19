@@ -110,6 +110,9 @@ from .tables import (
     extract_go_sql,
     go_row_scans,
     go_sql_from_facts,
+    GO_NAMED_ROW_METHODS,
+    go_builder_statements,
+    go_named_fields,
     go_query_builder_from_facts,
     GORM_MODULES,
     XORM_MODULES,
@@ -958,9 +961,10 @@ SQL_RULES = {
             "The Go type checker (go/types) resolves the call to a "
             "database/sql, sqlx, pgx, GORM (Raw, Exec) or bun query method, "
             "or to an interface method returning one of their types (sqlc's "
-            "DBTX), and computes the SQL argument's text (constants, locals "
-            "assigned once, + joins with text the code does not fix); the "
-            "SQL names this table.",
+            "DBTX), or to an sqlx package function, and computes the SQL "
+            "argument's text (constants, locals assigned once, + joins with "
+            "text the code does not fix, or the statement a query builder "
+            "built into that variable); the SQL names this table.",
         ),
         (
             "go-query-builder",
@@ -973,7 +977,10 @@ SQL_RULES = {
             "ReplaceInto, Update, Delete, DeleteFrom, a writing builder's "
             "Table and a delete builder's From write it; another Table reads "
             "it) and computes the argument's text (constants, locals, + "
-            "joins); its first word, without schema or alias, is this table.",
+            "joins); its first word, without schema or alias, is this table. "
+            "The calls the type checker ties to one builder are one "
+            "statement, written out as SQL for its columns: the select list, "
+            "assignments and conditions their column clauses name.",
         ),
         (
             "mybatis-annotation",
@@ -1147,6 +1154,21 @@ GO_ROW_SCAN_RULE = register_rule(
         "(SELECT list or RETURNING, aliases and derived tables followed, * "
         "expanded from the table's known columns); a computed value maps no "
         "column, and a Scan whose argument count differs maps nothing.",
+    )
+)
+GO_NAMED_ROW_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.go-named-row",
+        "resolved",
+        "A Go call linked by go-sql-types is sqlx's Get or Select (or their "
+        "Context forms), and the Go type checker (go/types) types its "
+        "destination argument as a struct of the module, or a pointer or "
+        "slice of one: sqlx fills each exported field from the output its "
+        "db tag names, else the output named as the field in lower case, "
+        'following embedded structs with no tag name and skipping db:"-". '
+        "sqlglot's optimizer gives the outputs (the alias, else the column) "
+        "and the column each passes on unchanged; a computed value maps no "
+        "column.",
     )
 )
 SCRIPT_ROW_TYPE_RULE = register_rule(
@@ -3833,8 +3855,11 @@ class DataContractTool(AnalysisTool):
                     "column": use.column,
                 },
             )
+        built = go_builder_statements(
+            facts.calls, result.definitions, facts.query_builders
+        )
         go_uses = go_sql_from_facts(
-            facts.calls, result.definitions, facts.text_params
+            facts.calls, result.definitions, facts.text_params, built
         ) + go_query_builder_from_facts(
             facts.calls,
             result.definitions,
@@ -4103,6 +4128,62 @@ class DataContractTool(AnalysisTool):
                         labels=("DbColumn", "Contract"),
                     )
 
+        go_models = {m.type: m for m in facts.models}
+        named_row_calls = {
+            (c.file, c.line, c.column): c
+            for c in facts.calls
+            if c.method in GO_NAMED_ROW_METHODS
+        }
+
+        def filled_fields(item):
+            """MAPS_COLUMN edges from the struct an sqlx Get or Select fills
+            (its destination's type) to the columns the statement returns,
+            matched by name (go_named_fields)."""
+            call = named_row_calls.get((item.file, item.line, item.column))
+            if call is None:
+                return
+            kind = next(
+                (
+                    t
+                    for t, interface in zip(call.types[:4], call.interfaces[:4])
+                    if t in go_models and not interface
+                ),
+                None,
+            )
+            fields = go_named_fields(go_models, kind) if kind else {}
+            row = row_of(item) if fields else None
+            for name, column_at in row or ():
+                found = fields.get(name) or fields.get(name.lower())
+                if column_at is None or found is None:
+                    continue
+                model, field = found
+                holder = next(
+                    (
+                        d.id
+                        for d in result.definitions
+                        if d.file == model.file
+                        and d.line == model.line
+                        and "." not in d.symbol
+                    ),
+                    None,
+                )
+                if holder is None:
+                    continue
+                scan_counts["named_fields"] += 1
+                link(
+                    "MAPS_COLUMN",
+                    symbol(holder),
+                    f"{table(item.file, column_at[0])}::column::{column_at[1]}",
+                    GO_NAMED_ROW_RULE,
+                    {
+                        "line": field.line,
+                        "field": field.name,
+                        "scan_file": item.file,
+                        "scan_line": item.line,
+                    },
+                    labels=("DbColumn", "Contract"),
+                )
+
         script_tree_of = {file: tree for file, _, tree in script_trees}
         row_types = {}
 
@@ -4219,6 +4300,19 @@ class DataContractTool(AnalysisTool):
                     item, row, (site_file, site_line), fields, PYTHON_ROW_CLASS_RULE
                 )
 
+        # The columns of a query builder's statement whose text no SQL call
+        # was seen running (a module's own wrapper runs it): at the builder.
+        run = {(u.file, u.statement.text) for u in go_uses if u.statement is not None}
+        for item in built:
+            if (item.file, item.statement.text) not in run:
+                statement_column_links(
+                    item.file,
+                    item.statement,
+                    code(item.file, item.owner_id),
+                    SQL_RULES["go-query-builder"],
+                    {"line": item.line, "column": item.column},
+                )
+
         for item in uses:
             if item.how in _TEXT_HOWS:
                 source = code(item.file, item.owner_id)
@@ -4254,6 +4348,7 @@ class DataContractTool(AnalysisTool):
             )
             if item.how == "go-sql-types":
                 scanned_fields(item)
+                filled_fields(item)
             elif item.how in ("script-sql", "typeorm-sql"):
                 typed_rows(item)
             elif item.how == "python-sql":
