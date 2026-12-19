@@ -711,6 +711,9 @@ def _reading(service, session, edit):
             session["read_limit"],
         ),
     )
+    # A read no step takes (its step refused before) fails unseen: its
+    # error is the step's to give, when one takes it.
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
     reads[key] = task
     done = [k for k, t in reads.items() if t.done()]
     while len(reads) > _KEPT_READS and done:

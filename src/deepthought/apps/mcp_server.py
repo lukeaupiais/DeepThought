@@ -556,6 +556,8 @@ def create_server(instructions=None):
         says so (``reading``) and is recorded in the background, in the
         order sent; ``checkPlan`` waits for it and answers with what it
         added, and what it said comes with the next answer (``landed``).
+        A ``checkPlan`` whose time runs out first gives its last answer to
+        work on meanwhile, saying how many changes are still recorded.
 
         A plan is refined in rounds, never settled in one answer. Open it
         with ``intent`` (the change, in your words, at any size),

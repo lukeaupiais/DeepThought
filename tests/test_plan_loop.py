@@ -3646,6 +3646,28 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("reading", answer)
         self.assertNotIn("landed", answer)
+        # A check while a change is still being recorded answers with the
+        # last answer, to work on meanwhile.
+        last = await plan_loop.check_plan_soon(self.service, plan)
+        with (
+            mock.patch.object(plan_session, "_read_edit", slow),
+            mock.patch.object(plan_loop, "ANSWER_WAIT", 0.1),
+        ):
+            await plan_loop.edit_plan_soon(
+                self.service,
+                plan=plan,
+                steps=[{"op": "change_behaviour", "target": names["use"]}],
+            )
+            with mock.patch.object(call_budget, "limit", lambda *a: 30.2):
+                meanwhile = await plan_loop.check_plan_soon(self.service, plan)
+            self.assertEqual(meanwhile["reading"], 1, meanwhile)
+            self.assertIn(
+                "before the 1 change(s) still being recorded", meanwhile["says"]
+            )
+            self.assertEqual(meanwhile.get("summary"), last.get("summary"))
+            # Then the change lands as before.
+            checked = await plan_loop.check_plan_soon(self.service, plan)
+        self.assertNotIn("reading", checked)
 
     async def test_a_file_step_reaches_from_the_declarations_it_names(self):
         plan, names = await self.open()
