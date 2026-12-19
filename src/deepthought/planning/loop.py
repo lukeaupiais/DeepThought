@@ -3724,6 +3724,13 @@ def _ask_line(line):
         head, places = line, ""
     tail = found + places
     room = max(_ASK_CHARS - len(tail) - 5, 40)
+    # The end of what it asks (what is read, by what, past which check) is
+    # kept with its start: cut from the middle, a question still says what
+    # it asks.
+    gist = _gist(head) if found else ""
+    front = max(room - len(gist) - 5, 40)
+    if gist and front < len(head) - len(gist):
+        return head[:front].rstrip() + " ... " + gist + ", " + tail
     return head[:room].rstrip() + " ... " + tail
 
 
@@ -7512,7 +7519,7 @@ def _gist(asked):
     a question still says what it asks, not only where."""
     asked = re.sub(r"[:,]?\s*\d+ place\(s\)[^:]*$", "", asked.strip()).strip(" :,")
     kept = []
-    for clause in reversed(asked.split(", ")):
+    for clause in reversed(asked.replace(" ... ", ", ").split(", ")):
         # A list's tail ("X and 4 more") names where, not what.
         if re.search(r"and \d+ more$", clause) or (
             sum(len(c) + 2 for c in kept) + len(clause) > _GIST

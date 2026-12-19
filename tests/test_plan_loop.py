@@ -4169,6 +4169,28 @@ class OneCallTests(unittest.TestCase):
             "to decide: a.py:3 a, b.go:9 b",
         )
 
+    def test_a_question_cut_to_length_keeps_what_it_asks(self):
+        line = (
+            "s9: exact: step e1 makes load guard the rows it loads: input from "
+            + ", ".join(f"POST /r{i}" for i in range(12))
+            + " and 30 more reaches A.get, B.list and 4 more, reading rows by "
+            "notes.owner_id by it, without load: 2 place(s) to decide: a.py:3 a, "
+            "b.go:9 b"
+        )
+        cut = plan_loop._ask_line(line)
+        self.assertLessEqual(len(cut), plan_loop._ASK_CHARS)
+        self.assertTrue(cut.startswith("s9: exact: step e1 makes load"), cut)
+        self.assertIn(
+            " ... reading rows by notes.owner_id by it, without load, to decide: "
+            "a.py:3 a, b.go:9 b",
+            cut,
+        )
+        self.assertEqual(
+            plan_loop._owed_short(cut),
+            "s9: reading rows by notes.owner_id by it, without load, "
+            "to decide: a.py:3 a, b.go:9 b",
+        )
+
     def test_a_part_given_whole_is_told_from_its_new_lines(self):
         lines = [f"s{i}: pkg/a{i}.go:{i}" for i in range(10)]
         self.assertTrue(plan_loop.whole_part("open", lines))
