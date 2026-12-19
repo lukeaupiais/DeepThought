@@ -1001,6 +1001,53 @@ def _decides_failure(node, content):
     return False
 
 
+def lets_failure_through(path, source_code, start_line, lines, names):
+    """Whether a call to any of ``names`` on ``lines`` (1-based file lines)
+    of a declaration whose text is ``source_code`` starting at
+    ``start_line`` runs outside any try of the declaration's own, so what
+    it raises or throws stops the declaration too and reaches its caller
+    (Python, TypeScript, JavaScript). False in Go, where a failure is a
+    result the code must hand on itself (``tests_result`` with
+    ``failures``); ``None`` when the language has no grammar."""
+    if start_line is None or not lines or not names:
+        return None
+    if path.endswith(".go"):
+        return False
+    tree, content = _tree(path, source_code)
+    if tree is None:
+        return None
+    offsets = [0]
+    for text in content.split(b"\n"):
+        offsets.append(offsets[-1] + len(text) + 1)
+    lead = _decorator_rows(tree.root_node)
+    rows = set()
+    for line in lines:
+        rows |= {line - start_line, line - start_line + lead}
+    for row in sorted(rows):
+        if row < 0 or row >= len(offsets) - 1:
+            continue
+        text = content[offsets[row] : offsets[row + 1]]
+        for name in _called_as(names):
+            word = name.encode()
+            for m in re.finditer(
+                rb"(?<![\w$])" + re.escape(word) + rb"(?![\w$])", text
+            ):
+                start = offsets[row] + m.start()
+                node = tree.root_node.descendant_for_byte_range(
+                    start, start + len(word)
+                )
+                while node is not None and not _is_call(node):
+                    node = node.parent
+                if node is None:
+                    continue
+                callee = node.child_by_field_name("function")
+                if callee is None or not (callee.start_byte <= start < callee.end_byte):
+                    continue
+                if not _in_try(node):
+                    return True
+    return False
+
+
 def tests_result(
     path, source_code, start_line, lines, names, *, failures=False, stops=False
 ):
@@ -1313,9 +1360,11 @@ def tested(call, content, go=False, cache=None):
                     found.append(
                         (
                             failure,
-                            _branch_exit(condition, content)
-                            if leaves and condition is not None
-                            else None,
+                            (
+                                _branch_exit(condition, content)
+                                if leaves and condition is not None
+                                else None
+                            ),
                         )
                     )
     if not found:
