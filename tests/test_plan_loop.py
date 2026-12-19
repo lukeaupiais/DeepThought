@@ -2097,14 +2097,24 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # Asked again in the next report, until answered.
         again = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertTrue(again.get("skips_check"), again)
-        for line in report["skips_check"]:
+        # Each reader is traced once: the plan read again for a later step
+        # or a decision takes the traces it made.
+        traces = mock.AsyncMock(wraps=plan_loop.st.origins)
+        with mock.patch.object(plan_loop.st, "origins", traces):
             await plan_loop.edit_plan(
                 self.service,
                 plan=plan,
-                decide=[line.split(":")[0]],
-                verdict="change",
-                reason=f"the route checks the account first ({line.split(':')[0]})",
+                steps=[{"op": "change_behaviour", "target": names["every_note"]}],
             )
+            for line in report["skips_check"]:
+                await plan_loop.edit_plan(
+                    self.service,
+                    plan=plan,
+                    decide=[line.split(":")[0]],
+                    verdict="change",
+                    reason=f"the route checks the account first ({line.split(':')[0]})",
+                )
+        self.assertEqual(traces.await_count, 0)
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("skips_check", report)
         self.assertNotIn("skips_check", report["green"])
