@@ -2109,12 +2109,43 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # Nothing keeps the plan from green; questions that do not may
         # still be asked.
         self.assertFalse(report.get("answer_now", {}).get("first"), report)
+        # Too many places to ask one by one: each reader is asked, and the
+        # readers of the same rows are one question, never none.
+        with mock.patch.object(plan_loop, "PEERS_ASKED", 1):
+            opened = await plan_loop.edit_plan(
+                self.service,
+                intent="Check view access before loading an account",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+            plan = opened["plan"]
+            self.addAsyncCleanup(
+                self.plan_nodes,
+                plan,
+                "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+            )
+            await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                steps=[
+                    {
+                        "op": "change_behaviour",
+                        "target": names["load"],
+                        "exactly": [{"kind": "failure", "why": "refuses other users"}],
+                    }
+                ],
+            )
+            report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertEqual(len(report.get("skips_check") or ()), 1, report)
+        self.assertIn("2 place(s) to decide", report["skips_check"][0])
+        self.assertIn("skips_check", report["green"])
 
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
         # Two routes hand what a request carries to a check, then store it;
         # a third stores without it. A step changes the check and says
         # nothing about failures: every route that relies on it is asked,
-        # each on its own, and a step only reaching it is no answer.
+        # in one question for the step, and a step only reaching it is no
+        # answer.
         repo, snapshot, names = await self.write(
             {
                 "pyproject.toml": '[project]\nname = "shop"\n',
@@ -2187,6 +2218,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("takes input from POST /notes", asked)
         self.assertIn("stores it after validate(body)", asked)
         self.assertIn("unchecked_inputs", report["green"])
+        # The routes past the one changed check are one question to answer.
+        answer = await plan_loop.check_plan(self.service, plan)
+        grouped = [
+            line
+            for line in answer["answer_now"]["first"]
+            if "one answer for all by this id" in line
+        ]
+        self.assertEqual(len(grouped), 1, answer["answer_now"])
+        self.assertIn(" create", grouped[0])
+        self.assertIn(" update", grouped[0])
         anchor = next(
             line.split(" ")[0]
             for line in report["unchecked_inputs"]
@@ -5136,6 +5177,14 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 "\n"
                 "def web_view(q):\n"
                 "    return build(q, Deps())\n",
+                "views.py": "from build import build\n"
+                "from deps import Deps\n"
+                "\n"
+                "def list_view(q):\n"
+                "    return build(q, Deps())\n"
+                "\n"
+                "def item_view(q):\n"
+                "    return build(q, Deps())\n",
                 "jobs.py": "from build import build\n"
                 "\n"
                 "def run_job(q, deps):\n"
@@ -5229,6 +5278,11 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("without it, it returns query at build.py:4", asked, report)
         # A caller handing on what nothing above it gives is asked itself.
         self.assertIn("relay.py:4 relay", asked, report)
+        # Callers in one file passing none alike are one question.
+        together = [x for x in report["no_input"] if "list_view" in x]
+        self.assertEqual(len(together), 1, report["no_input"])
+        self.assertIn("item_view", together[0])
+        self.assertNotIn("web_view", together[0])
         # A caller writing a new record out member by member drops the new
         # member: it is asked as dropping it, not as handing it on; one
         # copying the whole record over still hands it on.
