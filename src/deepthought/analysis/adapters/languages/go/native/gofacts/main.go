@@ -5489,18 +5489,41 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		// Job queue constructors whose first argument names the job's
 		// type (asynq.NewTask(typename, payload)).
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) >= 1 {
-			if pkg := function.Pkg(); pkg != nil && describedFunction(pkg.Path(), function.Name(), queryBuilderShape(pkg)) > 0 {
+			described := 0
+			if pkg := function.Pkg(); pkg != nil {
+				described = describedFunction(pkg.Path(), function.Name(), queryBuilderShape(pkg))
+				if isQueryBuilder(pkg) && function.Type().(*types.Signature).Recv() == nil {
+					// A query builder's statement starts here
+					// (squirrel's Select(columns...)): every argument,
+					// and the call, so the chain on it is one statement.
+					described = len(call.Args)
+				}
+			}
+			if pkg := function.Pkg(); pkg != nil && described > 0 {
 				noteQueryBuilder(pkg, emit)
 				f, line, column := where(call.Pos())
 				out := fact{
 					Kind: "call", File: f, Line: line, Column: column,
 					Method: function.Name(), Declared: pkg.Path(),
 				}
+				if described == len(call.Args) && isQueryBuilder(pkg) {
+					out.Self = reference(call)
+					out.Assigned = assigned[call]
+					if function.Type().(*types.Signature).Recv() != nil {
+						// The builder a table method is called on.
+						out.Operand = reference(selector.X)
+					}
+				}
 				for i, arg := range call.Args {
-					if i >= describedFunction(pkg.Path(), function.Name(), queryBuilderShape(pkg)) {
+					if i >= described {
 						break
 					}
-					out.Arguments = append(out.Arguments, describe(arg))
+					a := describe(arg)
+					if described == len(call.Args) && isQueryBuilder(pkg) {
+						a.Ref = reference(arg)
+						a.Entries = mapEntries(arg, info, named, where, maxMapDepth)
+					}
+					out.Arguments = append(out.Arguments, a)
 				}
 				// A generic function's type arguments (River's
 				// AddWorker[T] registers the worker of job arguments T).
@@ -5530,6 +5553,29 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 							return true
 						})
 					}
+				}
+				emit(out)
+				return true
+			}
+		}
+		// sqlx's package functions running SQL on the Queryer they are
+		// given (sqlx.Get(db, &dest, query, args...)): every argument,
+		// typed, as a method call's.
+		if called, ok := info.Uses[selector.Sel].(*types.Func); ok {
+			if pkg := called.Pkg(); pkg != nil && (pkg.Path() == "github.com/jmoiron/sqlx" || strings.HasPrefix(pkg.Path(), "github.com/jmoiron/sqlx/")) && called.Type().(*types.Signature).Recv() == nil {
+				f, line, column := where(call.Pos())
+				out := fact{Kind: "call", File: f, Line: line, Column: column, Method: called.Name(), Declared: pkg.Path()}
+				_, out.NameLine, out.NameColumn = where(selector.Sel.Pos())
+				out.Assigned = assigned[call]
+				out.Self = reference(call)
+				for _, arg := range call.Args {
+					a := describe(arg)
+					a.Type = named(info.TypeOf(arg))
+					if t := info.TypeOf(arg); t != nil && types.IsInterface(t) {
+						a.Interface = true
+					}
+					a.Ref = reference(arg)
+					out.Arguments = append(out.Arguments, a)
 				}
 				emit(out)
 				return true
@@ -5625,6 +5671,11 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			if n, ok := widerCalls[recv.Package+"."+recv.Name+"."+selector.Sel.Name]; ok {
 				described = n
 			}
+		}
+		if isQueryBuilder(selection.Obj().Pkg()) {
+			// A query builder's clauses name their columns in any
+			// argument (Select("id", "url", "title", ...)).
+			described = len(call.Args)
 		}
 		for i, arg := range call.Args {
 			a := argument{}

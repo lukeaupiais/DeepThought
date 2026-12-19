@@ -1297,6 +1297,13 @@ func (b InsertBuilder) Columns(columns ...string) InsertBuilder           { retu
 func (b UpdateBuilder) Table(table string) UpdateBuilder                  { return b }
 func (b UpdateBuilder) Set(column string, value interface{}) UpdateBuilder { return b }
 func (b DeleteBuilder) From(from string) DeleteBuilder                    { return b }
+
+type Eq map[string]interface{}
+
+func (b SelectBuilder) ToSql() (string, []interface{}, error)                   { return "", nil, nil }
+func (b UpdateBuilder) SetMap(clauses map[string]interface{}) UpdateBuilder    { return b }
+func (b UpdateBuilder) Where(pred interface{}, args ...interface{}) UpdateBuilder { return b }
+func (b UpdateBuilder) ToSql() (string, []interface{}, error)                   { return "", nil, nil }
 """,
 }
 
@@ -1344,12 +1351,38 @@ func (b *SelectBuilder) From(table ...string) *SelectBuilder { return b }
 func (b *SelectBuilder) JoinWithOption(option JoinOption, table string, onExpr ...string) *SelectBuilder {
 \treturn b
 }
-func (b *SelectBuilder) Build() (sql string, args []interface{}) { return "", nil }
-func (b *InsertBuilder) InsertInto(table string) *InsertBuilder  { return b }
-func (b *InsertBuilder) Build() (sql string, args []interface{}) { return "", nil }
-func (b *UpdateBuilder) Update(table ...string) *UpdateBuilder   { return b }
-func (b *UpdateBuilder) Build() (sql string, args []interface{}) { return "", nil }
+func (b *SelectBuilder) Where(andExpr ...string) *SelectBuilder      { return b }
+func (b *SelectBuilder) Build() (sql string, args []interface{})     { return "", nil }
+func (b *InsertBuilder) InsertInto(table string) *InsertBuilder      { return b }
+func (b *InsertBuilder) Cols(col ...string) *InsertBuilder           { return b }
+func (b *InsertBuilder) Values(value ...interface{}) *InsertBuilder  { return b }
+func (b *InsertBuilder) Build() (sql string, args []interface{})     { return "", nil }
+func (b *UpdateBuilder) Update(table ...string) *UpdateBuilder       { return b }
+func (b *UpdateBuilder) Set(assignment ...string) *UpdateBuilder     { return b }
+func (b *UpdateBuilder) Assign(field string, value interface{}) string { return "" }
+func (b *UpdateBuilder) Build() (sql string, args []interface{})     { return "", nil }
 func (b *DeleteBuilder) Build() (sql string, args []interface{}) { return "", nil }
+""",
+}
+
+STUBS["github.com/jmoiron/sqlx"] = {
+    "sqlx.go": """package sqlx
+
+import "context"
+
+type DB struct{}
+
+func (db *DB) GetContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error {
+\treturn nil
+}
+func (db *DB) Select(dest interface{}, query string, args ...interface{}) error { return nil }
+func (db *DB) Exec(query string, args ...interface{}) (interface{}, error)      { return nil, nil }
+
+type Queryer interface {
+\tExec(query string, args ...interface{}) (interface{}, error)
+}
+
+func Get(q Queryer, dest interface{}, query string, args ...interface{}) error { return nil }
 """,
 }
 
