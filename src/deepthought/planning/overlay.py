@@ -28,6 +28,8 @@ components, tables, configuration keys) and links are its edges.
 
 from __future__ import annotations
 
+import re
+
 from ..common import call_budget
 from ..query.blast_radius import _seeds
 from .check import _is_place
@@ -120,7 +122,22 @@ def proposed_names(steps):
     return names
 
 
-def session_edit(c, proposed):
+def proposed_checks(steps):
+    """Last name parts of the code the plan adds saying it fails or refuses
+    (a ``failure`` statement): a step calling one adds a check, as a step
+    calling a check that exists does."""
+    return {
+        _last_part(c["name"])
+        for c in steps
+        if c.get("op") == "add" and c.get("name") and _states_a_check(c.get("exactly"))
+    }
+
+
+def _last_part(name):
+    return re.split(r"[.:/#]+", str(name).strip())[-1]
+
+
+def session_edit(c, proposed, checks=()):
     """The plan-session edit whose walk gives the change's impact, or None
     when only the overlay holds it (a link from code that does not exist
     yet, or new code with no place in the code yet)."""
@@ -132,9 +149,12 @@ def session_edit(c, proposed):
         edit["parts"] = c["parts"]
     if c.get("reach"):
         edit["reach"] = c["reach"]
-    if _states_a_check(c.get("exactly")):
+    if _states_a_check(c.get("exactly")) or (
+        op != "add" and {_last_part(u) for u in c.get("uses") or ()} & set(checks)
+    ):
         # A step saying it fails, refuses or checks differently guards the
-        # data its code loads, whether or not the code checks today.
+        # data its code loads, whether or not the code checks today; so does
+        # a step calling code the plan adds saying it refuses.
         edit["checks"] = True
     elif c.get("uses") and op != "add":
         # Code it will call: when one of them is a check, the step adds a

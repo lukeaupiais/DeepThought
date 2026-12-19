@@ -5060,7 +5060,9 @@ async def _rebuild(plan):
     await _follow_targets(plan)
     changes = _changes(plan)
     for c in changes:
-        edit = ov.session_edit(c, ov.proposed_names(changes))
+        edit = ov.session_edit(
+            c, ov.proposed_names(changes), ov.proposed_checks(changes)
+        )
         if edit:
             await ps.add_edit(service, plan["session_id"], edit)
 
@@ -5203,7 +5205,11 @@ def _read_ahead(record, given):
         c["id"] = _new_id(record) if not normals else _bump(normals[-1]["id"], record)
         normals.append(c)
         try:
-            one = ov.session_edit(c, ov.proposed_names(earlier + normals))
+            one = ov.session_edit(
+                c,
+                ov.proposed_names(earlier + normals),
+                ov.proposed_checks(earlier + normals),
+            )
         except (ValueError, KeyError, TypeError):
             continue
         if one:
@@ -5538,7 +5544,9 @@ async def _shape_step(plan, c, edit, added, earlier):
                 # members are added; the rest of the type keeps its shape.
                 c = {**c, "aspect": "behaviour"}
                 session_edit = ov.session_edit(
-                    c, ov.proposed_names(earlier + added + [c])
+                    c,
+                    ov.proposed_names(earlier + added + [c]),
+                    ov.proposed_checks(earlier + added + [c]),
                 )
                 answer = await ps.add_edit(service, session_id, session_edit)
                 if answer.get("status") in (
@@ -5608,7 +5616,11 @@ async def _shape_step(plan, c, edit, added, earlier):
             # change for them.
             await ps.drop_edit(service, session_id, c["id"])
             c = {**c, "aspect": "behaviour"}
-            session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
+            session_edit = ov.session_edit(
+                c,
+                ov.proposed_names(earlier + added + [c]),
+                ov.proposed_checks(earlier + added + [c]),
+            )
             answer = await ps.add_edit(service, session_id, session_edit)
             if answer.get("status") in ("unknown_target", "unknown_part", "too_slow"):
                 return {"steps": []}
@@ -5626,7 +5638,11 @@ async def _shape_step(plan, c, edit, added, earlier):
         # shape from them, as for any other change.
         await ps.drop_edit(service, session_id, c["id"])
         c = {**c, "aspect": "behaviour"}
-        session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
+        session_edit = ov.session_edit(
+            c,
+            ov.proposed_names(earlier + added + [c]),
+            ov.proposed_checks(earlier + added + [c]),
+        )
         answer = await ps.add_edit(service, session_id, session_edit)
         if answer.get("status") in ("unknown_target", "unknown_part", "too_slow"):
             return {"steps": []}
@@ -5797,7 +5813,11 @@ async def _settle(plan, c, edit, added, earlier, changed, stays, beside, needs, 
 
     async def add(one):
         nonlocal added, last
-        session_edit = ov.session_edit(one, ov.proposed_names(earlier + added + [one]))
+        session_edit = ov.session_edit(
+            one,
+            ov.proposed_names(earlier + added + [one]),
+            ov.proposed_checks(earlier + added + [one]),
+        )
         if session_edit:
             answer = await ps.add_edit(service, session_id, session_edit)
             if answer.get("status") in ("unknown_target", "unknown_part", "too_slow"):
@@ -6556,7 +6576,11 @@ async def _edit_plan(
                     }
                 )
                 continue
-            session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
+            session_edit = ov.session_edit(
+                c,
+                ov.proposed_names(earlier + added + [c]),
+                ov.proposed_checks(earlier + added + [c]),
+            )
             if session_edit:
                 answer = await ps.add_edit(service, session_id, session_edit)
                 split = _new_member_steps(c, edit, answer)
