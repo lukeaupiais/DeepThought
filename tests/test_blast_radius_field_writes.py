@@ -45,15 +45,12 @@ def _write(target, field, name, line, column=None, lines=None):
 class InstanceWritesTests(unittest.TestCase):
     def run_writes(self, writes, texts, messages=()):
         async def rows(tx, query, **params):
-            if "pairs" in params:
+            if "nodes" in params:
                 return [
-                    {
-                        "id": p["id"],
-                        "line": p["line"],
-                        "text": texts.get((p["id"], p["line"])),
-                    }
-                    for p in params["pairs"]
-                    if (p["id"], p["line"]) in texts
+                    {"id": n["id"], "line": line, "text": texts[(n["id"], line)]}
+                    for n in params["nodes"]
+                    for line in n["lines"]
+                    if (n["id"], line) in texts
                 ]
             return [{"id": i} for i in params["ids"] if i in messages]
 

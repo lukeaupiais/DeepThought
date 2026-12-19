@@ -1503,7 +1503,10 @@ async def _reader_origins(service, ident, positions, repo, snap):
     async with service.driver.session(
         database=service.database, default_access_mode="READ"
     ) as tx:
-        traced = await st.origins(tx, [ident], positions, repo, snap, trails=True)
+        # The snapshot's rows each trace reads are kept for the next: the
+        # readers' callers are much the same.
+        with br._snapshot_reads(service, repo, snap):
+            traced = await st.origins(tx, [ident], positions, repo, snap, trails=True)
     memo[key] = traced
     while len(memo) > _ORIGINS_KEPT:
         memo.popitem(last=False)

@@ -1697,20 +1697,31 @@ _SNAPSHOT_CACHE = OrderedDict()
 _SNAPSHOT_CACHED = 32
 
 
+# The snapshot's complete marker, kept with its rows (``snapshot_cached``).
+_MARKER = ("complete marker",)
+
+
 async def snapshot_cached(tx, repo_url, snapshot_id, name, read):
     """``await read()`` for a complete snapshot, read once and kept: a
     question asking about every declaration (or every unlinked call) of a
     snapshot answers the same until the snapshot is written again. Reads
     started at once share one read. A snapshot not marked complete is read
     every time."""
-    marker = await _rows(
-        tx,
-        "MATCH (s:AnalysisSnapshot {repo_url: $repo_url, "
-        "snapshot_id: $snapshot_id, status: 'complete'}) "
-        "RETURN elementId(s) AS id, s.content_hash AS hash",
-        repo_url=repo_url,
-        snapshot_id=snapshot_id,
-    )
+    # Within a read keeping the snapshot's rows (``_snapshot_reads``), the
+    # snapshot is taken as unchanged: its marker is read once there too.
+    memo = _SNAPSHOT_ROWS.get()
+    marker = memo.get(_MARKER) if memo is not None else None
+    if marker is None:
+        marker = await _rows(
+            tx,
+            "MATCH (s:AnalysisSnapshot {repo_url: $repo_url, "
+            "snapshot_id: $snapshot_id, status: 'complete'}) "
+            "RETURN elementId(s) AS id, s.content_hash AS hash",
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        if memo is not None and len(marker) == 1:
+            memo[_MARKER] = marker
     if len(marker) != 1:
         return await read()
     key = (repo_url, snapshot_id, marker[0]["id"], marker[0]["hash"], name)
@@ -2037,14 +2048,19 @@ _MESSAGE_FIELD = (
     "OR " + _GENERATED_MESSAGE_FIELD + ")"
 )
 _FIELD_LINES = (
-    "UNWIND $pairs AS x "
+    "UNWIND $nodes AS x "
     "MATCH (n) WHERE elementId(n) = x.id AND n.source_code IS NOT NULL "
-    "WITH x, n, x.line - coalesce(n.source_start_line, n.start_line) AS i "
-    "WHERE i >= 0 "
-    "WITH x, split(n.source_code, '\\n') AS lines, i "
-    "WHERE i < size(lines) "
-    "RETURN x.id AS id, x.line AS line, lines[i] AS text"
+    "WITH x, split(n.source_code, '\\n') AS lines, "
+    "coalesce(n.source_start_line, n.start_line) AS first "
+    "UNWIND x.lines AS line "
+    "WITH x, lines, line, line - first AS i "
+    "WHERE i >= 0 AND i < size(lines) "
+    "RETURN x.id AS id, line, lines[i] AS text"
 )
+
+
+# A line a node's source does not hold (``_instance_writes``).
+_NO_LINE = object()
 
 
 def _initializes(text, name, column=None):
@@ -2092,11 +2108,53 @@ async def _instance_writes(tx, writes):
         ]
         for line in sites:
             wanted[(row["target"], line)] = None
-    texts = {}
-    pairs = [{"id": node, "line": line} for node, line in wanted]
-    for start in range(0, len(pairs), 2000):
-        for got in await _rows(tx, _FIELD_LINES, pairs=pairs[start : start + 2000]):
-            texts[(got["id"], got["line"])] = got["text"] or ""
+    # The lines a walk asks about again and again (every check, every
+    # level) are read once while the snapshot is read (``_snapshot_reads``);
+    # each node's source is split once for all its lines.
+    memo = _SNAPSHOT_ROWS.get()
+    if memo is None:
+        memo = {}
+    texts, asked, waiting = {}, {}, {}
+    for pair in wanted:
+        held = memo.get((_FIELD_LINES, pair))
+        if held is None:
+            asked.setdefault(pair[0], []).append(pair[1])
+        elif isinstance(held, asyncio.Future):
+            # Another walk is reading it now: waited for, not read again.
+            waiting[pair] = held
+        elif held is not _NO_LINE:
+            texts[pair] = held
+    if asked:
+        loop = asyncio.get_running_loop()
+        pending = {
+            (node, line): loop.create_future()
+            for node, lines in asked.items()
+            for line in lines
+        }
+        for pair, future in pending.items():
+            memo[_FIELD_LINES, pair] = future
+        got = {}
+        try:
+            nodes = [{"id": node, "lines": lines} for node, lines in asked.items()]
+            for start in range(0, len(nodes), 500):
+                for row in await _rows(
+                    tx, _FIELD_LINES, nodes=nodes[start : start + 500]
+                ):
+                    got[(row["id"], row["line"])] = row["text"] or ""
+        except BaseException as error:
+            for pair, future in pending.items():
+                memo.pop((_FIELD_LINES, pair), None)
+                future.set_exception(error)
+                future.exception()  # read here: a waiter may not exist
+            raise
+        for pair, future in pending.items():
+            memo[_FIELD_LINES, pair] = got.get(pair, _NO_LINE)
+            future.set_result(got.get(pair, _NO_LINE))
+        texts.update(got)
+    for pair, future in waiting.items():
+        held = await future
+        if held is not _NO_LINE:
+            texts[pair] = held
     found = set()
     for row, held in writes:
         name = ((row["node"] or {}).get("name") or "").rsplit(".", 1)[-1]
@@ -2889,21 +2947,48 @@ async def _process_bounds(
             homes.add(component_of.get(row["node"].get("file")))
     homes -= set(allowed) | {None}
     if homes:
-        for row in await _rows(
-            tx,
-            "UNWIND $names AS name "
-            "MATCH (c:Component {repo_url: $repo_url, snapshot_id: $snapshot_id, "
-            "name: name}) "
-            "OPTIONAL MATCH (c)-[:REQUIRES*1..]->(d:Component) "
-            "RETURN name, collect(DISTINCT d.name) AS required",
-            names=sorted(homes),
-            repo_url=repo_url,
-            snapshot_id=snapshot_id,
-        ):
-            allowed[row["name"]] = {row["name"], *row["required"]}
+        required = await _required_components(tx, repo_url, snapshot_id)
+        for name in homes:
+            if name in required:
+                allowed[name] = {name, *required[name]}
         for name in homes - set(allowed):
             # No component declares it (a directory): no bound.
             allowed[name] = None
+
+
+async def _required_components(tx, repo_url, snapshot_id):
+    """Each component's name and the names of every component it requires,
+    directly or through others: read once per snapshot
+    (``snapshot_cached``), the closure made here."""
+
+    async def read():
+        rows = await _rows(
+            tx,
+            "MATCH (c:Component {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+            "OPTIONAL MATCH (c)-[:REQUIRES]->(d:Component) "
+            "RETURN elementId(c) AS id, c.name AS name, "
+            "collect(DISTINCT elementId(d)) AS required",
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        # Followed by component, not by name: two components may share one.
+        name_of = {row["id"]: row["name"] for row in rows}
+        direct = {row["id"]: row["required"] for row in rows}
+        closed = {}
+        for ident, name in name_of.items():
+            seen, todo = set(), list(direct[ident])
+            while todo:
+                other = todo.pop()
+                if other in seen:
+                    continue
+                seen.add(other)
+                todo.extend(direct.get(other, ()))
+            closed.setdefault(name, set()).update(
+                name_of[o] for o in seen if name_of.get(o) is not None
+            )
+        return {name: frozenset(names) for name, names in closed.items()}
+
+    return await snapshot_cached(tx, repo_url, snapshot_id, "required components", read)
 
 
 def _in_process(row, within, component_of, allowed):
@@ -4914,19 +4999,22 @@ def _owned_role(owner):
 
 async def _components(tx, files, repo_url, snapshot_id):
     """Each file's component: the innermost one a manifest declares, else
-    its directory (two levels down)."""
-    rows = await _rows(
-        tx,
-        "UNWIND $files AS path "
-        "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: path})"
-        "-[:PART_OF]->(c:Component) "
-        "WITH path, c ORDER BY size(coalesce(c.root, '')) DESC, c.name "
-        "RETURN path, collect(c.name)[0] AS component",
-        files=files,
-        repo_url=repo_url,
-        snapshot_id=snapshot_id,
-    )
-    declared = {row["path"]: row["component"] for row in rows}
+    its directory (two levels down). Read for the whole snapshot once
+    (``snapshot_cached``): every step and walk asks about other files."""
+
+    async def read():
+        rows = await _rows(
+            tx,
+            "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id})"
+            "-[:PART_OF]->(c:Component) "
+            "WITH f.path AS path, c ORDER BY size(coalesce(c.root, '')) DESC, c.name "
+            "RETURN path, collect(c.name)[0] AS component",
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        return {row["path"]: row["component"] for row in rows}
+
+    declared = await snapshot_cached(tx, repo_url, snapshot_id, "file components", read)
     found = {}
     for path in files:
         if path in declared:
