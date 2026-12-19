@@ -5430,6 +5430,10 @@ def _resolve(spec, reached, open_only):
     pool = {a: r for a, r in reached.items() if not open_only or a in open_only}
     if spec in reached:
         return [spec]
+    head, _, name = spec.strip().partition(" ")
+    if name and head.rpartition(":")[2].isdigit():
+        # A place as a round lists it: ``file:line Name``.
+        return _resolve(head, reached, open_only)
     hits = [a for a, r in pool.items() if r.get("group") == spec]
     if hits:
         return hits
@@ -8307,6 +8311,10 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
         # its source is regenerated, not by an edit of its own.
         if x.get("file") and not ps._is_test(x["file"]) and not x.get("generated")
     ]
+    # A place given both with its line and without one is named once, at
+    # its line.
+    lined = {(x["file"], x.get("name")) for x in rows if x.get("line")}
+    rows = [x for x in rows if x.get("line") or (x["file"], x.get("name")) not in lined]
     touched = {
         x["file"]
         for x in rows
@@ -8316,7 +8324,13 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
     changes, open_ = OrderedDict(), OrderedDict()
 
     def why_step(x):
-        for sid in x.get("steps") or ():
+        # A place several steps reach is named with the step that targets
+        # it; reached by several and targeted by none, it names them all.
+        sids = list(x.get("steps") or ())
+        own = [sid for sid in sids if _step_names(steps.get(sid) or {}, x)]
+        if not own and len(sids) > 1:
+            return "reached by steps " + ", ".join(sorted(sids, key=_step_order))
+        for sid in own or sids:
             step = steps.get(sid) or {}
             words = step.get("note") or step.get("why") or ""
             if words:
@@ -8403,6 +8417,16 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
 
     parts = [f"# {exported.get('intent') or 'Plan'}"]
     done = block(changes)
+    # Steps that add code no place holds yet (a migration, a new file): the
+    # step's own line says what it adds.
+    held = {sid for x in rows for sid in x.get("steps") or ()}
+    for sid in sorted(steps, key=_step_order):
+        step = steps[sid]
+        if step.get("op") != "add" or sid in held:
+            continue
+        what = " ".join(str(step.get(k) or "") for k in ("kind", "name")).strip()
+        note = str(step.get("note") or step.get("why") or "").strip()
+        done.append(f"- add {what or sid}" + (f": {note}" if note else ""))
     if done:
         parts.append("## Changes\n" + "\n".join(done))
     left = block(open_)
@@ -8412,6 +8436,28 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
             + "\n".join(left)
         )
     return "\n\n".join(parts) + "\n"
+
+
+def _step_order(sid):
+    digits = "".join(ch for ch in str(sid) if ch.isdigit())
+    return (int(digits) if digits else 0, str(sid))
+
+
+def _step_names(step, x):
+    """Whether ``step`` targets the place ``x``: its target is the place,
+    by qualified name (``repo::file::name::id``) or by name."""
+    target = str(step.get("target") or "")
+    if not target:
+        return False
+    parts = target.split("::")
+    if len(parts) >= 3:
+        if parts[1] != x.get("file"):
+            return False
+        target = parts[2]
+    name = str(x.get("name") or "")
+    return bool(name) and (
+        name == target or name.endswith("." + target) or target.endswith("." + name)
+    )
 
 
 def _only_why(x, why_step):

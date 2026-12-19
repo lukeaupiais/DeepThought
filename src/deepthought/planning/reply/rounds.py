@@ -185,7 +185,7 @@ async def _read(service, query, **params):
 def _plain(why):
     """An engine reason as a short line: without its tier word ("exact:",
     "grouped:") or the folder it was grouped in."""
-    why = re.sub(r"^\w+: ", "", why or "")
+    why = re.sub(r"^(?:exact|grouped): ", "", why or "")
     return re.sub(r", in [\w./-]+(?=,|$)", "", why)
 
 
@@ -395,7 +395,15 @@ async def round_trips(service, types, seeds):
 
 
 # Reply keys that say a change was refused or needs more.
-_REFUSALS = ("not_added", "not_decided", "not_removed", "refused", "error", "unknown")
+_REFUSALS = (
+    "not_added",
+    "not_decided",
+    "not_found",
+    "not_removed",
+    "refused",
+    "error",
+    "unknown",
+)
 
 
 def refusals(reply):

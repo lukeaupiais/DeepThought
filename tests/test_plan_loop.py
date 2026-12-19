@@ -4491,6 +4491,49 @@ class OneCallTests(unittest.TestCase):
         self.assertIn("drop the old store", answer)
         self.assertNotIn("`helper`", answer)
 
+    def test_the_final_answer_names_each_place_with_its_own_step(self):
+        # Several steps reach the same places (the same query in two back
+        # ends): each place is named with the step that targets it, a place
+        # also given without a line is named once, and a step adding code no
+        # place holds yet is listed with its own line.
+        def place(file, line, name, step_ids, auto="step"):
+            return {
+                "file": file,
+                "line": line,
+                "name": name,
+                "kind": "step" if line else "stated",
+                "auto": auto,
+                "verdict": "change",
+                "decided": False,
+                "steps": step_ids,
+            }
+
+        exported = {
+            "intent": "Pin items",
+            "steps": [
+                {"id": "e1", "op": "modify", "target": "A.Get", "note": "select a.pinned"},
+                {"id": "e2", "op": "modify", "target": "B.Get", "note": "select pinned"},
+                {
+                    "id": "e3",
+                    "op": "add",
+                    "kind": "migration",
+                    "name": "0005_pinned.sql",
+                    "note": "add the pinned column",
+                },
+            ],
+            "places": [
+                place("a.go", 10, "A.Get", ["e1"]),
+                place("b.go", 20, "B.Get", ["e1", "e2"]),
+                place("b.go", None, "B.Get", ["e1", "e2"]),
+            ],
+        }
+        answer = plan_loop.final_answer(exported)
+        self.assertIn("`A.Get` (10): select a.pinned", answer)
+        self.assertIn("`B.Get` (20): select pinned", answer)
+        self.assertNotIn("`B.Get`: ", answer)
+        self.assertEqual(answer.count("select a.pinned"), 1, answer)
+        self.assertIn("- add migration 0005_pinned.sql: add the pinned column", answer)
+
     def test_group_lines_write_the_folder_once(self):
         from deepthought.query import answer_format as fmt
 
