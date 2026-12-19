@@ -6595,11 +6595,33 @@ _WRITES_DATA = (
     "UNWIND $ids AS id MATCH (s)-[:WRITES|WRITES_COLUMN]->() "
     "WHERE elementId(s) = id RETURN id LIMIT 1"
 )
-# Code writing data a few calls down from the declarations.
-_REACHES_WRITES = (
-    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
-    "MATCH (s)-[:CALLS*1..3]->(w)-[:WRITES|WRITES_COLUMN]->() RETURN id LIMIT 1"
+# The code of the repository the declarations call, by callee.
+_CALLEES_OF = (
+    "UNWIND $ids AS id MATCH (s)-[:CALLS]->(t) WHERE elementId(s) = id "
+    "AND NOT elementId(t) IN $ids AND t.file_path IS NOT NULL "
+    "RETURN DISTINCT elementId(t) AS callee LIMIT $limit"
 )
+# Callees read for whether a wrapper only checks; past them it does more.
+_WRAPPER_CALLEES = 6
+
+
+async def _calls_only_checks(tx, ids, exclude, repo_url, snapshot_id):
+    """Whether every code of the repository ``ids`` call is a check
+    (``_is_check`` without passing on): a wrapper whose work is checking,
+    not code doing work of its own around a check."""
+    if await _rows(tx, _WRITES_DATA, ids=ids):
+        return False
+    callees = await _rows(tx, _CALLEES_OF, ids=ids, limit=_WRAPPER_CALLEES + 1)
+    if not callees or len(callees) > _WRAPPER_CALLEES:
+        return False
+    for row in callees:
+        if not await _is_check(
+            tx, {row["callee"]: {}}, exclude, repo_url, snapshot_id, passed_on=False
+        ):
+            return False
+    return True
+
+
 # Callers read for whether they branch on the declaration's answer.
 _CHECK_CALLERS_READ = 300
 # The calls a declaration's own code makes, by callee: read for whether it
@@ -6659,7 +6681,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
             return "its callers branch on its answer"
     if not passed_on:
         return None
-    callers = writes = None
+    callers = only_checks = None
     for row in await _rows(tx, _CHECK_CALLEES, ids=ids, limit=_CHECK_CALLEES_READ):
         if not row["name"]:
             continue
@@ -6679,11 +6701,15 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
             if not (tests_result(*args, failures=True, stops=True) or thrown):
                 continue
             # Code handing a failure on as it goes, or letting it fly, is a
-            # check only when checking is its work: code going on to write
-            # data past the call (a handler, a save) does work of its own.
-            if writes is None:
-                writes = bool(await _rows(tx, _REACHES_WRITES, ids=ids))
-            if writes:
+            # check only when checking is all its work: every code of the
+            # repository it calls is a check. Code going on to do work of
+            # its own (an updater saving through a model, a handler) is not,
+            # however its writes are reached.
+            if only_checks is None:
+                only_checks = await _calls_only_checks(
+                    tx, ids, exclude, repo_url, snapshot_id
+                )
+            if not only_checks:
                 continue
             passes_failure = True
         else:
