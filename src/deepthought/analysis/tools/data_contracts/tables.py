@@ -6779,7 +6779,9 @@ def go_sql_from_facts(calls, definitions, text_params=None, built=()):
     uses = []
     for call in calls:
         if call.method not in GO_SQL_METHODS or not (
-            _sql_package(call.declared) or any(map(_sql_package, call.results))
+            _sql_package(call.declared)
+            or any(map(_sql_package, call.results))
+            or any(map(_sql_package, call.implementers))
         ):
             continue
         # A package function takes the database first (sqlx's
@@ -6899,7 +6901,9 @@ def go_code_migrations(calls):
     found = defaultdict(lambda: defaultdict(lambda: ([], [])))
     for call in calls:
         if call.method not in GO_SQL_METHODS or not (
-            _sql_package(call.declared) or any(map(_sql_package, call.results))
+            _sql_package(call.declared)
+            or any(map(_sql_package, call.results))
+            or any(map(_sql_package, call.implementers))
         ):
             continue
         first = 3 if call.receiver else 4
@@ -6955,7 +6959,11 @@ def go_row_scans(calls):
         call
         for call in calls
         if call.method in GO_SQL_METHODS
-        and (_sql_package(call.declared) or any(map(_sql_package, call.results)))
+        and (
+            _sql_package(call.declared)
+            or any(map(_sql_package, call.results))
+            or any(map(_sql_package, call.implementers))
+        )
     ]
     by_call, assigned = {}, defaultdict(list)
     for call in sql:

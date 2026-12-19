@@ -5709,6 +5709,48 @@ func Load(db *sql.DB) {
             ],
         )
 
+    def test_calls_through_a_module_interface_over_sqlx(self):
+        # The module's own interface, which sqlx's DB satisfies: a call
+        # through it runs SQL. One no SQL package type satisfies is not a
+        # SQL call (its text is still SQL written anywhere: sql-text).
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("example.com/app", "github.com/jmoiron/sqlx"),
+            "app/store/store.go": """package store
+
+import (
+\t"context"
+
+\t"github.com/jmoiron/sqlx"
+)
+
+type getter interface {
+\tGetContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error
+}
+
+type cache interface {
+\tGetContext(ctx context.Context, dest interface{}, key string, args ...interface{}) error
+\tFlush()
+}
+
+var _ getter = (*sqlx.DB)(nil)
+
+func Load(ctx context.Context, db getter, c cache) {
+\tvar n int
+\tdb.GetContext(ctx, &n, "SELECT count(*) FROM hours")
+\tc.GetContext(ctx, &n, "SELECT count(*) FROM cached")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Load", "cached", "sql-text"),
+                ("READS", "Load", "hours", "go-sql-types"),
+            ],
+        )
+
     def test_sprintf_built_sql(self):
         # fmt.Sprintf of a known format gives the SQL: each verb takes its
         # argument's text (a constant's printed value), an argument not
