@@ -37,6 +37,7 @@ import hashlib
 import json
 import re
 from uuid import uuid4
+import weakref
 
 from ..query import answer_format as fmt
 from ..query import blast_radius as br
@@ -1344,8 +1345,8 @@ async def _child_reads_of(plan, session):
             # Each reader is traced on its own, so each place names the
             # rows it reaches through it.
             for i in ids:
-                traced = await st.origins(
-                    s, [i], positions.get(i), repo, snap, guards=guards
+                traced = await _reader_origins(
+                    service, s, i, positions.get(i), repo, snap, guards
                 )
                 entries += [
                     {**e, "reader": i}
@@ -1400,6 +1401,37 @@ async def _child_reads_of(plan, session):
                 }
             )
     return rows
+
+
+async def _reader_origins(service, tx, ident, positions, repo, snap, guards):
+    """``statements.origins`` of one reader of child rows, kept per database
+    and snapshot: the trace reads only the snapshot's graph, so a plan read
+    again (a later step or decision) takes the traces it already made
+    instead of walking every reader of every step again."""
+    memo = _ORIGINS_SEEN.setdefault(service, OrderedDict())
+    key = json.dumps(
+        [
+            repo,
+            snap,
+            ident,
+            None if positions is None else sorted(positions, key=str),
+            sorted(guards.items()),
+        ],
+        default=str,
+    )
+    if key in memo:
+        memo.move_to_end(key)
+        return memo[key]
+    traced = await st.origins(tx, [ident], positions, repo, snap, guards=guards)
+    memo[key] = traced
+    while len(memo) > _ORIGINS_KEPT:
+        memo.popitem(last=False)
+    return traced
+
+
+# Reader traces kept per database (``_reader_origins``).
+_ORIGINS_SEEN = weakref.WeakKeyDictionary()
+_ORIGINS_KEPT = 20000
 
 
 # Kinds of declaration that hold data for code to read: a member added to
