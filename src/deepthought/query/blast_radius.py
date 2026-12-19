@@ -49,6 +49,7 @@ from ..common import call_budget
 from ..analysis.engine.edge_coverage import EXTERNAL_REASONS
 from . import impact_groups
 from . import suspects
+from . import snapshot_store
 from ..analysis.adapters.frameworks.observability import libraries as observability
 from ..core.source_roles import source_roles
 from ..analysis.tools.components.manifests import PACKAGE_KINDS
@@ -2088,7 +2089,15 @@ _FIELD_LINES = (
 
 
 # A line a node's source does not hold (``_instance_writes``).
-_NO_LINE = object()
+class _NoLine:
+    """A line the snapshot does not hold, kept in the rows memo; the same
+    object again when the memo is read back from disk (``snapshot_store``)."""
+
+    def __reduce__(self):
+        return "_NO_LINE"
+
+
+_NO_LINE = _NoLine()
 
 
 def _initializes(text, name, column=None):
@@ -6941,6 +6950,51 @@ def _snapshot_reads(service, repo_url, snapshot_id):
 
 
 _SNAPSHOT_KEPT = weakref.WeakKeyDictionary()
+
+
+def _export_rows(service, repo_url, snapshot_id, marker):
+    """The rows kept per node for one snapshot (``snapshot_store``), reads
+    still running left out."""
+    memo = _SNAPSHOT_KEPT.get(service, {}).get((repo_url, snapshot_id))
+    if not memo:
+        return None
+    return {k: v for k, v in list(memo.items()) if not isinstance(v, asyncio.Future)}
+
+
+def _restore_rows(service, repo_url, snapshot_id, marker, held):
+    memo = _SNAPSHOT_KEPT.setdefault(service, {}).setdefault(
+        (repo_url, snapshot_id), {}
+    )
+    for key, rows in held.items():
+        memo.setdefault(key, rows)
+
+
+def _export_cached(service, repo_url, snapshot_id, marker):
+    """The facts read once for one snapshot (``snapshot_cached``)."""
+    out = {}
+    for key, held in list(_SNAPSHOT_CACHE.items()):
+        if key[:4] != (repo_url, snapshot_id, *marker) or not held.done():
+            continue
+        if held.cancelled() or held.exception() is not None:
+            continue
+        value = held.result()
+        # A memory that still grows is written as it is now.
+        out[key[4]] = dict(value) if type(value) is dict else value
+    return out
+
+
+def _restore_cached(service, repo_url, snapshot_id, marker, held):
+    loop = asyncio.get_running_loop()
+    for name, value in held.items():
+        key = (repo_url, snapshot_id, *marker, name)
+        if key not in _SNAPSHOT_CACHE:
+            future = loop.create_future()
+            future.set_result(value)
+            _SNAPSHOT_CACHE[key] = future
+
+
+snapshot_store.register("rows per node", _export_rows, _restore_rows)
+snapshot_store.register("snapshot facts", _export_cached, _restore_cached)
 
 
 async def _check_exits(

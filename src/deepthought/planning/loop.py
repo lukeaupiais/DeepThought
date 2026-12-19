@@ -42,6 +42,7 @@ import weakref
 from ..query import answer_format as fmt
 from ..query import blast_radius as br
 from ..query import suspects
+from ..query import snapshot_store
 from ..common import call_budget
 from ..core import code_identity as ci
 from . import apply as apply_
@@ -296,10 +297,10 @@ def _reached(plan):
                             # Readers asked one by one (too many places) are one
                             # question per rows they read: a check on those rows
                             # answers for every reader.
+                            # Rows read without any step guarding
+                            # them are one question, whichever step
+                            # found them (``_guarding_steps``).
                             else (
-                                # Rows read without any step guarding
-                                # them are one question, whichever step
-                                # found them (``_guarding_steps``).
                                 ["child", r["child_key"]]
                                 if r.get("asked") == "child" and r.get("child_key")
                                 # What new code will use is one question per piece, wherever
@@ -1657,6 +1658,24 @@ _READER_TRACES = 8
 # Reader traces kept per database (``_reader_origins``).
 _ORIGINS_SEEN = weakref.WeakKeyDictionary()
 _ORIGINS_KEPT = 20000
+
+
+def _export_origins(service, repo, snap, marker):
+    """The reader traces kept for one snapshot (``snapshot_store``)."""
+    memo = _ORIGINS_SEEN.get(service)
+    if not memo:
+        return None
+    prefix = json.dumps([repo, snap], default=str)[:-1] + ", "
+    return {k: v for k, v in list(memo.items()) if k.startswith(prefix)}
+
+
+def _restore_origins(service, repo, snap, marker, held):
+    memo = _ORIGINS_SEEN.setdefault(service, OrderedDict())
+    for key, traced in held.items():
+        memo.setdefault(key, traced)
+
+
+snapshot_store.register("reader traces", _export_origins, _restore_origins)
 
 
 async def _widened_types(plan, fact, signature, changes):
@@ -5243,6 +5262,7 @@ async def _load(service, plan_id, branch="draft"):
     if plan_id in store and store[plan_id]["branch"] == branch:
         store.move_to_end(plan_id)
         plan = store[plan_id]
+        await snapshot_store.warm(service, plan["repo_url"], plan["snapshot_id"])
         # Plan sessions are evicted oldest first; replay the steps if this
         # plan's was.
         if plan["session_id"] not in ps._sessions(service):
@@ -5251,6 +5271,7 @@ async def _load(service, plan_id, branch="draft"):
     head, commits = await pl.read(service, plan_id, branch)
     if head is None:
         raise ValueError(f"no plan {plan_id!r}; open one with editPlan(intent=...)")
+    await snapshot_store.warm(service, head["repo"], head["snapshot"])
     plan = {
         "service": service,
         "plan_id": plan_id,
@@ -6449,6 +6470,7 @@ async def _edit_plan(
             raise ValueError(
                 "open a plan with intent, repository_id and snapshot_id, or pass plan"
             )
+        await snapshot_store.warm(service, repo_url, snapshot_id)
         opened = await ps.open_plan(
             service, repo_url, snapshot_id=snapshot_id, title=intent
         )
@@ -8505,6 +8527,14 @@ async def merge_plan(service, plan, person):
 
 @functools.wraps(_edit_plan)
 async def edit_plan(service, *args, **kwargs):
+    try:
+        return await _edit_plans(service, *args, **kwargs)
+    finally:
+        # What the change read of the snapshot is kept for the next process.
+        snapshot_store.save_soon(service)
+
+
+async def _edit_plans(service, *args, **kwargs):
     # A call's reads share one deadline under a client's tool time limit.
     with call_budget.started():
         parts = _one_change_each(kwargs)
