@@ -1257,6 +1257,25 @@ _KEY_READERS = (
     "r.source_code AS code, "
     "coalesce(r.source_start_line, r.start_line) AS start"
 )
+# Code writing rows that point at a guarded row: rows it writes naming the
+# key column, and rows it writes without the columns being known (a whole
+# object spread into an insert, a row built elsewhere), which may set the
+# key. Writing such a row under a key from outside attaches data to, or
+# changes data under, a row the caller may not reach.
+_KEY_WRITERS = (
+    "UNWIND $columns AS col "
+    "MATCH (k:DbColumn {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "qualified_name: col}) "
+    "CALL (k) { "
+    "MATCH (k)<-[e:WRITES_COLUMN]-(r) RETURN r, e "
+    "UNION "
+    "MATCH (k)<-[:HAS_COLUMN]-(:DbTable)<-[e:WRITES]-(r) "
+    "WHERE coalesce(e.columns_resolved, false) = false RETURN r, e } "
+    "WITH col, r, e WHERE r.kind IN $function_kinds AND r.file_path IS NOT NULL "
+    "RETURN DISTINCT col, elementId(r) AS id, r.name AS name, "
+    "r.signature AS signature, r.kind AS kind, r.file_path AS file, "
+    "r.start_line AS line, e.line AS read"
+)
 _ENTRY_SERVES = (
     "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
     "MATCH (d)-[:HANDLES|CONSUMES]->(c:Contract) "
@@ -1302,6 +1321,21 @@ async def _child_reads_of(plan, session):
             )
             if not ps._is_test(r["file"]) and st._takes_parameters(r.get("signature"))
         ]
+        # A writer is given the row it writes, the key among it: any of
+        # its arguments may carry the key.
+        writers = [
+            {**r, "writes": True}
+            for r in await _read(
+                service,
+                _KEY_WRITERS,
+                columns=sorted(keys),
+                function_kinds=list(st.FUNCTION_KINDS),
+                repo_url=repo,
+                snapshot_id=snap,
+            )
+            if not ps._is_test(r["file"]) and st._takes_parameters(r.get("signature"))
+        ]
+        readers += writers
         if not readers:
             continue
         # A reader reads the rows by its key when the call reading the key
@@ -1317,7 +1351,9 @@ async def _child_reads_of(plan, session):
                 # rows by it (it lists or joins on it).
                 continue
             given = None
-            if r.get("read") and r.get("code") and r.get("start"):
+            if r.get("writes"):
+                pass
+            elif r.get("read") and r.get("code") and r.get("start"):
                 given = syntax_mod.row_parameters(
                     r["file"], r["code"], r["read"] - r["start"]
                 )
@@ -1331,6 +1367,7 @@ async def _child_reads_of(plan, session):
         ids = sorted(key_of)
         guards = frozenset(state.get("seeds") or ())
         name_of = {r["id"]: r for r in readers}
+        written = {r["id"] for r in writers}
         entries = []
         async with service.driver.session(
             database=service.database, default_access_mode="READ"
@@ -1378,16 +1415,23 @@ async def _child_reads_of(plan, session):
             "check": check,
         }
         # The places are where the key comes in (the routes, handlers and
-        # consumers); one question per rows read, naming the readers that
-        # read them: a check on those rows answers for every place.
+        # consumers); one question per rows reached, naming the code that
+        # reaches them: a check on those rows answers for every place. A
+        # place reaching rows of several tables is asked with the rows most
+        # places reach, so the questions stay one per table.
         first, through = {}, {}
         for e in entries:
             first.setdefault(e["id"], e)
             through.setdefault(e["id"], []).append(e["reader"])
+        keys_at = {
+            ident: sorted({k for r in dict.fromkeys(through[ident]) for k in key_of[r]})
+            for ident in first
+        }
+        reach = Counter(k for ks in keys_at.values() for k in ks)
         read_at, by_rows = {}, {}
         for ident, e in first.items():
             readers_here = list(dict.fromkeys(through[ident]))
-            read = ", ".join(sorted({k for r in readers_here for k in key_of[r]}))
+            read = min(keys_at[ident], key=lambda k: (-reach[k], k))
             read_at[ident] = read
             group = by_rows.setdefault(read, {"serves": [], "readers": []})
             group["serves"] += [x for x in e["serves"] if x not in group["serves"]]
@@ -1400,9 +1444,16 @@ async def _child_reads_of(plan, session):
 
         for ident, e in first.items():
             group = by_rows[read_at[ident]]
+            # Code at a file's top level (a handler written inline where
+            # the route is registered) is named by what it serves, not by
+            # the file's path again.
+            named = e.get("name")
+            if e.get("serves") and named in (None, e.get("file")):
+                named = ", ".join(e["serves"][:2])
             rows.append(
                 {
-                    **{k: e.get(k) for k in ("id", "file", "name", "kind", "line")},
+                    **{k: e.get(k) for k in ("id", "file", "kind", "line")},
+                    "name": named,
                     "step": c["id"],
                     "statement": statement,
                     "tier": "exact",
@@ -1410,7 +1461,14 @@ async def _child_reads_of(plan, session):
                     "origin_rank": 0,
                     "use": f"input from {listed(group['serves'])} reaches "
                     f"{listed([name_of[r]['name'] for r in group['readers']])}, "
-                    f"reading rows by {read_at[ident]} by it, without {check}",
+                    f"{'reading or writing' if written & set(group['readers']) else 'reading'} "
+                    f"rows by {read_at[ident]} by it"
+                    + (
+                        f" (also {', '.join(k for k in keys_at[ident] if k != read_at[ident])})"
+                        if len(keys_at[ident]) > 1
+                        else ""
+                    )
+                    + f", without {check}",
                     "asked": "child",
                     "child_key": read_at[ident],
                 }
@@ -4493,7 +4551,7 @@ def _stated_lines(rows):
 
 
 # Places named per statement group in a reply; the rest are counted.
-_STATED_SHOWN = 4
+_STATED_SHOWN = 20
 
 
 def _in_group(path, rows):
