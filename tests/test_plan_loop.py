@@ -5742,7 +5742,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 "copy.py": "from build import build\n"
                 "from deps import Deps\n"
                 "\n"
-                "def copy_view(q, deps):\n"
+                "def copy_view(q, deps: Deps):\n"
                 "    fresh = Deps(zone=deps.zone, tz=deps.tz)\n"
                 "    return build(q, fresh)\n"
                 "\n"
@@ -5784,7 +5784,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.service.workspace = work
         self.addCleanup(setattr, self.service, "workspace", kept)
         plan = await opened()
-        await plan_loop.edit_plan(
+        stepped = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             steps=[
@@ -5812,11 +5812,21 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("item_view", together[0])
         self.assertNotIn("web_view", together[0])
         # A caller writing a new record out member by member drops the new
-        # member: it is asked as dropping it, not as handing it on; one
-        # copying the whole record over still hands it on.
-        copied = [x for x in report["no_input"] if "copy_view" in x]
-        self.assertTrue(copied, report["no_input"])
-        self.assertIn("build a new record without resolve", copied[0])
+        # member: carrying it through is a follow-on edit the graph adds to
+        # the plan, not a question; one copying the whole record over still
+        # hands it on.
+        self.assertNotIn("copy_view", asked, report)
+        places = (
+            await plan_loop.check_plan(
+                self.service, plan, report=True, parts=["plan_places"]
+            )
+        ).get("plan_places")
+        self.assertIn("copy_view [suggested edit", str(places))
+        self.assertIn(
+            "copy_view [suggested edit]: carry resolve through: it builds a new "
+            "record without resolve",
+            " ".join(stepped["added"]),
+        )
         kept = [x for x in report["no_input"] if "keep_view" in x]
         self.assertTrue(kept, report["no_input"])
         self.assertIn("hand on what gives resolve", kept[0])
@@ -5827,12 +5837,11 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("page", sourced[0])
         self.assertIn("card", sourced[0])
         self.assertIn("pass no input", report["green"], report["green"])
-        # The surest losses are asked first: the record rebuilt without the
-        # member, then the calls passing none, then where the value comes
-        # from, then the code only handing it on.
+        # The surest losses are asked first: the calls passing none, then
+        # where the value comes from, then the code only handing it on.
         order = [
             next(i for i, x in enumerate(report["no_input"]) if word in x)
-            for word in ("build a new record", "pass no resolve", "from current_deps")
+            for word in ("pass no resolve", "from current_deps")
         ]
         handed = [
             i for i, x in enumerate(report["no_input"]) if "which no caller gives" in x
