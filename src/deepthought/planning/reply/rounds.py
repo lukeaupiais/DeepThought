@@ -28,6 +28,9 @@ import re
 from ...query import answer_format as fmt
 from ...query import blast_radius as br
 
+# Places listed per section of the first picture before the rest is cut.
+_PICTURE_MOST = 12
+
 FUNCTION_KINDS = ["Function", "Method", "Constructor", "StaticMethod"]
 
 # Direct users of a node: who reads, writes or calls it (and, for a table
@@ -88,7 +91,6 @@ _SAME_DATA = (
     "UNWIND $seeds AS sid MATCH (s) WHERE elementId(s) = sid "
     "MATCH (s)-[r:READS|WRITES|READS_COLUMN|WRITES_COLUMN|READS_FIELD|WRITES_FIELD]->(d) "
     "WHERE elementId(d) IN $about "
-    "OR EXISTS { MATCH (a)-[:HAS_COLUMN|CONTAINS]->(d) WHERE elementId(a) IN $about } "
     "MATCH (p)-[r2]->(d) WHERE type(r2) = type(r) AND p <> s "
     "AND p.kind IN $kinds AND p.file_path IS NOT NULL "
     "RETURN DISTINCT elementId(p) AS id, p.name AS name, p.file_path AS file, "
@@ -114,6 +116,18 @@ _ON_GOAL_DATA = (
     "WHERE elementId(d) IN $about "
     "OR EXISTS { MATCH (a)-[:HAS_COLUMN|CONTAINS]->(d) WHERE elementId(a) IN $about } "
     "RETURN DISTINCT pid"
+)
+# What a name the goal is about names: declarations, tables, columns and
+# fields called that, or whose name ends with it after a dot
+# (``Repo.get``, ``articles.title``).
+_NAMED = (
+    "MATCH (n) WHERE n.repo_url = $repo AND n.snapshot_id = $snapshot "
+    "AND NOT n:File "
+    "AND (n.name = $name OR n.qualified_name = $name "
+    "OR n.name ENDS WITH $dotted OR n.qualified_name ENDS WITH $dotted) "
+    "AND (n.file_path IS NULL OR NOT n.file_path CONTAINS '/node_modules/') "
+    "RETURN elementId(n) AS id, (n.name = $name OR n.qualified_name = $name) AS exact "
+    "LIMIT 50"
 )
 # Other implementations of the interface method a place implements.
 _SAME_METHOD = (
@@ -147,6 +161,13 @@ def _plain(why):
     return re.sub(r", in [\w./-]+(?=,|$)", "", why)
 
 
+def _short_why(why, most=200):
+    """A reason cut at a word boundary, never mid-word."""
+    if len(why) <= most:
+        return why
+    return why[:most].rsplit(" ", 1)[0] + " ..."
+
+
 def _entries_text(serves, most=3):
     s = sorted(serves or ())
     if not s:
@@ -162,6 +183,22 @@ def _line(name, file, line, why="", serves=()):
         + (f"  {why}" if why else "")
         + _entries_text(serves)
     )
+
+
+async def named(service, repo_url, snapshot_id, name):
+    """Element ids of what ``name`` names in the snapshot (``_NAMED``)."""
+    rows = await _read(
+        service,
+        _NAMED,
+        repo=repo_url,
+        snapshot=snapshot_id,
+        name=name,
+        dotted="." + name,
+    )
+    # A name that names something exactly means that; a short name for a
+    # member (``GetBookmarks``) means every one called that.
+    exact = [r["id"] for r in rows if r["exact"]]
+    return exact or [r["id"] for r in rows]
 
 
 async def entries(service, ids):
@@ -204,11 +241,24 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
             if not mine:
                 continue
             lines.append(f"  {title}")
-            outer = [u for i, u in mine.items() if i not in inner]
-            for u in sorted(outer, key=lambda x: (x["file"], x["line"] or 0)):
+            outer = sorted(
+                (u for i, u in mine.items() if i not in inner),
+                key=lambda x: (not serving.get(x["id"]), x["file"], x["line"] or 0),
+            )
+            # Places with an entry point above them first; a long list is
+            # cut, naming the files of the rest.
+            rest = outer[_PICTURE_MOST:]
+            for u in outer[:_PICTURE_MOST]:
                 lines.append(
                     "  "
                     + _line(u["name"], u["file"], u["line"], "", serving.get(u["id"]))
+                )
+            if rest:
+                files = sorted({u["file"] for u in rest})
+                lines.append(
+                    f"    +{len(rest)} more in {len(files)} file(s): "
+                    + ", ".join(files[:6])
+                    + (" ..." if len(files) > 6 else "")
                 )
             helpers = sorted(
                 {
@@ -218,7 +268,10 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
                 }
             )
             if helpers:
-                lines.append(f"    (+ helpers they call: {', '.join(helpers)})")
+                more = f" +{len(helpers) - 8}" if len(helpers) > 8 else ""
+                lines.append(
+                    f"    (+ helpers they call: {', '.join(helpers[:8])}{more})"
+                )
     return lines
 
 
@@ -291,18 +344,33 @@ async def on_goal_data(service, ids, about, seeds):
 _REFUSALS = ("not_added", "not_decided", "not_removed", "refused", "error", "unknown")
 
 
-async def render(plan, reply, *, reached, decisions, steps, step_nodes):
+def refusals(reply):
+    """``REFUSED`` lines, one per refused step or decision, each whole:
+    what was refused and what to do instead."""
+    out = []
+    for key in _REFUSALS:
+        value = (reply or {}).get(key)
+        items = value if isinstance(value, list) else [value] if value else []
+        for item in items:
+            if isinstance(item, dict):
+                what = item.get("target") or item.get("place") or ""
+                says = item.get("says") or item.get("why") or item.get("reason")
+                text = f"{what}: {says}" if what and says else str(says or item)
+            else:
+                text = str(item)
+            out.append(f"REFUSED  {text}")
+    return out
+
+
+async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking=()):
     """One round as text: the goal, the plan's steps, and the piles of
     what the steps reach. ``reached`` and ``decisions`` are the planner's
     (``loop._reached``, ``loop._decisions``), ``steps`` its steps and
     ``step_nodes`` ``{step id: (element ids, op)}``."""
     service = plan["service"]
     out = [f"GOAL  {plan.get('title') or ''}"]
-    for key in _REFUSALS:
-        value = (reply or {}).get(key)
-        if value:
-            text = value if isinstance(value, str) else str(value)
-            out.append(f"REFUSED  {text[:600]}")
+    refused = refusals(reply)
+    out += refused
     if not steps:
         return out
     out += ["", "PLAN"]
@@ -316,9 +384,12 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes):
         if row["kind"] == "step"
     }
     own_nodes = {i for nodes, _ in step_nodes.values() for i in nodes}
+    # Questions that keep the plan from green come first, as the engine
+    # words them; their places are not listed again.
+    held_back = {a for _, anchors in blocking for a in anchors}
     for anchor, row in reached.items():
         place = row["place"]
-        if place.test or row["kind"] == "step":
+        if place.test or row["kind"] == "step" or anchor in held_back:
             continue
         if (
             row.get("node") in own_nodes
@@ -364,9 +435,11 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes):
         items = sorted(items, key=lambda x: (x[0].file, x[0].line or 0))
         for place, why, node, row in items[:most]:
             tag = "  (in the plan)" if row.get("auto") == "suggested" else ""
+            # A place asked as part of a group is answered by the group's id.
+            group = row.get("group") if row.get("tier") == "grouped" else None
+            why = (f"[{group}] " if group else "") + _short_why(why)
             out.append(
-                _line(place.name, place.file, place.line, why[:160], serving.get(node))
-                + tag
+                _line(place.name, place.file, place.line, why, serving.get(node)) + tag
             )
         if len(items) > most:
             files = sorted({p.file for p, *_ in items[most:]})
@@ -375,6 +448,11 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes):
                 + ", ".join(files[:5])
             )
 
+    if blocking:
+        out.extend(["", "KEEPS THE PLAN FROM GREEN  (answer these first)"])
+        out.extend(f"  {_plain(text)}" for text, _ in list(blocking)[:8])
+        if len(blocking) > 8:
+            out.append(f"  +{len(blocking) - 8} more")
     pile("MUST CHANGE", must, 20)
     pile("SAME JOB ELSEWHERE?  (no step yet: change, or covered by a step)", same, 10)
     pile("ASK", ask, 8)
@@ -408,7 +486,12 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes):
             )
         if len(decided) > 8:
             out.append(f"  +{len(decided) - 8} more")
-    open_ = len(same) + len(ask) + sum(1 for x in must if x[3].get("auto") is None)
+    open_ = (
+        len(blocking)
+        + len(same)
+        + len(ask)
+        + sum(1 for x in must if x[3].get("auto") is None)
+    )
     out.extend(
         [
             "",
@@ -418,6 +501,9 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes):
                 '"not_same", "reason": ...}]'
             )
             if open_
+            else "NEXT  the refused change(s) above are not in the plan: send "
+            "them again as the refusal says"
+            if refused
             else "NEXT  nothing left to answer: walk the plan against the goal, "
             "then checkPlan(report=true) for the final plan",
         ]

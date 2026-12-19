@@ -553,8 +553,10 @@ def create_server(instructions=None):
     ) -> dict | str:
         """Plan a change in rounds, the way a developer designs it.
 
-        Open: ``intent`` (the goal in your words) and ``about`` (the data,
-        types or functions it is about). The answer is a picture of each:
+        Open: ``intent`` (the goal in your words), ``about`` (names of the
+        data, types or functions it is about; a short name means every
+        declaration called that), ``repository_id`` and ``snapshot_id``
+        (optional when the database holds one). The answer is a picture of each:
         who writes it, who reads it, who calls it, and the entry points
         (routes, RPCs, consumers) above each.
 
