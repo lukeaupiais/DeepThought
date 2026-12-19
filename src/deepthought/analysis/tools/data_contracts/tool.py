@@ -112,6 +112,7 @@ from .tables import (
     go_sql_from_facts,
     GO_NAMED_ROW_METHODS,
     go_builder_statements,
+    go_code_migrations,
     go_named_fields,
     go_query_builder_from_facts,
     GORM_MODULES,
@@ -274,6 +275,34 @@ ALEMBIC_COLUMN_RULE = register_rule(
         "new_column_name, with every later revision of the folder replayed.",
     )
 )
+
+GO_CODE_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.go-code-create-table",
+        "resolved",
+        "Go code runs a CREATE TABLE statement for this table (or the ALTER "
+        "TABLE ... RENAME TO giving an earlier table this name): the go/types "
+        "type checker resolves a call of the go-sql-types list and gofacts "
+        "computes its SQL text, which sqlglot reads as a SQL file's. The "
+        "schema statements of one directory's files are replayed as a "
+        "migration set, in file order and in the order the calls are "
+        "written, so a table a later call drops or renames is left out.",
+    )
+)
+GO_CODE_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.go-code-column",
+        "resolved",
+        "A schema statement Go code runs declares this column (CREATE TABLE "
+        "or ALTER TABLE ... ADD / RENAME COLUMN), with every later statement "
+        "of the directory replayed (see go-code-create-table).",
+    )
+)
+# Tables built by code, declared in a source file the code tools read.
+CODE_TABLE_RULES = {
+    "alembic": (ALEMBIC_TABLE_RULE, ALEMBIC_COLUMN_RULE),
+    "go-code": (GO_CODE_TABLE_RULE, GO_CODE_COLUMN_RULE),
+}
 
 DDL_RULE = register_rule(
     EvidenceRule(
@@ -2435,6 +2464,26 @@ class DataContractTool(AnalysisTool):
             revision = extract_alembic(tree, content, file)
             if revision is not None:
                 alembic_folders[posixpath.dirname(file)].append(revision)
+        # Go: the type checker's facts. The tree-sitter rules read SQL calls
+        # only in files it did not check and at calls it could not type, and
+        # TableName literals in files importing a SQL package everywhere.
+        facts = gofacts.collect(
+            root,
+            [file for file, _, _ in go_trees if file.endswith(".go")],
+            [
+                c.manifest.rpartition("/")[0]
+                for c in scan.components
+                if c.kind == "go_module"
+            ],
+        )
+        # Schema statements Go code runs (a migration list written in code)
+        # build tables as SQL migration files do, per directory.
+        go_migrations = go_code_migrations(facts.calls)
+        for _, files in sorted(go_migrations.items()):
+            tables, dropped, renamed = replay_tables(files)
+            ddl.extend(tables)
+            tables_dropped += dropped
+            tables_renamed += renamed
         for _, revisions in sorted(alembic_folders.items()):
             tables, dropped, renamed = replay_tables(
                 [
@@ -2574,11 +2623,11 @@ class DataContractTool(AnalysisTool):
         repository_name = f"{repo_url}::repository"
         for path in sorted(
             {d.file for d in ddl_read}
-            | {d.file for d in ddl if d.reader != "alembic"}
+            | {d.file for d in ddl if d.reader not in CODE_TABLE_RULES}
             | {
                 file
                 for d in ddl
-                if d.columns_read and d.reader != "alembic"
+                if d.columns_read and d.reader not in CODE_TABLE_RULES
                 for _, file, _ in d.columns
             }
             | {m.file for m in prisma}
@@ -2624,7 +2673,7 @@ class DataContractTool(AnalysisTool):
                 "DECLARES",
                 (["File"], f"{repo_url}::{item.file}::file"),
                 table(item.file, item.name),
-                ALEMBIC_TABLE_RULE if item.reader == "alembic" else DDL_RULE,
+                CODE_TABLE_RULES.get(item.reader, (DDL_RULE,))[0],
                 {"line": item.line, **({"schema": item.schema} if item.schema else {})},
             )
             if not item.columns_read:
@@ -2673,9 +2722,9 @@ class DataContractTool(AnalysisTool):
                         {
                             "line": line,
                             **_evidence(
-                                ALEMBIC_COLUMN_RULE
-                                if item.reader == "alembic"
-                                else DDL_COLUMN_RULE
+                                CODE_TABLE_RULES.get(
+                                    item.reader, (None, DDL_COLUMN_RULE)
+                                )[1]
                             ),
                         },
                     )
@@ -3792,18 +3841,6 @@ class DataContractTool(AnalysisTool):
         # table other rules do not link from their declaration, and those
         # that add nothing.
         text_counts = {"linked": 0, "linked_already": 0}
-        # Go: the type checker's facts. The tree-sitter rules read SQL calls
-        # only in files it did not check and at calls it could not type, and
-        # TableName literals in files importing a SQL package everywhere.
-        facts = gofacts.collect(
-            root,
-            [file for file, _, _ in go_trees if file.endswith(".go")],
-            [
-                c.manifest.rpartition("/")[0]
-                for c in scan.components
-                if c.kind == "go_module"
-            ],
-        )
         typed = {(c.file, c.line, c.column) for c in facts.calls}
         row_scans = go_row_scans(facts.calls)
         go_names = [

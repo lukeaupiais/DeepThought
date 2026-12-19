@@ -6883,6 +6883,62 @@ def go_named_fields(models, kind, seen=()):
     return {**inner, **own}
 
 
+_DDL_WORD = re.compile(r"\b(?:CREATE|ALTER|DROP)\b", re.IGNORECASE)
+
+
+def go_code_migrations(calls):
+    """{directory: [(file, tables, changes)]} of the schema statements Go
+    code runs: SQL text gofacts computes for a call of GO_SQL_METHODS (as
+    go_sql_from_facts reads it) holding CREATE TABLE, ALTER TABLE or DROP,
+    read as a SQL file's (extract_ddl, extract_schema_changes,
+    extract_column_changes) and placed at the call (a line of the text
+    counted from the call's). A directory's files are one migration set,
+    replayed in file order and, in a file, in the order the calls are
+    written: a migration list written in code. Text the code does not fix,
+    and a call that may run several texts, are left out."""
+    found = defaultdict(lambda: defaultdict(lambda: ([], [])))
+    for call in calls:
+        if call.method not in GO_SQL_METHODS or not (
+            _sql_package(call.declared) or any(map(_sql_package, call.results))
+        ):
+            continue
+        first = 3 if call.receiver else 4
+        texts = next((t for t in call.texts[:first] if t is not None), None)
+        if not texts or len(texts) != 1:
+            continue
+        text = texts[0]
+        if PLACEHOLDER in text or not _DDL_WORD.search(text):
+            continue
+        content = text.encode()
+
+        def placed(item):
+            return replace(item, file=call.file, line=call.line + item.line - 1)
+
+        tables = [
+            replace(
+                placed(t),
+                reader="go-code",
+                columns=tuple(
+                    (name, call.file, call.line + line - 1)
+                    for name, _, line in t.columns
+                ),
+            )
+            for t in extract_ddl(call.file, content) or ()
+        ]
+        dropped = extract_schema_changes(call.file, content) or ((), ())
+        changes = [placed(c) for c in dropped[0]]
+        changes += [placed(c) for c in extract_column_changes(call.file, content)[0]]
+        if not tables and not changes:
+            continue
+        held = found[posixpath.dirname(call.file)][call.file]
+        held[0].extend(tables)
+        held[1].extend(changes)
+    return {
+        directory: [(file, *held) for file, held in files.items()]
+        for directory, files in found.items()
+    }
+
+
 def go_row_scans(calls):
     """{(file, line, column) of a Go SQL call (as go_sql_from_facts places
     it): (line, destinations) of each Scan of the row or rows it returns},
