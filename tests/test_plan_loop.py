@@ -1951,6 +1951,65 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("app/api.py:34 digest [skips the changed check]", reached)
         self.assertIn("places read the data it checks without it", answer["says"])
 
+    async def test_a_new_behaviour_asks_other_callers_of_its_few_callees(self):
+        # A route that ends a session starts recording an event. Two other
+        # places end sessions too (a worker, a cleanup); one already records
+        # it. Those ending sessions without recording are asked whether
+        # the same change belongs there; a helper everyone calls is no job.
+        helpers = "".join(f"def use_{i}():\n    log()\n\n" for i in range(6))
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "app/sessions.py": "def end_session(key):\n"
+                "    return key\n"
+                "\n"
+                "def track(event):\n"
+                "    return event\n"
+                "\n"
+                "def log():\n"
+                "    return 1\n",
+                "app/routes.py": "from app.sessions import end_session, log\n"
+                "\n"
+                "def close(key):\n"
+                "    log()\n"
+                "    return end_session(key)\n",
+                "app/worker.py": "from app.sessions import end_session\n"
+                "\n"
+                "def expire(key):\n"
+                "    return end_session(key)\n",
+                "app/cleanup.py": "from app.sessions import end_session, track\n"
+                "\n"
+                "def sweep(key):\n"
+                "    track('ended')\n"
+                "    return end_session(key)\n",
+                "app/other.py": "from app.sessions import log\n\n" + helpers,
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Record an event when a session ends",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "change_behaviour", "target": names["close"], "uses": ["track"]}
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        same = "\n".join(report.get("same_work") or ())
+        self.assertIn("expire [same change here?]", same)
+        self.assertNotIn("sweep", same)
+        self.assertNotIn("use_1", same)
+
     async def test_a_check_added_on_rows_asks_about_reads_of_rows_pointing_at_them(
         self,
     ):
