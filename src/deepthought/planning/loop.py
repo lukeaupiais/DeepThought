@@ -268,7 +268,8 @@ def _reached(plan):
             and (
                 # A place an exact rule reaches is decided by that rule, at its
                 # line: a grouped statement reaching it too does not regroup it.
-                row.get("tier") != "exact" or tier == "exact"
+                row.get("tier") != "exact"
+                or tier == "exact"
             )
         ):
             peers = r["statement"]["kind"] == "peers"
@@ -280,34 +281,47 @@ def _reached(plan):
                 # asks it: they are written together and take their inputs
                 # alike.
                 (
-                    ["input", place.file, r.get("gives") or ""]
-                    if r.get("asked") == "input" and not r.get("source")
-                    # Places where outside input reaches a check a step
-                    # changes are one question a step: whether it keeps
-                    # what the check refuses answers for all of them.
-                    else [r["step"], "unchecked"]
-                    if r.get("asked") == "unchecked"
-                    # Readers asked one by one (too many places) are one
-                    # question per rows they read: a check on those rows
-                    # answers for every reader.
-                    else ["child", r["step"], r["child_key"]]
-                    if r.get("asked") == "child" and r.get("child_key")
-                    # What new code will use is one question per piece, wherever
-                    # its users are.
-                    else [r["step"], r["statement"]["kind"], r.get("via") or ""]
-                    + ([] if peers else [_area(place)])
-                    # Calls that give the part and calls that leave it out are
-                    # decided apart.
-                    + ([r["gives"]] if r.get("gives") else [])
-                    # Each place outside input comes in at is its own question,
-                    # and so is each caller that does not pass a new input, or
-                    # each piece of code the callers take that value from.
-                    + (
-                        ["from", r["source"]]
-                        if r.get("source")
-                        else [r["id"]]
-                        if r.get("origin") or own
-                        else []
+                    # Code handing on an input no caller gives is one
+                    # question an input, wherever it sits: where the value
+                    # comes from answers for every hand on the way.
+                    ["input", r.get("gives")]
+                    if r.get("asked") == "input" and r.get("input_rank") == 3
+                    else (
+                        ["input", place.file, r.get("gives") or ""]
+                        if r.get("asked") == "input" and not r.get("source")
+                        # Places where outside input reaches a check a step
+                        # changes are one question a step: whether it keeps
+                        # what the check refuses answers for all of them.
+                        else (
+                            [r["step"], "unchecked"]
+                            if r.get("asked") == "unchecked"
+                            # Readers asked one by one (too many places) are one
+                            # question per rows they read: a check on those rows
+                            # answers for every reader.
+                            else (
+                                ["child", r["step"], r["child_key"]]
+                                if r.get("asked") == "child" and r.get("child_key")
+                                # What new code will use is one question per piece, wherever
+                                # its users are.
+                                else [
+                                    r["step"],
+                                    r["statement"]["kind"],
+                                    r.get("via") or "",
+                                ]
+                                + ([] if peers else [_area(place)])
+                                # Calls that give the part and calls that leave it out are
+                                # decided apart.
+                                + ([r["gives"]] if r.get("gives") else [])
+                                # Each place outside input comes in at is its own question,
+                                # and so is each caller that does not pass a new input, or
+                                # each piece of code the callers take that value from.
+                                + (
+                                    ["from", r["source"]]
+                                    if r.get("source")
+                                    else [r["id"]] if r.get("origin") or own else []
+                                )
+                            )
+                        )
                     )
                 ),
                 default=str,
@@ -337,6 +351,33 @@ def _reached(plan):
                 row["input_rank"] = min(
                     row.get("input_rank", r["input_rank"]), r["input_rank"]
                 )
+                row.setdefault("input_ranks", set()).add(r["input_rank"])
+                if r["input_rank"] == 0 and r.get("copies"):
+                    row.setdefault("dropped_members", []).append(
+                        r["statement"].get("part")
+                    )
+                elif r["input_rank"] == 0:
+                    row.setdefault("input_ranks", set()).add("rebuilt")
+            elif r.get("asked"):
+                row.setdefault("input_ranks", set()).add(None)
+    for row in out.values():
+        if (
+            row["kind"] == "stated"
+            and not row["auto"]
+            and row.get("input_ranks") == {0}
+            and not row.get("unchecked")
+            and not _runs_only(row)
+        ):
+            # Code handed a record that writes a new one out member by member
+            # drops the member a step adds, on the way to the code that
+            # depends on it: carrying it through is the step's own follow-on,
+            # not a question (``_missing_inputs``).
+            row["auto"] = "suggested"
+            carried = ", ".join(dict.fromkeys(row["dropped_members"]))
+            row["why"] = (
+                f"carry {carried} through: it builds a new record without "
+                f"{carried}, which the changed code depends on"
+            )
     # A grouped group names the tests that run its places.
     tests = {}
     for r in (plan.get("stated") or {}).get("rows") or ():
@@ -1759,11 +1800,11 @@ async def _missing_inputs_of(plan, session):
                     if n not in old
                 ]
                 for name in new:
-                    wanted.append((c, name, {i: None}, ()))
+                    wanted.append((c, name, {i: None}, (), ()))
                 for name, position in await _widened_types(
                     plan, f, c["signature"], changes
                 ):
-                    wanted.append((c, name, {i: position}, ()))
+                    wanted.append((c, name, {i: position}, (), ()))
                     saved.append((c, name, {i: position}, _param_at(f, position)))
             records = [
                 i for i in ids if (facts.get(i) or {}).get("kind") in _RECORD_KINDS
@@ -1776,7 +1817,7 @@ async def _missing_inputs_of(plan, session):
                     continue
                 at = await _taking_positions(plan, [i], changed)
                 if at:
-                    wanted.extend((c, name, at, ()) for name, _ in widened)
+                    wanted.extend((c, name, at, (), ()) for name, _ in widened)
                     saved.extend((c, name, at, member) for name, member in widened)
         if c.get("op") == "add" and c.get("name") and c.get("target"):
             _, found = await ov.lookup(
@@ -1795,9 +1836,13 @@ async def _missing_inputs_of(plan, session):
                     str(m["name"]).rsplit(".", 1)[-1]
                     for m in await _read(plan["service"], st.MEMBERS, types=types)
                 ]
-                wanted.append((c, str(c["name"]), at, members))
+                names = {
+                    str(f.get("name") or "").rsplit(".", 1)[-1]
+                    for f in await _seam_facts(plan, types)
+                } - {""}
+                wanted.append((c, str(c["name"]), at, members, names))
     rows, unsaid = [], []
-    for c, name, at, members in wanted:
+    for c, name, at, members, type_names in wanted:
         step = c["id"]
         said = str(c.get("without") or "").strip()
         if said:
@@ -1836,13 +1881,19 @@ async def _missing_inputs_of(plan, session):
                 base |= {"step": step, "statement": statement, "tier": "exact"}
                 if handed is not None and _rebuilds(r, position, name, members):
                     # It writes a new record out member by member: what it
-                    # was handed stops here, without the new member.
+                    # was handed stops here, without the new member. Handed
+                    # the record type itself, it copies one record into
+                    # another: carrying the member is the step's follow-on.
+                    copies = bool(type_names) and handed == st.carrying_position(
+                        r.get("signature"), r.get("kind"), type_names
+                    )
                     asked.append(
                         base
                         | {
                             "gives": f"build a new record without {name}: "
                             "the member is dropped here",
                             "input_rank": 0,
+                            "copies": copies,
                         }
                     )
                 elif handed is not None:
@@ -2041,6 +2092,9 @@ def _one_question_a_place(rows):
             out.append(r)
         elif r["statement"]["part"] not in kept["gives"]:
             kept["gives"] += f"; and {r['gives']}"
+            # Several inputs missing at one place are a question, not one
+            # record copied without a member.
+            kept["copies"] = bool(kept.get("copies") and r.get("copies"))
             if "input_rank" in r:
                 kept["input_rank"] = min(kept.get("input_rank", 9), r["input_rank"])
     return out
@@ -4375,7 +4429,7 @@ def _tag(row):
         "forced": "suggested edit" if row.get("auto") == "suggested" else "must change",
         "member": "must change",
         "retest": "re-test",
-        "stated": "must decide",
+        "stated": "suggested edit" if row.get("auto") == "suggested" else "must decide",
         "exit": "skips the changed check",
         "sibling": "same change here?",
     }.get(row["kind"], row["kind"])
