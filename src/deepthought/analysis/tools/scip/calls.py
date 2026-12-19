@@ -1265,6 +1265,9 @@ _CALLABLE_KINDS = frozenset({"Function", "Method"})
 # Where a function defined inside another starts, in the languages bound.
 _INNER_FUNCTION = re.compile(rb"=>|\bfunction\b|\bfunc\b|\blambda\b|\bdef\b")
 _IDENTIFIER = re.compile(rb"[A-Za-z_$][A-Za-z0-9_$]*")
+# A SCIP symbol naming a parameter of a declaration (``f().(fn)``); some
+# indexers name parameters as locals instead.
+_PARAMETER_DESCRIPTOR = re.compile(r"\([^()]+\)$")
 # What follows a name an initializer gives a value: ``= ``, ``: T = ``
 # (TypeScript, Python annotations) or ``:= `` (Go).
 _ASSIGNED = re.compile(rb"\s*(?::=|(?::[^=]*)?=(?!=))\s*")
@@ -1291,7 +1294,8 @@ def _parameter_callers(call_sites, covering, lines, in_file):
     ``def w(fn): def inner(*a): return fn(*a)``, ``func w(fn F) F {
     return func(...) { fn(...) } }``). A parameter is a name the index
     defines inside the declaration's parameter list (an open parenthesis
-    before it, no body yet); the call is a bare call of that name."""
+    before it, no body yet), as a local or a parameter symbol; the call is
+    a bare call of that name."""
     found = set()
     for site in call_sites:
         view = covering.get(site.file)
@@ -1303,7 +1307,10 @@ def _parameter_callers(call_sites, covering, lines, in_file):
             for reference in view.references.get(
                 (site.file, line, _to_index(text, column, encoding)), ()
             ):
-                if not reference.native_id.startswith("local "):
+                if not (
+                    reference.native_id.startswith("local ")
+                    or _PARAMETER_DESCRIPTOR.search(reference.native_id)
+                ):
                     continue
                 for scip in view.definitions.get(
                     _key(site.file, reference.native_id), ()
@@ -1340,8 +1347,8 @@ def _parameter_callers(call_sites, covering, lines, in_file):
 def _wrapped_values(scip, view, lines, in_file, wrappers):
     """The function a property or variable without a declaration of its
     own holds when its initializer, on its line, calls a wrapper
-    (``_parameter_callers``) with exactly one function: ``find =
-    this.withContext(find.findById)``. A call of it runs what the wrapper
+    (``_parameter_callers``) with exactly one function named, not written,
+    in its arguments: ``find = this.withContext(find.findById)``. A call of it runs what the wrapper
     returns, which calls that function."""
     if not wrappers or scip.end_line != scip.line:
         return []
@@ -1357,6 +1364,12 @@ def _wrapped_values(scip, view, lines, in_file, wrappers):
         depth += before.count(b"(") - before.count(b")")
         if callee is not None and depth <= 0:
             break
+        if callee is not None and _INNER_FUNCTION.search(
+            text, callee.end(), match.start()
+        ):
+            # A function written in the arguments is what is passed, not a
+            # function it names.
+            return []
         after = text[match.end() :].lstrip()
         parsed = [
             d
