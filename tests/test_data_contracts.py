@@ -5321,7 +5321,8 @@ func Mail() {
         # GetContext, the columns are read there and fill the destination's
         # fields by db tag (an embedded struct's too); where a module helper
         # runs it, the columns are linked at the builder. sqlx's package
-        # function Get fills its destination the same way.
+        # function Get fills its destination the same way: the struct
+        # argument nearest before the SQL, not the module's store first.
         files = {
             **go_stub_files(),
             "app/go.mod": go_mod(
@@ -5382,10 +5383,19 @@ func run(db *sqlx.DB, query string, args []interface{}) {
 \tdb.Exec(query, args...)
 }
 
-func Find(db *sqlx.DB) (Post, error) {
-\tvar post Post
-\terr := sqlx.Get(db, &post, "SELECT id, body FROM posts LIMIT 1")
-\treturn post, err
+type Store struct {
+\t*sqlx.DB
+}
+
+type Summary struct {
+\tID   int
+\tBody string
+}
+
+func (s *Store) Find() (Summary, error) {
+\tvar summary Summary
+\terr := sqlx.Get(s, &summary, "SELECT id, body FROM posts LIMIT 1")
+\treturn summary, err
 }
 """,
         }
@@ -5406,12 +5416,14 @@ func Find(db *sqlx.DB) (Post, error) {
                 ("MAPS_COLUMN", "Base", "posts::column::id", "go-named-row"),
                 ("MAPS_COLUMN", "Post", "posts::column::body", "go-named-row"),
                 ("MAPS_COLUMN", "Post", "posts::column::title", "go-named-row"),
-                ("READS_COLUMN", "Find", "posts::column::body", "go-sql-types"),
-                ("READS_COLUMN", "Find", "posts::column::id", "go-sql-types"),
+                ("MAPS_COLUMN", "Summary", "posts::column::body", "go-named-row"),
+                ("MAPS_COLUMN", "Summary", "posts::column::id", "go-named-row"),
                 ("READS_COLUMN", "Load", "posts::column::body", "go-sql-types"),
                 ("READS_COLUMN", "Load", "posts::column::draft", "go-sql-types"),
                 ("READS_COLUMN", "Load", "posts::column::id", "go-sql-types"),
                 ("READS_COLUMN", "Load", "posts::column::title", "go-sql-types"),
+                ("READS_COLUMN", "Store.Find", "posts::column::body", "go-sql-types"),
+                ("READS_COLUMN", "Store.Find", "posts::column::id", "go-sql-types"),
                 ("WRITES_COLUMN", "Rename", "posts::column::title", "go-query-builder"),
                 ("WRITES_COLUMN", "Tag", "tags::column::post_id", "go-query-builder"),
                 ("WRITES_COLUMN", "Tag", "tags::column::tag", "go-query-builder"),
