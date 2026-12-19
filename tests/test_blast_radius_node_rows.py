@@ -182,3 +182,15 @@ class SnapshotCachedTest(unittest.TestCase):
             return await blast_radius.snapshot_cached(Tx(), "r-fail", "s", "f", read)
 
         self.assertEqual(asyncio.run(main()), "ok")
+
+
+class FrozenRowsTest(unittest.TestCase):
+    def test_a_kept_row_handed_out_read_only_refuses_changes(self):
+        row = blast_radius._frozen({"id": "a", "node": {"name": "x"}, "lines": [1]})
+        with self.assertRaises(TypeError):
+            row["id"] = "b"
+        with self.assertRaises(TypeError):
+            row["node"].pop("name")
+        with self.assertRaises(TypeError):
+            row["lines"].append(2)
+        self.assertEqual({**row, "id": "b"}["id"], "b")
