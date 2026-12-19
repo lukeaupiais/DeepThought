@@ -6635,31 +6635,21 @@ _WRITES_DATA = (
     "UNWIND $ids AS id MATCH (s)-[:WRITES|WRITES_COLUMN]->() "
     "WHERE elementId(s) = id RETURN id LIMIT 1"
 )
-# The code of the repository the declarations call, by callee.
-_CALLEES_OF = (
-    "UNWIND $ids AS id MATCH (s)-[:CALLS]->(t) WHERE elementId(s) = id "
-    "AND NOT elementId(t) IN $ids AND t.file_path IS NOT NULL "
-    "RETURN DISTINCT elementId(t) AS callee LIMIT $limit"
+# Data or fields the declarations, or code they call a few calls down,
+# write: work of their own beside any check.
+_DOES_WORK = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (s)-[:CALLS*0..2]->(w)-[:WRITES|WRITES_COLUMN|WRITES_FIELD]->() "
+    "RETURN id LIMIT 1"
 )
-# Callees read for whether a wrapper only checks; past them it does more.
-_WRAPPER_CALLEES = 6
 
 
 async def _calls_only_checks(tx, ids, exclude, repo_url, snapshot_id):
-    """Whether every code of the repository ``ids`` call is a check
-    (``_is_check`` without passing on): a wrapper whose work is checking,
-    not code doing work of its own around a check."""
-    if await _rows(tx, _WRITES_DATA, ids=ids):
-        return False
-    callees = await _rows(tx, _CALLEES_OF, ids=ids, limit=_WRAPPER_CALLEES + 1)
-    if not callees or len(callees) > _WRAPPER_CALLEES:
-        return False
-    for row in callees:
-        if not await _is_check(
-            tx, {row["callee"]: {}}, exclude, repo_url, snapshot_id, passed_on=False
-        ):
-            return False
-    return True
+    """Whether checking is all the work of ``ids``: neither they nor code
+    they call a few calls down write data or set a field (an updater
+    filling in a record, a save), so what else they call only reads or
+    resolves what the check decides on."""
+    return not await _rows(tx, _DOES_WORK, ids=ids)
 
 
 # Callers read for whether they branch on the declaration's answer.
