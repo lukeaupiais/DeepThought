@@ -7948,3 +7948,141 @@ def _joined(replies):
 async def check_plan(service, *args, **kwargs):
     with call_budget.started():
         return _lead(await _check_plan(service, *args, **kwargs))
+
+
+# How long a client's call waits for a change to be recorded before it is
+# answered and the change goes on in the background (``edit_plan_soon``).
+ANSWER_WAIT = 0.3
+# The time a change recorded in the background may read for.
+BACKGROUND_BUDGET = 1800
+# Changes per plan recorded in the background, by database.
+_QUEUES = weakref.WeakKeyDictionary()
+
+
+def _queue(service, plan):
+    return _QUEUES.setdefault(service, {}).setdefault(
+        plan, {"last": None, "pending": [], "landed": []}
+    )
+
+
+async def edit_plan_soon(service, **kwargs):
+    """``edit_plan`` for a client waiting on the answer: a change to an open
+    plan is recorded in the background, one after the other in the order
+    sent, and the call answers within ``ANSWER_WAIT`` seconds. A change
+    recorded by then answers as ``edit_plan`` does; one still being read
+    answers that it is, and what it adds (steps, questions, refusals)
+    comes with the next ``check_plan_soon`` (which waits for it) or the
+    next change's answer (``landed``). Opening a plan answers when open."""
+    plan = kwargs.get("plan")
+    if not plan:
+        return await edit_plan(service, **kwargs)
+    await _load(service, plan)  # an unknown plan is refused now
+    queue = _queue(service, plan)
+    before = queue["last"]
+
+    async def record():
+        if before is not None:
+            await asyncio.wait({before})
+        with call_budget.started(budget=BACKGROUND_BUDGET):
+            return await edit_plan(service, **kwargs)
+
+    # A fresh context: the change is not cut to this call's deadline.
+    job = contextvars.Context().run(asyncio.get_running_loop().create_task, record())
+    queue["last"] = job
+    queue["pending"].append(job)
+    job.add_done_callback(functools.partial(_landed, queue))
+    done, _ = await asyncio.wait({job}, timeout=ANSWER_WAIT)
+    if job in done:
+        reply = job.result()
+        _took(queue, job)
+        return _with_landed(queue, reply)
+    waiting = len(queue["pending"])
+    return _with_landed(
+        queue,
+        {
+            "plan": plan,
+            "green": "not yet: a change is still being recorded",
+            "reading": waiting,
+            "says": f"recorded in the background ({waiting} change(s) being "
+            "read); checkPlan waits for them and answers with what they "
+            "add; more changes can be sent now and are recorded after them",
+        },
+    )
+
+
+def _landed(queue, job):
+    """A change recorded in the background: its answer is kept for the
+    next answer, unless the call that sent it took it."""
+    if job not in queue["pending"]:
+        return
+    queue["pending"].remove(job)
+    if job.cancelled():
+        return
+    error = job.exception()
+    if error is not None:
+        reply = {"error": f"{type(error).__name__}: {str(error)[:300]}"}
+    else:
+        reply = job.result()
+    queue["landed"].append((job, reply))
+
+
+def _took(queue, job):
+    """The call that sent ``job`` answers with it: no later answer
+    carries it."""
+    if job in queue["pending"]:
+        queue["pending"].remove(job)
+    queue["landed"] = [(j, r) for j, r in queue["landed"] if j is not job]
+
+
+# What an answer recorded in the background says, carried to the next
+# answer.
+_LANDED_KEYS = (
+    "says",
+    "error",
+    "not_added",
+    "not_found",
+    "not_decided",
+    "newly_reached",
+    "held",
+)
+
+
+def _with_landed(queue, reply):
+    landed, queue["landed"] = queue["landed"], []
+    if not landed or not isinstance(reply, dict):
+        return reply
+    kept = [
+        {k: r[k] for k in _LANDED_KEYS if isinstance(r, dict) and r.get(k)}
+        for _, r in landed
+    ]
+    kept = [k for k in kept if k]
+    if kept:
+        reply = {**reply, "landed": kept}
+    return _lead(reply)
+
+
+async def check_plan_soon(service, plan, *args, **kwargs):
+    """``check_plan`` once the plan's changes recorded in the background
+    are in, waiting for them as long as the call's time allows; a plan
+    still being recorded then answers that it is."""
+    queue = _queue(service, plan)
+    with call_budget.started():
+        if queue["pending"]:
+            try:
+                left = call_budget.limit(None)
+            except call_budget.OutOfTime:
+                left = 0
+            await asyncio.wait(set(queue["pending"]), timeout=max(0, left - 30))
+        if queue["pending"]:
+            return _with_landed(
+                queue,
+                {
+                    "plan": plan,
+                    "green": "not yet: a change is still being recorded",
+                    "reading": len(queue["pending"]),
+                    "says": "still being recorded; check again for the answer",
+                },
+            )
+        return _with_landed(
+            queue, _lead(await _check_plan(service, plan, *args, **kwargs))
+        )

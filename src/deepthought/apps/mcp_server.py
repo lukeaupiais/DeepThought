@@ -552,6 +552,11 @@ def create_server(instructions=None):
     ) -> dict:
         """Make one recorded change to a plan kept in the graph.
 
+        A change to an open plan answers at once: one still being read
+        says so (``reading``) and is recorded in the background, in the
+        order sent; ``checkPlan`` waits for it and answers with what it
+        added, and what it said comes with the next answer (``landed``).
+
         A plan is refined in rounds, never settled in one answer. Open it
         with ``intent`` (the change, in your words, at any size),
         ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
@@ -763,7 +768,7 @@ def create_server(instructions=None):
                     newest,
                 ) = await ctx.request_context.lifespan_context.sole_snapshot()
                 snapshot_id = snapshot_id or newest
-            reply = await plan_loop.edit_plan(
+            reply = await plan_loop.edit_plan_soon(
                 ctx.request_context.lifespan_context,
                 plan=plan,
                 repo_url=repository_id,
@@ -861,7 +866,7 @@ def create_server(instructions=None):
         if more:
             return _held.next(plan, _MORE_HOW.format(plan=plan))
         try:
-            reply = await plan_loop.check_plan(
+            reply = await plan_loop.check_plan_soon(
                 ctx.request_context.lifespan_context,
                 plan,
                 snapshot_id=snapshot_id,
