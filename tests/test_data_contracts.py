@@ -5655,6 +5655,60 @@ func Load(db *sql.DB, other dep.Conn) {
             output.metadata.custom_metrics["go_type_facts"]["files_partly_checked"], 1
         )
 
+    def test_schema_statements_go_code_runs_build_tables(self):
+        # A migration list written in code: the CREATE TABLE and ALTER TABLE
+        # texts its calls run are replayed in the order they are written,
+        # so a query's columns resolve against the result.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/migrations.go": """package store
+
+import "database/sql"
+
+func Migrate(db *sql.DB) {
+\tdb.Exec(`CREATE TABLE accounts (
+\t\tid INT PRIMARY KEY,
+\t\tname TEXT
+\t)`)
+\tdb.Exec("ALTER TABLE accounts ADD COLUMN tenant INT")
+\tdb.Exec("CREATE TABLE scratch (id INT)")
+\tdb.Exec("DROP TABLE scratch")
+}
+""",
+            "store/store.go": """package store
+
+import "database/sql"
+
+func Load(db *sql.DB) {
+\tdb.Query("SELECT name, tenant FROM accounts")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            sorted(
+                (
+                    r.type,
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties.get("line"),
+                )
+                for r in output.relationships
+                if r.type == "READS_COLUMN"
+                or (
+                    r.type == "DECLARES"
+                    and "::column::" in r.target_match["qualified_name"]
+                )
+            ),
+            [
+                ("DECLARES", "store/migrations.go", "accounts::column::id", 7),
+                ("DECLARES", "store/migrations.go", "accounts::column::name", 8),
+                ("DECLARES", "store/migrations.go", "accounts::column::tenant", 10),
+                ("READS_COLUMN", "Load", "accounts::column::name", 6),
+                ("READS_COLUMN", "Load", "accounts::column::tenant", 6),
+            ],
+        )
+
     def test_sprintf_built_sql(self):
         # fmt.Sprintf of a known format gives the SQL: each verb takes its
         # argument's text (a constant's printed value), an argument not
