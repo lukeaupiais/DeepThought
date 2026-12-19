@@ -2158,9 +2158,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         # Two loaders of an account each get a check. Notes point at
-        # accounts: a route reading notes past one loader's check is
-        # guarded, whichever loader it passes, and the notes read past both
-        # are one question, not one a step.
+        # accounts: the notes read past both are one question, not one a
+        # step.
         repo, snapshot, names = await self.write(
             {
                 "pyproject.toml": '[project]\nname = "shop"\n',
@@ -2236,8 +2235,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertEqual(len(report.get("skips_check") or ()), 1, report)
         asked = report["skips_check"][0]
+        # A route calling one guarding step on its way is still asked: a
+        # call it makes only on some paths leaves the others unchecked.
         self.assertIn("GET /notes", asked)
-        self.assertNotIn("GET /feed", asked)
+        self.assertIn("GET /feed", asked)
         self.assertIn("without load or owner", asked)
 
     async def test_a_check_added_on_rows_asks_about_writes_of_rows_pointing_at_them(
