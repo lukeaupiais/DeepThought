@@ -887,9 +887,11 @@ async def _blast_radius(
             stops = None
             if guard is not None:
                 guard = [
-                    await service._anchor(g, repo_url, snapshot_id, 5)
-                    if _PLACE.fullmatch(g)
-                    else g
+                    (
+                        await service._anchor(g, repo_url, snapshot_id, 5)
+                        if _PLACE.fullmatch(g)
+                        else g
+                    )
                     for g in guard
                 ]
                 stops = await _guard_stops(
@@ -5237,9 +5239,11 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
         alike = _call_roles(r["mine"]) & _call_roles(r["theirs"])
         how = next(
             (role for role in _ROLES if role in alike),
-            "calls"
-            if run and not mine <= _DATA
-            else _PEER_HOW.get(min((mine & theirs) or theirs), "uses"),
+            (
+                "calls"
+                if run and not mine <= _DATA
+                else _PEER_HOW.get(min((mine & theirs) or theirs), "uses")
+            ),
         )
         peer["shared"][r["piece"]] = (r["piece_name"], r["n"], run, how)
     rows = []
@@ -5609,9 +5613,11 @@ def _chain(node, nodes, parent, shown):
         text += (
             " (receives value from) "
             if hop[1] in VALUE_HOPS + (STORES_VALUE,)
-            else " (possibly the same table as) "
-            if hop[1] == "POSSIBLY_SHARED"
-            else " > "
+            else (
+                " (possibly the same table as) "
+                if hop[1] == "POSSIBLY_SHARED"
+                else " > "
+            )
         )
         node = hop[0]
         if node in shown and node in parent:
@@ -5985,11 +5991,15 @@ def _places(
             file=file,
             # A line in the code that hands the place the value is not
             # the place's own: the place is where it is declared.
-            line=None
-            if info.get("file_node")
-            else info.get("start_line")
-            if (code or {}).get(node, (None, None))[1]
-            else hop[2] or info.get("start_line"),
+            line=(
+                None
+                if info.get("file_node")
+                else (
+                    info.get("start_line")
+                    if (code or {}).get(node, (None, None))[1]
+                    else hop[2] or info.get("start_line")
+                )
+            ),
             name=_place_name(info),
             mechanism=words,
             rank=rank,
@@ -6594,6 +6604,11 @@ _WRITES_DATA = (
     "UNWIND $ids AS id MATCH (s)-[:WRITES|WRITES_COLUMN]->() "
     "WHERE elementId(s) = id RETURN id LIMIT 1"
 )
+# Code writing data a few calls down from the declarations.
+_REACHES_WRITES = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (s)-[:CALLS*1..3]->(w)-[:WRITES|WRITES_COLUMN]->() RETURN id LIMIT 1"
+)
 # Callers read for whether they branch on the declaration's answer.
 _CHECK_CALLERS_READ = 300
 # The calls a declaration's own code makes, by callee: read for whether it
@@ -6623,7 +6638,11 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
     failure is that check's denial. Code that only reads or shapes data
     (a formatter, a loader) is none of these, so changing it changes no
     one's access to the data."""
-    from ..analysis.tools.tree_sitter.result_use import stops_its_caller, tests_result
+    from ..analysis.tools.tree_sitter.result_use import (
+        lets_failure_through,
+        stops_its_caller,
+        tests_result,
+    )
 
     ids = sorted(seeds)
     if await _applied_to_handlers(tx, ids, repo_url, snapshot_id):
@@ -6649,17 +6668,45 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
             return "its callers branch on its answer"
     if not passed_on:
         return None
-    callers = None
+    callers = writes = None
     for row in await _rows(tx, _CHECK_CALLEES, ids=ids, limit=_CHECK_CALLEES_READ):
-        if not row["name"] or not tests_result(
+        if not row["name"]:
+            continue
+        # Its own code stops on the callee's answer, a failure among it
+        # (``if err := check(...); err != nil { return err }``), or lets
+        # what the callee raises or throws stop it too (a call outside any
+        # try): either way the callee's denial is its own.
+        args = (
             row["file"] or "",
             row["code"] or "",
             row["start"],
             row["lines"],
             [row["name"]],
-            stops=True,
-        ):
+        )
+        thrown = lets_failure_through(*args)
+        if not tests_result(*args, stops=True):
+            if not (tests_result(*args, failures=True, stops=True) or thrown):
+                continue
+            # Code handing a failure on as it goes, or letting it fly, is a
+            # check only when checking is its work: code going on to write
+            # data past the call (a handler, a save) does work of its own.
+            if writes is None:
+                writes = bool(await _rows(tx, _REACHES_WRITES, ids=ids))
+            if writes:
+                continue
+            passes_failure = True
+        else:
+            passes_failure = False
+        reason = await _is_check(
+            tx, {row["callee"]: {}}, exclude, repo_url, snapshot_id, passed_on=False
+        )
+        if not reason:
             continue
+        # A denial thrown through stops every caller with it, tested or
+        # not; one handed back as a result is a denial only where callers
+        # test it.
+        if thrown and passes_failure and reason == "can stop its caller":
+            return f"lets the denial of {row['name']}, a check, through"
         if callers is None:
             callers = await _rows(
                 tx, _CHECK_CALLERS, ids=ids, limit=_CHECK_CALLERS_READ
@@ -6678,11 +6725,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
                     stops=True,
                 )
             ]
-        if not callers:
-            return None
-        if await _is_check(
-            tx, {row["callee"]: {}}, exclude, repo_url, snapshot_id, passed_on=False
-        ):
+        if callers:
             return f"passes on the answer of {row['name']}, a check"
     return None
 

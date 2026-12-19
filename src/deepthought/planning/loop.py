@@ -268,7 +268,8 @@ def _reached(plan):
             and (
                 # A place an exact rule reaches is decided by that rule, at its
                 # line: a grouped statement reaching it too does not regroup it.
-                row.get("tier") != "exact" or tier == "exact"
+                row.get("tier") != "exact"
+                or tier == "exact"
             )
         ):
             peers = r["statement"]["kind"] == "peers"
@@ -320,9 +321,7 @@ def _reached(plan):
                                 + (
                                     ["from", r["source"]]
                                     if r.get("source")
-                                    else [r["id"]]
-                                    if r.get("origin") or own
-                                    else []
+                                    else [r["id"]] if r.get("origin") or own else []
                                 )
                             )
                         )
@@ -1449,11 +1448,6 @@ async def _child_reads_of(plan, session):
                 and e.get("file")
                 and not ps._is_test(e["file"])
             ]
-        # A place whose own code runs a guarding step's code on its way
-        # (it calls it, a few calls deep, or has it applied as a decorator,
-        # middleware or wrapper) checks the rows before it reads the rows
-        # pointing at them: the request reaches them past the check.
-        entries = await _past_guards(service, entries, guards, repo, snap)
         statement = {
             "kind": "failure",
             "engine": True,
@@ -1575,43 +1569,6 @@ def _guarding_steps(plan, session):
             )
         )
     return out
-
-
-async def _past_guards(service, entries, guards, repo, snap):
-    """``entries`` without those whose code runs one of ``guards`` on its
-    way (``_GUARD_ON_WAY``, or a guard applied to it as a decorator,
-    middleware or wrapper): the same in every language, only calls and
-    the links a framework's checks are applied by."""
-    ids = sorted({e["id"] for e in entries if e.get("id")})
-    if not ids or not guards:
-        return entries
-    async with service.driver.session(
-        database=service.database, default_access_mode="READ"
-    ) as tx:
-        rows = await (
-            await tx.run(
-                _GUARD_ON_WAY,
-                ids=ids,
-                guards=sorted(guards),
-                repo_url=repo,
-                snapshot_id=snap,
-            )
-        ).data()
-        passed = {r["id"] for r in rows}
-        found = sorted(guards)
-        for applied in (br._guard_decorated, br._guard_middleware, br._guard_wrapped):
-            passed |= set(await applied(tx, found, repo, snap)) & set(ids)
-    return [e for e in entries if e.get("id") not in passed]
-
-
-# Entries calling, a few calls deep, code a guarding step changes.
-_GUARD_ON_WAY = (
-    "UNWIND $ids AS id MATCH (e) WHERE elementId(e) = id "
-    "MATCH (e)-[:CALLS*0..4]->(g) "
-    "WHERE g.repo_url = $repo_url AND g.snapshot_id = $snapshot_id "
-    "AND elementId(g) IN $guards "
-    "RETURN DISTINCT id"
-)
 
 
 def _step_order(c):
@@ -6470,6 +6427,10 @@ async def _edit_plan(
             raise ValueError(
                 "open a plan with intent, repository_id and snapshot_id, or pass plan"
             )
+        # A plan reads code to tell checks and their answers apart: without
+        # a grammar it would find none and ask nothing, not fail. Every way
+        # in (the server, a script) is refused alike.
+        syntax_mod.require_grammars()
         await snapshot_store.warm(service, repo_url, snapshot_id)
         opened = await ps.open_plan(
             service, repo_url, snapshot_id=snapshot_id, title=intent

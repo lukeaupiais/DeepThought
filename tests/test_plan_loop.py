@@ -2158,9 +2158,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         # Two loaders of an account each get a check. Notes point at
-        # accounts: a route reading notes past one loader's check is
-        # guarded, whichever loader it passes, and the notes read past both
-        # are one question, not one a step.
+        # accounts: the notes read past both are one question, not one a
+        # step.
         repo, snapshot, names = await self.write(
             {
                 "pyproject.toml": '[project]\nname = "shop"\n',
@@ -2236,8 +2235,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertEqual(len(report.get("skips_check") or ()), 1, report)
         asked = report["skips_check"][0]
+        # A route calling one guarding step on its way is still asked: a
+        # call it makes only on some paths leaves the others unchecked.
         self.assertIn("GET /notes", asked)
-        self.assertNotIn("GET /feed", asked)
+        self.assertIn("GET /feed", asked)
         self.assertIn("without load or owner", asked)
 
     async def test_a_check_added_on_rows_asks_about_writes_of_rows_pointing_at_them(
@@ -2673,6 +2674,75 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="blank bodies are still refused",
         )
         self.assertNotIn("not_decided", decided, decided)
+
+    async def test_a_wrapper_letting_a_checks_refusal_through_is_a_check(self):
+        # A route runs a helper that only calls the body check: what the
+        # check raises stops the helper and the route alike, so the helper
+        # is a check, and removing it asks about the route. A helper that
+        # catches what the check raises lets nothing through.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (body text);\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def check_body(body):\n"
+                "    if len(body) > 100:\n"
+                "        raise ValueError(body)\n"
+                "\n"
+                "def require_body(body):\n"
+                "    check_body(body.strip())\n"
+                "\n"
+                "def try_body(body):\n"
+                "    try:\n"
+                "        check_body(body)\n"
+                "    except ValueError:\n"
+                "        pass\n"
+                "\n"
+                "def save(body):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    conn.execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
+                "\n"
+                '@app.post("/notes")\n'
+                "def create(body: str):\n"
+                "    require_body(body)\n"
+                "    save(body)\n"
+                "\n"
+                '@app.post("/drafts")\n'
+                "def draft(body: str):\n"
+                "    try_body(body)\n"
+                "    save(body)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        for helper, route in (("require_body", " create: "), ("try_body", None)):
+            opened = await plan_loop.edit_plan(
+                self.service,
+                intent="Drop the note length limit",
+                repo_url=repo,
+                snapshot_id=snapshot,
+            )
+            plan = opened["plan"]
+            self.addAsyncCleanup(
+                self.plan_nodes,
+                plan,
+                "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+            )
+            await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                steps=[{"op": "remove", "target": names[helper]}],
+            )
+            report = await plan_loop.check_plan(self.service, plan, report=True)
+            asked = report.get("unchecked_inputs") or []
+            if route:
+                self.assertTrue(any(route in x for x in asked), report)
+            else:
+                self.assertFalse(any(" draft: " in x for x in asked), report)
 
     async def test_a_check_applied_to_routes_asks_each_route_when_it_goes(self):
         # A decorator refuses non-admins before two routes run; a third
