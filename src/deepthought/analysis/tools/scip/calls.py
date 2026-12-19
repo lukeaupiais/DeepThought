@@ -239,6 +239,7 @@ def bind_calls(
             in_file,
             by_symbol,
             wrappers,
+            covering,
         )
         for resolution in parsed
         if sites[resolution.call_id].file in covering
@@ -1118,7 +1119,7 @@ def _key(file, native):
 
 
 def _bind(
-    site, view, lines, in_file, by_symbol, wrappers=frozenset()
+    site, view, lines, in_file, by_symbol, wrappers=frozenset(), covering=None
 ) -> CallResolution:
     if site.callee_at is None:
         return CallResolution(site.id, "unresolved", reason=NO_OCCURRENCE)
@@ -1169,11 +1170,16 @@ def _bind(
                 targets[held.id] = held
                 local = local or other.startswith("local ")
     if not targets:
-        # A property or variable set by a wrapper call: what it is passed.
+        # A property or variable set by a wrapper call: what it is passed,
+        # read in the index covering the file that sets it (another
+        # project's, where the call crosses into a package of the
+        # workspace indexed apart).
         wrapped = {
             held.id: held
             for scip, _ in undeclared
-            for held in _wrapped_values(scip, view, lines, in_file, wrappers)
+            for held in _wrapped_values(
+                scip, (covering or {}).get(scip.file, view), lines, in_file, wrappers
+            )
         }
         if len(wrapped) == 1:
             (held,) = wrapped.values()

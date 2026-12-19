@@ -1262,6 +1262,63 @@ class ScipCallTests(unittest.TestCase):
         self.assertEqual(rows["m.plain"][0], "unresolved")
         self.assertEqual(rows["m.made"][0], "unresolved")
 
+    def test_a_wrapped_field_read_from_another_projects_index(self):
+        # The package setting the field and the code calling it are indexed
+        # apart (one index a project): the field's initializer is read in
+        # the index covering its own file.
+        (self.root / "find.ts").write_text(
+            "export function find(n: number) { return n; }\n"
+        )
+        (self.root / "model.ts").write_text(
+            'import { find } from "./find";\n'
+            "export class Model {\n"
+            "  private wrap(fn: (n: number) => number) {\n"
+            "    return (n: number) => fn(n);\n"
+            "  }\n"
+            "  find = this.wrap(find);\n"
+            "}\n"
+        )
+        (self.root / "use.ts").write_text(
+            'import { Model } from "./model";\n'
+            "export const run = (m: Model) => m.find(1);\n"
+        )
+        model = "scip-typescript npm demo 1 `model.ts`/Model#"
+        found = "scip-typescript npm demo 1 `find.ts`/find()."
+        package = self.index(
+            "package",
+            "scip-typescript",
+            [
+                ("find.ts", [(0, "find", found, True, 0)]),
+                (
+                    "model.ts",
+                    [
+                        (0, "find", found, False, 0),
+                        (2, "wrap", model + "wrap().", True, 0),
+                        (2, "fn", model + "wrap().(fn)", True, 0),
+                        (3, "fn", model + "wrap().(fn)", False, 0),
+                        (5, "find", model + "find.", True, 0),
+                        (5, "wrap", model + "wrap().", False, 0),
+                        (5, "find", found, False, 1),
+                    ],
+                ),
+            ],
+            2,
+        )
+        app = self.index(
+            "app",
+            "scip-typescript",
+            [("use.ts", [(1, "find", model + "find.", False, 0)])],
+            2,
+        )
+        result = analyze_repository(
+            self.root, repository_id="r", languages=("typescript",)
+        )
+        binding = scip_calls.bind_calls(result, [app, package], self.root)
+        rows = {r[1]: r[2:5] for r in self.targets(result, binding) if r[0] == "use.ts"}
+        self.assertEqual(
+            rows["m.find"], ("linked", ("find", 1), scip_calls.SCIP_CALL_WRAPPED)
+        )
+
     def test_pyright_external_and_non_declaration_answers(self):
         (self.root / "m.py").write_text(PY_MODULE)
         (self.root / "c.py").write_text(
