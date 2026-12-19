@@ -3797,9 +3797,12 @@ async def _answering_packages(tx, ids, repo_url, snapshot_id):
 
 
 # Calls between declarations of a walk, to tell which carry the value.
-_CALLS_AMONG = (
+# Every call a declaration makes, read per node and kept (``_memo_rows``):
+# the walk's own set is matched here, so the same node's calls serve every
+# walk that reaches it.
+_CALLS_OUT = (
     "UNWIND $ids AS id MATCH (a) WHERE elementId(a) = id "
-    "MATCH (a)-[c:CALLS]->(b) WHERE elementId(b) IN $all AND a <> b "
+    "MATCH (a)-[c:CALLS]->(b) WHERE a <> b "
     "RETURN id AS caller, elementId(b) AS callee, c.line AS line"
 )
 
@@ -3814,12 +3817,13 @@ async def _value_sources_among(tx, ids, parent, holding):
     for node, hop in parent.items():
         if hop and hop[0] is not None:
             found[node].add(hop[0])
+    among = set(ids)
     ids = sorted(ids)
     for start in range(0, len(ids), 2000):
-        for row in await _rows(
-            tx, _CALLS_AMONG, ids=ids[start : start + 2000], all=ids
-        ):
+        for row in await _rows(tx, _CALLS_OUT, ids=ids[start : start + 2000]):
             caller, callee, line = row["caller"], row["callee"], row["line"]
+            if callee not in among:
+                continue
             carries, reads = holding.get(caller, ((), ()))
             if line in carries:
                 found[callee].add(caller)
