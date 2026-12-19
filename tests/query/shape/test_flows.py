@@ -583,3 +583,62 @@ class NullWriteTests(EmptyFieldTests):
 
         empty = asyncio.run(_empty_fields(self.read, set(self.FIELDS)))
         self.assertEqual(empty, {"never", "copy", "nulls"})
+
+
+class _Result:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __aiter__(self):
+        async def records():
+            for row in self.rows:
+                yield type("Record", (), {"data": lambda self, r=row: dict(r)})()
+
+        return records()
+
+
+class _Tx:
+    """Answers the complete marker of a snapshot and nothing else, counting
+    the other reads."""
+
+    def __init__(self, complete=True):
+        self.complete = complete
+        self.reads = 0
+
+    async def run(self, query, parameters=None):
+        if "AnalysisSnapshot" in query:
+            return _Result([{"id": "m", "hash": "h"}] if self.complete else [])
+        self.reads += 1
+        return _Result([])
+
+
+class SnapshotFlowsOnceTests(unittest.TestCase):
+    def test_a_complete_snapshot_is_walked_once(self):
+        from deepthought.query.shape.flows import flow_cards, snapshot_reader
+
+        async def twice(tx):
+            repo = "https://example.com/" + uuid4().hex
+            first = await flow_cards(snapshot_reader(tx, repo, "s1"))
+            reads = tx.reads
+            second = await flow_cards(snapshot_reader(tx, repo, "s1"))
+            return first, second, reads
+
+        tx = _Tx()
+        first, second, reads = asyncio.run(twice(tx))
+        self.assertIs(first, second)
+        self.assertGreater(reads, 0)
+        self.assertEqual(tx.reads, reads)
+
+    def test_a_snapshot_not_complete_is_walked_every_time(self):
+        from deepthought.query.shape.flows import flow_cards, snapshot_reader
+
+        async def twice(tx):
+            repo = "https://example.com/" + uuid4().hex
+            await flow_cards(snapshot_reader(tx, repo, "s1"))
+            reads = tx.reads
+            await flow_cards(snapshot_reader(tx, repo, "s1"))
+            return reads
+
+        tx = _Tx(complete=False)
+        reads = asyncio.run(twice(tx))
+        self.assertEqual(tx.reads, 2 * reads)
