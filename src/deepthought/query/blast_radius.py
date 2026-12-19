@@ -1228,7 +1228,14 @@ async def _memo_rows(tx, memo, query, parameters, name, others, form):
             got = {i: [] for i in missing}
             async for record in result:
                 row = record.data()
-                got.setdefault(row.pop("__node"), []).append(row)
+                node = row.pop("__node")
+                # Kept with the key a distinct read compares, made once.
+                key = (
+                    json.dumps(row, sort_keys=True, default=str)
+                    if form["distinct"]
+                    else None
+                )
+                got.setdefault(node, []).append((key, row))
         except BaseException as error:
             for i, future in pending.items():
                 memo.pop((query, others, i), None)
@@ -1246,9 +1253,8 @@ async def _memo_rows(tx, memo, query, parameters, name, others, form):
     for i in asked:
         held = memo.get((query, others, i))
         rows = held.result() if isinstance(held, asyncio.Future) else held or ()
-        for row in rows:
-            if form["distinct"]:
-                key = json.dumps(row, sort_keys=True, default=str)
+        for key, row in rows:
+            if key is not None:
                 if key in seen:
                     continue
                 seen.add(key)
@@ -1263,9 +1269,13 @@ def _fresh(value):
     new, its values (strings, numbers, the database's temporal types) are
     shared, as nothing changes them in place."""
     if type(value) is dict:
-        return {k: _fresh(v) for k, v in value.items()}
+        out = dict(value)
+        for k, v in out.items():
+            if type(v) is dict or type(v) is list:
+                out[k] = _fresh(v)
+        return out
     if type(value) is list:
-        return [_fresh(v) for v in value]
+        return [_fresh(v) if type(v) is dict or type(v) is list else v for v in value]
     return value
 
 
