@@ -651,7 +651,8 @@ async def _refresh_siblings(plan):
             continue
         for node in state.get("seeds") or ():
             seeds.setdefault(node, set()).add(ident)
-    key = f"{plan['snapshot_id']}|{','.join(sorted(seeds))}"
+    adds = await _added_uses(plan, session)
+    key = f"{plan['snapshot_id']}|{','.join(sorted(seeds))}|{','.join(sorted(adds))}"
     if prior.get("key") == key:
         return
     rows = []
@@ -661,7 +662,7 @@ async def _refresh_siblings(plan):
                 database=plan["service"].database, default_access_mode="READ"
             ) as s:
                 rows = await br._same_pattern(
-                    s, set(seeds), plan["repo_url"], plan["snapshot_id"]
+                    s, set(seeds), plan["repo_url"], plan["snapshot_id"], adds=adds
                 )
         except Exception:  # noqa: BLE001 - an addition to the plan, never a failure
             rows = []
@@ -674,6 +675,33 @@ async def _refresh_siblings(plan):
             for r in rows
         ],
     }
+
+
+async def _added_uses(plan, session):
+    """Element ids of the existing code the plan's steps say their code
+    will use (``uses``) that the step's own code does not call yet: the new
+    behaviour a step adds (``blast_radius._same_pattern`` ``adds``)."""
+    out = set()
+    for c in _changes(plan):
+        if c["op"] == "add" or not c.get("uses"):
+            continue
+        seeds = set((session["edits"].get(c["id"]) or {}).get("seeds") or ())
+        for name in c["uses"][:8]:
+            _, found = await ov.lookup(
+                plan["service"], str(name), plan["repo_url"], plan["snapshot_id"]
+            )
+            out |= set(found or ()) - seeds
+    if not out:
+        return out
+    called = await _read(
+        plan["service"],
+        br._CALLS_ANY_FROM,
+        ids=sorted(
+            {s for st in session["edits"].values() for s in st.get("seeds") or ()}
+        ),
+        adds=sorted(out),
+    )
+    return out - {r["id"] for r in called}
 
 
 def _statement_words(x):

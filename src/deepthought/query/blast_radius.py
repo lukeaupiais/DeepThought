@@ -5190,15 +5190,33 @@ _PEER_HOW = {
     "WRITES": "writes",
 }
 _PEER_LIMIT = 5
+# Callers of a callee few code calls: those calling it do one job.
+_SAME_CALLEE_FAN = 5
+# The declarations among ``ids`` calling any of ``adds``.
+_CALLS_ANY = (
+    "UNWIND $ids AS id MATCH (o)-[:CALLS|REFERENCES_FUNCTION]->(a) "
+    "WHERE elementId(o) = id AND elementId(a) IN $adds RETURN DISTINCT id"
+)
+# Of ``adds``, those the declarations ``ids`` call already.
+_CALLS_ANY_FROM = (
+    "UNWIND $ids AS id MATCH (o)-[:CALLS|REFERENCES_FUNCTION]->(a) "
+    "WHERE elementId(o) = id AND elementId(a) IN $adds "
+    "RETURN DISTINCT elementId(a) AS id"
+)
 
 
-async def _same_pattern(tx, ids, repo_url, snapshot_id):
+async def _same_pattern(tx, ids, repo_url, snapshot_id, adds=()):
     """Declarations in other files doing what the change's declarations
     do: they use at least ``_PEER_SHARED`` of the same pieces (functions,
     classes, values, types, stored data they read or write), pieces few
     declarations use weighing most. A
     place doing the same thing likely needs the same change, though no
-    link from the change leads to it. Rows, best first."""
+    link from the change leads to it. Rows, best first.
+
+    ``adds``: code the change makes its declarations call that they do not
+    call yet (a new behaviour). Code calling one of the same few callees
+    (``_SAME_CALLEE_FAN`` callers at most) on the same job without calling
+    what the change adds may need the behaviour too, on one shared piece."""
     peers = {}
     scope = {
         "ids": sorted(ids),
@@ -5246,9 +5264,22 @@ async def _same_pattern(tx, ids, repo_url, snapshot_id):
             ),
         )
         peer["shared"][r["piece"]] = (r["piece_name"], r["n"], run, how)
+    lacking = set()
+    if adds:
+        lacking = {
+            i
+            for i, p in peers.items()
+            if len(p["shared"]) == 1
+            and any(
+                run and n <= _SAME_CALLEE_FAN for _, n, run, _ in p["shared"].values()
+            )
+        }
+        if lacking:
+            have = await _rows(tx, _CALLS_ANY, ids=sorted(lacking), adds=sorted(adds))
+            lacking -= {r["id"] for r in have}
     rows = []
     for peer in peers.values():
-        if len(peer["shared"]) < _PEER_SHARED:
+        if len(peer["shared"]) < _PEER_SHARED and peer["id"] not in lacking:
             continue
         # Sharing only values and types (labels, constants, a request
         # type) marks code of the same kind, not code doing the same work:
