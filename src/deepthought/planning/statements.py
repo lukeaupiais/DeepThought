@@ -1141,7 +1141,14 @@ def _read_arguments(row, positions, params, lines, given, answering, receiver=Fa
 
 
 async def origins(
-    tx, ids, positions, repo_url, snapshot_id, guards=None, depth=ORIGIN_DEPTH
+    tx,
+    ids,
+    positions,
+    repo_url,
+    snapshot_id,
+    guards=None,
+    depth=ORIGIN_DEPTH,
+    trails=False,
 ):
     """Where the values a changed check in ``ids`` is given at
     ``positions`` (None: every argument) start. Returns
@@ -1150,12 +1157,19 @@ async def origins(
     ``ORIGIN_*``, ``serves`` the contracts it serves, ``path`` the
     functions from it to the check, ``guarded`` the first function of
     ``guards`` {id: name} the value passes on the way); each settled row a
-    caller that hands the check only values its own code builds."""
+    caller that hands the check only values its own code builds.
+
+    ``trails``: instead of ``guarded``, each entry lists the callers each
+    way to it passes (``trails``, one set of ids per way), so whether it
+    passes a guard is decided after the trace for any guards: the trace
+    is then the same for every set of guards."""
     scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
     guards = guards or {}
     entries, settled = {}, []
     # (function, positions wanted there, path from it to the check, guard)
-    frontier = [(i, positions, [], None) for i in sorted(ids)]
+    frontier = [
+        (i, positions, [], frozenset() if trails else None) for i in sorted(ids)
+    ]
     seen = set()
     entry_facts = {}
     outers = {}
@@ -1198,10 +1212,12 @@ async def origins(
                             "origin": ORIGIN_UNCALLED,
                             "serves": [],
                             "path": path,
-                            "guarded": guard,
+                            "guarded": None if trails else guard,
                         },
                     )
-                    if not guard:
+                    if trails:
+                        got.setdefault("trails", []).append(guard)
+                    elif not guard:
                         got["guarded"] = None
         for r in rows:
             if not r.get("file") or r["id"] in ids:
@@ -1211,7 +1227,10 @@ async def origins(
             facts = entry_facts.get(r["id"]) or {}
             for pos, path, guard in wanted.get(r["callee"], ()):
                 here = [r.get("name") or r["file"], *path]
-                passed = guard or (guards.get(r["id"]) and r.get("name"))
+                if trails:
+                    passed = guard | {r["id"]}
+                else:
+                    passed = guard or (guards.get(r["id"]) and r.get("name"))
                 place = {
                     k: r.get(k) for k in ("id", "file", "name", "kind", "line", "via")
                 }
@@ -1232,11 +1251,13 @@ async def origins(
                             "origin": origin,
                             "serves": sorted(serves),
                             "path": here,
-                            "guarded": passed,
+                            "guarded": None if trails else passed,
                             "params": [],
                             "lines": [],
                         },
                     )
+                    if trails:
+                        got.setdefault("trails", []).append(passed)
                     # Which of the entry's parameters the value comes from,
                     # and the entry's lines it is read on: what of the
                     # input reaches the check.
