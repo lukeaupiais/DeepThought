@@ -219,7 +219,7 @@ async def flow_changes(service, layer_id, **options):
     ``query.shape.levels``)."""
     from ..query.shape.compare import flow_changes as compare_flows
     from ..query.shape.levels import read_levels
-    from ..query.shape.walk import Reader, snapshot_reader
+    from ..query.shape.walk import overlay_reader, snapshot_reader
 
     info = await layers.layer(service, layer_id)
     params = await layers.visibility(service, layer_id)
@@ -230,9 +230,12 @@ async def flow_changes(service, layer_id, **options):
     ) as session:
         tx = await session.begin_transaction()
         try:
-            plan_read = Reader(tx, params)
+            base_read = snapshot_reader(tx, info["repo_url"], info["base"])
+            # What the layer leaves alone reads as the snapshot does, and
+            # was read with the snapshot's own flows.
+            plan_read = await overlay_reader(tx, params, base_read)
             found = await compare_flows(
-                snapshot_reader(tx, info["repo_url"], info["base"]),
+                base_read,
                 plan_read,
                 params["__dt_touched"],
                 params["__dt_visible"],

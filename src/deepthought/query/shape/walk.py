@@ -62,6 +62,23 @@ def is_test(path):
     return bool(path) and "test" in source_roles(path)
 
 
+# Queries that answer each value of a list parameter on its own, from that
+# node and the links touching it (one hop): ``{query: (list parameter,
+# column naming the value, what the value is)}``, the value being an
+# element id ("id"), a qualified name ("key") or a file path ("path").
+# Their rows are kept per value while a snapshot stays complete, and a
+# checkout takes the rows of what its layer leaves alone from the
+# snapshot (``overlay_reader``).
+PER_NODE = {}
+
+
+def per_node(query, parameter, column, by="id"):
+    """Register ``query`` as answering each value of ``parameter`` on its
+    own (``PER_NODE``); returns it."""
+    PER_NODE[query] = (parameter, column, by)
+    return query
+
+
 class Reader:
     """Runs one read query at a time on a snapshot or a checkout."""
 
@@ -71,12 +88,54 @@ class Reader:
         # (repo, snapshot id) when it reads a stored snapshot as it is, not
         # a checkout over it: what it reads is then the snapshot's alone.
         self.snapshot = snapshot
+        self._kept = None
 
     async def __call__(self, query, **parameters):
+        known = PER_NODE.get(query)
+        if (
+            known is not None
+            and self.snapshot is not None
+            and isinstance(parameters.get(known[0]), list)
+        ):
+            return await self._per_node(query, parameters, *known[:2])
+        return await self._run(query, parameters)
+
+    async def _run(self, query, parameters):
         result = await self.tx.run(
             checkout_cypher.rewrite(query), {**self.params, **parameters}
         )
         return [record.data() async for record in result]
+
+    async def _per_node(self, query, parameters, name, column):
+        """Rows of a ``PER_NODE`` query, each value's read once per
+        snapshot. Callers get their own copies of the rows: a flow walk
+        marks the rows it reads."""
+        if self._kept is None:
+            from ..blast_radius import snapshot_cached
+
+            self._kept = await snapshot_cached(
+                self.tx, *self.snapshot, "flow rows", _new_kept
+            )
+        others = repr(sorted((k, repr(v)) for k, v in parameters.items() if k != name))
+        values = parameters[name]
+        ask = list(
+            dict.fromkeys(v for v in values if (query, others, v) not in self._kept)
+        )
+        if ask:
+            found = {v: [] for v in ask}
+            for row in await self._run(query, {**parameters, name: ask}):
+                found.setdefault(row[column], []).append(row)
+            for value, rows in found.items():
+                self._kept[(query, others, value)] = rows
+        return [
+            dict(row)
+            for value in dict.fromkeys(values)
+            for row in self._kept.get((query, others, value), ())
+        ]
+
+
+async def _new_kept():
+    return {}
 
 
 def snapshot_reader(tx, repo_url, snapshot_id):
@@ -85,6 +144,83 @@ def snapshot_reader(tx, repo_url, snapshot_id):
         tx,
         checkout_cypher.checkout_params(repo_url, snapshot_id, [], []),
         (repo_url, snapshot_id),
+    )
+
+
+# What a layer changes, read without the checkout rule: the snapshot's
+# nodes whose keys it touches and the layer's own nodes, each with the
+# nodes it links to either way.
+_TOUCHED_NEAR = (
+    "MATCH (t) WHERE t.repo_url = $__dt_repo AND t.snapshot_id = $__dt_base "
+    "AND t.qualified_name IN $__dt_touched "
+    "OPTIONAL MATCH (t)--(n) "
+    "RETURN elementId(t) AS id, labels(t) AS labels, "
+    "collect(DISTINCT elementId(n)) AS near"
+)
+_LAYER_NEAR = (
+    "MATCH (v) WHERE elementId(v) IN $__dt_visible "
+    "OPTIONAL MATCH (v)--(n) "
+    "RETURN elementId(v) AS id, labels(v) AS labels, "
+    "collect(DISTINCT elementId(n)) AS near"
+)
+# Nodes whose change moves files between packages: the bounds a walk keeps
+# (``processes``).
+_STRUCTURE = {"File", "Component"}
+
+
+class OverlayReader(Reader):
+    """A checkout read where the ``PER_NODE`` queries ask the checkout only
+    about what its layer can change and take the rest from the snapshot
+    under it (``base``, a ``snapshot_reader``).
+
+    A layer copies every link of a node it changes into its copy, so a
+    snapshot node keeps exactly its snapshot links in the checkout unless
+    it is touched or links to a touched node or a layer node (``changed``):
+    a one-hop answer about any other node is the snapshot's. Keys the layer
+    touches (``touched``) are asked of the checkout, and file paths are
+    whenever the layer changes a file or package node (``structure``)."""
+
+    def __init__(self, tx, params, base, changed, touched, structure):
+        super().__init__(tx, params)
+        self.base = base
+        self.changed = changed
+        self.touched = touched
+        self.structure = structure
+
+    def _from_base(self, by, value):
+        if by == "id":
+            return value not in self.changed
+        if by == "key":
+            return value not in self.touched
+        return not self.structure
+
+    async def __call__(self, query, **parameters):
+        known = PER_NODE.get(query)
+        if known is None or not isinstance(parameters.get(known[0]), list):
+            return await self._run(query, parameters)
+        name, _, by = known
+        same, own = [], []
+        for value in parameters[name]:
+            (same if self._from_base(by, value) else own).append(value)
+        rows = await self.base(query, **{**parameters, name: same}) if same else []
+        if own:
+            rows += await self._run(query, {**parameters, name: own})
+        return rows
+
+
+async def overlay_reader(tx, params, base):
+    """An ``OverlayReader`` of the checkout ``params`` names
+    (``checkout_cypher.checkout_params``) over ``base``, the snapshot it
+    sits on."""
+    changed, structure = set(), False
+    for query in (_TOUCHED_NEAR, _LAYER_NEAR):
+        result = await tx.run(query, params)
+        async for record in result:
+            changed.add(record["id"])
+            changed.update(record["near"])
+            structure = structure or bool(_STRUCTURE & set(record["labels"]))
+    return OverlayReader(
+        tx, params, base, changed, set(params["__dt_touched"]), structure
     )
 
 
@@ -233,3 +369,7 @@ def reach(starts, callees, info, bounds, max_depth, max_nodes):
         out[start] = order
         left[start] = len(crossed - set(order))
     return out, truncated, left
+
+
+per_node(_HOPS, "ids", "src")
+per_node(_FILE_COMPONENTS, "files", "path", "path")
