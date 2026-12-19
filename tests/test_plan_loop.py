@@ -5646,6 +5646,35 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         asked = " ".join(report.get("no_input") or [])
         self.assertIn("pass no LinkedDeps", asked, report)
         self.assertIn("web_view", asked, report)
+        # A member of the record the changed code takes, written with a type
+        # the plan adds: callers building the record as today give none.
+        plan = await opened()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["build"],
+                    "signature": "def build(query: str, deps: Deps) -> str",
+                    "uses": [],
+                    "without": "builds the query from the zone name",
+                },
+                {
+                    "op": "change_signature",
+                    "target": names["Deps"],
+                    "signature": "class Deps:\n    zone: str | Zone = 'UTC'\n"
+                    "    tz: str = ''\n",
+                    "parts": ["zone"],
+                    "uses": [],
+                },
+                {"op": "add", "target": "build.py", "name": "Zone", "uses": []},
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = " ".join(report.get("no_input") or [])
+        self.assertIn("depend on Zone", asked, report)
+        self.assertIn("relay", asked, report)
         # Taking nothing more (a value of no type, a language type) asks none.
         plan = await opened()
         await plan_loop.edit_plan(
