@@ -78,6 +78,16 @@ _KINDS = (
     "RETURN i AS id, n:DbTable OR n:DbColumn AS stored, n:Contract AS contract, "
     "coalesce(n.name, n.qualified_name) AS name"
 )
+# Tables a type among nodes is stored in: mapped to the table, or to some
+# of its columns (an ORM model, a struct a query fills by column).
+_STORED_AS = (
+    "UNWIND $ids AS i MATCH (n) WHERE elementId(n) = i "
+    "MATCH (n)-[:MAPS_TO|MAPS_COLUMN]->(d) "
+    "OPTIONAL MATCH (t:DbTable)-[:HAS_COLUMN]->(d) "
+    "WITH n, CASE WHEN d:DbTable THEN d.name ELSE t.name END AS table "
+    "WHERE table IS NOT NULL "
+    "RETURN n.name AS type, collect(DISTINCT table) AS tables"
+)
 # Contracts whose handler takes or answers a type among nodes.
 _CONTRACT_TYPES = (
     "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
@@ -418,6 +428,9 @@ def refusals(reply):
                 what = item.get("target") or item.get("place") or ""
                 says = item.get("says") or item.get("why") or item.get("reason")
                 text = f"{what}: {says}" if what and says else str(says or item)
+                picks = item.get("did_you_mean") or ()
+                if picks:
+                    text += " Did you mean: " + ", ".join(picks[:5])
             else:
                 text = str(item)
             out.append(f"REFUSED  {text}")
@@ -535,7 +548,7 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
             )
         if len(by_entry) > 8:
             out.append(f"  +{len(by_entry) - 8} more entry point group(s)")
-    bounds = await _boundaries(service, step_nodes)
+    bounds = await _boundaries(service, step_nodes, steps)
     if bounds:
         out.extend(["", "DECIDE"] + [f"  {b}" for b in bounds])
     if decided:
@@ -599,7 +612,10 @@ def _step_line(step):
     return f"{op} {target}{parts}" + (f": {what}" if what else "")
 
 
-async def _boundaries(service, step_nodes):
+_SHAPE_OPS = frozenset({"add", "change_signature", "remove", "rename"})
+
+
+async def _boundaries(service, step_nodes, steps=None):
     """What a step changes that other code depends on: stored data (its
     rows need a migration) and served contracts (their callers outside)."""
     ids = sorted({i for nodes, _ in step_nodes.values() for i in nodes})
@@ -613,6 +629,23 @@ async def _boundaries(service, step_nodes):
             )
         elif r["contract"]:
             lines.append(f"{r['name']}: served contract changes; its outside callers")
+    # A step adding or reshaping members of a type stored in a table: the
+    # table needs the column too, or the member stays out of it on purpose.
+    shaped = sorted(
+        {
+            i
+            for sid, (nodes, op) in step_nodes.items()
+            if op in _SHAPE_OPS
+            or (steps or {}).get(sid, {}).get("aspect") in ("signature", "name")
+            for i in nodes
+        }
+    )
+    for r in await _read(service, _STORED_AS, ids=shaped) if shaped else ():
+        tables = ", ".join(sorted(r["tables"]))
+        lines.append(
+            f"{r['type']}: stored in {tables}; a new or changed member needs "
+            "its column and a migration, or stays out of the table on purpose"
+        )
     served = {}
     for r in await _read(service, _CONTRACT_TYPES, ids=ids):
         served.setdefault(r["type"], set()).add(r["contract"])
