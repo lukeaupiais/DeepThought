@@ -267,7 +267,8 @@ def _reached(plan):
             and (
                 # A place an exact rule reaches is decided by that rule, at its
                 # line: a grouped statement reaching it too does not regroup it.
-                row.get("tier") != "exact" or tier == "exact"
+                row.get("tier") != "exact"
+                or tier == "exact"
             )
         ):
             peers = r["statement"]["kind"] == "peers"
@@ -319,9 +320,7 @@ def _reached(plan):
                                 + (
                                     ["from", r["source"]]
                                     if r.get("source")
-                                    else [r["id"]]
-                                    if r.get("origin") or own
-                                    else []
+                                    else [r["id"]] if r.get("origin") or own else []
                                 )
                             )
                         )
@@ -6449,6 +6448,10 @@ async def _edit_plan(
             raise ValueError(
                 "open a plan with intent, repository_id and snapshot_id, or pass plan"
             )
+        # A plan reads code to tell checks and their answers apart: without
+        # a grammar it would find none and ask nothing, not fail. Every way
+        # in (the server, a script) is refused alike.
+        syntax_mod.require_grammars()
         opened = await ps.open_plan(
             service, repo_url, snapshot_id=snapshot_id, title=intent
         )
