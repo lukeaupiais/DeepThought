@@ -132,5 +132,22 @@ class CodeTests(unittest.TestCase):
         self.assertIn("svc/s4.py:7 Method Store.get", text)
         self.assertNotIn("return found", text)
 
+    def test_a_long_declaration_is_shown_around_the_line_asked(self):
+        code = "\n".join(f"line {i}" for i in range(500))
+        row = {**self.row(line=10), "end": 509, "code": code}
+        text = navigation.code_text("svc/store.py:300", [row], 300)
+        self.assertIn("500 lines; showing 200-399.", text)
+        self.assertIn("code=svc/store.py:N", text)
+        self.assertIn("300\tline 290", text)
+        self.assertNotIn("199\t", text)
+        self.assertNotIn("400\t", text)
+        # By name, or at its first line: from the start.
+        text = navigation.code_text("Store.get", [row])
+        self.assertIn("showing 10-209.", text)
+        self.assertIn("10\tline 0", text)
+        # Near the end, the window ends with the declaration.
+        text = navigation.code_text("svc/store.py:505", [row], 505)
+        self.assertIn("showing 310-509.", text)
+
     def test_no_code_says_how_to_name_a_declaration(self):
         self.assertIn("file:line", navigation.code_text("nope", []))
