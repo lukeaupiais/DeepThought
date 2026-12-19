@@ -2494,7 +2494,10 @@ func main() {
 		return c
 	}
 	where := func(pos token.Pos) (string, int, int) {
-		p := fset.Position(pos)
+		// Where the text is in the file read, //line directives of
+		// generated code aside (they name the template's lines, with no
+		// column).
+		p := fset.PositionFor(pos, false)
 		rel, err := filepath.Rel(root, p.Filename)
 		if err != nil || strings.HasPrefix(rel, "..") {
 			return "", p.Line, p.Column

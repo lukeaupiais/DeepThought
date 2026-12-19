@@ -5643,6 +5643,27 @@ func Load(db *sql.DB, other dep.Conn) {
             output.metadata.custom_metrics["go_type_facts"]["files_partly_checked"], 1
         )
 
+    def test_generated_files_with_line_directives(self):
+        # A //line directive names a template's lines (no column, another
+        # file): facts keep the positions of the Go file read.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "views/page.tmpl.go": """package views
+
+import "database/sql"
+
+//line views/page.tmpl:3
+func Render(db *sql.DB) {
+//line views/page.tmpl:8
+\tdb.Query("SELECT id FROM accounts")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output), [("READS", "Render", "accounts", "go-sql-types")]
+        )
+
     def test_files_outside_a_module(self):
         # A GOPATH-era package: checked as a module of its own.
         files = {
