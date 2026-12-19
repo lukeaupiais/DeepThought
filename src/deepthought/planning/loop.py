@@ -1304,7 +1304,10 @@ async def _child_reads_of(plan, session):
     service, repo, snap = plan["service"], plan["repo_url"], plan["snapshot_id"]
     for c in _changes(plan):
         state = session["edits"].get(c["id"]) or {}
-        children = state.get("children") or []
+        # Rows a step it replaced guarded, while it keeps that guard
+        # (``_carry_children``).
+        carried = (session.get("carried_children") or {}).get(c["id"]) or []
+        children = (state.get("children") or []) + carried
         if not children:
             continue
         keys = {x["column"]: x["key"] for x in children}
@@ -1365,7 +1368,9 @@ async def _child_reads_of(plan, session):
             elif positions.get(r["id"], set()) is not None:
                 positions[r["id"]] = positions.get(r["id"], set()) | given
         ids = sorted(key_of)
-        guards = frozenset(state.get("seeds") or ())
+        # Code a step adds is in no caller yet: where it goes guards
+        # nothing.
+        guards = frozenset(() if c["op"] == "add" else state.get("seeds") or ())
         name_of = {r["id"]: r for r in readers}
         written = {r["id"] for r in writers}
         entries = []
@@ -6358,6 +6363,8 @@ async def _edit_plan(
     if kinds == ["step"]:
         given = list(steps or []) + ([step] if step else [])
         added, refused, lines, shapes = [], [], [], []
+        # The steps each given step became (by the given step's identity).
+        made = {}
         earlier = _changes(record)
         for edit in given:
             c = ov.normal(edit)
@@ -6422,10 +6429,12 @@ async def _edit_plan(
                     else:
                         lines.extend(ov.lines(ov.entries([one], {})))
                     added.append(one)
+                    made.setdefault(id(edit), []).append(one["id"])
                 continue
             else:
                 lines.extend(ov.lines(ov.entries([c], {})))
             added.append(c)
+            made.setdefault(id(edit), []).append(c["id"])
         _tried(record, "refused_steps", len(refused))
         says = "; ".join(lines)
         commit = None
@@ -6435,7 +6444,9 @@ async def _edit_plan(
             )
         # A step given with replaces=[ids] rewords those steps: they go in
         # the same change, and the graph re-derives what the plan reaches.
-        kept_steps = await _replace_steps(record, given, refused, bool(added), author)
+        kept_steps = await _replace_steps(
+            record, given, refused, bool(added), author, made
+        )
         if kept_steps:
             lines.append(kept_steps)
             says = "; ".join(lines)
@@ -7644,10 +7655,10 @@ def _keeps_draft(plan, step_ids):
     )
 
 
-async def _replace_steps(plan, given, refused, any_added, author):
+async def _replace_steps(plan, given, refused, any_added, author, made=None):
     """Drop the steps the given steps replace, in the same change."""
     current = _steps(plan)
-    replaced = []
+    replaced, by = [], {}
     for edit in given:
         ids = edit.get("replaces") or []
         ids = [ids] if isinstance(ids, str) else list(ids)
@@ -7655,7 +7666,10 @@ async def _replace_steps(plan, given, refused, any_added, author):
             continue
         if any(r.get("target") == edit.get("target") for r in refused):
             continue
-        replaced += [i for i in ids if i in current and i not in replaced]
+        for i in ids:
+            if i in current and i not in replaced:
+                replaced.append(i)
+            by.setdefault(i, []).extend((made or {}).get(id(edit), ()))
     if not replaced:
         return ""
     if _keeps_draft(plan, replaced):
@@ -7664,6 +7678,7 @@ async def _replace_steps(plan, given, refused, any_added, author):
         replaced = [i for i in replaced if not _keeps_draft(plan, [i])]
         if not replaced:
             return "kept the drafted step(s): the new step is on other code"
+    _carry_children(plan, {i: by.get(i) or [] for i in replaced})
     for step_id in replaced:
         await ps.drop_edit(plan["service"], plan["session_id"], step_id)
         await _commit(
@@ -7673,6 +7688,56 @@ async def _replace_steps(plan, given, refused, any_added, author):
             author,
         )
     return f"replaced {', '.join(replaced)}"
+
+
+def _carry_children(plan, replaced):
+    """Rows a replaced step's check guarded stay guarded by the step that
+    replaces it while that step keeps building on the replaced step's
+    code: it uses or targets the code the check was on (new code wrapping
+    the check, the check moved into a helper). Rows pointing at the guarded
+    rows (``_child_reads``) are then still read without the new step, and
+    the question about them stays open, asked of the new step, instead of
+    leaving with the step it replaced. ``replaced`` maps each replaced
+    step to the steps replacing it."""
+    session = ps._session(plan["service"], plan["session_id"])
+    edits = session["edits"]
+    carried = session.setdefault("carried_children", {})
+    steps = _steps(plan)
+    for old, new in replaced.items():
+        state = edits.get(old) or {}
+        children = (state.get("children") or []) + carried.get(old, [])
+        if not children:
+            continue
+        root = state.get("root") or {}
+        guarded = {
+            n
+            for n in (
+                root.get("name"),
+                fmt.short_name(root.get("qualified_name") or ""),
+                *(c.get("check") or "" for c in children),
+            )
+            if n
+        }
+        guarded |= {n.rsplit(".", 1)[-1] for n in guarded}
+        seeds = set(state.get("seeds") or ())
+        for step_id in new:
+            now = edits.get(step_id) or {}
+            step = steps.get(step_id) or {}
+            uses = {str(u) for u in step.get("uses") or ()}
+            uses |= {u.rsplit(".", 1)[-1] for u in uses}
+            # Code a step adds sits where it goes: only what it uses says
+            # what it builds on.
+            same = step.get("op") != "add" and seeds & set(now.get("seeds") or ())
+            if not (uses & guarded or same):
+                continue
+            name = step.get("name") or (now.get("root") or {}).get("name")
+            have = {c["column"] for c in carried.get(step_id, [])}
+            carried.setdefault(step_id, []).extend(
+                {**c, "check": name or c.get("check")}
+                for c in children
+                if c["column"] not in have
+            )
+        carried.pop(old, None)
 
 
 def _dropped(before, after, decided, what):
