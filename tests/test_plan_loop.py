@@ -2231,6 +2231,47 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("reading or writing rows by notes.account_id", asked)
         self.assertIn("post_note", asked)
         self.assertNotIn("seed", asked)
+        # The check moves into new code wrapping the loader: the notes are
+        # still written without it, and the question stays open, asked of
+        # the step that replaced the first.
+        (first,) = plan_loop._steps(await plan_loop._load(self.service, plan))
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "add",
+                    "target": "app/api.py",
+                    "name": "load_checked",
+                    "replaces": [first],
+                    "uses": ["load"],
+                    "without": "callers keep passing the same key",
+                    "note": "refuse other users, then load the account",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("skips_check") or ())
+        self.assertIn("reading or writing rows by notes.account_id", asked)
+        self.assertIn("without load_checked", asked)
+        # A replacement building on other code leaves the question behind.
+        (second,) = plan_loop._steps(await plan_loop._load(self.service, plan))
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "add",
+                    "target": "app/api.py",
+                    "name": "audit",
+                    "replaces": [second],
+                    "uses": [],
+                    "note": "log each account shown",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("skips_check", report)
 
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
         # Two routes hand what a request carries to a check, then store it;
