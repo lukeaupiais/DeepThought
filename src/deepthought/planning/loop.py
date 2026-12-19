@@ -272,11 +272,24 @@ def _reached(plan):
             peers = r["statement"]["kind"] == "peers"
             own = r.get("asked") == "input" or r.get("hands_on")
             gkey = json.dumps(
-                # A caller missing a new input is one question, whatever
-                # step or input asks it.
+                # Callers in one file missing a new input the same way
+                # (passing none, rebuilding a record without it, handing on
+                # what gives it) are one question, whatever step or input
+                # asks it: they are written together and take their inputs
+                # alike.
                 (
-                    ["input", r["id"]]
+                    ["input", place.file, r.get("gives") or ""]
                     if r.get("asked") == "input" and not r.get("source")
+                    # Places where outside input reaches a check a step
+                    # changes are one question a step: whether it keeps
+                    # what the check refuses answers for all of them.
+                    else [r["step"], "unchecked"]
+                    if r.get("asked") == "unchecked"
+                    # Readers asked one by one (too many places) are one
+                    # question per rows they read: a check on those rows
+                    # answers for every reader.
+                    else ["child", r["step"], r["child_key"]]
+                    if r.get("asked") == "child" and r.get("child_key")
                     # What new code will use is one question per piece, wherever
                     # its users are.
                     else [r["step"], r["statement"]["kind"], r.get("via") or ""]
@@ -300,6 +313,8 @@ def _reached(plan):
             row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
             row["tier"] = tier
             row["asked"] = r.get("asked")
+            if r.get("child_key"):
+                row["child_key"] = r["child_key"]
             row["group_label"] = (
                 f"{row['tier']}: step {r['step']} {_statement_words(r['statement'])}"
                 + (f", via {r['via']}" if r.get("via") else "")
@@ -1345,12 +1360,13 @@ async def _child_reads_of(plan, session):
             first.setdefault(e["id"], e)
             through.setdefault(e["id"], []).append(e["reader"])
         if len(first) > PEERS_ASKED:
-            # Too many places to ask one by one: one question a reader,
-            # naming the places its key comes from.
+            # Too many places to ask one by one: a row a reader, naming the
+            # places its key comes from, asked together by the rows they
+            # read (``_child_questions``).
             served = {}
             for e in entries:
                 served.setdefault(e["reader"], []).extend(e["serves"])
-            flag = "child" if len(served) <= PEERS_ASKED else None
+            flag = "child"
             for i, serves in served.items():
                 r = name_of[i]
                 serves = list(dict.fromkeys(serves))
@@ -1368,6 +1384,7 @@ async def _child_reads_of(plan, session):
                         "use": f"reads rows by {', '.join(sorted(set(key_of[i]))[:2])} "
                         f"for input from {named} without {check}",
                         "asked": flag,
+                        "child_key": ", ".join(sorted(set(key_of[i]))),
                     }
                 )
             continue
@@ -3187,10 +3204,7 @@ def _questions(reached, decided):
             key=lambda r: (r["place"].file or "", r["place"].line or 0),
         )
     ]
-    unchecked = _unchecked(reached, decided)
-    blocking += [
-        (line, [a]) for line, a in zip(_unchecked_lines(unchecked), sorted(unchecked))
-    ]
+    blocking += _unchecked_questions(_unchecked(reached, decided))
     for asked in (_no_input(open_.values()), _skips_check(open_.values())):
         blocking += _group_questions_of([r for rs in asked.values() for r in rs])
     taken = {a for _, anchors in blocking for a in anchors}
@@ -3374,6 +3388,39 @@ def _unchecked_lines(unchecked):
     return [
         f"{a} {r['place'].name}: {r['unchecked']}" for a, r in sorted(unchecked.items())
     ]
+
+
+def _unchecked_questions(unchecked):
+    """One ``(line, anchors)`` question per step changing a check that
+    outside input reaches with no other check on the way (their places
+    share a group): one answer, whether the step keeps what the check
+    refuses or which step refuses it there instead, settles them all. A
+    place asked alone keeps its own line."""
+    by = {}
+    for a, r in sorted(unchecked.items()):
+        by.setdefault(r.get("group") or a, []).append(a)
+    out = []
+    for gid, anchors in by.items():
+        first = unchecked[anchors[0]]
+        if len(anchors) == 1:
+            out.append(
+                (f"{anchors[0]} {first['place'].name}: {first['unchecked']}", anchors)
+            )
+            continue
+        changes, _, said = first["unchecked"].partition(": ")
+        out.append(
+            (
+                f"{gid}: {changes}: {len(anchors)} place(s) where outside input "
+                "reaches it with no other check on the way, one answer for "
+                "all by this id (not_same with checked_by= the check when the "
+                "step keeps what it refuses, or change with covered_by= the "
+                f"step refusing it there); at {anchors[0]} "
+                f"{first['place'].name}: {said}; to decide: "
+                + ", ".join(f"{a} {unchecked[a]['place'].name}" for a in anchors),
+                anchors,
+            )
+        )
+    return out
 
 
 def _no_input(rows):
