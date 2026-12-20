@@ -284,6 +284,20 @@ def fold(names, most=3):
     return ", ".join(pieces[:most]) + more
 
 
+def said_once(lines):
+    """Lines with an entry point list already printed above shortened to
+    a pointer: a long list said once reads; said fifteen times it is noise."""
+    seen, out = set(), []
+    for line in lines:
+        head, sep, tail = line.partition("  <- ")
+        if sep and len(tail) > 40:
+            if tail in seen:
+                line = f"{head}  <- the same entry points as above"
+            seen.add(tail)
+        out.append(line)
+    return out
+
+
 def _entries_text(serves, most=3):
     s = sorted(serves or ())
     if not s:
@@ -441,7 +455,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
     checks = await _checks_on_way(service, repo_url, snapshot_id, routes)
     if checks:
         lines += [""] + [c[2:] for c in checks]
-    return lines
+    return said_once(lines)
 
 
 # The table a subject is, or the table its type maps to, with the files
@@ -766,6 +780,54 @@ async def _unplaced_same_name(service, step, ids):
             f"also called, unplaced by the index, at {calls}"
         )
     ]
+
+
+_NAMES_FOLDER = (
+    "MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot}) "
+    "WHERE f.path STARTS WITH $folder + '/' "
+    "AND NOT substring(f.path, size($folder) + 1) CONTAINS '/' "
+    "MATCH (x)-[r:NAMES_FILE]->(f) "
+    "WITH coalesce(x.file_path, x.path) AS file, "
+    "CASE WHEN x:File THEN null ELSE x.name END AS name, r, f "
+    "RETURN file, name, collect(DISTINCT r.line) AS lines, "
+    "collect(DISTINCT r.text)[0] AS text, count(DISTINCT f) AS files "
+    "ORDER BY file LIMIT 6"
+)
+
+
+async def _named_beside(service, plan, step):
+    """For a step that adds a new file: the code that names the files
+    already in that folder (a list of migrations, an embed pattern, a
+    loader), which a new file there may need to join."""
+    note = str(step.get("note") or "")
+    if not note.startswith("in new file "):
+        return []
+    path = note[len("in new file "):].split(":", 1)[0].strip()
+    folder = path.rpartition("/")[0]
+    if not folder:
+        return []
+    rows = await _read(
+        service,
+        _NAMES_FOLDER,
+        repo=plan.get("repo_url"),
+        snapshot=plan.get("snapshot_id"),
+        folder=folder,
+    )
+    if not rows:
+        return []
+    shown = []
+    for r in rows:
+        lines = sorted(x for x in r["lines"] if x)
+        at = f"{r['file']}:{lines[0]}" if lines else r["file"]
+        if len(lines) > 1:
+            at += f"-{lines[-1]}"
+        what = f" {r['name']}" if r.get("name") else ""
+        how = (
+            f" (\"{r['text']}\")" if r.get("text") and r["files"] > 1 and len(lines) == 1
+            else f" (names {r['files']} of them)" if r["files"] > 1 else ""
+        )
+        shown.append(f"{at}{what}{how}")
+    return [f"      files beside it in {folder} are named in code at: " + "; ".join(shown)]
 
 
 _FILES_OF = (
@@ -1197,7 +1259,9 @@ def refusals(reply):
     return out
 
 
-async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking=()):
+async def render(
+    plan, reply, *, reached, decisions, steps, step_nodes, blocking=(), green="yes"
+):
     """One round as text: the goal, the plan's steps, and the piles of
     what the steps reach. ``reached`` and ``decisions`` are the planner's
     (``loop._reached``, ``loop._decisions``), ``steps`` its steps and
@@ -1218,6 +1282,8 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
         out.append(f"  {ident}  {_step_line(s)}")
         if ident in step_nodes and ident in new_ids:
             out += await _unplaced_same_name(service, s, step_nodes[ident][0])
+        if ident in new_ids:
+            out += await _named_beside(service, plan, s)
         if s.get("op") == "add" and ident in step_nodes:
             owner = str(s.get("name") or "").rpartition(".")[0].rsplit(".", 1)[-1]
             out += await _has(service, step_nodes[ident][0], owner)
@@ -1408,6 +1474,8 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
                 '"not_same", "reason": ...}]'
             )
             if open_
+            else f"NEXT  {green}"
+            if green != "yes" and not refused
             else "NEXT  what was REFUSED above is not recorded: send it again "
             "as the refusal says"
             if refused

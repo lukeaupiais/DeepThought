@@ -1813,6 +1813,16 @@ def _restore_origins(service, repo, snap, marker, held):
 snapshot_store.register("reader traces", _export_origins, _restore_origins)
 
 
+def _whole_header(fact):
+    """A declaration's header as written: the stored signature, or, where
+    the index cut a long one short (it ends with ``…``), the declaration's
+    source, whose head holds every parameter."""
+    signature = str(fact.get("signature") or "")
+    if signature.rstrip().endswith("…") and fact.get("code"):
+        return str(fact["code"])
+    return signature
+
+
 async def _widened_types(plan, fact, signature, changes):
     """``(type name, position)`` for each parameter ``signature`` keeps
     whose written type names a record type it did not name before: a type
@@ -1825,9 +1835,9 @@ async def _widened_types(plan, fact, signature, changes):
     from .shape import _header, _param_types, _split_top, _go
 
     kind = fact.get("kind")
-    old_names = st.parameter_names(fact["signature"], kind)
+    old_names = st.parameter_names(_whole_header(fact), kind)
     new_names = st.parameter_names(signature, kind)
-    old_h, new_h = _header(fact["signature"]), _header(signature)
+    old_h, new_h = _header(_whole_header(fact)), _header(signature)
     if old_h is None or new_h is None:
         return []
     old_params, new_params = _split_top(old_h[1]), _split_top(new_h[1])
@@ -2044,7 +2054,7 @@ async def _missing_inputs_of(plan, session):
                 f = facts.get(i) or {}
                 if f.get("kind") not in st.FUNCTION_KINDS or not f.get("signature"):
                     continue
-                old = set(st.parameter_names(f["signature"], f["kind"]))
+                old = set(st.parameter_names(_whole_header(f), f["kind"]))
                 new = [
                     n
                     for n in st.parameter_names(c["signature"], f["kind"])
@@ -5685,6 +5695,12 @@ async def _boundary_names(record, walked=None):
 def _not_found(spec, reached):
     """Why a decision's ``spec`` named no place: a short ``file:line`` that
     ends more than one reached file says which files it could be."""
+    if _QUESTION_ID.fullmatch(str(spec).strip()):
+        return (
+            f"{spec}: no question has this id now (a step since changed the "
+            "questions); checkPlan lists the current ids, or name the place "
+            "by file:line"
+        )
     path, _, line = spec.rpartition(":")
     files = sorted(
         {r["place"].file for r in reached.values() if _same_file(r["place"].file, path)}
@@ -7210,7 +7226,16 @@ async def _edit_plan(
         heads = await _boundary_names(record, walked)
         boundary = []
         for spec in list(specs):
-            names = heads.get(str(spec).strip().lower())
+            key = str(spec).strip().lower()
+            names = heads.get(key)
+            if not names and ":" in key and not re.match(r"[^:]*:\d+$", key):
+                # The DECIDE line copied whole (``X: stored in t``) is
+                # answered by what it is about: the names before its colon.
+                key = key.split(":", 1)[0].strip()
+                names = heads.get(key)
+                if names:
+                    head = str(spec).split(":", 1)[0].strip()
+                    specs[specs.index(spec)] = spec = head
             if names:
                 boundary.extend(n for n in names if n not in boundary)
                 if str(spec).strip().lower() not in walked:
@@ -9143,6 +9168,7 @@ async def _edit_plans(service, *args, **kwargs):
         # Several kinds of change in one call (a removal, steps, decisions)
         # are recorded one after the other, each its own commit, so the
         # agent need not send them in separate calls.
+        parts = await _pin_question_ids(service, parts)
         replies = []
         for part in parts:
             if replies and not part.get("plan"):
@@ -9232,6 +9258,49 @@ def _one_change_each(kwargs):
         call.update({k: kwargs[k] for k in keys if kwargs.get(k)})
         calls.append(call)
     return calls
+
+
+_QUESTION_ID = re.compile(r"s[0-9a-f]{8}")
+
+
+async def _pin_question_ids(service, parts):
+    """Question ids a decision names, read as the places they ask about
+    before the call's other changes run: a step replaced in the same call
+    renews the ids of the questions it raised, while the places stay."""
+    decide = parts[-1].get("decide") if parts else None
+    plan_id = parts[0].get("plan")
+    if len(parts) < 2 or not decide or not plan_id:
+        return parts
+    specs = []
+    for one in [decide] if isinstance(decide, (str, dict)) else decide:
+        places = one.get("places") if isinstance(one, dict) else one
+        specs += [places] if isinstance(places, str) else list(places or ())
+    wanted = {str(x).strip() for x in specs if _QUESTION_ID.fullmatch(str(x).strip())}
+    if not wanted:
+        return parts
+    try:
+        record = await _load(service, plan_id)
+    except Exception:  # noqa: BLE001 - the decision then names what it names
+        return parts
+    held = {}
+    for anchor, row in _reached(record).items():
+        if row.get("group") in wanted:
+            held.setdefault(row["group"], []).append(anchor)
+
+    def pinned(places):
+        out = []
+        for x in [places] if isinstance(places, str) else list(places or ()):
+            out += held.get(str(x).strip()) or [x]
+        return out
+
+    if isinstance(decide, dict):
+        decide = {**decide, "places": pinned(decide.get("places"))}
+    elif isinstance(decide, list):
+        decide = [
+            {**d, "places": pinned(d.get("places"))} if isinstance(d, dict) else d
+            for d in decide
+        ]
+    return parts[:-1] + [{**parts[-1], "decide": decide}]
 
 
 def _joined(replies):
@@ -9455,5 +9524,6 @@ async def round_text(service, plan_id, reply):
             blocking=blocking,
             steps=_steps(record),
             step_nodes=_step_nodes(record),
+            green=_green(record, reached, decided),
         )
-    return f"PLAN {plan_id}\n" + "\n".join(lines)
+    return f"PLAN {plan_id}\n" + "\n".join(rounds.said_once(lines))
