@@ -4840,6 +4840,13 @@ class OneCallTests(unittest.TestCase):
             plan_steps("add", [], None, None, kind="column", name="t.c", replaces="e2"),
             [{"op": "add", "kind": "column", "name": "t.c", "replaces": "e2"}],
         )
+        # Beside ``steps``, it is said of the steps.
+        self.assertEqual(
+            plan_steps(
+                None, [], None, [{"op": "remove", "target": "a.go"}], replaces=["e1"]
+            ),
+            [{"op": "remove", "target": "a.go", "replaces": ["e1"]}],
+        )
         with self.assertRaises(ValueError):
             plan_steps(None, [], None, [{"target": "x.go"}])
         with self.assertRaises(ValueError):
@@ -5600,7 +5607,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(
             plan_loop,
             "_boundary_names",
-            mock.AsyncMock(return_value={"orders": "orders"}),
+            mock.AsyncMock(return_value={"orders": ["orders"]}),
         ):
             answer = await plan_loop.edit_plan(
                 self.service,

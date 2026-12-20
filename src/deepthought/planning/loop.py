@@ -5545,14 +5545,19 @@ def _recorded_line(names, verdict, covered_by, reason):
 
 
 async def _boundary_names(record):
-    """``{lower-case name: name}`` of what the plan's DECIDE lines are
+    """``{lower-case name: [names]}`` of what the plan's DECIDE lines are
     about (``rounds._boundaries``): the names before each line's colon."""
     out = {}
     for line in await rounds._boundaries(
         record["service"], _step_nodes(record), _steps(record)
     ):
-        for name in rounds.line_names(line):
-            out.setdefault(name.lower(), name)
+        names = rounds.line_names(line)
+        for name in names:
+            out.setdefault(name.lower(), [name])
+        # The whole head as printed (``Bookmark, BookmarkDTO``) names them all.
+        head = line.split(":", 1)[0].strip()
+        if len(names) > 1:
+            out.setdefault(head.lower(), names)
     return out
 
 
@@ -6955,6 +6960,16 @@ async def _edit_plan(
             raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
         specs = [decide] if isinstance(decide, str) else list(decide)
         anchors, unknown = [], []
+        # A name a DECIDE line prints is about that line, even where a
+        # reached place carries the same name (a member called like its
+        # type): the line asks about it.
+        heads = await _boundary_names(record)
+        boundary = []
+        for spec in list(specs):
+            names = heads.get(str(spec).strip().lower())
+            if names:
+                boundary.extend(n for n in names if n not in boundary)
+                specs.remove(spec)
         for spec in specs:
             # Places no one is asked about can still be decided, by group
             # or area too (a report lists them as group questions).
@@ -6971,14 +6986,6 @@ async def _edit_plan(
         # A name a DECIDE line is about (stored data, a served contract, a
         # stored type) is answered by that name: the line asks about it,
         # not about a place the steps reach.
-        boundary = []
-        if unknown:
-            heads = await _boundary_names(record)
-            for spec in list(unknown):
-                name = heads.get(str(spec).strip().lower())
-                if name:
-                    boundary.append(name)
-                    unknown.remove(spec)
         if boundary and not (reason or "").strip():
             return {
                 "plan": plan,
