@@ -1256,6 +1256,9 @@ def boundary_decisions(plan):
             continue
         for name in change.get("names") or ():
             out[name] = change
+        # A decision given as a whole DECIDE line also answers by that line.
+        for line in change.get("lines") or ():
+            out[line] = change
     return out
 
 
@@ -1271,7 +1274,18 @@ def _answers(boundary, answered):
     names = line_names(boundary)
     if not names:
         return None
+    low = boundary.lower()
+    for key, decision in answered.items():
+        if ":" in key and low.startswith(key.lower()):
+            return decision
+    # A decision given as another whole line answers only that line.
     made = [answered.get(n) for n in names]
+    made = [
+        None
+        if isinstance(m, dict) and any(n in line_names(x) for x in m.get("lines") or ())
+        else m
+        for n, m in zip(names, made)
+    ]
     if all(made):
         return made[0]
     # Or a decision on the contract it names: the route is the boundary.
@@ -1318,7 +1332,8 @@ def refusals(reply):
                     text += f" (send the part before the brackets, e.g. {picks[0].split(' (')[0]})"
             else:
                 text = str(item)
-            out.append(f"REFUSED  {text}")
+            if f"REFUSED  {text}" not in out:
+                out.append(f"REFUSED  {text}")
     return out
 
 
@@ -1515,7 +1530,9 @@ async def render(
         for name, made in shown[:8]:
             reason = (made.get("reason") or "")[:100]
             out.append(
-                f"  {name}: {made['verdict']}" + (f" ({reason})" if reason else "")
+                f"  {name}: "
+                + ("no change needed" if made["verdict"] == "not_same" else made["verdict"])
+                + (f" ({reason})" if reason else "")
             )
         if len(shown) > 8:
             out.append(f"  +{len(shown) - 8} more")
