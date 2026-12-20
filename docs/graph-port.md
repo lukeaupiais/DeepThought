@@ -6724,7 +6724,14 @@ which only client requests are read:
   `mux.Handle("GET", pattern, h)` on its own ServeMux), and files
   protoc-gen-connect-go generates are not read for routes: their
   `mux.Handle("/pkg.Service/Method", ...)` serve the RPC, which the gRPC
-  contract already stands for. Gin, Echo, chi
+  contract already stands for. On a `net/http` ServeMux the handler is the
+  module function the type checker says the handler argument runs: the one
+  it names, the one a factory call there returns, or the one function an
+  adapter or middleware call is given as a value
+  (`ToHTTPHandler(deps, api.HandleListTags, mws...)`,
+  `s.requireAuth(s.handleInit)`); go-shiori/shiori's routes went from 0 to
+  47 of 49 with a handler, coollabsio/jean's authenticated routes from none
+  to all. Gin, Echo, chi
   and Fiber routes (rules `gin-route`, `echo-route`, `chi-route`,
   `fiber-route`) come from the Go type checker (`service_contracts/routes/go_routes.py`
   over gofacts): a route is a call whose receiver go/types types as one of

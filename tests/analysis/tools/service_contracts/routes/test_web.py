@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from go_stubs import needs_go
 from typescript_ready import needs_typescript
 
 from deepthought.analysis.engine.write_coordinator import (
@@ -485,3 +486,51 @@ class ImportCommentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GO_MUX_MODULE = {
+    "go.mod": "module example.com/app\n\ngo 1.22\n",
+    "api/tags.go": (
+        "package api\n\n"
+        'import "net/http"\n\n'
+        "func ListTags(w http.ResponseWriter, r *http.Request) {}\n"
+    ),
+    "server.go": (
+        "package main\n\n"
+        "import (\n"
+        '\t"net/http"\n\n'
+        '\t"example.com/app/api"\n'
+        ")\n\n"
+        "type Checks interface{ Allow(*http.Request) bool }\n\n"
+        "func adapt(checks []Checks, h http.HandlerFunc) http.HandlerFunc {\n"
+        "\treturn func(w http.ResponseWriter, r *http.Request) { h(w, r) }\n"
+        "}\n\n"
+        "func health(w http.ResponseWriter, r *http.Request) {}\n\n"
+        "func main() {\n"
+        "\tvar checks []Checks\n"
+        "\tmux := http.NewServeMux()\n"
+        '\tmux.HandleFunc("GET /api/tags", adapt(checks, api.ListTags))\n'
+        '\tmux.HandleFunc("GET /health", health)\n'
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+class GoMuxAdapterTests(unittest.TestCase):
+    """A net/http route registered through an adapter call runs the module
+    function the adapter is given, as the type checker says."""
+
+    def test_wrapped_handlers_are_the_route_handlers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write(root, GO_MUX_MODULE)
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+            result, routes = tool.last_facts[0], tool.last_facts[1]
+        names = {d.id: d.symbol for d in result.definitions}
+        self.assertEqual(
+            {(r.path, names.get(r.handler_id)) for r in routes},
+            {("/api/tags", "ListTags"), ("/health", "health")},
+        )
