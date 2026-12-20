@@ -1220,6 +1220,7 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
         if len(shown) > 8:
             out.append(f"  +{len(shown) - 8} more")
     out.extend(checked)
+    out += await untouched(service, plan.get("about_ids") or {}, step_nodes)
     open_ = (
         len(blocking)
         + len(same)
@@ -1261,6 +1262,39 @@ _STEP_REACH = (
 # Ops whose step rewrites the code it targets, header included: an entry
 # point above such code has a step on its way. A rename keeps the code.
 _CODE_OPS = ("change_behaviour", "change_signature", "remove", "replace", "move")
+
+
+# Subjects a step is on: a step's code is the subject, inside it, holds
+# it, or reads, writes or calls it directly.
+_TOUCHED = (
+    "UNWIND $subjects AS a MATCH (x) WHERE elementId(x) = a "
+    "MATCH (s) WHERE elementId(s) IN $steps "
+    "AND (s = x OR (x)-[:CONTAINS]->(s) OR (s)-[:CONTAINS]->(x) "
+    "OR (s)-[:READS|WRITES|CALLS|READS_FIELD|WRITES_FIELD|USES_TYPE]->(x) "
+    "OR (s)-[:READS|WRITES|CALLS|READS_FIELD|WRITES_FIELD]->()<-[:CONTAINS]-(x)) "
+    "RETURN DISTINCT a"
+)
+
+
+async def untouched(service, about_ids, step_nodes):
+    """The names the goal is about that no step is on yet, as a fact."""
+    nodes = sorted({i for ids, _ in step_nodes.values() for i in ids})
+    named = {n: ids for n, ids in about_ids.items() if ids}
+    if not named:
+        return []
+    every = sorted({i for ids in named.values() for i in ids})
+    hit = (
+        {r["a"] for r in await _read(service, _TOUCHED, subjects=every, steps=nodes)}
+        if nodes
+        else set()
+    )
+    left = [n for n, ids in named.items() if not hit & set(ids)]
+    if not left:
+        return []
+    return [
+        "",
+        f"GOAL NAMES NO STEP IS ON  {len(left)} of {len(named)}: " + ", ".join(left),
+    ]
 
 
 async def goal_check(
