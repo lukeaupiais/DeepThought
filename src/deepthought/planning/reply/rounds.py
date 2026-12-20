@@ -1191,6 +1191,16 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
             ]
             + [f"  {b}" for b in bounds]
         )
+    settled = []
+    checked = await goal_check(
+        service,
+        plan.get("about") or (),
+        step_nodes,
+        steps,
+        answered=answered,
+        settled=settled,
+    )
+    answered_bounds += settled
     if decided or answered_bounds:
         shown = [
             (fmt.short_name(place.name) or place.name, made) for place, made in decided
@@ -1209,7 +1219,6 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
             )
         if len(shown) > 8:
             out.append(f"  +{len(shown) - 8} more")
-    checked = await goal_check(service, plan.get("about") or (), step_nodes, steps)
     out.extend(checked)
     open_ = (
         len(blocking)
@@ -1254,12 +1263,18 @@ _STEP_REACH = (
 _CODE_OPS = ("change_behaviour", "change_signature", "remove", "replace", "move")
 
 
-async def goal_check(service, about, step_nodes, steps):
+async def goal_check(
+    service, about, step_nodes, steps, answered=None, settled=None, names=None
+):
     """Lines walking the plan against the goal: the entry points reading or
     writing the goal's data with no step on their way, and, when no step
     yet changes any code using that data (only its shape), the places
     handing it out where a rule could go. Empty when every entry point
-    passes a step."""
+    passes a step. An entry point decided by name (``answered``: the route
+    or the code under it) is left out and added to ``settled`` as
+    ``(name, decision)``; ``names`` collects every name the lines print,
+    so a decision can name them."""
+    answered = answered or {}
     if not about:
         return []
     users = [
@@ -1288,15 +1303,28 @@ async def goal_check(service, about, step_nodes, steps):
     )
     on_way = set()
     step_entries = await entries(service, behaviour) if behaviour else {}
-    for names in step_entries.values():
-        on_way |= set(names)
+    for routes in step_entries.values():
+        on_way |= set(routes)
     out, shown = [], set()
     for title, prefix in (("reading", "READS"), ("writing", "WRITES")):
         mine = set()
         for u in users:
             if u["rel"].startswith(prefix):
                 mine |= set(serving.get(u["id"]) or ())
-        left = sorted(mine - on_way - shown)
+        left = []
+        for e in sorted(mine - on_way - shown):
+            under = _under(e, users, serving, prefix)
+            if names is not None:
+                names.update([e, *under])
+            made = answered.get(e) or next(
+                (answered[n] for n in under if answered.get(n)), None
+            )
+            if made:
+                if settled is not None:
+                    settled.append((e, made))
+                shown.add(e)
+                continue
+            left.append(e)
         shown |= set(left)
         if left:
             out.append(
@@ -1323,16 +1351,21 @@ async def goal_check(service, about, step_nodes, steps):
     return head + out
 
 
-def _by(entry, users, serving, prefix):
-    """An entry point with the code under it that uses the data:
-    ``GET /api/articles (filter_articles)``."""
-    names = sorted(
+def _under(entry, users, serving, prefix):
+    """The short names of the code under an entry point that uses the data."""
+    return sorted(
         {
             fmt.short_name(u["name"]) or u["name"]
             for u in users
             if u["rel"].startswith(prefix) and entry in (serving.get(u["id"]) or ())
         }
     )
+
+
+def _by(entry, users, serving, prefix):
+    """An entry point with the code under it that uses the data:
+    ``GET /api/articles (filter_articles)``."""
+    names = _under(entry, users, serving, prefix)
     if not names or len(names) > 2:
         return entry
     return f"{entry} ({', '.join(names)})"

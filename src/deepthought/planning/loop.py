@@ -4378,6 +4378,14 @@ def _line_paths(line):
     return {re.sub(r":\d+(?:[-,]\d+)*$", "", p) for p in paths if p}
 
 
+def _at_line(step, x):
+    """Whether a step's ``file:line`` target is the place ``x``."""
+    path, _, line = str(step.get("target") or "").rpartition(":")
+    return bool(
+        line.isdigit() and _same_file(path, x.get("file")) and int(line) == x.get("line")
+    )
+
+
 def _same_file(a, b):
     return a == b or a.endswith("/" + b) or b.endswith("/" + a)
 
@@ -5596,6 +5604,17 @@ async def _boundary_names(record):
         head = line.split(":", 1)[0].strip()
         if len(names) > 1:
             out.setdefault(head.lower(), names)
+    # The entry points NO STEP ON THE WAY names, and the code under them.
+    printed = set()
+    await rounds.goal_check(
+        record["service"],
+        record.get("about") or (),
+        _step_nodes(record),
+        _steps(record),
+        names=printed,
+    )
+    for name in printed:
+        out.setdefault(name.lower(), [name])
     return out
 
 
@@ -5741,6 +5760,29 @@ def _new_member_steps(c, edit, answer):
         kept = {k: v for k, v in edit.items() if k != "id"}
         out.insert(0, {**kept, "parts": rest})
     return out
+
+
+_FILE_THERE = (
+    "MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot}) "
+    "WHERE f.path = $path OR f.path ENDS WITH '/' + $path "
+    "RETURN count(f) AS n"
+)
+
+
+async def _new_file(record, target):
+    """Whether ``target`` is a file path (a folder and a file name) that
+    no file in the snapshot has: a file a step creates."""
+    target = str(target or "").strip()
+    if not re.fullmatch(r"[\w.@-]+(/[\w.@-]+)+\.\w+", target):
+        return False
+    rows = await rounds._read(
+        record["service"],
+        _FILE_THERE,
+        repo=record["repo_url"],
+        snapshot=record["snapshot_id"],
+        path=target,
+    )
+    return not (rows and rows[0]["n"])
 
 
 _ADD_NEEDS_USES = (
@@ -6792,6 +6834,13 @@ async def _edit_plan(
             await ov.annotate(
                 service, c, earlier + added, record["repo_url"], record["snapshot_id"]
             )
+            if c["op"] == "add" and await _new_file(record, c.get("target")):
+                # New code in a file that does not exist yet: the file is
+                # where it goes, not a place it is added to.
+                path = c.pop("target")
+                c["note"] = f"in new file {path}" + (
+                    f": {c['note']}" if c.get("note") else ""
+                )
             if c["op"] == "add" and "uses" not in c:
                 # New code that does what existing code already does
                 # elsewhere leaves the old way behind: what it will use
@@ -7187,6 +7236,7 @@ async def _edit_plan(
             if refused:
                 _tried(record, "refused_unchecked")
                 return {"plan": plan, "not_decided": refused}
+        as_covered = False
         if verdict == "not_same":
             # Only a place no link ties to the change (one doing the same
             # work) can be ruled out on the agent's word, and only with why.
@@ -7203,7 +7253,7 @@ async def _edit_plan(
                 and (reason or "").strip()
                 and not any(before[a]["kind"] in _MUST for a in linked)
             ):
-                verdict, linked = "covered", []
+                verdict, linked, as_covered = "covered", [], True
             if linked or not (reason or "").strip():
                 return {
                     "plan": plan,
@@ -7264,6 +7314,11 @@ async def _edit_plan(
                 {fmt.short_name(before[a]["place"].name) or before[a]["place"].name for a in anchors}
             )
             out["recorded"] = [_recorded_line(names, verdict, covered_by, reason)]
+            if as_covered:
+                out["recorded"][0] += (
+                    " (sent as not_same; the change reaches these and they need "
+                    "no edit of their own, so they count as covered)"
+                )
             if boundary:
                 out["recorded"].append(
                     _recorded_line(boundary, verdict, covered_by, reason)
@@ -8627,6 +8682,8 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
             and any(m.startswith(n + ".") for m in listed.get(x["file"], ()))
         )
 
+    said = []
+
     def block(groups):
         out = []
         for (file, why), xs in sorted(groups.items(), key=lambda kv: kv[0]):
@@ -8638,6 +8695,7 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
                 if not n or n in seen or owner_only(x):
                     continue
                 seen.add(n)
+                said.append(x)
                 names.append(f"`{n}` ({x['line']})" if x.get("line") else f"`{n}`")
             if names:
                 out.append(f"- `{file}`: " + ", ".join(names) + f": {why}")
@@ -8647,14 +8705,26 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
     done = block(changes)
     # Steps that add code no place holds yet (a migration, a new file): the
     # step's own line says what it adds.
-    held = {sid for x in rows for sid in x.get("steps") or ()}
+    # Every step is said: one no listed change is the target of says
+    # itself (an added field, a migration, code the graph holds no line of).
+    held = {
+        sid
+        for x in said
+        for sid in x.get("steps") or ()
+        if _step_names(steps.get(sid) or {}, x) or _at_line(steps.get(sid) or {}, x)
+    }
     for sid in sorted(steps, key=_step_order):
         step = steps[sid]
-        if step.get("op") != "add" or sid in held:
+        if sid in held:
             continue
-        what = " ".join(str(step.get(k) or "") for k in ("kind", "name")).strip()
         note = str(step.get("note") or step.get("why") or "").strip()
-        done.append(f"- add {what or sid}" + (f": {note}" if note else ""))
+        target = str(step.get("target") or "").rpartition("::")[2]
+        if step.get("op") == "add":
+            what = " ".join(str(step.get(k) or "") for k in ("kind", "name")).strip()
+            head = f"add {what or sid}" + (f" to `{target}`" if target else "")
+        else:
+            head = f"`{target or sid}`: {str(step.get('op') or 'change').replace('_', ' ')}"
+        done.append(f"- {head}" + (f": {note}" if note else ""))
     if done:
         parts.append("## Changes\n" + "\n".join(done))
     left = block(open_)
