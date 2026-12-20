@@ -106,6 +106,7 @@ from .tables import (
     migration_set,
     replay_foreign_keys,
     replay_tables,
+    parallel_migration_folders,
     extract_entity_manager,
     extract_go_sql,
     go_row_scans,
@@ -2337,12 +2338,16 @@ class DataContractTool(AnalysisTool):
             its migration set (``folder`` when given)."""
             keys, unparsed = extract_foreign_keys(path, content)
             changes, changes_unparsed = changes_of[path]
-            migration_sets[folder or migration_set(path)].append((path, keys, changes))
+            migration_sets[folder or migration_set(path, parallel)].append(
+                (path, keys, changes)
+            )
             foreign_keys_unparsed.extend(
                 (path, line) for line in sorted({*unparsed, *changes_unparsed})
             )
 
-        for path in _sql_files(root, include, exclude):
+        sql_paths = list(_sql_files(root, include, exclude))
+        parallel = parallel_migration_folders(sql_paths)
+        for path in sql_paths:
             content = (root / path).read_bytes()
             digests[path] = sha256(content).hexdigest()
             found = extract_ddl(path, content)
@@ -2360,7 +2365,7 @@ class DataContractTool(AnalysisTool):
                 column_changes, alters_unparsed = extract_column_changes(path, content)
                 folder = posixpath.dirname(path)
                 drizzle = (root / folder / "meta" / "_journal.json").is_file()
-                key = folder if drizzle else migration_set(path)
+                key = folder if drizzle else migration_set(path, parallel)
                 table_sets[key].append(
                     (path, found, changes_of[path][0] + column_changes)
                 )
