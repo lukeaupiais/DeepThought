@@ -3188,6 +3188,26 @@ class SaAccess:
     keys: tuple = ()
     # The name is imported into the file or assigned a Table there.
     bound: bool = False
+    # The loader options of the chain (``options(joinedload(A.b))``): one
+    # path per option, each step (written class or None for a string
+    # attribute, attribute name, whether that step is loaded).
+    loads: tuple = ()
+    # The chain returns objects of the class (not a count, column values,
+    # or a write), whose eager relationships load with them.
+    rows: bool = False
+
+
+@dataclass(frozen=True)
+class SaRelation:
+    """A ``relationship()`` (or SQLModel ``Relationship()``) attribute of a
+    class body: the related class's name as written (its argument, else the
+    class its annotation names), and the ``lazy`` loading it sets."""
+
+    name: str
+    target: str | None
+    lazy: str | None
+    line: int
+    column: int
 
 
 @dataclass(frozen=True)
@@ -3224,6 +3244,7 @@ class SaClass:
     tablename: str | None
     fields: tuple = ()
     init: bool = False  # the class defines __init__
+    relations: tuple = ()
 
 
 SQLMODEL_BASE = "sqlmodel.SQLModel"
@@ -3483,6 +3504,178 @@ def _sa_chain_keys(node, writes, how, content):
     return tuple(keys)
 
 
+# Loader options that load the attribute they name with the query's rows.
+_SA_LOADERS = frozenset(
+    {"joinedload", "selectinload", "subqueryload", "immediateload", "contains_eager"}
+)
+# Query methods whose result holds no mapped objects.
+_SA_NO_ENTITIES = frozenset(
+    {"count", "exists", "with_entities", "values", "value", "delete", "update"}
+)
+# lazy= settings that load a relationship whenever its parent is loaded.
+SA_EAGER_LAZY = frozenset({"joined", "selectin", "subquery", "immediate"})
+_SA_RELATIONSHIPS = frozenset({"relationship", "Relationship", "relation"})
+# The last class name of an annotation (``Mapped[List["Address"]]``).
+_SA_ANNOTATED_CLASS = re.compile(r"(\w+)['\"]?\s*\]*\s*(?:\|\s*None\s*\]*)?$")
+
+
+def _sa_relations(body, content):
+    """The SaRelations of a class body."""
+    found = []
+    for statement in body.named_children if body is not None else ():
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        node = statement.named_children[0]
+        if node.type != "assignment":
+            continue
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if left is None or left.type != "identifier" or right is None:
+            continue
+        if right.type != "call":
+            continue
+        function = right.child_by_field_name("function")
+        last = function
+        if function is not None and function.type == "attribute":
+            last = function.child_by_field_name("attribute")
+        if last is None or _text(last, content) not in _SA_RELATIONSHIPS:
+            continue
+        arguments = right.child_by_field_name("arguments")
+        first = next(
+            (
+                c
+                for c in (arguments.named_children if arguments is not None else ())
+                if c.type not in ("keyword_argument", "comment")
+            ),
+            None,
+        )
+        target = None
+        if first is not None and first.type == "string":
+            target = (_string(first, content) or "").rpartition(".")[2] or None
+        elif first is not None and first.type in ("identifier", "attribute"):
+            target = _text(first, content).rpartition(".")[2]
+        annotation = node.child_by_field_name("type")
+        if target is None and annotation is not None:
+            matched = _SA_ANNOTATED_CLASS.search(_text(annotation, content))
+            target = matched[1] if matched else None
+        keywords = _keyword_arguments(right, content)
+        lazy = _string(keywords.get("lazy"), content)
+        extra = keywords.get("sa_relationship_kwargs")
+        if lazy is None and extra is not None and extra.type == "dictionary":
+            for pair in extra.named_children:
+                key = pair.child_by_field_name("key") if pair.type == "pair" else None
+                if key is not None and _string(key, content) == "lazy":
+                    lazy = _string(pair.child_by_field_name("value"), content)
+        found.append(
+            SaRelation(
+                _text(left, content),
+                target,
+                lazy,
+                left.start_point.row + 1,
+                left.start_point.column,
+            )
+        )
+    return tuple(found)
+
+
+def _sa_chain_loads(node, content):
+    """The loader option paths of the chain after ``node`` (SaAccess.loads);
+    None when the chain returns no mapped objects."""
+
+    def paths(option):
+        """The paths an option gives: one, or with ``.options(...)``
+        on a loader, one per inner option under it."""
+        function = (
+            option.child_by_field_name("function") if option.type == "call" else None
+        )
+        if (
+            function is not None
+            and function.type == "attribute"
+            and _text(function.child_by_field_name("attribute"), content) == "options"
+        ):
+            base = path(function.child_by_field_name("object"))
+            if not base:
+                return []
+            arguments = option.child_by_field_name("arguments")
+            found = [base]
+            for inner in arguments.named_children if arguments else ():
+                found.extend((*base, *more) for more in paths(inner))
+            return found
+        found = path(option)
+        return [found] if found else []
+
+    def path(option):
+        steps = []
+        while option is not None and option.type == "call":
+            function = option.child_by_field_name("function")
+            if function is None:
+                return ()
+            name = function
+            inner = None
+            if function.type == "attribute":
+                name = function.child_by_field_name("attribute")
+                held = function.child_by_field_name("object")
+                inner = held if held is not None and held.type == "call" else None
+            loader = _text(name, content)
+            if loader not in _SA_LOADERS and loader != "defaultload":
+                return ()
+            arguments = option.child_by_field_name("arguments")
+            first = next(
+                (
+                    c
+                    for c in (arguments.named_children if arguments else ())
+                    if c.type not in ("keyword_argument", "comment")
+                ),
+                None,
+            )
+            if first is not None and first.type == "attribute":
+                owner = first.child_by_field_name("object")
+                steps.append(
+                    (
+                        _text(owner, content).rpartition(".")[2],
+                        _text(first.child_by_field_name("attribute"), content),
+                        loader in _SA_LOADERS,
+                    )
+                )
+            elif (
+                first is not None and first.type == "string" and _string(first, content)
+            ):
+                for part in _string(first, content).split("."):
+                    steps.append((None, part, loader in _SA_LOADERS))
+            else:
+                return ()
+            option = inner
+        return tuple(reversed(steps))
+
+    loads = []
+    current = node
+    while True:
+        parent = current.parent
+        if (
+            parent is None
+            or parent.type != "attribute"
+            or parent.child_by_field_name("object") != current
+        ):
+            break
+        call = parent.parent
+        if (
+            call is None
+            or call.type != "call"
+            or call.child_by_field_name("function") != parent
+        ):
+            break
+        method = _text(parent.child_by_field_name("attribute"), content)
+        if method in _SA_NO_ENTITIES:
+            # The chain returns no mapped objects to load relationships of.
+            return None
+        if method == "options":
+            arguments = call.child_by_field_name("arguments")
+            for option in arguments.named_children if arguments else ():
+                loads.extend(paths(option))
+        current = call
+    return tuple(loads)
+
+
 def _from_sqlalchemy(origin):
     return origin is not None and any(
         origin == p or origin.startswith(p + ".") for p in _SQLALCHEMY
@@ -3587,6 +3780,7 @@ def extract_sqlalchemy(tree, content, file, definitions):
                         == "__init__"
                         for c in node.child_by_field_name("body").named_children
                     ),
+                    _sa_relations(node.child_by_field_name("body"), content),
                 )
             )
         if importing and definition is not None and name:
@@ -3601,7 +3795,10 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 )
             )
 
-    def access(node, model, writes, how, method=None, keys=False, written=None):
+    def access(
+        node, model, writes, how, method=None, keys=False, written=None, rows=True
+    ):
+        loads = _sa_chain_loads(node, content) if rows and not writes else None
         accesses.append(
             SaAccess(
                 file,
@@ -3623,6 +3820,8 @@ def extract_sqlalchemy(tree, content, file, definitions):
                     else ("", 0, 0)
                 ),
                 _sa_chain_keys(node, writes, how, content) if keys else (),
+                False,
+                *(((), False) if loads is None else (loads, True)),
             )
         )
 
@@ -3737,6 +3936,7 @@ def extract_sqlalchemy(tree, content, file, definitions):
         else:
             continue
         for argument in considered:
+            written_whole = argument.type == "identifier"
             while argument.type == "attribute":
                 held = argument.child_by_field_name("object")
                 if held.type == "identifier" and _text(held, content) in (
@@ -3759,8 +3959,16 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 argument = held
             if argument is not None and argument.type == "identifier":
                 # Keys are read for a chain on one class: filter_by names
-                # the last entity, so several are ambiguous.
-                access(node, argument, writes, how, keys=len(considered) == 1)
+                # the last entity, so several are ambiguous. Only a class
+                # named whole returns its objects (select(User.id) does not).
+                access(
+                    node,
+                    argument,
+                    writes,
+                    how,
+                    keys=len(considered) == 1,
+                    rows=written_whole,
+                )
     bound = set(imports) | {t.variable for t in tables if t.variable}
     accesses = [replace(a, bound=a.model in bound) for a in accesses]
     return mappings, tables, accesses, classes

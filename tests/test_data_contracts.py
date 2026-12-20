@@ -1523,8 +1523,72 @@ SQLALCHEMY_CORE = {
 }
 
 
+SQLALCHEMY_RELATIONS = {
+    "pyproject.toml": '[project]\nname = "app"\n',
+    "app/models.py": "from typing import List\n"
+    "from sqlalchemy import ForeignKey\n"
+    "from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship\n"
+    "class Base(DeclarativeBase):\n"
+    "    pass\n"
+    "class User(Base):\n"
+    '    __tablename__ = "users"\n'
+    "    id: Mapped[int] = mapped_column(primary_key=True)\n"
+    '    addresses: Mapped[List["Address"]] = relationship(lazy="selectin")\n'
+    "class Address(Base):\n"
+    '    __tablename__ = "addresses"\n'
+    "    id: Mapped[int] = mapped_column(primary_key=True)\n"
+    '    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))\n'
+    '    user = relationship("User")\n',
+    "app/service.py": "from sqlalchemy import select\n"
+    "from sqlalchemy.orm import joinedload, selectinload\n"
+    "from .models import User, Address\n"
+    "def users(session):\n"
+    "    return session.query(User).all()\n"
+    "def addresses():\n"
+    "    return select(Address).options(joinedload(Address.user))\n"
+    "def named(session):\n"
+    '    return session.query(Address).options(selectinload("user")).all()\n'
+    "def plain(session):\n"
+    "    return session.query(Address).all()\n"
+    "def counted(session):\n"
+    "    return session.query(User).count()\n"
+    "def ids():\n"
+    "    return select(User.id)\n",
+}
+
+
 @unittest.skipUnless(PYTHON, "Provision the python grammar")
 class SqlAlchemyTests(unittest.TestCase):
+    def test_relationship_loads_read_the_related_table(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, SQLALCHEMY_RELATIONS)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        # A user's addresses load with every user (lazy="selectin"); an
+        # option loads an address's user, and with it the user's addresses.
+        # A count or a column select returns no users to load them for.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].rsplit("::", 1)[1],
+                    r.properties["relation"],
+                    r.properties["eager"],
+                )
+                for r in output.relationships
+                if r.properties.get("rule_id")
+                == "data-contracts.sqlalchemy-relation-load"
+            ),
+            [
+                ("addresses", "addresses", "user.addresses", True),
+                ("addresses", "users", "user", False),
+                ("named", "addresses", "user.addresses", True),
+                ("named", "users", "user", False),
+                ("users", "addresses", "addresses", True),
+            ],
+        )
+
     def core(self, with_index):
         with tempfile.TemporaryDirectory() as directory:
             write(directory, SQLALCHEMY_CORE)

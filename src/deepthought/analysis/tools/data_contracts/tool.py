@@ -158,6 +158,7 @@ from .tables import (
     SESSION_METHOD_SYMBOL,
     annotated_classes,
     sqlmodel_default_mappings,
+    SA_EAGER_LAZY,
     extract_typeorm,
     extract_typeorm_calls,
     typeorm_builder,
@@ -836,6 +837,23 @@ SA_STATEMENT_RULE = register_rule(
     )
 )
 
+SA_RELATION_LOAD_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.sqlalchemy-relation-load",
+        "pattern_matched",
+        "A reading query or statement on a mapped class, linked as by the "
+        "SQLAlchemy query rules, also reads the table of each relationship "
+        "it loads, as SQLAlchemy documents: those its class's relationship() "
+        "(or SQLModel Relationship()) sets to load eagerly (lazy='joined', "
+        "'selectin', 'subquery' or 'immediate'), those its options() name "
+        "with joinedload, selectinload, subqueryload, immediateload or "
+        "contains_eager (a chained option, or a dotted string, following a "
+        "relationship of a relationship), and the eager relationships of "
+        "each class so loaded. The related class is the one mapped class "
+        "with the name the relationship's argument, else its annotation, "
+        "gives.",
+    )
+)
 SA_GENERIC_RULE = register_rule(
     EvidenceRule(
         "data-contracts.sqlalchemy-generic-binding",
@@ -3690,6 +3708,72 @@ class DataContractTool(AnalysisTool):
                 return next(iter(found)), False
             return None
 
+        sa_class_of = {c.model_id: c for c in sa_classes}
+        sa_classes_named = defaultdict(list)
+        for c in sa_classes:
+            if c.model_id in sa_by_model:
+                sa_classes_named[c.name].append(c)
+
+        def sa_named(name):
+            found = sa_classes_named.get(name, ())
+            return found[0] if len(found) == 1 else None
+
+        def sa_relation_loads(access, cls):
+            """Link the tables of the relationships a read of ``cls``
+            loads (SA_RELATION_LOAD_RULE)."""
+            if cls is None or not access.rows:
+                return
+            found = {}
+
+            def eager(path, at, depth):
+                for relation in at.relations:
+                    if relation.lazy not in SA_EAGER_LAZY or depth > 6:
+                        continue
+                    related = sa_named(relation.target) if relation.target else None
+                    walked = (*path, relation.name)
+                    if related is None or walked in found:
+                        continue
+                    found[walked] = (related, True)
+                    eager(walked, related, depth + 1)
+
+            eager((), cls, 0)
+            for steps in access.loads:
+                at, walked = cls, ()
+                for owner, name, loaded in steps:
+                    if owner is not None:
+                        at = sa_named(owner)
+                        if at is None:
+                            break
+                    relation = next((r for r in at.relations if r.name == name), None)
+                    related = (
+                        sa_named(relation.target)
+                        if relation is not None and relation.target
+                        else None
+                    )
+                    if related is None:
+                        break
+                    walked = (*walked, name)
+                    if loaded and walked not in found:
+                        found[walked] = (related, False)
+                        eager(walked, related, 1)
+                    at = related
+            for walked, (related, is_eager) in sorted(found.items()):
+                sa_counts["relation_loads"] = sa_counts.get("relation_loads", 0) + 1
+                link(
+                    "READS",
+                    code(access.file, access.caller_id),
+                    sa_by_model[related.model_id],
+                    SA_RELATION_LOAD_RULE,
+                    {
+                        "model": access.model,
+                        "line": access.model_line,
+                        "column": access.model_column,
+                        "relation": ".".join(walked),
+                        "eager": is_eager,
+                        "loaded_with": sa_by_model[cls.model_id],
+                    },
+                )
+
         for access in sa_accesses:
             if access.model.startswith(("self.", "cls.")):
                 # A held model: the SQLAlchemy plugin's generic_models reads it.
@@ -3788,7 +3872,9 @@ class DataContractTool(AnalysisTool):
                 sa_counts["linked_scip"] += 1
                 model_ids = {d.id for d in declared if d.id in sa_by_model}
                 if len(model_ids) == 1:
-                    sa_keys(access.file, access.keys, model_ids.pop(), access.how)
+                    model_id = model_ids.pop()
+                    sa_keys(access.file, access.keys, model_id, access.how)
+                    sa_relation_loads(access, sa_class_of.get(model_id))
                 tool, receipt = references.tool(access.file)
                 link(
                     "WRITES" if access.writes else "READS",
@@ -3809,6 +3895,7 @@ class DataContractTool(AnalysisTool):
                 sa_counts["not_a_mapped_class"] += 1
                 continue
             sa_counts["linked"] += 1
+            sa_relation_loads(access, sa_named(access.model))
             link(
                 "WRITES" if access.writes else "READS",
                 code(access.file, access.caller_id),
