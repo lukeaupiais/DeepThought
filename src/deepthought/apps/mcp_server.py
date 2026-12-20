@@ -433,18 +433,18 @@ def create_server(instructions=None):
         group: str | None = None,
         failure: bool | None = None,
         guard: str | list[str] | None = None,
-    ) -> dict:
+    ) -> dict | str:
         """Every place a change or a failure reaches, across files and services.
 
         ``subject``: a qualified name, ``file:line``, a file, a contract
         (``GET /api/x``, a gRPC method, a table) or a shared resource (a
         datastore, a message destination, a configuration key, a deployed
         service by name). The reply says in one sentence what it reaches,
-        then lists every place, one line per file, with what happens at
-        the first places of each component; ``completeness`` says whether
-        a text search would find more.
+        then the code using it directly (by file), the entry points where
+        users meet it, and the rest counted per component.
 
-        - ``group`` (a component, ``tests`` or ``mocks``): all of one group.
+        - ``group`` (a component, ``tests``, ``mocks`` or ``unlinked``):
+          all of one group.
         - ``failure=true``: walk it as a failure; callers that handle the
           error stop the walk.
         - ``guard`` (an access, tenancy or feature check, or several): only
@@ -456,7 +456,7 @@ def create_server(instructions=None):
         from ``editPlan(plan, about=[name])``: the direct users and the
         entry points above them, a few lines per name.
         """
-        return await ctx.request_context.lifespan_context.get_blast_radius(
+        answer = await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
             repository_id,
             snapshot_id=snapshot_id,
@@ -465,6 +465,9 @@ def create_server(instructions=None):
             failure=failure,
             guard=guard,
         )
+        if isinstance(answer, dict) and answer.get("rings") and not guard:
+            return answer["says"] + "\n\n" + answer["rings"]
+        return answer
 
     _held = reply_limit.Held()
 
@@ -545,18 +548,15 @@ def create_server(instructions=None):
           ``add`` (with ``kind``, ``name`` and ``uses``: existing code it
           calls, [] for none). ``steps=[...]`` adds several;
           ``replaces`` (step ids) rewords earlier steps.
-        - ``decide=[{"places": [...], "verdict": "change" | "covered" |
-          "not_same", "reason": ..., "covered_by": step id}]`` answers
-          what a reply asks, by the id or name it prints: ``change`` (it
-          changes too), ``covered`` (step ``covered_by`` takes care of
-          it), ``not_same`` (a same-job place this change does not
-          belong in, or a DECIDE line left as it is).
+        - ``decide=[{"places": [...], "reason": ...}]``: what you decide
+          about lines a reply printed, by the name it prints, in your own
+          words. It is recorded beside the graph's fact.
         - ``remove_step`` (step ids) or ``revert`` (a commit id).
         - ``about=[names]`` alone: the same picture for more names, any
           time; the plan is unchanged.
 
-        Each reply lists only what is new or still open. When nothing is
-        open, ``checkPlan(report=true)`` gives the plan to hand on.
+        Each reply covers what that call changed. ``checkPlan`` shows the
+        whole plan; ``checkPlan(report=true)`` is the plan to hand on.
         """
         if intent and not plan and not op and not steps and (target or targets):
             # Opening with the code the change is about: that is what the
@@ -668,11 +668,16 @@ def create_server(instructions=None):
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
+        if report and not (diff or answer or parts or full):
+            # The report is the hand-off: the plan as it stands, a screen.
+            return await plan_loop.report_text(
+                ctx.request_context.lifespan_context, plan
+            )
         if not (report or diff or answer or parts or full):
             # Between steps a check is one more round: the plan as it
             # stands, in piles.
             return await plan_loop.round_text(
-                ctx.request_context.lifespan_context, plan, reply
+                ctx.request_context.lifespan_context, plan, reply, whole=True
             )
         # A check gives the plan as it is now: lines held from an earlier
         # reply for a part it gives whole are out of date.

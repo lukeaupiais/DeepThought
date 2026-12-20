@@ -489,9 +489,11 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             places = await call(
                                 "getBlastRadius", subject=edge["target_qname"]
                             )
-                            # Nothing depends on it: no place to list.
-                            self.assertTrue(places["says"].startswith("Changing "))
-                            self.assertEqual(places["by_component"], [])
+                            # Nothing depends on it: no place to list. The
+                            # answer is text, a screen long.
+                            text = places.get("result", places)
+                            self.assertTrue(text.startswith("Changing "), text)
+                            self.assertIn("NEAR  0 place(s)", text)
                             listed = await session.call_tool(
                                 "listSnapshots", {"repository_id": self.repo}
                             )

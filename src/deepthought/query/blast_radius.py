@@ -6220,6 +6220,13 @@ def _places(
                 + [p.line_text() for p in sorted(further, key=_order)]
             ),
         }
+    if group == "unlinked":
+        found = completeness.get("look_here") or []
+        return {
+            "says": f"{len(found)} line(s) name {subject_words} with no link "
+            "the graph holds.",
+            "unlinked": found,
+        }
     if group == "mocks":
         return {
             "says": f"{fmt.counted(noise)} in mocks and fakes reach {subject_words}.",
@@ -6388,7 +6395,144 @@ def _places(
         "paste": paste,
         **{k: v for k, v in answer.items() if k != "says"},
     }
+    answer["rings"] = _rings(
+        subject, root, places, tests, noise, entries, nodes, answer, failure
+    )
     return json.loads(json.dumps(answer))
+
+
+_NEAR_FILES = 8
+
+
+def _fold_routes(routes, most=4):
+    """Routes as a developer says them: ``9 under /api/articles`` for a
+    prefix many share (its first two path parts), the rest by name."""
+    def prefix_of(route, parts):
+        path = route.split(" ", 1)[1]
+        return "/" + "/".join([x for x in path.split("/") if x][:parts])
+
+    by_prefix = {}
+    for r in sorted(routes):
+        by_prefix.setdefault(prefix_of(r, 2), []).append(r)
+    # A prefix most routes share says little: it is split one part deeper.
+    for prefix, members in list(by_prefix.items()):
+        if len(members) > 4 and len(members) * 2 > len(routes):
+            del by_prefix[prefix]
+            for r in members:
+                by_prefix.setdefault(prefix_of(r, 3), []).append(r)
+    parts = []
+    for prefix, members in sorted(by_prefix.items(), key=lambda kv: -len(kv[1])):
+        parts.append(
+            f"{len(members)} under {prefix}" if len(members) > 2 else ", ".join(members)
+        )
+    return ", ".join(parts[:most]) + (
+        f" +{len(parts) - most} more" if len(parts) > most else ""
+    )
+
+
+def _rings(subject, root, places, tests, noise, entries, nodes, answer, failure):
+    """The answer the way a developer walks out from a change, a screen
+    long: the code that uses the subject directly (by file), the entry
+    points where users meet it, and everything farther as a count per
+    component, each opened by ``group=``. The engine's lists stay behind
+    those calls; nothing here asks to copy them."""
+    where = root.get("file") or ""
+    if where and root.get("start_line"):
+        where += f":{root['start_line']}"
+    kind = str(
+        root.get("kind")
+        or root.get("contract_kind")
+        or (root.get("labels") or [""])[0]
+        or ""
+    ).lower()
+    lines = [
+        f"{_place_name(root) or subject}"
+        + (f"  {where}" if where else "")
+        + (f"  ({kind})" if kind else "")
+    ]
+    near = [
+        p
+        for p in places
+        if p.extra.get("depth") == 1 and not p.generated
+    ]
+    by_file = {}
+    for p in sorted(near, key=lambda p: (p.file or "", p.line or 0)):
+        names = by_file.setdefault(p.file, [])
+        if p.name == p.file:
+            continue
+        text = f"{fmt.short_name(p.name) or p.name}" + (f" ({p.line})" if p.line else "")
+        if text not in names:
+            names.append(text)
+    verb = "fail with it" if failure else "use it directly"
+    lines += ["", f"NEAR  {len(near)} place(s) in {len(by_file)} file(s) {verb}"]
+    for file, names in sorted(by_file.items(), key=lambda kv: -len(kv[1]))[
+        :_NEAR_FILES
+    ]:
+        lines.append(
+            f"  {file}"
+            + (f": {', '.join(names[:4])}" if names else "")
+            + (f" +{len(names) - 4}" if len(names) > 4 else "")
+        )
+    if len(by_file) > _NEAR_FILES:
+        rest = sorted(by_file)[_NEAR_FILES:]
+        lines.append(f"  +{len(by_file) - _NEAR_FILES} file(s): {', '.join(rest[:3])}")
+    routes, other = [], set()
+    for p in places:
+        if not p.extra.get("visible") or p.generated:
+            continue
+        found = re.search(
+            r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/\S*)", p.outcome or ""
+        )
+        if found:
+            route = f"{found.group(1)} {found.group(2)}"
+            if route not in routes:
+                routes.append(route)
+        else:
+            other.add(p.name)
+    if routes or other:
+        lines += [
+            "",
+            f"ENTRY POINTS  {len(routes) + len(other)} where users meet it"
+            + (f": {_fold_routes(routes)}" if routes else "")
+            + (
+                f"; {len(other)} more with no caller in the graph"
+                if other and routes
+                else ""
+            ),
+        ]
+    farther = [p for p in places if (p.extra.get("depth") or 0) > 1 and not p.generated]
+    if farther:
+        per = {}
+        for p in farther:
+            per[p.component] = per.get(p.component, 0) + 1
+        top = sorted(per.items(), key=lambda kv: -kv[1])
+        lines += [
+            "",
+            f"FARTHER  {len(farther)} place(s) reach it only through the code "
+            "above: "
+            + ", ".join(f"{c} {n}" for c, n in top[:4])
+            + (f" +{len(top) - 4} component(s)" if len(top) > 4 else ""),
+        ]
+    more = []
+    if tests:
+        more.append(f"tests {len(tests)}")
+    if noise:
+        more.append(f"mocks {len(noise)}")
+    if answer.get("look_here"):
+        more.append(
+            f"{len(answer['look_here'])} line(s) name it with no link the graph "
+            "holds (group='unlinked')"
+        )
+    if more:
+        lines += ["", "ALSO  " + "; ".join(more)]
+    lines += [
+        "",
+        (
+            f"OPEN  getBlastRadius(subject={subject!r}, group=<a component, "
+            "'tests', 'mocks' or 'unlinked'>) lists one of these in full"
+        ),
+    ]
+    return "\n".join(lines)
 
 
 def _cap_lines(lines, limit=None):

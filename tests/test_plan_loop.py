@@ -2440,6 +2440,90 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn("skips_check", report)
 
+    async def test_a_reply_says_what_the_call_changed_and_takes_words(self):
+        # Each reply covers the call it answers: the step it made and what
+        # that reaches, not the goal or the other steps again. A question
+        # is answered by its name, in the agent's own words, and recorded
+        # whatever they say; the report is the plan on one screen.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text);\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def validate(body):\n"
+                "    if len(body) > 100:\n"
+                "        raise ValueError(body)\n"
+                "\n"
+                "def save(body):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    conn.execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
+                "\n"
+                '@app.post("/notes")\n'
+                "def create(body: str):\n"
+                "    validate(body)\n"
+                "    save(body)\n"
+                "\n"
+                '@app.put("/notes")\n'
+                "def update(body: str):\n"
+                "    validate(body)\n"
+                "    save(body)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Allow longer notes",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        first = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["validate"]}],
+        )
+        text = await plan_loop.round_text(self.service, plan, first)
+        self.assertNotIn("GOAL", text)
+        self.assertIn("this call: e1", text)
+        self.assertIn("QUESTIONS", text)
+        self.assertIn("inputs to validate:", text)
+        for form in ("verdict", "covered_by", "checked_by", "green", "by this id"):
+            self.assertNotIn(form, text)
+        second = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["save"]}],
+        )
+        text = await plan_loop.round_text(self.service, plan, second)
+        self.assertIn("this call: e2", text)
+        self.assertNotIn("  e1  ", text)
+        # Words, no verdict: recorded, never refused, though the place
+        # loses the only check on its path.
+        said = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["inputs to validate"],
+            reason="longer notes are the goal; the column is text",
+        )
+        self.assertNotIn("not_decided", said, said)
+        self.assertIn("longer notes are the goal", said["recorded"][0])
+        report = await plan_loop.report_text(self.service, plan)
+        self.assertIn("GOAL  Allow longer notes", report)
+        self.assertIn("STEPS  2", report)
+        self.assertIn("DECIDED", report)
+        self.assertIn("you said (longer notes are the goal", report)
+        self.assertNotIn("inputs to validate", report.split("DECIDED")[0])
+
     async def test_a_check_a_step_changes_asks_where_outside_input_reaches_it(self):
         # Two routes hand what a request carries to a check, then store it;
         # a third stores without it. A step changes the check and says
@@ -2523,11 +2607,11 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         grouped = [
             line
             for line in answer["answer_now"]["first"]
-            if "one answer for all by this id" in line
+            if line.startswith("inputs to validate:")
         ]
         self.assertEqual(len(grouped), 1, answer["answer_now"])
         self.assertIn(" create", grouped[0])
-        self.assertIn(" update", grouped[0])
+        self.assertIn("3 place(s) take outside input", grouped[0])
         anchor = next(
             line.split(" ")[0]
             for line in report["unchecked_inputs"]
@@ -5649,7 +5733,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             plan=plan,
             steps=[{"op": "change_behaviour", "target": names["mark_paid"]}],
         )
-        text = await plan_loop.round_text(self.service, plan, {})
+        text = await plan_loop.round_text(self.service, plan, {}, whole=True)
         same = text.split("SAME JOB ELSEWHERE?")[1].split("\n\n")[0]
         self.assertIn("mark_refunded", same, text)
         self.assertNotIn("show", same, text)
@@ -5683,7 +5767,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             verdict="not_same",
             reason="a refund keeps its own status",
         )
-        text = await plan_loop.round_text(self.service, plan, {})
+        text = await plan_loop.round_text(self.service, plan, {}, whole=True)
         self.assertNotIn("SAME JOB ELSEWHERE?", text, text)
         self.assertIn("DECIDED", text, text)
         # A DECIDE line is answered by the name it prints.

@@ -1338,25 +1338,38 @@ def refusals(reply):
 
 
 async def render(
-    plan, reply, *, reached, decisions, steps, step_nodes, blocking=(), green="yes"
+    plan, reply, *, reached, decisions, steps, step_nodes, blocking=(), whole=False
 ):
     """One round as text: the goal, the plan's steps, and the piles of
     what the steps reach. ``reached`` and ``decisions`` are the planner's
     (``loop._reached``, ``loop._decisions``), ``steps`` its steps and
     ``step_nodes`` ``{step id: (element ids, op)}``."""
     service = plan["service"]
-    out = [f"GOAL  {plan.get('title') or ''}"]
+    # The goal is said when the plan opens and in the whole view; a reply
+    # to one call says what that call changed.
+    out = [f"GOAL  {plan.get('title') or ''}"] if whole else []
     out += recorded(reply)
+    if not whole and not (reply or {}).get("recorded") and (reply or {}).get("says"):
+        out.append(f"DONE  {_short_why(str(reply['says']), 300)}")
     refused = refusals(reply)
     out += refused
     if not steps:
         return out
-    out += ["", "PLAN"]
     # Steps this call made or changed (``e3: ...`` in what the reply says).
     new_ids = set(
         re.findall(r"(?:^|; )(e[\w.]+): ", str((reply or {}).get("says") or ""))
-    )
+    ) & set(steps)
+    # A reply says what this call changed: the steps it made, and what they
+    # reach. The whole plan is one call away (checkPlan(report=true)).
+    delta = not whole
+    out += [
+        "",
+        f"STEPS  {len(steps)}"
+        + (f"; this call: {', '.join(sorted(new_ids))}" if new_ids else ""),
+    ]
     for ident, s in steps.items():
+        if delta and ident not in new_ids:
+            continue
         out.append(f"  {ident}  {_step_line(s)}")
         if ident in step_nodes and ident in new_ids:
             out += await _unplaced_same_name(service, s, step_nodes[ident][0])
@@ -1365,7 +1378,7 @@ async def render(
         if s.get("op") == "add" and ident in step_nodes:
             owner = str(s.get("name") or "").rpartition(".")[0].rsplit(".", 1)[-1]
             out += await _has(service, step_nodes[ident][0], owner)
-    must, same, ask, recheck, decided = [], [], [], [], []
+    must, same, ask, recheck, decided, earlier = [], [], [], [], [], []
     # A step's own code, reached again at a line inside it, is the step.
     own = {
         (row["place"].file, fmt.short_name(row["place"].name) or row["place"].name)
@@ -1396,6 +1409,15 @@ async def render(
         made = decisions.get(anchor)
         if made:
             decided.append((place, made))
+            continue
+        if delta and not (set(row.get("steps") or ()) & new_ids):
+            # Reached by steps an earlier reply showed: counted, not shown
+            # (only what was asked; what is only to re-test is not).
+            if (
+                row["kind"] in ("forced", "member", "sibling", "exit")
+                and row.get("auto") is None
+            ) or (row["kind"] == "stated" and row.get("asked")):
+                earlier.append(place)
             continue
         why = _plain(row.get("why") or row.get("group_label") or place.mechanism or "")
         item = (place, why, row.get("node"), row)
@@ -1464,13 +1486,19 @@ async def render(
                 + ", ".join(files[:5])
             )
 
+    if delta:
+        blocking = [
+            (text, anchors)
+            for text, anchors in blocking
+            if any(set((reached.get(a) or {}).get("steps") or ()) & new_ids for a in anchors)
+        ]
     if blocking:
-        out.extend(["", "KEEPS THE PLAN FROM GREEN  (answer these first)"])
+        out.extend(["", "QUESTIONS"])
         out.extend(f"  {_plain(text)}" for text, _ in list(blocking)[:8])
         if len(blocking) > 8:
             out.append(f"  +{len(blocking) - 8} more")
     pile("MUST CHANGE", must, 20)
-    pile("SAME JOB ELSEWHERE?  (no step yet: change, or covered by a step)", same, 10)
+    pile("SAME JOB ELSEWHERE?", same, 10)
     pile("ASK", ask, 8)
     # Recheck places are folded to their entry points: a page or API to
     # try once, not functions to read.
@@ -1517,7 +1545,7 @@ async def render(
         out.extend(
             [
                 "",
-                "DECIDE  (answer by naming it: decide=[{places: [name], verdict, reason}])",
+                "DECIDE",
             ]
             + [f"  {b}" for b in bounds]
         )
@@ -1531,7 +1559,7 @@ async def render(
         settled=settled,
     )
     answered_bounds += settled
-    if decided or answered_bounds:
+    if (decided or answered_bounds) and not delta:
         shown = [
             (fmt.short_name(place.name) or place.name, made) for place, made in decided
         ]
@@ -1557,32 +1585,27 @@ async def render(
             out.append(f"  +{len(shown) - 8} more")
     out.extend(checked)
     out += await untouched(service, plan.get("about_ids") or {}, step_nodes)
-    open_ = (
-        len(blocking)
-        + len(same)
-        + len(ask)
-        + sum(1 for x in must if x[3].get("auto") is None)
-        + len(bounds)
-    )
+    earlier_names = sorted({fmt.short_name(p.name) or p.name for p in earlier})
+    if earlier_names:
+        out.extend(
+            [
+                "",
+                f"EARLIER  {len(earlier_names)} place(s) earlier steps reach, "
+                "not decided yet: "
+                + ", ".join(earlier_names[:5])
+                + (f" +{len(earlier_names) - 5}" if len(earlier_names) > 5 else "")
+                + " (checkPlan shows them)",
+            ]
+        )
     out.extend(
         [
             "",
             (
-                f"NEXT  {open_} line(s) to answer: a step where code changes, or "
-                'decide=[{"places": [...], "verdict": "change" | "covered" | '
-                '"not_same", "reason": ...}]'
-            )
-            if open_
-            else f"NEXT  {green}"
-            if green != "yes" and not refused
-            else "NEXT  what was REFUSED above is not recorded: send it again "
-            "as the refusal says"
-            if refused
-            else "NEXT  no question open; the entry points above have no step on "
-            "their way. checkPlan(report=true) gives the final plan"
-            if checked
-            else "NEXT  nothing left to answer: walk the plan against the goal, "
-            "then checkPlan(report=true) for the final plan",
+                "NEXT  add or change a step, or say what you decide about any "
+                "line above in your own words: "
+                'decide=[{"places": [name], "reason": ...}]. '
+                "checkPlan(report=true) is the plan to hand on."
+            ),
         ]
     )
     return out

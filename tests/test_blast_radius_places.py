@@ -518,3 +518,25 @@ class ConsequenceTests(unittest.TestCase):
                 "cli/cmd/info.go",
             ],
         )
+
+
+class RingsTests(unittest.TestCase):
+    def test_the_answer_walks_out_from_the_change_a_screen_long(self):
+        # The code using the subject directly, by file; the entry points
+        # where users meet it; the rest counted per component, opened by
+        # group. Nothing asks to copy a list.
+        extra = [
+            (f"c{i}", code(f"Caller{i}.go", f"web/d{i % 5}/c{i}.ts", 1), ("load", "CALLS", 2, None, None, None))
+            for i in range(300)
+        ] + [
+            (f"e{i}", code(f"Api{i}.get", f"web/d{i % 5}/e{i}.ts", 1), (f"c{i}", "CALLS", 3, None, None, None))
+            for i in range(300)
+        ]
+        rings = walk(False, extra)["rings"]
+        self.assertLess(len(rings), 2500, rings)
+        self.assertIn("NEAR  1 place(s) in 1 file(s) use it directly", rings)
+        self.assertIn("svc/writer.ts: Writer.save (4)", rings)
+        self.assertIn("ENTRY POINTS", rings)
+        self.assertIn("FARTHER", rings)
+        self.assertIn("group=<a component", rings)
+        self.assertNotIn("Paste", rings)
