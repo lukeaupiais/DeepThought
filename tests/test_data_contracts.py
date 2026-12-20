@@ -1105,6 +1105,45 @@ CREATE TABLE snapshot AS SELECT * FROM roles;
             (5, 2, 1),
         )
 
+    def test_migration_folders_for_several_databases(self):
+        # Each database's folder restarts the version numbers, so the folders
+        # are alternatives: every one declares the tables it creates, and a
+        # later migration of one does not touch another's.
+        files = {
+            "go.mod": "module app\n",
+            "db/migrations/mysql/0001_init.up.sql": "CREATE TABLE users (id int);\n",
+            "db/migrations/mysql/0002_tags.up.sql": "CREATE TABLE tags (id int);\n",
+            "db/migrations/sqlite/0001_init.up.sql": "CREATE TABLE users (id int);\n",
+            "db/migrations/sqlite/0002_drop.up.sql": "DROP TABLE users;\n"
+            "CREATE TABLE users (id int, name text);\n",
+            # One sequence split across folders keeps one set.
+            "sql/migration/v1/V1__a.sql": "CREATE TABLE notes (id int);\n",
+            "sql/migration/v2/V2__b.sql": "CREATE TABLE notes (id int);\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        declared = sorted(
+            (
+                r.target_match["qualified_name"].rsplit("::", 1)[-1],
+                r.source_match["qualified_name"].split("::")[-2],
+                r.properties["line"],
+            )
+            for r in output.relationships
+            if r.type == "DECLARES" and "DbTable" in r.target_labels
+        )
+        self.assertEqual(
+            declared,
+            [
+                ("notes", "sql/migration/v1/V1__a.sql", 1),
+                ("tags", "db/migrations/mysql/0002_tags.up.sql", 1),
+                ("users", "db/migrations/mysql/0001_init.up.sql", 1),
+                ("users", "db/migrations/sqlite/0002_drop.up.sql", 2),
+            ],
+        )
+
     def test_default_physical_names(self):
         self.assertEqual(
             [

@@ -917,11 +917,56 @@ def is_rollback_migration(path):
 _MIGRATION_FOLDERS = {"migrations", "migration", "migrate"}
 
 
-def migration_set(path):
+_VERSION = re.compile(r"[A-Za-z]?(\d+)")
+
+
+def parallel_migration_folders(paths):
+    """The folders under a migrations folder that are migration sets of
+    their own: its child folders (all the files below one, at any depth)
+    holding a file whose leading version number a file of another child
+    folder holds too. A migration tool refuses two migrations of one
+    version, so such folders are not one sequence but alternatives, the
+    same schema written for several databases
+    (``migrations/postgres/0001_init.sql`` beside
+    ``migrations/sqlite/0001_init.sql``). Folders whose versions never
+    repeat across them (Flyway's subfolders of one sequence, Prisma's one
+    folder per migration) stay one set."""
+    versions = defaultdict(lambda: defaultdict(set))
+    for path in paths:
+        parts = path.split("/")
+        for index in range(len(parts) - 2, -1, -1):
+            if parts[index].lower() in _MIGRATION_FOLDERS:
+                break
+        else:
+            continue
+        if index + 2 >= len(parts):
+            continue  # A file of the migrations folder itself.
+        found = _VERSION.match(parts[-1])
+        if found:
+            parent = "/".join(parts[: index + 1])
+            versions[parent][parts[index + 1]].add(int(found.group(1)))
+    parallel = set()
+    for parent, children in versions.items():
+        seen = defaultdict(set)
+        for child, numbers in children.items():
+            for number in numbers:
+                seen[number].add(child)
+        repeated = {c for owners in seen.values() if len(owners) > 1 for c in owners}
+        parallel.update(f"{parent}/{child}" for child in repeated)
+    return frozenset(parallel)
+
+
+def migration_set(path, parallel=frozenset()):
     """The folder whose SQL files apply one after another, in name order:
     the nearest folder of the path named migrations, migration or migrate
     (Prisma, sqlx, golang-migrate, Flyway's db/migration, Rails' db/migrate),
-    or the file itself when it is in none."""
+    or the file itself when it is in none. A folder of ``parallel``
+    (``parallel_migration_folders``) under that folder is a set of its own."""
+    folder = posixpath.dirname(path)
+    while folder:
+        if folder in parallel:
+            return folder
+        folder = posixpath.dirname(folder)
     parts = path.split("/")[:-1]
     for index in range(len(parts) - 1, -1, -1):
         if parts[index].lower() in _MIGRATION_FOLDERS:
