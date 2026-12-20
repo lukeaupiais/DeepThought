@@ -25,7 +25,8 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(
             lines[0],
             "REFUSED  Article: Nothing is named exactly Article. Did you mean: "
-            "a.ts:6 (Article, class), b.js:15 (Article, value)",
+            "a.ts:6 (Article, class), b.js:15 (Article, value)"
+            " (send the part before the brackets, e.g. a.ts:6)",
         )
         self.assertEqual(
             lines[1], "REFUSED  nowhere.go:3 Foo: not a place the plan reaches"

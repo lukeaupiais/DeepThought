@@ -3116,20 +3116,38 @@ def _reached_through(left, parent):
     return out | {node for node in parent if through(node)}
 
 
-def _left_out(quiet, doubles, entries):
-    """The line that counts the receivers left out, or None."""
+def _left_out(quiet, doubles, entries, nodes=None):
+    """The line that names the receivers left out of the places, or None."""
+
+    def named(group):
+        names = sorted(
+            {
+                (nodes or {}).get(n, {}).get("name") or ""
+                for n in group
+            }
+            - {""}
+        )
+        if not names:
+            return ""
+        more = f" +{len(names) - 4}" if len(names) > 4 else ""
+        return f" ({', '.join(names[:4])}{more})"
+
     parts = []
     if quiet:
         parts.append(
             f"{len(quiet):,} declaration{'s' if len(quiet) != 1 else ''} that only "
-            "log, count or trace the changed value"
+            f"log, count or trace the changed value{named(quiet)}"
         )
     if doubles:
         parts.append(
             f"{len(doubles):,} test double{'s' if len(doubles) != 1 else ''} "
-            "(mocks and fakes) that receive it"
+            f"(mocks and fakes) that receive it{named(doubles)}"
         )
-    return ("Not listed: " + " and ".join(parts) + ".") if parts else None
+    return (
+        ("Also reached, left out of the places above: " + " and ".join(parts) + ".")
+        if parts
+        else None
+    )
 
 
 _DATA_READS = ("READS", "READS_COLUMN")
@@ -4766,12 +4784,12 @@ async def _walk(
     # Receivers that only log, count or trace the value, and test doubles
     # that receive it, are counted, not listed.
     quiet, doubles = await _observers(tx, nodes, parent, sinks, entries)
+    left_out = _left_out(quiet, doubles, entries, nodes)
     dropped = _reached_through(quiet | doubles, parent)
     for node in dropped:
         for held_in in (nodes, depth, parent):
             held_in.pop(node, None)
     entries = [e for e in entries if e[2] not in dropped]
-    left_out = _left_out(quiet, doubles, entries)
     owners = await _owners(
         tx,
         [
