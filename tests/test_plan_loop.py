@@ -4511,8 +4511,18 @@ class OneCallTests(unittest.TestCase):
         exported = {
             "intent": "Pin items",
             "steps": [
-                {"id": "e1", "op": "modify", "target": "A.Get", "note": "select a.pinned"},
-                {"id": "e2", "op": "modify", "target": "B.Get", "note": "select pinned"},
+                {
+                    "id": "e1",
+                    "op": "modify",
+                    "target": "A.Get",
+                    "note": "select a.pinned",
+                },
+                {
+                    "id": "e2",
+                    "op": "modify",
+                    "target": "B.Get",
+                    "note": "select pinned",
+                },
                 {
                     "id": "e3",
                     "op": "add",
@@ -5586,6 +5596,23 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         text = await plan_loop.round_text(self.service, plan, {})
         self.assertNotIn("SAME JOB ELSEWHERE?", text, text)
         self.assertIn("DECIDED", text, text)
+        # A DECIDE line is answered by the name it prints.
+        with mock.patch.object(
+            plan_loop,
+            "_boundary_names",
+            mock.AsyncMock(return_value={"orders": "orders"}),
+        ):
+            answer = await plan_loop.edit_plan(
+                self.service,
+                plan=plan,
+                decide=["orders"],
+                verdict="not_same",
+                reason="the table keeps its columns",
+            )
+        self.assertEqual(
+            answer.get("recorded"), ["orders: not_same (the table keeps its columns)"]
+        )
+        self.assertNotIn("not_found", answer, answer)
 
     async def test_the_graph_starts_from_code_on_the_same_seam(self):
         # Two functions in different files write the same field and nothing
