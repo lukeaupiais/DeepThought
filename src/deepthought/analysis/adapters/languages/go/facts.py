@@ -558,6 +558,14 @@ class GoFacts:
     proto_files: list[GoProtoFile] = field(default_factory=list)
     signatures: list[GoSignature] = field(default_factory=list)
     models: list[GoModel] = field(default_factory=list)
+    # Fields and methods template files read off the data the module's
+    # code executes them with (gofacts template_read): (template file,
+    # line, 0-based column, (import path, type name), member, (declaring
+    # file, line)).
+    template_reads: list[tuple] = field(default_factory=list)
+    # Calls of the module running a template file (gofacts
+    # template_execute): (file, line, 0-based column, template file).
+    template_executions: list[tuple] = field(default_factory=list)
     objects: list[GoObject] = field(default_factory=list)
     servers: list[GoServer] = field(default_factory=list)
     wire_calls: list[GoWireCall] = field(default_factory=list)
@@ -1218,7 +1226,10 @@ def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False
 
 
 # Bumped when what kept gofacts output means changes.
-FACTS_RESULTS_VERSION = 2
+FACTS_RESULTS_VERSION = 3
+
+# The suffixes of the template files gofacts reads (templateSuffixes).
+TEMPLATE_SUFFIXES = (".html", ".htm", ".tmpl", ".gohtml", ".tpl", ".gotmpl", ".gotxt")
 
 
 def facts_key(directory, go, binary, toolchain, modfile, environment):
@@ -1292,6 +1303,8 @@ def facts_key(directory, go, binary, toolchain, modfile, environment):
             digest.update(identity.encode() + b"\0")
         for error in sorted(errors):
             digest.update(f"error:{error}".encode() + b"\0")
+        # Template files gofacts reads wherever they are in the module.
+        digest.update(f"templates:{template_digest(directory)}".encode() + b"\0")
     except (OSError, subprocess.SubprocessError, IndexError):
         return None
     return digest.hexdigest()
@@ -1302,6 +1315,31 @@ def file_digest(path):
     with open(path, "rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
             digest.update(block)
+    return digest.hexdigest()
+
+
+def template_digest(directory):
+    """SHA-256 over the paths and bytes of the module's template files
+    (``TEMPLATE_SUFFIXES``), as gofacts walks them: not into folders gofacts
+    ignores, node_modules or another module."""
+    digest = sha256()
+    for base, folders, names in os.walk(directory):
+        folders[:] = sorted(
+            f
+            for f in folders
+            if not (
+                f.startswith((".", "_")) or f in ("testdata", "vendor", "node_modules")
+            )
+            and not os.path.isfile(os.path.join(base, f, "go.mod"))
+        )
+        for name in sorted(names):
+            if name.endswith(TEMPLATE_SUFFIXES):
+                path = os.path.join(base, name)
+                where = os.path.relpath(path, directory)
+                try:
+                    digest.update(f"{where}\0{file_digest(path)}\0".encode())
+                except OSError:
+                    continue
     return digest.hexdigest()
 
 
@@ -2056,6 +2094,33 @@ def _read(text, directory, members, facts):
                     item["declared"],
                     receiver["name"] if receiver else "",
                     item["value"],
+                )
+            )
+        elif kind == "template_execute":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "execute", item["path"])
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.template_executions.append(
+                (file, item["line"], item["column"] - 1, relative(item["path"]))
+            )
+        elif kind == "template_read":
+            file = relative(item["file"])
+            declared, _, _ = item["path"].rpartition(":")
+            declared_file, _, declared_line = declared.rpartition(":")
+            key = (file, item["line"], item["column"], "template", item["path"])
+            if key in seen or not declared_line.isdigit():
+                continue
+            seen.add(key)
+            facts.template_reads.append(
+                (
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    (item["type"]["package"], item["type"]["name"]),
+                    item["value"],
+                    (relative(declared_file), int(declared_line)),
                 )
             )
         elif kind == "table_name":

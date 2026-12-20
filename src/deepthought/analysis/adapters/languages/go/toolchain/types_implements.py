@@ -69,16 +69,23 @@ def bind(result, facts) -> GoTypesImplementations:
     )
 
 
-def collect(root, result) -> GoTypesImplementations:
-    """The type checker's implementations among the Go declarations of
-    ``result``, analyzed from ``root``; none without a Go toolchain."""
+def checked_facts(root, result):
+    """The type checker's facts (``go_facts.GoFacts``) for the Go files of
+    ``result``, analyzed from ``root``; None without Go files or a Go
+    toolchain."""
     languages = {item.file: item.language for item in result.coverage}
     files = sorted(f for f, language in languages.items() if language == "go")
     modules = [directory for directory, _ in _go_modules(result)]
     if not files or not modules:
-        return NONE
+        return None
     try:
-        facts = go_facts.collect(root, files, modules)
+        return go_facts.collect(root, files, modules)
     except (go_facts.GoMissing, go_facts.GoVersionUnreadable):
-        return NONE
-    return bind(result, facts)
+        return None
+
+
+def collect(root, result) -> GoTypesImplementations:
+    """The type checker's implementations among the Go declarations of
+    ``result``, analyzed from ``root``; none without a Go toolchain."""
+    facts = checked_facts(root, result)
+    return NONE if facts is None else bind(result, facts)
