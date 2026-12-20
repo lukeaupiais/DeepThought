@@ -540,6 +540,7 @@ def create_server(instructions=None):
         uses: list[str] | None = None,
         exactly: list[str | dict] | None = None,
         without: str | None = None,
+        replaces: str | list[str] | None = None,
         remove_step: str | list[str] | None = None,
         decide: list[str | dict] | None = None,
         steps: list[dict] | None = None,
@@ -610,6 +611,7 @@ def create_server(instructions=None):
                 uses=uses,
                 exactly=exactly,
                 without=without,
+                replaces=replaces,
                 reason=reason if op else None,
             )
         except ValueError as error:

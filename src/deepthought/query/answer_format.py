@@ -465,6 +465,14 @@ def completeness(*, unlinked=None, ambiguous=0, blind=(), covered_by_graph=True)
     return "Not complete: " + "; ".join(gaps) + "."
 
 
+def _names(pick, target):
+    """Whether a did-you-mean pick (``name (kind)`` or ``file:line (name,
+    kind)``) carries exactly ``target`` as its name."""
+    inner = pick.split(" (", 1)
+    name = inner[1].split(",")[0].rstrip(")") if ":" in inner[0] and len(inner) > 1 else inner[0]
+    return name == target or name.endswith("." + target)
+
+
 def did_you_mean(target, candidates, *, limit=5):
     """An unknown target's answer: what it could have meant, as targets to
     copy."""
@@ -475,8 +483,13 @@ def did_you_mean(target, candidates, *, limit=5):
             "next": "Name a declaration (Type.method), a file path, file:line, "
             "a package or a contract (an HTTP route or a gRPC method).",
         }
+    shared = sum(_names(p, target) for p in picks)
     return {
-        "says": f"Nothing is named exactly {target}.",
+        "says": (
+            f"{target} names {shared} declarations; pick one."
+            if shared > 1
+            else f"Nothing is named exactly {target}."
+        ),
         "did_you_mean": picks,
         "next": (
             "Retry with one of these targets (the words in brackets say what "

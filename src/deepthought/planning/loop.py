@@ -4133,7 +4133,8 @@ def _contradicted(reached, decided):
     out = []
     for anchor, d in decided.items():
         row = reached.get(anchor)
-        if row is None:
+        if row is None or row["kind"] == "step":
+            # A decision on a step's own code answers its boundaries.
             continue
         if (
             d["verdict"] == "covered"
@@ -5128,6 +5129,14 @@ def _summary(plan, reached, decided):
         "look_here": look,
         "text": text,
     }
+
+
+async def _drop_held(service, session_id, step_id):
+    """Drop a step from the plan's session when the session holds it: a
+    step adding new code that names no existing target is the plan's
+    alone, so removing or rewording it drops nothing there."""
+    if step_id in ps.held_edits(service, session_id):
+        await ps.drop_edit(service, session_id, step_id)
 
 
 def _steps(plan):
@@ -6460,6 +6469,23 @@ async def _decide_each(
     finally:
         record.pop("_decide_batch", None)
     out = dict(answers[-1])
+    # Every group is acknowledged: what it recorded, or why it was refused.
+    # The answer is the last group's, so refusals of earlier groups would
+    # otherwise be lost and those decisions vanish without a word.
+    out["recorded"] = [
+        line for a in answers for line in a.get("recorded") or ()
+    ]
+    for key in rounds._REFUSALS:
+        items = []
+        for a in answers:
+            value = a.get(key)
+            for item in value if isinstance(value, list) else [value] if value else []:
+                if item not in items:
+                    items.append(item)
+        if items:
+            out[key] = items
+        else:
+            out.pop(key, None)
     out["says"] = " ".join(
         f"{', '.join(places)}: {a['says']}"
         for places, a in zip(groups.values(), answers)
@@ -6736,6 +6762,8 @@ async def _edit_plan(
         )
         if forgot:
             out["forgot"] = forgot
+        if kept_steps:
+            out["recorded"] = [kept_steps]
         held = _held(reached, [c["id"] for c in added])
         if held:
             out["held"] = held
@@ -6795,7 +6823,7 @@ async def _edit_plan(
         # Removing a step is a design choice: the graph re-derives what the
         # plan reaches without it.
         for step_id in removed:
-            await ps.drop_edit(service, session_id, step_id)
+            await _drop_held(service, session_id, step_id)
             commit = await _commit(
                 record,
                 {"kind": "remove_step", "step": step_id},
@@ -7054,6 +7082,17 @@ async def _edit_plan(
             before_open,
             f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
         )
+        if anchors:
+            names = sorted(
+                {fmt.short_name(before[a]["place"].name) or before[a]["place"].name for a in anchors}
+            )
+            out["recorded"] = [
+                ", ".join(names[:4])
+                + (f" +{len(names) - 4}" if len(names) > 4 else "")
+                + f": {verdict}"
+                + (f" by {covered_by}" if covered_by and verdict == "covered" else "")
+                + (f" ({reason[:80]})" if reason else "")
+            ]
         if unknown:
             out["not_found"] = [_not_found(str(u), before) for u in unknown]
     elif kinds == ["document"]:
@@ -7924,7 +7963,9 @@ async def _replace_steps(plan, given, refused, any_added, author, made=None):
         ids = [ids] if isinstance(ids, str) else list(ids)
         if not ids or not any_added:
             continue
-        if any(r.get("target") == edit.get("target") for r in refused):
+        if edit.get("target") and any(
+            r.get("target") == edit.get("target") for r in refused
+        ):
             continue
         for i in ids:
             if i in current and i not in replaced:
@@ -7934,14 +7975,14 @@ async def _replace_steps(plan, given, refused, any_added, author, made=None):
         return ""
     _carry_children(plan, {i: by.get(i) or [] for i in replaced})
     for step_id in replaced:
-        await ps.drop_edit(plan["service"], plan["session_id"], step_id)
+        await _drop_held(plan["service"], plan["session_id"], step_id)
         await _commit(
             plan,
             {"kind": "remove_step", "step": step_id},
             f"remove {step_id} (replaced)",
             author,
         )
-    return f"replaced {', '.join(replaced)}"
+    return f"replaced {', '.join(replaced)} (steps dropped from the plan)"
 
 
 def _carry_children(plan, replaced):

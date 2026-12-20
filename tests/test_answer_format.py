@@ -117,6 +117,15 @@ class AnswerFormatTests(unittest.TestCase):
         )
         self.assertIn("Nothing named x", fmt.did_you_mean("x", [])["says"])
 
+    def test_a_name_several_declarations_carry_says_pick_one(self):
+        answer = fmt.did_you_mean(
+            "Comment",
+            ["a.ts:6 (Comment, class)", "b.ts:3 (Comment, interface)", "comment (table)"],
+        )
+        self.assertEqual(answer["says"], "Comment names 2 declarations; pick one.")
+        one = fmt.did_you_mean("Comment", ["a.ts:6 (Comment, class)", "comment (table)"])
+        self.assertEqual(one["says"], "Nothing is named exactly Comment.")
+
 
 if __name__ == "__main__":
     unittest.main()
