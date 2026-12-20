@@ -30,6 +30,14 @@ for each read and a CALLS edge from each caller to the template file.
 ``packages_directory``, when the run installs the workspace's packages, is
 the directory the indexers installed them into (``prepare_once`` of the
 language plugin reads it).
+
+``FILE_NAMES``: a function ``names(tree)`` giving the file names the
+syntax tree of a source file writes out, as ``(kind, text, line, column)``
+(line 1-based, column 0-based): kind ``"path"`` for a string literal
+written in full (no interpolation), ``"pattern"`` for a glob pattern the
+language packs the matching files into the build with, placed on the
+declaration that holds them. The tool links each to the repository files
+it names (``file_names.resolve``).
 """
 
 from deepthought.core.plugins import plugin_registry
@@ -51,3 +59,14 @@ TEMPLATE_READS = "tree_sitter.template_reads"
 def template_reads():
     """The template readers, in the order plugins loaded."""
     return tuple(c.value for c in plugin_registry.contributions(TEMPLATE_READS))
+
+
+FILE_NAMES = "tree_sitter.file_names"
+
+
+def file_names():
+    """``(languages, names)`` for each reader, in the order plugins loaded."""
+    contributions = plugin_registry.contributions(FILE_NAMES)
+    return tuple(
+        (plugin_registry.plugins[c.plugin].languages, c.value) for c in contributions
+    )

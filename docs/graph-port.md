@@ -3927,6 +3927,37 @@ of nested inline object types, which have no Field node. Without installed
 packages the component's context is untyped and nothing is read; which
 parent component renders which child is left to the component imports.
 
+### Files the code names by path
+
+Code reaches many repository files by naming them in a string rather than
+importing them: migration lists, SQL files it reads, templates, static assets,
+configuration and test data. Each language plugin reads, from the syntax tree,
+the string literals written in full (no interpolation or escapes; docstrings,
+import sources and Go struct tags left out) and the patterns a language packs
+into its build (Go `//go:embed`) (`tree_sitter.file_names` contribution point;
+`src/deepthought/analysis/tools/tree_sitter/file_names.py` resolves them). A
+string that reads as a relative path with a `/` or `.` in it is looked up
+against the writing file's folder, then each folder a pattern in that folder
+embeds, then each folder above it up to the repository root; the first folder
+holding a file of that path wins. When none does and the name has a `/`, a
+file whose path is the name plus one or more extensions is named (up to four),
+for code that adds the extension itself, and the link is marked `completed`.
+A pattern names every file it matches, and every file under a folder it
+matches.
+
+The innermost definition holding the name (else the file) gets `NAMES_FILE`
+to the File (added, without a `language`, when no language tool reads it),
+with `line`, `column`, `text`, `base` (the folder the name was read against)
+and `completed` (`tree-sitter.code-names-file`; patterns
+`tree-sitter.code-packs-files`). On go-shiori/shiori every migration file is
+linked twice: from the embed pattern, and from the migration lists naming
+`postgres/0002_created_time` without its `.up.sql`. On a Python app the
+handlers serving a favicon and a logo and the settings loading `config.json`
+get links; on djangoproject.com the RequireJS module names in its scripts
+resolve to the module files. Names built at run time, names read against a
+folder the code computes (a templates folder handed to a renderer) and files
+outside the repository are not linked.
+
 ### pytest fixtures
 
 pytest hands a test the fixtures its parameters name, so the test depends on

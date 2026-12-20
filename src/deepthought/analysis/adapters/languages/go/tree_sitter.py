@@ -114,3 +114,35 @@ def scan(file, tree, types, fields):
                 if field is not None:
                     fields.add(_text(field))
         stack.extend(node.children)
+
+
+def file_names(tree):
+    """``[(kind, text, line, column)]``: the text of each string literal
+    written in full (``"..."`` without escapes, or a raw string), kind
+    ``"path"``, and each pattern of a ``//go:embed`` directive, kind
+    ``"pattern"``, placed on the declaration it embeds into (line 1-based,
+    column 0-based). Import paths and struct tags are no file names."""
+    found = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in ("import_spec", "field_declaration"):
+            continue
+        if node.type == "interpreted_string_literal":
+            if not any(c.type == "escape_sequence" for c in node.children):
+                text = _text(node)[1:-1]
+                row, column = node.start_point
+                found.append(("path", text, row + 1, column))
+            continue
+        if node.type == "raw_string_literal":
+            row, column = node.start_point
+            found.append(("path", _text(node)[1:-1], row + 1, column))
+            continue
+        if node.type == "comment" and _text(node).startswith("//go:embed "):
+            target = node.next_named_sibling
+            row, column = (target or node).start_point
+            for pattern in _text(node)[len("//go:embed ") :].split():
+                found.append(("pattern", pattern.strip('"`'), row + 1, column))
+            continue
+        stack.extend(node.children)
+    return found

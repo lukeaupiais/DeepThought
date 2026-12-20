@@ -155,3 +155,30 @@ def scan(file, tree, types, fields):
                 if owner is not None and owner.type == "this":
                     types.add(_class_name(node))
         stack.extend(node.children)
+
+
+def file_names(tree):
+    """``[(kind, text, line, column)]``: the text of each string literal
+    written in full (a quoted string without escapes, or a template string
+    without substitutions), kind ``"path"`` (line 1-based, column 0-based).
+    The modules ``import`` and ``export`` statements name are no file names:
+    the import edges hold them."""
+    found = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in ("import_statement", "export_statement") and (
+            node.child_by_field_name("source") is not None
+        ):
+            source = node.child_by_field_name("source")
+            stack.extend(c for c in node.children if c != source)
+            continue
+        if node.type in ("string", "template_string"):
+            parts = node.named_children
+            if all(c.type == "string_fragment" for c in parts):
+                row, column = node.start_point
+                text = "".join(_text(c) for c in parts)
+                found.append(("path", text, row + 1, column))
+            continue
+        stack.extend(node.children)
+    return found
