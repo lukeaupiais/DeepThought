@@ -753,6 +753,11 @@ async def blast_radius(
     """``_blast_radius`` (what depends on ``subject``), read a second time
     under ``SLOW_READ_TIMEOUT`` when the database timed the first read out,
     both within the call's time (``call_budget``)."""
+    # A table as the planner and this answer print it (``table comment``,
+    # ``dbtable users``) is the table's name.
+    found = re.fullmatch(r"\s*(?:db)?table\s+(\S+)\s*", str(subject or ""), re.IGNORECASE)
+    if found:
+        subject = found.group(1)
     with call_budget.started(), _snapshot_reads(service, repo_url, snapshot_id):
         try:
             return await _blast_radius(

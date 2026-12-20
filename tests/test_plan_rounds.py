@@ -110,5 +110,20 @@ class AlikeTests(unittest.TestCase):
         self.assertEqual(rows[1]["name"], "Other.Load")
 
 
+
+class DefaultTests(unittest.TestCase):
+    def test_a_default_or_optional_mark_says_what_callers_get(self):
+        from deepthought.planning.loop import _defaulted, _param_text
+
+        self.assertTrue(_defaulted("publish_at: Optional[datetime] = None", "publish_at"))
+        self.assertTrue(_defaulted("parentId?: number", "parentId"))
+        self.assertTrue(_defaulted("strict=False", "strict"))
+        self.assertFalse(_defaulted("replies: Comment[]", "replies"))
+        self.assertFalse(_defaulted("x: Dict[str, int]", "x"))
+        self.assertFalse(_defaulted("id int", "id"))
+        sig = "def f(self, *, a: int, b: Optional[str] = None) -> None"
+        self.assertEqual("b: Optional[str] = None", _param_text(sig, "b").strip())
+
+
 if __name__ == "__main__":
     unittest.main()

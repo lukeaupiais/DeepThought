@@ -6328,7 +6328,8 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         asked = " ".join(report.get("no_input") or [])
         self.assertNotIn("current_deps", asked, report.get("no_input"))
         self.assertIn("web_view", asked, report.get("no_input"))
-        # A parameter the new header adds: every direct caller is asked.
+        # A parameter the new header adds with a default: the default is
+        # what callers leaving it out get, so no caller is asked.
         plan = await opened()
         await plan_loop.edit_plan(
             self.service,
@@ -6343,14 +6344,12 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
-        asked = " ".join(report.get("no_input") or [])
-        self.assertIn("web_view", asked, report)
-        self.assertIn("run_job", asked, report)
-        self.assertIn("pass no strict", asked, report)
-        # The step owes what its code does without the input; once it says
-        # so, its words answer for every caller leaving the input out.
-        self.assertIn("with no without", report["green"], report["green"])
-        step_id = report["green"].split("no without: ", 1)[1].split(" ", 1)[0]
+        self.assertFalse(report.get("no_input"), report)
+        self.assertNotIn("with no without", report["green"], report["green"])
+        # A member the step adds with no default: the step owes what its
+        # code does without it; once it says so, its words answer for
+        # every caller leaving the input out.
+        plan = await opened()
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -6358,7 +6357,24 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "op": "change_behaviour",
                     "target": names["build"],
-                    "signature": "def build(query: str, deps: Deps, strict=False) -> str",
+                    "signature": "def build(query: str, deps: Deps) -> str",
+                    "uses": [],
+                },
+                {"op": "add", "target": names["Deps"], "name": "resolve", "uses": []},
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("web_view", " ".join(report.get("no_input") or []), report)
+        self.assertIn("with no without", report["green"], report["green"])
+        step_id = report["green"].split("no without: ", 1)[1].split(" ", 1)[0]
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "add",
+                    "target": names["Deps"],
+                    "name": "resolve",
                     "uses": [],
                     "without": "keeps the lenient parse",
                     "replaces": [step_id],
@@ -6369,7 +6385,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(report.get("no_input"), report)
         self.assertNotIn("with no without", report["green"], report["green"])
         self.assertNotIn(
-            "says without strict", json.dumps(report.get("answer_now") or {})
+            "says without resolve", json.dumps(report.get("answer_now") or {})
         )
 
         # A parameter whose type now also takes a type the plan adds: the

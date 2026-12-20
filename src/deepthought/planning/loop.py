@@ -2046,6 +2046,7 @@ async def _missing_inputs_of(plan, session):
     }
     changed = sorted(i for i, f in facts.items() if f.get("kind") in st.FUNCTION_KINDS)
     wanted = []  # (step, input name, function ids, {function id: position})
+    defaults = {}  # (step id, input name): the parameter as written, with its default
     saved = []  # (step, type name, {function id: position}): values widened
     for c in changes:
         ids = seeds[c["id"]]
@@ -2061,6 +2062,11 @@ async def _missing_inputs_of(plan, session):
                     if n not in old
                 ]
                 for name in new:
+                    # A new parameter with a default says what callers that
+                    # do not pass it get: no without is owed for it.
+                    text = _param_text(c["signature"], name)
+                    if _defaulted(text, name):
+                        defaults[(c["id"], name)] = text.strip()
                     wanted.append((c, name, {i: None}, (), ()))
                 for name, position in await _widened_types(
                     plan, f, c["signature"], changes
@@ -2123,6 +2129,8 @@ async def _missing_inputs_of(plan, session):
     for c, name, at, members, type_names in wanted:
         step = c["id"]
         said = str(c.get("without") or "").strip()
+        if not said and (step, name) in defaults:
+            said = f"takes its default ({defaults[(step, name)]})"
         if said:
             absent = f"step {step} says without {name} its code {said}"
         else:
@@ -3908,6 +3916,12 @@ def _not_green(reached, decided):
             "without the changed check, with no answer "
             "(skips_check): add the check there, or say why those rows need "
             "none"
+        )
+    contradicted = _contradicted(reached, decided)
+    if contradicted:
+        out.append(
+            f"{len(contradicted)} decision(s) the graph contradicts (covered by "
+            "a step that does not reach the place): decide again or add a step"
         )
     return out
 
@@ -5808,6 +5822,42 @@ def _retool(value):
     return value
 
 
+def _defaulted(text, name):
+    """Whether a parameter or member as written (``x: int = 0``, ``x?:
+    string``, ``x = None``) has a default or is marked optional: code
+    that does not pass it gets that default."""
+    text = str(text or "").strip()
+    head = re.match(r"\s*[*&]*\s*([A-Za-z_$][\w$]*)(\??)", text)
+    if not head or head.group(1) != name:
+        return False
+    if head.group(2):
+        return True
+    depth = 0
+    for ch in text[head.end():]:
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth -= 1
+        elif ch == "=" and depth == 0:
+            return True
+    return False
+
+
+def _param_text(signature, name):
+    """The text of parameter ``name`` in a header, or ''."""
+    from .shape import _header, _split_top
+
+    h = _header(signature or "")
+    if h is None:
+        return ""
+    for part in _split_top(h[1]):
+        if _defaulted(part, name) or re.match(
+            rf"\s*[*&]*\s*{re.escape(name)}\b", part
+        ):
+            return part
+    return ""
+
+
 def _new_member_steps(c, edit, answer):
     """The steps a step naming parts its target does not hold becomes: an
     add step on the target for each missing part (a plain name; a part
@@ -5828,13 +5878,19 @@ def _new_member_steps(c, edit, answer):
             "target": answer.get("owner") or edit.get("target"),
             "name": name,
             "uses": [],
-            "note": f"member added by the step on {edit.get('target')}",
+            "note": edit.get("note")
+            or f"member added by the step on {edit.get('target')}",
             # What the code does without the new member is said once, on
             # the step naming it, and holds for the member it adds.
             **({"without": edit["without"]} if edit.get("without") else {}),
         }
         for name in dict.fromkeys(names.values())
     ]
+    # A member written with a default or marked optional says what code
+    # without it gets: its default.
+    for step, text in zip(out, dict(zip(names.values(), names.keys())).values()):
+        if "without" not in step and _defaulted(text, step["name"]):
+            step["without"] = f"it takes its default ({str(text).strip()})"
     rest = [p for p in (c.get("parts") or ()) if p not in names]
     if rest:
         kept = {k: v for k, v in edit.items() if k != "id"}
@@ -8865,6 +8921,20 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
     }
     changes, open_ = OrderedDict(), OrderedDict()
 
+    def _one_why(step, sid, x):
+        words = str(step.get("note") or step.get("why") or "")
+        added = (
+            " ".join(str(step.get(k) or "") for k in ("kind", "name")).strip()
+            if step.get("op") == "add"
+            else ""
+        )
+        if words:
+            words = _reason_words(words, x.get("file"))
+            return f"add {added}: {words}" if added else words
+        if added:
+            return f"add {added}"
+        return f"{str(step.get('op') or 'change').replace('_', ' ')} ({sid})"
+
     def why_step(x):
         # A place several steps reach is named with the step that targets
         # it; reached by several and targeted by none, it names them all.
@@ -8872,6 +8942,24 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
         own = [sid for sid in sids if _step_names(steps.get(sid) or {}, x)]
         if not own and len(sids) > 1:
             return "reached by steps " + ", ".join(sorted(sids, key=_step_order))
+        if len(own) > 1:
+            # Several steps on one place (members added to one type): each
+            # says its own part, and one note shared by several once.
+            by_note = {}
+            for sid in sorted(own, key=_step_order):
+                step = steps.get(sid) or {}
+                note = str(step.get("note") or step.get("why") or "")
+                by_note.setdefault(note, []).append((sid, step))
+            said = []
+            for note, held in by_note.items():
+                adds = [str(st_.get("name") or "") for _, st_ in held if st_.get("op") == "add"]
+                if note and len(adds) == len(held) > 1:
+                    kind = str(held[0][1].get("kind") or "").strip()
+                    words = _reason_words(note, x.get("file"))
+                    said.append(f"add {(kind + ' ') if kind else ''}{', '.join(adds)}: {words}")
+                else:
+                    said += [_one_why(st_, sid, x) for sid, st_ in held]
+            return "; ".join(said)
         for sid in own or sids:
             step = steps.get(sid) or {}
             words = step.get("note") or step.get("why") or ""
