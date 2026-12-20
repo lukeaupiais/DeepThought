@@ -669,6 +669,21 @@ writers of its fields. On chi (Go) the graph gains 108 fields and 859 use
 edges (1,320 sites), on miniflux 1,596 fields and 10,914 edges (16,493
 sites), on flask 1,119 edges; binding them takes under a second.
 
+A field also records the name it travels under when its type is written
+to a document (`wire_name`), read from its type's declaration by the same
+language plugins (`WIRE_NAMES`) that pair fields across a contract
+(`service-contracts.wire-field`): Go the `json` tag's name, else the field
+name; TypeScript the property name; Python the attribute name, renamed by
+the pydantic plugin (a literal alias, else the model's alias generator,
+its own or one a repository base class sets, as the bases the index links
+give them). A field the serializer leaves out (`json:"-"`, an unexported
+Go field), one renamed by a generator the plugin can't run, and a member
+of an inline type have none. The name is that of the field's own type: a
+subclass that renames what it inherits may send it under another. On
+shiori (Go) 413 of 584 fields get one; on fastapi-realworld (Python) 65
+of 126, the rest under the app's own camel-case generator. The column a
+field maps to is on the `MAPS_COLUMN` edge from its type (`field`).
+
 | Rule | Links |
 |---|---|
 | `tree-sitter.call-lexical-name` | `f()` to a function or class declared in an enclosing scope of the same file; class bodies are not enclosing scopes. In JavaScript and TypeScript the scopes are blocks and functions as the language defines them (`let`, `const`, `class` and functions per block, `var` and parameters per function, `for` and `catch` bindings), so a declaration inside an anonymous callback is not seen from a sibling one. The call links only to the declaration its scopes give: a binding that declares no function (a parameter, `let f = make()`) leaves it `local_binding`, and a name no scope declares is `unbound_name`. Imports, `require`, `with`, functions declared in nested blocks (sloppy mode), names declared twice and files with syntax errors keep the name lookup |
