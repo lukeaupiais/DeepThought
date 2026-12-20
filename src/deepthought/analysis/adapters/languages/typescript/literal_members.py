@@ -17,6 +17,11 @@ the alias and every read or write of it, in any file, names it. Occurrences
 the indexer did not write are not added, and a name the indexer gave a
 global symbol is left as it is.
 
+A key of an object literal the checker finds naming a member as a
+condition on it (a query filter: the literal's type maps the member to a
+value type it could not hold) is marked as reading the member, SCIP's
+ReadAccess role (``_mark_conditions``), so it is not taken for a write.
+
 A property of an object literal that the checker makes a member of a
 type (a class built from a schema object, ``type T = Infer<typeof s>``)
 and every name resolving to it take the symbol the property would have as
@@ -95,7 +100,9 @@ def name_members(index, directory, prefix, *, timeout=1800):
         for d in index.documents
         if d.relative_path.startswith(lead)
     }
-    found, derived, reads = literal_members(directory, list(documents), timeout=timeout)
+    found, derived, reads, conditions = literal_members(
+        directory, list(documents), timeout=timeout
+    )
     aliases = {}
     for document_path, document in documents.items():
         for occurrence in document.occurrences:
@@ -139,7 +146,44 @@ def name_members(index, directory, prefix, *, timeout=1800):
                         added[symbol] = True
                 break
     fields = _name_derived(documents, derived, reads, aliases)
-    return {"members": declared, "occurrences": renamed, **fields}
+    marked = _mark_conditions(documents, conditions)
+    return {
+        "members": declared,
+        "occurrences": renamed,
+        **fields,
+        "condition_keys": marked,
+    }
+
+
+# SCIP's role of an occurrence that reads the symbol.
+_READ_ACCESS = 8
+
+
+def _mark_conditions(documents, conditions):
+    """Mark the occurrence of each object literal key the checker finds
+    naming a member as a condition on it (``conditionKeys``: a query
+    filter's key) as reading the member, SCIP's ReadAccess role, which
+    scip-typescript sets on no occurrence itself: syntax alone takes a key
+    for the member it writes. Returns how many were marked."""
+    wanted = defaultdict(set)
+    for item in conditions:
+        wanted[item["file"]].add((item["line"], item["character"], item["end"]))
+    marked = 0
+    for file, places in wanted.items():
+        document = documents.get(file)
+        if document is None:
+            continue
+        for occurrence in document.occurrences:
+            start, end = _start(occurrence), _end(occurrence)
+            if (
+                start[0] == end[0]
+                and (*start, end[1]) in places
+                and not occurrence.symbol_roles & 1
+                and not occurrence.symbol.startswith("local ")
+            ):
+                occurrence.symbol_roles |= _READ_ACCESS
+                marked += 1
+    return marked
 
 
 def _name_derived(documents, derived, reads, aliases):
@@ -218,6 +262,6 @@ INDEX_PASS = IndexPass(
     "typescript.literal_members",
     "scip-typescript",
     _run,
-    6,
+    7,
     share=sharing_literal_members,
 )

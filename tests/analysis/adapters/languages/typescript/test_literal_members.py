@@ -245,6 +245,62 @@ class SharedSchemaTest(unittest.TestCase):
         )
 
 
+CONDITION_FILES = {
+    "tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["*.ts"]}',
+    "entity.ts": """export class User {
+  name!: string;
+  age?: number;
+}
+""",
+    "store.ts": """import { User } from "./entity";
+export class Operator<T> { constructor(readonly value: T) {} }
+type Where<T> = { [P in keyof T]?: T[P] | Operator<T[P]> };
+type Selector<T> = { [P in keyof T]?: any };
+type Patch<T> = { [P in keyof T]?: T[P] };
+export declare function find(where: Where<User>): User[];
+export declare function select(filter: Selector<User>): User[];
+export declare function save(patch: Patch<User>): void;
+export function work(name: string) {
+  find({ name });
+  select({ name: name });
+  save({ name, age: 3 });
+  const user: User = { name };
+  return user;
+}
+""",
+}
+
+
+@needs_typescript
+class ConditionKeysTest(unittest.TestCase):
+    """A key of an object literal whose type maps the member to a value it
+    could not hold (a filter's operators, a selector's any) names it as a
+    condition; a literal building the type or a partial of it writes it."""
+
+    def test_filter_keys_are_conditions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in CONDITION_FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            *_, conditions = facts.literal_members(directory, ["store.ts"])
+        self.assertEqual(
+            sorted((c["line"], c["character"], c["end"]) for c in conditions),
+            [(9, 9, 13), (10, 11, 15)],
+        )
+
+    def test_a_condition_key_is_marked_as_reading_the_member(self):
+        index = scip_pb2.Index()
+        document = index.documents.add(relative_path="store.ts")
+        user = PREFIX + "`entity.ts`/User#name."
+        document.occurrences.add(range=[9, 9, 13], symbol=user)
+        document.occurrences.add(range=[11, 9, 13], symbol=user)
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in CONDITION_FILES.items():
+                (Path(directory) / name).write_text(text, encoding="utf-8")
+            counts = name_members(index, directory, "")
+        self.assertEqual(counts["condition_keys"], 1)
+        self.assertEqual([o.symbol_roles for o in document.occurrences], [8, 0])
+
+
 @needs_typescript
 class SharedCheckerRunTest(unittest.TestCase):
     """Parts of one index ask for some of its files each: the checker runs

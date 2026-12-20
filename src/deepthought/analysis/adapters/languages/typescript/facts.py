@@ -490,8 +490,10 @@ def literal_members(root, files, *, timeout=1800):
     native/tsfacts/main.js); the members the checker works out from an
     object literal (``derivedMembers``: {owner, file, line, character, end,
     name}); and the names resolving to such literal properties ({file,
-    line, character, end, of: the property's {file, line, character}}).
-    Lines are 0-based and characters UTF-16, as SCIP counts them.
+    line, character, end, of: the property's {file, line, character}}); and
+    the keys of object literals that name a member as a condition on it
+    rather than a value for it (``conditionKeys``: {file, line, character,
+    end}). Lines are 0-based and characters UTF-16, as SCIP counts them.
 
     Inside ``sharing_literal_members(files)`` the checker runs once, over
     all of those files, for every call asking for some of them; a call's
@@ -499,7 +501,7 @@ def literal_members(root, files, *, timeout=1800):
     files its files import) are read by a run over just those."""
     files = sorted(files)
     if not files:
-        return [], [], []
+        return [], [], [], []
     shared = _SHARED.get("session")
     if shared is not None and not shared["files"].isdisjoint(files):
         key = str(Path(root).resolve())
@@ -515,17 +517,18 @@ def literal_members(root, files, *, timeout=1800):
         wanted = set(files)
         if not covered.isdisjoint(wanted):
             rest = sorted(wanted - covered)
-            more = _literal_members_run(root, rest, timeout) if rest else ([],) * 3
+            more = _literal_members_run(root, rest, timeout) if rest else ([],) * 4
             return tuple(
                 [value for visited, value in items if visited in wanted]
                 + [value for _, value in extra]
                 for items, extra in zip(shared["run"], more)
             )
-    found, derived, reads = _literal_members_run(root, files, timeout)
+    found, derived, reads, conditions = _literal_members_run(root, files, timeout)
     return (
         [value for _, value in found],
         [value for _, value in derived],
         [value for _, value in reads],
+        [value for _, value in conditions],
     )
 
 
@@ -541,7 +544,7 @@ def sharing_literal_members(files):
         "files": frozenset(files),
         "root": None,
         "covered": frozenset(),
-        "run": ([], [], []),
+        "run": ([], [], [], []),
         "lock": threading.Lock(),
     }
     try:
@@ -571,9 +574,9 @@ def _shared_runs(root, files, timeout, depth=0):
             else "each part runs the checker over its own of them",
         )
         if not split:
-            return frozenset(), ([], [], [])
+            return frozenset(), ([], [], [], [])
     middle = len(files) // 2
-    covered, merged = frozenset(), ([], [], [])
+    covered, merged = frozenset(), ([], [], [], [])
     for half in (files[:middle], files[middle:]):
         read, lists = _shared_runs(root, half, timeout, depth + 1)
         covered |= read
@@ -615,11 +618,11 @@ def _cause(error):
 
 
 def _literal_members_run(root, files, timeout, sized=False):
-    """``literal_members``' three lists from one checker run over ``files``,
+    """``literal_members``' four lists from one checker run over ``files``,
     each item paired with the file the checker read it in."""
     files = sorted(files)
     if not files:
-        return [], [], []
+        return [], [], [], []
     script = resources.files(__package__).joinpath("native/tsfacts/main.js")
     with resources.as_file(script) as path:
         run = run_node(
@@ -632,9 +635,13 @@ def _literal_members_run(root, files, timeout, sized=False):
             env={**os.environ, "TSFACTS_MODE": "literal-members"},
             sized=sized,
         )
-    found, derived, reads = [], [], []
+    found, derived, reads, conditions = [], [], [], []
     for line in filter(None, run.stdout.split("\n")):
         item = json.loads(line)
+        if "condition" in item:
+            condition = {"file": item["file"], **item["condition"]}
+            conditions.append((item["file"], condition))
+            continue
         if "derived" in item:
             derived.append((item["file"], item["derived"]))
             continue
@@ -663,4 +670,4 @@ def _literal_members_run(root, files, timeout, sized=False):
                 ),
             )
         )
-    return found, derived, reads
+    return found, derived, reads, conditions
