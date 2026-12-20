@@ -4825,6 +4825,11 @@ class OneCallTests(unittest.TestCase):
             ],
         )
         self.assertIsNone(plan_steps(None, [], None, None))
+        # A single step rewording an earlier one keeps what it replaces.
+        self.assertEqual(
+            plan_steps("add", [], None, None, kind="column", name="t.c", replaces="e2"),
+            [{"op": "add", "kind": "column", "name": "t.c", "replaces": "e2"}],
+        )
         with self.assertRaises(ValueError):
             plan_steps(None, [], None, [{"target": "x.go"}])
         with self.assertRaises(ValueError):

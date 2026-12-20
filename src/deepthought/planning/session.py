@@ -1934,6 +1934,9 @@ async def _candidates(service, session, target):
     def score(row):
         name = row["name"].lower()
         return (
+            # Declarations carrying the very name asked for come first: a
+            # name several declarations share is a choice between them.
+            row["name"] != target and not row["name"].endswith("." + target),
             -sum(w in name for w in wanted),
             row["kind"] not in _NAMED,
             "test" in row["file"].lower(),
@@ -2256,6 +2259,11 @@ def _brief(session, answers, answer, places, new_gaps):
     ok = [a for a in answers if "status" not in a]
     out["next"] = ok[-1].get("next") if ok else answer.get("next")
     return out
+
+
+def held_edits(service, session_id):
+    """The ids of the edits the session holds."""
+    return set(_session(service, session_id)["edits"])
 
 
 async def drop_edit(service, session_id, edit_id):

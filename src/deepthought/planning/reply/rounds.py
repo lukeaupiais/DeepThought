@@ -93,8 +93,8 @@ _TYPE_NAMES = (
     "AND (t:Class OR t:Struct OR t:Interface OR t:Type) RETURN t.name AS name"
 )
 # The type a member belongs to.
-_OWNERS = (
-    "UNWIND $ids AS i MATCH (o)-[:CONTAINS]->(m) WHERE elementId(m) = i "
+_FIELD_OWNERS = (
+    "UNWIND $ids AS i MATCH (o)-[:CONTAINS]->(m:Field) WHERE elementId(m) = i "
     "AND NOT o:File RETURN DISTINCT elementId(o) AS id"
 )
 # Types holding one of the types: a member of that type (an embedded
@@ -292,8 +292,11 @@ async def named(service, repo_url, snapshot_id, name):
         name=name,
         dotted="." + name,
     )
-    # A name that names something exactly means that; a short name for a
-    # member (``GetBookmarks``) means every one called that.
+    # A bare name (``addComment``) means every declaration called that,
+    # owner-qualified or not: the agent names code the way it reads it.
+    # A qualified name or a path that names something exactly means that.
+    if not re.search(r"[./:\s]", name):
+        return [r["id"] for r in rows]
     exact = [r["id"] for r in rows if r["exact"]]
     return exact or [r["id"] for r in rows]
 
@@ -318,6 +321,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
             lines.append(f"{subject}: nothing in the graph has this name")
             continue
         lines.append(subject)
+        lines += await _holds(service, ids)
         users = [
             u
             for u in await _read(service, _USERS, ids=sorted(ids), kinds=FUNCTION_KINDS)
@@ -375,6 +379,42 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
         lines += _ways_in(users, serving, lookups)
         lines += await _unseen(service, ids, users, serving)
     return lines
+
+
+# What a record or table holds: the fields a type declares, the columns a
+# table has. The first thing a developer reads before changing its data.
+_HOLDS = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "AND (t:Class OR t:Struct OR t:Interface OR t:TypeAlias OR t:DbTable) "
+    "OPTIONAL MATCH (t)-[:CONTAINS]->(f:Field) "
+    "OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c:DbColumn) "
+    "WITH t, collect(DISTINCT f.name) + collect(DISTINCT c.name) AS members "
+    "WHERE size(members) > 0 "
+    "RETURN [l IN labels(t) WHERE l IN ['Class','Struct','Interface','TypeAlias','DbTable']][0] AS kind, "
+    "t.file_path AS file, t.start_line AS line, members "
+    "ORDER BY coalesce(t.file_path, '')"
+)
+
+
+async def _holds(service, ids):
+    """``holds`` lines: the members of each record or table a subject
+    names, with where it is declared."""
+    out = []
+    for r in await _read(service, _HOLDS, ids=sorted(ids)):
+        if r["file"] and br._is_test(r["file"]):
+            continue
+        names = sorted({m.rsplit(".", 1)[-1] for m in r["members"] if m})
+        where = (
+            f"{r['file']}:{r['line']}" if r["file"] and r["line"] else r["file"] or ""
+        )
+        kind = "table" if r["kind"] == "DbTable" else (r["kind"] or "").lower()
+        more = f" +{len(names) - 16}" if len(names) > 16 else ""
+        out.append(
+            f"  holds  {', '.join(names[:16])}{more}  ({kind}"
+            + (f", {where}" if where else "")
+            + ")"
+        )
+    return out
 
 
 # Types stored in the tables or columns among ids (an ORM model, a struct
@@ -679,6 +719,28 @@ async def round_trips(service, types, seeds):
     return list(out.values())
 
 
+def _answers(boundary, answered):
+    """The decision answering a DECIDE line, when every name it is about
+    (``Bookmark, Options +1: ...``) is decided; else None."""
+    head = boundary.split(":", 1)[0]
+    names = [n.split(" +")[0] for n in head.split(", ") if n and not n.startswith("+")]
+    if not names:
+        return None
+    made = [answered.get(n) for n in names]
+    if all(made):
+        return made[0]
+    # Or a decision on the contract it names: the route is the boundary.
+    for name, decision in answered.items():
+        if (" " in name or "/" in name) and name in boundary:
+            return decision
+    return None
+
+
+def recorded(reply):
+    """``RECORDED`` lines: what a decision call wrote into the plan."""
+    return [f"RECORDED  {line}" for line in (reply or {}).get("recorded") or ()]
+
+
 # Reply keys that say a change was refused or needs more.
 _REFUSALS = (
     "not_added",
@@ -719,6 +781,7 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
     ``step_nodes`` ``{step id: (element ids, op)}``."""
     service = plan["service"]
     out = [f"GOAL  {plan.get('title') or ''}"]
+    out += recorded(reply)
     refused = refusals(reply)
     out += refused
     if not steps:
@@ -737,6 +800,13 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
     # Questions that keep the plan from green come first, as the engine
     # words them; their places are not listed again.
     held_back = {a for _, anchors in blocking for a in anchors}
+    # A decision on a step's own code answers a DECIDE line about it (its
+    # stored table, the contracts it is served through).
+    answered = {}
+    for anchor, row in reached.items():
+        if decisions.get(anchor):
+            name = fmt.short_name(row["place"].name) or row["place"].name
+            answered.setdefault(name, decisions[anchor])
     for anchor, row in reached.items():
         place = row["place"]
         if place.test or row["kind"] == "step" or anchor in held_back:
@@ -823,19 +893,39 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
             )
         if len(by_entry) > 8:
             out.append(f"  +{len(by_entry) - 8} more entry point group(s)")
-    bounds = await _boundaries(service, step_nodes, steps)
+    bounds, answered_bounds = [], []
+    for b in await _boundaries(service, step_nodes, steps):
+        made = _answers(b, answered)
+        if made:
+            answered_bounds.append((b.split(":", 1)[0], made))
+        else:
+            bounds.append(b)
     if bounds:
-        out.extend(["", "DECIDE"] + [f"  {b}" for b in bounds])
-    if decided:
-        out.extend(["", f"DECIDED  {len(decided)}"])
-        for place, made in decided[:8]:
+        out.extend(
+            [
+                "",
+                "DECIDE  (answer by naming it: decide=[{places: [name], verdict, reason}])",
+            ]
+            + [f"  {b}" for b in bounds]
+        )
+    if decided or answered_bounds:
+        shown = [
+            (fmt.short_name(place.name) or place.name, made) for place, made in decided
+        ]
+        # A boundary answered by a decision already listed is not repeated.
+        shown += [
+            (name, made)
+            for name, made in answered_bounds
+            if not any(m is made for _, m in shown)
+        ]
+        out.extend(["", f"DECIDED  {len(shown)}"])
+        for name, made in shown[:8]:
             reason = (made.get("reason") or "")[:100]
             out.append(
-                f"  {fmt.short_name(place.name) or place.name}: {made['verdict']}"
-                + (f" ({reason})" if reason else "")
+                f"  {name}: {made['verdict']}" + (f" ({reason})" if reason else "")
             )
-        if len(decided) > 8:
-            out.append(f"  +{len(decided) - 8} more")
+        if len(shown) > 8:
+            out.append(f"  +{len(shown) - 8} more")
     checked = await goal_check(service, plan.get("about") or (), step_nodes, steps)
     out.extend(checked)
     open_ = (
@@ -875,6 +965,11 @@ _STEP_REACH = (
 )
 
 
+# Ops whose step rewrites the code it targets, header included: an entry
+# point above such code has a step on its way. A rename keeps the code.
+_CODE_OPS = ("change_behaviour", "change_signature", "remove", "replace", "move")
+
+
 async def goal_check(service, about, step_nodes, steps):
     """Lines walking the plan against the goal: the entry points reading or
     writing the goal's data with no step on their way, and, when no step
@@ -892,12 +987,7 @@ async def goal_check(service, about, step_nodes, steps):
         return []
     serving = await entries(service, [u["id"] for u in users])
     behaviour = sorted(
-        {
-            i
-            for sid, (nodes, op) in step_nodes.items()
-            if op in ("change_behaviour", "remove", "replace", "move")
-            for i in nodes
-        }
+        {i for sid, (nodes, op) in step_nodes.items() if op in _CODE_OPS for i in nodes}
     )
     touched = (
         {
@@ -978,6 +1068,9 @@ def _step_line(step):
     if op == "modify":
         op = _ASPECT.get(step.get("aspect"), "change")
     target = step.get("target") or ""
+    if "::" in target:
+        # A step the engine derived names its target by qualified name.
+        target = fmt.short_name(target) or target
     if step.get("op") == "add" and step.get("name"):
         kind = f"{step['kind']} " if step.get("kind") else ""
         target = (
@@ -1062,7 +1155,11 @@ async def _contracts(service, shaped):
     change."""
     if not shaped:
         return []
-    start = set(shaped) | {r["id"] for r in await _read(service, _OWNERS, ids=shaped)}
+    # A field's record is reshaped with it; a method's class is not (its
+    # header changes, not the data the class carries).
+    start = set(shaped) | {
+        r["id"] for r in await _read(service, _FIELD_OWNERS, ids=shaped)
+    }
     served, holders = await _served_types(service, start)
     if not served:
         return []
