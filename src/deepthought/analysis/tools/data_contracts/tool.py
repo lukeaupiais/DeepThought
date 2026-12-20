@@ -1304,6 +1304,19 @@ GORM_CALL_RULE = register_rule(
         "such a type. The receiver is not checked to be a *gorm.DB.",
     )
 )
+GORM_PRELOAD_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.gorm-preload",
+        "pattern_matched",
+        "A reading chain linked by gorm-call that calls Preload also reads "
+        "the table of each association it names, as GORM documents: a "
+        "field of the model struct (or of the association before it, for "
+        "a dotted name) whose type is another GORM model, every step of the "
+        "path loaded; clause.Associations loads each of the model's direct "
+        "associations. Fields are read from the Go type checker's struct "
+        "facts; promoted fields of embedded structs are not followed.",
+    )
+)
 GORM_GENERIC_RULE = register_rule(
     EvidenceRule(
         "data-contracts.gorm-generic-binding",
@@ -5070,6 +5083,64 @@ class DataContractTool(AnalysisTool):
         gorm_foreign_keys(
             gorm_model_structs, go_structs, gorm_targets, gorm_attrs, link
         )
+
+        def gorm_associations(key):
+            """{field name: model key} of a model's associations."""
+            found = {}
+            for f in getattr(gorm_model_structs.get(key), "fields", ()):
+                if f.embedded or f.kind not in ("struct", "many") or not f.type:
+                    continue
+                related = go_structs.get(tuple(f.type))
+                if related is None:
+                    continue
+                related_key = (related.file.rpartition("/")[0], f.type[1])
+                if related_key in gorm_targets:
+                    found[f.name] = related_key
+            return found
+
+        # Associations a reading chain's Preload calls load.
+        for use in gorm_uses:
+            if not use.reads or not use.preloads:
+                continue
+            target = gorm_target(use.file, use.model)
+            if target is None:
+                continue
+            directory = (
+                use.file.rpartition("/")[0]
+                if use.model.package is None
+                else package_directory(use.model.package)
+            )
+            owner_key = (directory, use.model.name)
+            for path, _, _ in use.preloads:
+                if path == ("*",):
+                    walks = [
+                        ((name,), related)
+                        for name, related in sorted(
+                            gorm_associations(owner_key).items()
+                        )
+                    ]
+                else:
+                    walks, key = [], owner_key
+                    for index, step in enumerate(path):
+                        key = gorm_associations(key).get(step)
+                        if key is None:
+                            break
+                        walks.append((path[: index + 1], key))
+                for walked, related in walks:
+                    gorm_access["preloads"] = gorm_access.get("preloads", 0) + 1
+                    link(
+                        "READS",
+                        code(use.file, use.caller_id),
+                        gorm_targets[related],
+                        GORM_PRELOAD_RULE,
+                        {
+                            "model": use.model.name,
+                            "line": use.line,
+                            "column": use.column,
+                            "relation": ".".join(walked),
+                            "loaded_with": target,
+                        },
+                    )
         go_tree_map = {file: (content, tree) for file, content, tree in go_trees}
         # Methods whose struct-literal arguments are conditions: all of
         # them, or those after the destination (index 0).

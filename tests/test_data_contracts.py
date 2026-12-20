@@ -6857,6 +6857,24 @@ func Big(db *gorm.DB) {
 		Pluck("o.id", &ids)
 }
 """,
+    # Preloaded associations, a dotted path and clause.Associations.
+    "store/loaded.go": """\
+package store
+
+import (
+	"example.com/shop/models"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+func Loaded(db *gorm.DB) {
+	var orders []models.Order
+	db.Preload("User.Orders").Find(&orders)
+	var users []models.User
+	db.Preload(clause.Associations).Find(&users)
+	db.Preload("Orders").Delete(&models.User{})
+}
+""",
     # A model migrated from another package, as new(T).
     "db/migrate.go": """\
 package db
@@ -7350,6 +7368,49 @@ func UpdateUsage(conn *gorm.DB, records ...Usage) {
         self.assertEqual(
             [(u.model.name, u.reads, u.writes, u.line) for u in uses],
             [("Usage", False, True, 6), ("Usage", False, True, 11)],
+        )
+
+    def test_preloads_are_read_from_the_chain(self):
+        from deepthought.analysis.tools.data_contracts.tables import extract_gorm
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
+
+        source = GORM_COLUMNS["store/loaded.go"].encode()
+        tree = make_parser("go", ".go").parse(source)
+        _, uses, _ = extract_gorm(tree, source, "store/loaded.go", [])
+        # Only reading chains load associations.
+        self.assertEqual(
+            [(u.model.name, u.reads, [p[0] for p in u.preloads]) for u in uses],
+            [
+                ("Order", True, [("User", "Orders")]),
+                ("User", True, [("*",)]),
+                ("User", False, []),
+            ],
+        )
+
+    @needs_go
+    @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
+    def test_preloaded_associations_read_their_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, GORM_COLUMNS)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        self.assertEqual(
+            sorted(
+                (
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties["relation"],
+                    r.properties["loaded_with"].split("::db-table::")[-1],
+                )
+                for r in output.relationships
+                if r.properties.get("rule_id") == "data-contracts.gorm-preload"
+            ),
+            [
+                # Each step of a dotted path is loaded.
+                ("orders", "Orders", "users"),
+                ("orders", "User.Orders", "orders"),
+                ("users", "User", "orders"),
+            ],
         )
 
     @needs_go
