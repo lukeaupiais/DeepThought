@@ -451,6 +451,10 @@ def create_server(instructions=None):
           what reaches the subject without passing through it, and where
           that data goes out.
         - ``exclude_tests=true``: leave test code out.
+
+        While planning, who writes, reads or calls one thing is shorter
+        from ``editPlan(plan, about=[name])``: the direct users and the
+        entry points above them, a few lines per name.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
@@ -548,6 +552,8 @@ def create_server(instructions=None):
           it), ``not_same`` (a same-job place this change does not
           belong in, or a DECIDE line left as it is).
         - ``remove_step`` (step ids) or ``revert`` (a commit id).
+        - ``about=[names]`` alone: the same picture for more names, any
+          time; the plan is unchanged.
 
         Each reply lists only what is new or still open. When nothing is
         open, ``checkPlan(report=true)`` gives the plan to hand on.
