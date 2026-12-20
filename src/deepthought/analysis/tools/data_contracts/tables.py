@@ -11506,6 +11506,9 @@ class SequelizeUse:
     writes: bool
     line: int
     column: int
+    # (path of model names, model name) of each model the call's include
+    # option loads, nested includes under the model that includes them.
+    includes: tuple = ()
 
 
 def script_bindings(root, content):
@@ -11779,20 +11782,17 @@ def extract_sequelize(tree, content, file, definitions):
                 name = options.get("tableName")
             if isinstance(name, str) and name:
                 tables.append((name, line))
-    for call in calls:
-        method, receiver, args = _call_parts(call, content)
-        if receiver is None:
-            continue
-        if method not in SEQUELIZE_READS | SEQUELIZE_WRITES | SEQUELIZE_READ_WRITES:
-            continue
-        model = None
+    def model_named(receiver):
+        """The model a written name stands for: a model of this file, an
+        imported one, or a property of an imported object or of a models
+        registry; None otherwise."""
         if receiver.type == "identifier":
             written = _text(receiver, content)
             if written in local_models:
-                model = written
-            elif written in bindings:
+                return written
+            if written in bindings:
                 imported = bindings[written][1]
-                model = written if imported in ("default", "*") else imported
+                return written if imported in ("default", "*") else imported
         elif receiver.type == "member_expression":
             target = receiver.child_by_field_name("object")
             if target is not None and (
@@ -11803,9 +11803,56 @@ def extract_sequelize(tree, content, file, definitions):
                     == "models"
                 )
             ):
-                model = _text(receiver.child_by_field_name("property"), content)
+                return _text(receiver.child_by_field_name("property"), content)
+        return None
+
+    def includes(node, path=()):
+        """(path, model) of each model an include option names: a model,
+        ``{ model, include }``, or an array of them."""
+        found = []
+        if node is None:
+            return found
+        items = node.named_children if node.type == "array" else [node]
+        for item in items:
+            nested = None
+            if item.type == "object":
+                options = {}
+                for pair in item.named_children:
+                    key = (
+                        pair.child_by_field_name("key") if pair.type == "pair" else None
+                    )
+                    if key is not None:
+                        options[_text(key, content).strip("\"'")] = (
+                            pair.child_by_field_name("value")
+                        )
+                item, nested = options.get("model"), options.get("include")
+                if item is None:
+                    continue
+            name = model_named(item)
+            if name is None:
+                continue
+            found.append(((*path, name), name))
+            found.extend(includes(nested, (*path, name)))
+        return found
+
+    for call in calls:
+        method, receiver, args = _call_parts(call, content)
+        if receiver is None:
+            continue
+        if method not in SEQUELIZE_READS | SEQUELIZE_WRITES | SEQUELIZE_READ_WRITES:
+            continue
+        model = model_named(receiver)
         if model is None:
             continue
+        loaded = []
+        # The options object: the first argument, after the key for
+        # findByPk.
+        options = next((a for a in reversed(args) if a.type == "object"), None)
+        if method in SEQUELIZE_READS and options is not None:
+            for pair in options.named_children:
+                key = pair.child_by_field_name("key") if pair.type == "pair" else None
+                if key is not None and _text(key, content).strip("\"'") == "include":
+                    loaded = includes(pair.child_by_field_name("value"))
         where = _call_function(call).child_by_field_name("property")
         uses.append(
             SequelizeUse(
@@ -11816,6 +11863,7 @@ def extract_sequelize(tree, content, file, definitions):
                 method in SEQUELIZE_WRITES | SEQUELIZE_READ_WRITES,
                 where.start_point.row + 1,
                 where.start_point.column,
+                tuple(loaded),
             )
         )
     return models, inits, tables, uses

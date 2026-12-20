@@ -7973,7 +7973,11 @@ async function checkout(sequelize) {
   await Widget.create({});
   await user.save();
 }
-module.exports = { checkout };
+
+async function history() {
+  return User.findAll({ include: [{ model: db.LineItem, include: [db.tag] }] });
+}
+module.exports = { checkout, history };
 """,
     # Test sources are skipped by every script reader.
     "server/routes/orders.test.js": """\
@@ -8047,6 +8051,10 @@ class SequelizeTests(unittest.TestCase):
                 ("MAPS_TO", "line_items", "sequelize-default-table-name", "LineItem"),
                 ("MAPS_TO", "users", "sequelize-default-table-name", "User"),
                 ("READS", "labels", "sequelize-call", "tag"),
+                # history's include loads line items and their tags.
+                ("READS", "labels", "sequelize-include", "User"),
+                ("READS", "line_items", "sequelize-include", "User"),
+                ("READS", "users", "sequelize-call", "User"),
                 ("READS", "users", "sequelize-call", "User"),
                 ("WRITES", "labels", "sequelize-call", "tag"),
                 ("WRITES", "line_items", "sequelize-call", "LineItem"),
@@ -8056,7 +8064,8 @@ class SequelizeTests(unittest.TestCase):
         self.assertEqual(metrics["sequelize_models"], 3)
         self.assertEqual(metrics["sequelize_unresolved"], 1)
         self.assertEqual(
-            metrics["sequelize_access_resolution"], {"linked": 3, "not_a_model": 1}
+            metrics["sequelize_access_resolution"],
+            {"linked": 4, "not_a_model": 1, "includes": 2},
         )
 
 
