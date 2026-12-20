@@ -237,3 +237,26 @@ def scan(file, tree, types, fields):
         ):
             types.add(ANY)
         stack.extend(node.children)
+
+
+def file_names(tree):
+    """``[(kind, text, line, column)]``: the text of each string literal
+    written in full (no interpolation or escape), kind ``"path"`` (line
+    1-based, column 0-based). Docstrings are no file names."""
+    found = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "string":
+            parent = node.parent
+            parts = [
+                c for c in node.children if c.type not in ("string_start", "string_end")
+            ]
+            docstring = parent is not None and parent.type == "expression_statement"
+            if not docstring and all(c.type == "string_content" for c in parts):
+                row, column = node.start_point
+                text = "".join(_text(c) for c in parts)
+                found.append(("path", text, row + 1, column))
+            continue
+        stack.extend(node.children)
+    return found

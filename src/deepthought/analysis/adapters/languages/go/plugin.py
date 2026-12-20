@@ -16,6 +16,7 @@ from deepthought.analysis.tools.refactor.contributions import (
 )
 from deepthought.analysis.tools.service_contracts.contributions import WIRE_NAMES
 from deepthought.analysis.tools.tree_sitter.contributions import (
+    FILE_NAMES,
     TEMPLATE_READS,
     UNNAMED_FIELD_WRITES,
 )
@@ -25,6 +26,7 @@ from .format import FORMATTER
 from .generate import GENERATOR
 from .refactor import ENGINE
 from .toolchain.templates import read as template_reads
+from .tree_sitter import file_names
 from .tree_sitter import scan as unnamed_field_writes
 from .wire import WIRE_NAMES as JSON_NAMES
 
@@ -35,6 +37,7 @@ def register(registry):
     registry.contribute(GENERATORS, GENERATOR)
     registry.contribute(WIRE_NAMES, JSON_NAMES)
     registry.contribute(UNNAMED_FIELD_WRITES, unnamed_field_writes)
+    registry.contribute(FILE_NAMES, file_names)
     registry.contribute(TEMPLATE_READS, template_reads)
 
 

@@ -72,6 +72,7 @@ from deepthought.analysis.tools.service_contracts.payloads.wire_fields import (
 from ..components.tool import environment_name
 from ..scip import imports as scip_imports
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
+from . import file_names
 from .contributions import template_reads as template_readers, unnamed_field_writes
 from deepthought.analysis.engine.reuse.file_facts import (
     keep_fact,
@@ -1096,6 +1097,23 @@ TEMPLATE_FILE_RULE = register_rule(
         "resolved",
         "The repository has this template file at this path, and the "
         "repository's code executes it.",
+    )
+)
+NAMED_FILE_RULE = register_rule(
+    EvidenceRule(
+        "tree-sitter.code-names-file",
+        "resolved",
+        "A string literal in the code is the path of this repository file, "
+        "read against the writing file's folder, a folder it packs into the "
+        "build or a folder above it (completed: the file adds extensions "
+        "to the name).",
+    )
+)
+NAMED_FILES_RULE = register_rule(
+    EvidenceRule(
+        "tree-sitter.code-packs-files",
+        "resolved",
+        "A pattern the code packs into its build matches this file.",
     )
 )
 GO_TYPES_IMPLEMENTATION_RULE = register_rule(
@@ -2815,9 +2833,10 @@ class TreeSitterTool(AnalysisTool):
             template_runs.extend(runs)
             template_unbound += unbound
 
-        def template_file(path):
-            """The File node of a template file the code runs, added when no
-            language tool reads it; None when it cannot be read."""
+        def template_file(path, language="template", rule=TEMPLATE_FILE_RULE):
+            """The File node of a template file the code runs (or of another
+            file it names, with ``language`` None), added when no language
+            tool reads it; None when it cannot be read."""
             if path not in files:
                 try:
                     digest = sha256((self.repo_path / path).read_bytes())
@@ -2833,7 +2852,7 @@ class TreeSitterTool(AnalysisTool):
                             "path": path,
                             "file_path": path,
                             "name": path,
-                            "language": "template",
+                            **({"language": language} if language else {}),
                             "file_sha256": digest.hexdigest(),
                         },
                     )
@@ -2845,7 +2864,7 @@ class TreeSitterTool(AnalysisTool):
                         {"qualified_name": repository_name, "repo_url": repo_url},
                         ["File"],
                         {"qualified_name": files[path], "repo_url": repo_url},
-                        _evidence(TEMPLATE_FILE_RULE),
+                        _evidence(rule),
                     )
                 )
             return files[path]
@@ -2891,6 +2910,47 @@ class TreeSitterTool(AnalysisTool):
                         "line": read.line,
                         "column": read.column,
                         **_evidence(read.rule),
+                    },
+                )
+            )
+        # Repository files the code names by path (migration lists, SQL
+        # and template files, assets, configuration loads), from the
+        # definition that writes the name.
+        holders = defaultdict(list)
+        for definition in result.definitions:
+            holders[definition.file].append(definition)
+        for named in file_names.resolve(self.repo_path, result.coverage):
+            target = template_file(named.target, None, NAMED_FILE_RULE)
+            if target is None:
+                continue
+            holding = [
+                d
+                for d in holders.get(named.file, ())
+                if d.line <= named.line <= (d.end_line or d.line) and d.id in qualified
+            ]
+            if holding:
+                holder = max(holding, key=lambda d: (d.line, d.column))
+                source = ([kinds[holder.id], "Symbol"], qualified[holder.id])
+            elif named.file in files:
+                source = (["File"], files[named.file])
+            else:
+                continue
+            rule = NAMED_FILES_RULE if named.kind == "pattern" else NAMED_FILE_RULE
+            relationships.append(
+                RelationshipData(
+                    "NAMES_FILE",
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["File"],
+                    {"qualified_name": target, "repo_url": repo_url},
+                    {
+                        "file_path": named.file,
+                        "line": named.line,
+                        "column": named.column,
+                        "text": named.text,
+                        "base": named.base,
+                        "completed": named.completed,
+                        **_evidence(rule),
                     },
                 )
             )

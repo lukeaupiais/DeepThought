@@ -14,6 +14,7 @@ from deepthought.analysis.tools.refactor.contributions import ENGINES
 from deepthought.analysis.tools.scip.contributions import INDEX_PASSES
 from deepthought.analysis.tools.service_contracts.contributions import WIRE_NAMES
 from deepthought.analysis.tools.tree_sitter.contributions import (
+    FILE_NAMES,
     TEMPLATE_READS,
     UNNAMED_FIELD_WRITES,
 )
@@ -22,6 +23,7 @@ from deepthought.core.plugins import Plugin
 from .literal_members import INDEX_PASS
 from .refactor import ENGINE
 from .templates import vue as vue_templates
+from .tree_sitter import file_names
 from .tree_sitter import scan as unnamed_field_writes
 from .wire import WIRE_NAMES as FIELD_NAMES
 
@@ -31,6 +33,7 @@ def register(registry):
     registry.contribute(WIRE_NAMES, FIELD_NAMES)
     registry.contribute(INDEX_PASSES, INDEX_PASS)
     registry.contribute(UNNAMED_FIELD_WRITES, unnamed_field_writes)
+    registry.contribute(FILE_NAMES, file_names)
     registry.contribute(TEMPLATE_READS, vue_templates.read)
 
 
