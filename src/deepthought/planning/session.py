@@ -609,6 +609,10 @@ async def _named_seeds(tx, root, seeds, edit, repo_url, snapshot_id):
             tx, _root_id(root, seeds), repo_url, snapshot_id
         )
         names = sorted({_part(row["node"]) for row in there} - {""})
+        if not names:
+            # A file the graph holds no declarations of (a query file, a
+            # template, a stylesheet) is changed as a whole.
+            return kept, set(kept)
         raise UnknownParts(
             f"{root.get('name')} is a file: name the declarations whose code "
             "changes, parts=[...] (or the RPCs or routes it declares), or "

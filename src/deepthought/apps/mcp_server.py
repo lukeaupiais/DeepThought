@@ -121,8 +121,13 @@ def plan_steps(op, target, targets, steps, **fields):
             out.append({k: v for k, v in change.items() if _kept(k, v)})
     elif target or targets or any(fields.get(k) for k in ("name", "to", "links")):
         raise ValueError("a step needs op")
-    for one in steps or ():
+    # ``replaces`` given beside ``steps`` (and no ``op``) is said of the
+    # steps: they replace those ids together.
+    shared = fields.get("replaces") if not op else None
+    for i, one in enumerate(steps or ()):
         one = dict(one)
+        if shared and i == 0 and not one.get("replaces"):
+            one["replaces"] = shared
         if "replacement" in one and not one.get("to"):
             one["to"] = one.pop("replacement")
         change = {k: one.get(k) for k in _STEP_FIELDS}
