@@ -1118,6 +1118,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         deeper = await _deeper_reach(
             service, edit, seeds, set(checks), found, repo_url, snapshot_id, timeout
         )
+    if edit["op"] in BREAKING and found:
+        await _mark_checks(service, found, repo_url, snapshot_id)
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
     sources = {r["changed"]: r["source"] for r in copies}
@@ -2546,3 +2548,31 @@ async def check(
     if gap:
         out["paste"] = _paste(_places(gap), None, group=group, per_group=max_items)
     return json.loads(json.dumps(out))
+
+
+# The most users of a breaking edit read for whether each is a check.
+_CHECKS_READ = 40
+
+
+async def _mark_checks(service, found, repo_url, snapshot_id):
+    """Mark the users a breaking edit forces that are checks (code that can
+    stop what runs it, or whose answer its callers decide on): changing one
+    changes what every path through it lets in, so it is never a
+    mechanical follow-on edit (``site["checks"]`` says why)."""
+    from ..query import blast_radius as br
+
+    async def read(tx):
+        # Test code asserts on what it runs; that is not a check on a path.
+        live = [n for n, site in found.items() if not _is_test(site.get("file") or "")]
+        for node in live[:_CHECKS_READ]:
+            try:
+                why = await br._is_check(tx, [node], True, repo_url, snapshot_id)
+            except Exception:  # noqa: BLE001 - a fact, never a failure
+                why = None
+            if why:
+                found[node]["checks"] = why
+
+    try:
+        await br._in_read(service, 20, read)
+    except Exception:  # noqa: BLE001 - a fact, never a failure
+        return
