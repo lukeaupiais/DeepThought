@@ -5755,6 +5755,40 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         reached = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
         self.assertNotIn("notifyRefunded", reached, exported["places"])
 
+    async def test_about_alone_looks_at_more_names_and_changes_nothing(self):
+        # Asking about another name while planning answers with who calls
+        # it, and leaves the plan's steps as they were.
+        repo, snapshot, names = await self.write(
+            {
+                "service.py": "def list_items():\n    return [1, 2]\n",
+                "page.py": "from service import list_items\n"
+                "\n"
+                "def show():\n"
+                "    return len(list_items())\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Page through items",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["show"]}],
+        )
+        looked = await plan_loop.edit_plan(self.service, plan=plan, about=["list_items"])
+        self.assertIn("show", "\n".join(looked["picture"]), looked)
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertEqual(1, len(exported["steps"]), exported["steps"])
+
     async def test_a_file_name_added_to_a_folder_is_a_new_file(self):
         # A step that adds a file by name to a folder that exists creates
         # that file: it is not refused as a folder, and the step says where

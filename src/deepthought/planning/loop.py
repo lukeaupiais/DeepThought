@@ -5854,31 +5854,63 @@ _SAME_NAMED = (
 )
 
 
-async def _per_implementation(record, edit):
-    """A step on a bare name that names one interface method and the
-    implementations it dispatches to (and nothing else) becomes one step
-    per implementation, plus the interface itself when its header
-    changes: the agent means them all."""
+async def _per_implementation(record, edit, refused=None):
+    """A step on a name that names interface methods and the
+    implementations they dispatch to becomes one step per implementation,
+    plus the interface itself when its header changes: the agent means
+    them all. A bare name naming several such families (one interface's
+    stores, another's service) is refused with the families to choose
+    from (into ``refused``); the interface's own name (``DB.GetTag``)
+    takes that family alone."""
     target = str(edit.get("target") or "")
     if (
         edit.get("op") not in ("change_behaviour", "change_signature")
         or not target
-        or re.search(r"[./:\s]", target)
+        or re.search(r"[/:\s]", target)
     ):
         return [edit]
+    bare = "." not in target
     rows = await rounds._read(
         record["service"],
         _SAME_NAMED,
         repo=record["repo_url"],
         snapshot=record["snapshot_id"],
         name=target,
-        dotted="." + target,
+        dotted="." + target.rsplit(".", 1)[-1] if not bare else "." + target,
     )
+    if not bare:
+        # The interface method named with its owner, and its implementations.
+        heads = [r for r in rows if r["qname"] == target and r["impls"]]
+        if len(heads) != 1:
+            return [edit]
+        rows = heads + [r for r in rows if r["id"] in set(heads[0]["impls"])]
     impls = {i for r in rows for i in r["impls"]}
     heads = {r["qname"] for r in rows if r["impls"]}
     if len(impls) < 2 or not all(
         r["id"] in impls or r["qname"] in heads for r in rows
     ):
+        return [edit]
+    families = [r for r in rows if r["impls"]]
+    if bare and len({r["qname"] for r in families}) > 1:
+        names = {r["id"]: r["qname"] for r in rows}
+        choices = "; ".join(
+            f"{f['qname']} (implemented by "
+            + ", ".join(sorted(names.get(i, "?") for i in f["impls"]))
+            + ")"
+            for f in sorted(families, key=lambda f: f["qname"])
+        )
+        if refused is not None:
+            refused.append(
+                {
+                    "target": target,
+                    "says": (
+                        f"{target} names methods of {len(families)} interfaces: "
+                        f"{choices}. Name the one you mean (e.g. "
+                        f"{families[0]['qname']}): it takes its implementations"
+                    ),
+                }
+            )
+            return []
         return [edit]
     keep = [r for r in rows if r["id"] in impls]
     if edit.get("op") == "change_signature":
@@ -6964,8 +6996,28 @@ async def _edit_plan(
         opened_answer = out
     else:
         opened_answer = None
+        if not kinds and about:
+            # A look at more names while planning: the same picture the
+            # plan opened with (who writes, reads and calls each), for
+            # these names. Nothing in the plan changes.
+            record = await _load(service, plan)
+            subjects = [about] if isinstance(about, str) else [a for a in about if a]
+            return {
+                "plan": plan,
+                "says": f"Looked at {', '.join(subjects)}; the plan is unchanged.",
+                "picture": await rounds.picture(
+                    service,
+                    record["repo_url"],
+                    record["snapshot_id"],
+                    subjects,
+                    _about_lookup(record),
+                ),
+            }
         if not kinds:
-            raise ValueError("pass a step, remove_step, decide, document or revert")
+            raise ValueError(
+                "pass a step, remove_step, decide, document or revert "
+                "(or about=[names] to look at them)"
+            )
     record = await _load(service, plan)
     session_id = record["session_id"]
     if kinds == ["step"]:
@@ -6989,7 +7041,9 @@ async def _edit_plan(
         # The steps each given step became (by the given step's identity).
         made = {}
         earlier = _changes(record)
-        given = [g for edit in given for g in await _per_implementation(record, edit)]
+        given = [
+            g for edit in given for g in await _per_implementation(record, edit, refused)
+        ]
         for edit in given:
             c = ov.normal(edit)
             c.pop("replaces", None)
@@ -9501,7 +9555,13 @@ async def round_text(service, plan_id, reply):
         lines = [f"GOAL  {record.get('title') or ''}"]
         lines += reply.get("picture") or []
         lines += rounds.refusals(reply)
-        lines += ["", _FIRST_STEP]
+        lines += [
+            "",
+            _FIRST_STEP
+            if not _steps(record)
+            else "NEXT  the plan is unchanged: add a step, or decide what "
+            "the last round asked",
+        ]
     else:
         await _refresh_siblings(record)
         reached, decided = _reached(record), _decisions(record)
