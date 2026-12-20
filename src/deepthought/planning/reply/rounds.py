@@ -448,6 +448,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
         lines += await _shown_in(service, ids)
         lines += _ways_in(users, serving, lookups)
         lines += await _stored(service, repo_url, snapshot_id, ids)
+        lines += await _links(service, ids)
         routes |= {c for u in users for c in serving.get(u["id"]) or ()}
         lines += await _unseen(service, ids, users, serving)
     # The checks on the way are said once, for the entry points above all
@@ -471,10 +472,72 @@ _STORED = (
     "RETURN t.name AS table, collect(DISTINCT [f.path, d.rule_id]) AS made, "
     "collect(DISTINCT [c.name, coalesce(c.file_path, c.path)]) AS mapped"
 )
+# How a subject's table stands to other tables: the tables its rows point
+# at (an owner, a parent row), the tables pointing at it, and related rows
+# read together with it (on every read, or where code asks for them).
+_LINKS = (
+    "UNWIND $ids AS i MATCH (x) WHERE elementId(x) = i "
+    "OPTIONAL MATCH (x)-[:MAPS_TO]->(m:DbTable) "
+    "OPTIONAL MATCH (x)-[:MAPS_COLUMN]->(:DbColumn)<-[:HAS_COLUMN]-(c:DbTable) "
+    "WITH x, m, collect(DISTINCT c) AS cs "
+    "UNWIND [t IN [x, m] + cs WHERE t:DbTable] AS t "
+    "WITH DISTINCT t "
+    "OPTIONAL MATCH (t)-[o:REFERENCES_TABLE]->(b:DbTable) WHERE b <> t "
+    "WITH t, collect(DISTINCT [b.name, o.columns]) AS out "
+    "OPTIONAL MATCH (a:DbTable)-[n:REFERENCES_TABLE]->(t) WHERE a <> t "
+    "WITH t, out, collect(DISTINCT [a.name, n.columns]) AS into "
+    "OPTIONAL MATCH (u)-[l:READS]->(r:DbTable) "
+    "WHERE l.loaded_with = t.qualified_name AND r <> t "
+    "WITH t, out, into, collect(DISTINCT [r.name, l.eager, u.name]) AS loads "
+    "OPTIONAL MATCH (:DbTable {repo_url: t.repo_url, snapshot_id: t.snapshot_id})"
+    "-[k:REFERENCES_TABLE]->() "
+    "RETURN t.name AS table, out, into, loads, count(k) > 0 AS keys_known"
+)
 _SCHEMA_FILES = (
     "MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot})-[:DECLARES]->"
     "(:DbTable) RETURN DISTINCT f.path AS path"
 )
+
+
+def _pairs(rows):
+    seen = {}
+    for name, cols in rows:
+        if name:
+            seen.setdefault(name, set()).update(c for c in cols or () if c)
+    return ", ".join(
+        f"{n} ({', '.join(sorted(c))})" if c else n for n, c in sorted(seen.items())
+    )
+
+
+async def _links(service, ids):
+    """Lines on how each table a subject is or maps to stands to the
+    others: what its rows point at (or that they point at none: no owner
+    or parent row is stored), what points at it, and the related rows
+    read with it, on every read or where code asks for them."""
+    out = []
+    for r in await _read(service, _LINKS, ids=sorted(ids)):
+        points = _pairs(r["out"])
+        if points:
+            out.append(f"  rows of {r['table']} point at  {points}")
+        elif r["keys_known"]:
+            # Said only where the graph holds the snapshot's foreign keys:
+            # elsewhere no link is not the same as none.
+            out.append(f"  rows of {r['table']} point at no other table")
+        into = _pairs(r["into"])
+        if into:
+            out.append(f"  pointed at by  {into}")
+        always = sorted({t for t, eager, _ in r["loads"] if t and eager})
+        asked = {}
+        for t, eager, who in r["loads"]:
+            if t and not eager and who:
+                asked.setdefault(t, set()).add(fmt.short_name(who) or who)
+        if always:
+            out.append(f"  read with it every time  {', '.join(always)} rows")
+        for t, who in sorted(asked.items()):
+            names = sorted(who)
+            more = f" +{len(names) - 3}" if len(names) > 3 else ""
+            out.append(f"  read with it on request  {t} rows, in {', '.join(names[:3])}{more}")
+    return out
 
 
 async def _stored(service, repo_url, snapshot_id, ids):
