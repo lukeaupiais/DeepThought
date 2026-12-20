@@ -2070,14 +2070,31 @@ async def _missing_inputs_of(plan, session):
                 if at:
                     wanted.extend((c, name, at, (), ()) for name, _ in widened)
                     saved.extend((c, name, at, member) for name, member in widened)
-        if c.get("op") == "add" and c.get("name") and c.get("target"):
+        # New code (a method, a function) is not a value callers pass in:
+        # only a new member of a record is.
+        code_kinds = ("method", "function", "func", "constructor", "handler")
+        if (
+            c.get("op") == "add"
+            and c.get("name")
+            and c.get("target")
+            and str(c.get("kind") or "").lower() not in code_kinds
+        ):
             _, found = await ov.lookup(
                 plan["service"], str(c["target"]), plan["repo_url"], plan["snapshot_id"]
             )
+            owner, _, _ = str(c["name"]).rpartition(".")
             types = [
                 f["id"]
                 for f in await _seam_facts(plan, sorted(found or ()))
-                if f.get("kind") in _RECORD_KINDS and not f.get("functions")
+                if f.get("kind") in _RECORD_KINDS
+                and not f.get("functions")
+                # A name given with its owner (``Type.member``) adds to that
+                # type, not to every type the target file holds.
+                and (
+                    not owner
+                    or str(f.get("name") or "").rsplit(".", 1)[-1]
+                    == owner.rsplit(".", 1)[-1]
+                )
             ]
             if not types or not changed:
                 continue

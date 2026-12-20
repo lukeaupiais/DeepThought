@@ -723,11 +723,35 @@ _HAS = (
 )
 
 
-async def _has(service, ids):
+_IMPLEMENTED_BY = (
+    "UNWIND $ids AS i MATCH (t:Interface) WHERE elementId(t) = i "
+    "MATCH (x)-[:IMPLEMENTS]->(t) "
+    "RETURN t.name AS type, collect(DISTINCT [x.name, x.file_path]) AS by"
+)
+
+
+async def _has(service, ids, owner=""):
     """``has`` lines for steps adding code to a type: its members and the
-    types they hold, so what the new code can reach is in view."""
+    types they hold, so what the new code can reach is in view; for an
+    interface, the types implementing it, which the new member reaches.
+    ``owner``: the type a ``Type.member`` name adds to, when the target
+    holds several."""
     out = []
+
+    def mine(name):
+        return not owner or (name or "").rsplit(".", 1)[-1] == owner
+
+    for r in await _read(service, _IMPLEMENTED_BY, ids=sorted(ids)):
+        if not mine(r["type"]):
+            continue
+        by = sorted(
+            n for n, f in r["by"] if n and not br._is_test(f or "")
+        )
+        if by:
+            out.append(f"      {r['type']} is implemented by: {', '.join(by[:8])}")
     for r in await _read(service, _HAS, ids=sorted(ids)):
+        if not mine(r["type"]):
+            continue
         held = [
             (m.rsplit(".", 1)[-1], [t for t in types if t])
             for m, types in r["members"]
@@ -1138,7 +1162,8 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
     for ident, s in steps.items():
         out.append(f"  {ident}  {_step_line(s)}")
         if s.get("op") == "add" and ident in step_nodes:
-            out += await _has(service, step_nodes[ident][0])
+            owner = str(s.get("name") or "").rpartition(".")[0].rsplit(".", 1)[-1]
+            out += await _has(service, step_nodes[ident][0], owner)
     must, same, ask, recheck, decided = [], [], [], [], []
     # A step's own code, reached again at a line inside it, is the step.
     own = {
