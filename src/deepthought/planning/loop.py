@@ -6828,6 +6828,30 @@ async def _lost_check_evidence(record, places, before, checked_by, found):
                     "check was "
                     f"here ({'; '.join(unchecked[:3])})"
                 )
+        inside = _called_in(checked_by, before[a])
+        if ok and not inside and weakened:
+            ran = await _read(
+                record["service"],
+                _RUNS_CHECK,
+                ids=sorted(weakened),
+                q=str(checked_by),
+                n=_short_name(checked_by).rsplit(".", 1)[-1],
+            )
+            if ran and ran[0]["n"]:
+                inside = list(
+                    before[a].get("dropped") or before[a].get("refuses") or ()
+                ) or [""]
+        if ok and inside:
+            # The check named is what the changed check itself runs, under
+            # its own conditions: naming it says nothing about what still
+            # refuses the input once the step changes those conditions.
+            ok = False
+            quoted = "; ".join(c for c in inside[:2] if c)
+            why = (
+                f"{_short_name(checked_by)} runs inside the check the step "
+                "changes, only where that check's conditions let it"
+                + (f": {quoted}" if quoted else "")
+            )
         why = why.replace(checked_by, _short_name(checked_by))
         if ok:
             found[a] = why
@@ -6842,6 +6866,21 @@ async def _lost_check_evidence(record, places, before, checked_by, found):
             'there with a step (verdict="change", covered_by=that step)'
         )
     return None
+
+
+_RUNS_CHECK = (
+    "MATCH (c)-[:CALLS]->(x) WHERE elementId(c) IN $ids "
+    "AND (x.qualified_name = $q OR x.name = $n) RETURN count(x) AS n"
+)
+
+
+def _called_in(check, row):
+    """The conditions of the changed check on ``row``'s path that call
+    ``check`` themselves: those its working copy drops when it drops any,
+    else every condition it refuses on."""
+    name = re.escape(_short_name(check).rsplit(".", 1)[-1])
+    conditions = row.get("dropped") or row.get("refuses") or ()
+    return [c for c in conditions if re.search(rf"\b{name}\s*\(", str(c))]
 
 
 def _short_name(name):
