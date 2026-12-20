@@ -128,7 +128,9 @@ DJANGO_COLUMNS = {
     '    post.title += "!"\n'
     '    return models.Post.objects.order_by("title").get_or_create(title="q")\n'
     "def noted():\n"
-    '    return Post.objects.filter(notes__body="x").exists()\n',
+    '    return Post.objects.filter(notes__body="x").exists()\n'
+    "def loaded():\n"
+    '    return Post.objects.select_related("author").prefetch_related("notes", "author__post")\n',
 }
 
 SA_COLUMNS = {
@@ -3925,6 +3927,8 @@ class ScriptOrmTests(unittest.TestCase):
                     "http_request_log",
                     "typeorm-repository",
                 ),
+                # Its include returns the users' profiles too.
+                ("READS", "listUsers", "userprofile", "prisma-relation-load"),
                 ("READS", "listUsers", "users", "prisma-client"),
                 # The profile's relation holds the foreign key to users.
                 ("REFERENCES_TABLE", "db-table", "users", "prisma-foreign-key"),
@@ -9470,6 +9474,7 @@ class DjangoColumnTests(unittest.TestCase):
                 (17, "title", models + "Post#title.", False),
                 (18, "Post", models + "Post#", False),
                 (20, "Post", models + "Post#", False),
+                (22, "Post", models + "Post#", False),
             ],
         }
         index = wire.Index()
@@ -9488,6 +9493,33 @@ class DjangoColumnTests(unittest.TestCase):
         path = Path(directory) / ".index.scip"
         path.write_bytes(index.SerializeToString())
         return deepthought.ingest_scip(path, repository_id="r"), "sha256:test"
+
+    def test_django_queries_read_the_tables_of_the_relations_they_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, DJANGO_COLUMNS)
+            output = asyncio.run(
+                DataContractTool(directory).analyze(
+                    "r", languages=["python"], scip_indexes=[self.index(directory)]
+                )
+            )
+        # select_related and prefetch_related load each model a path walks
+        # to, through forward and reverse relations.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties["relation"],
+                )
+                for r in output.relationships
+                if r.properties.get("rule_id") == "data-contracts.django-relation-load"
+            ),
+            [
+                ("loaded", "blog_author", "author"),
+                ("loaded", "blog_comment", "notes"),
+                ("loaded", "blog_post", "author__post"),
+            ],
+        )
 
     def test_django_columns(self):
         self.maxDiff = None
@@ -9590,6 +9622,7 @@ class DjangoColumnTests(unittest.TestCase):
                 ("READS_COLUMN", "counts", author + "full_name", 11, key),
                 ("READS_COLUMN", "counts", author + "id", 11, key),
                 ("READS_COLUMN", "counts", post + "author_id", 11, key),
+                ("READS_COLUMN", "loaded", post + "author_id", 23, key),
                 ("READS_COLUMN", "noted", comment + "body", 21, key),
                 ("READS_COLUMN", "noted", comment + "post_id", 21, key),
                 ("READS_COLUMN", "recent", author + "full_name", 4, key),
@@ -9620,6 +9653,7 @@ class DjangoColumnTests(unittest.TestCase):
             )
             for r in output.relationships
             if r.type in ("READS", "WRITES")
+            and r.properties["rule_id"] != "data-contracts.django-relation-load"
         )
         # values() names recent's columns; exists() reads no row; counts and
         # get_or_create return whole rows; touch filters by **kw.
@@ -9628,6 +9662,7 @@ class DjangoColumnTests(unittest.TestCase):
             [
                 ("add", "WRITES", True),
                 ("counts", "READS", False),
+                ("loaded", "READS", False),
                 ("noted", "READS", True),
                 ("recent", "READS", True),
                 ("tally", "READS", False),

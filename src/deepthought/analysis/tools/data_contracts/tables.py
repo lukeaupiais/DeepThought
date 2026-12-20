@@ -3884,9 +3884,13 @@ class DjangoColumns:
     # variable, a call's result) saved or given to update, whose every
     # column the call may write.
     whole: set = _field(default_factory=set)
+    # (relation path, related model key, line, column) of each relation
+    # select_related or prefetch_related loads rows of.
+    loads: list = _field(default_factory=list)
 
 
 # QuerySet methods by what their arguments name.
+_DJANGO_LOADS = frozenset({"select_related", "prefetch_related"})
 _DJANGO_LOOKUPS = frozenset("filter exclude get get_or_create update_or_create".split())
 _DJANGO_FIELD_LISTS = frozenset(
     "values values_list only defer order_by distinct select_related earliest "
@@ -3896,7 +3900,7 @@ _DJANGO_SETS = frozenset("update create".split())
 _DJANGO_EXPRESSIONS = frozenset("annotate aggregate alias".split())
 _DJANGO_PLAIN = frozenset(
     "all none count exists first last delete iterator reverse using "
-    "select_for_update prefetch_related in_bulk bulk_create".split()
+    "select_for_update in_bulk bulk_create".split()
 )
 _DJANGO_NOT_ROWS = frozenset(
     "values values_list only count exists aggregate update delete in_bulk create "
@@ -4039,6 +4043,31 @@ def django_columns(chain, content, model, models, constructor=None):
                 if argument.type != "call":
                     found.complete = False
 
+    def loads(arguments):
+        # The related models a lookup path walks to (a forward relation or
+        # a reverse one), each loaded with the query's rows.
+        for argument in arguments.named_children:
+            text = _string(argument, content) if argument.type == "string" else None
+            if text is None:
+                continue
+            key, walked = model, ()
+            for part in text.split("__"):
+                entry = models.get(key, {})
+                related = entry.get("fields", {}).get(part, (None, None))[1]
+                if related is None and part in entry.get("reverse", {}):
+                    related = entry["reverse"][part][0]
+                if related is None:
+                    break
+                key, walked = related, (*walked, part)
+                found.loads.append(
+                    (
+                        walked,
+                        key,
+                        argument.start_point.row + 1,
+                        argument.start_point.column,
+                    )
+                )
+
     if constructor is not None:
         arguments = constructor.child_by_field_name("arguments")
         if arguments is not None:
@@ -4095,6 +4124,10 @@ def django_columns(chain, content, model, models, constructor=None):
             keywords(arguments, True)
         elif method in _DJANGO_FIELD_LISTS:
             strings(arguments)
+        if method in _DJANGO_LOADS:
+            loads(arguments)
+        elif method in _DJANGO_LOOKUPS | _DJANGO_SETS | _DJANGO_FIELD_LISTS:
+            pass
         elif method in _DJANGO_EXPRESSIONS:
             for argument in arguments.named_children:
                 if argument.type == "keyword_argument":
@@ -5708,6 +5741,9 @@ class PrismaColumns:
     # (line, column) of the uses that pick rows (a WhereInput's fields,
     # and a relation filter's keys).
     filtering: set = _field(default_factory=set)
+    # (relation path, related model, line, column) of each relation a
+    # select or include returns rows of.
+    loads: list = _field(default_factory=list)
 
 
 def prisma_columns(call, content, method, model, models):
@@ -6491,6 +6527,8 @@ def _prisma_select(node, content, model, models, found, root, include=False):
             # The relation's own foreign key fields are read to join it.
             for name in link[2]:
                 found.uses.append((model.model, name, False, line, column))
+            if value_node is None or value_node.type != "false":
+                found.loads.append(((key,), link[1], line, column))
             if value_node is not None and value_node.type == "true":
                 # Every field of the related rows comes back.
                 found.rows = True
@@ -6498,6 +6536,10 @@ def _prisma_select(node, content, model, models, found, root, include=False):
                 inner = PrismaColumns()
                 _prisma_arguments(value_node, content, related, models, inner, False)
                 found.uses.extend(inner.uses)
+                found.loads.extend(
+                    ((key, *path), related_model, *at)
+                    for path, related_model, *at in inner.loads
+                )
                 found.filtering |= inner.filtering
                 found.complete = found.complete and inner.complete
                 selects = {k for k, *_ in _prisma_pairs(value_node, content, inner)}
