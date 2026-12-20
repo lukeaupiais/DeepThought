@@ -2119,6 +2119,7 @@ class TreeSitterTool(AnalysisTool):
                         "name": use.name,
                         "injector": use.injector,
                         **({"alias": use.alias} if use.alias else {}),
+                        **({"factory": use.factory} if use.factory else {}),
                         **_evidence(DEPENDENCY_RULE),
                         **_produced(references.tool(file)),
                     },
