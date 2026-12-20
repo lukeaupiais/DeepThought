@@ -2368,7 +2368,8 @@ class TreeSitterTool(AnalysisTool):
         line_cache = {}
         for field in fields:
             owner = qualified[field.owner_id]
-            symbol = f"{symbols[field.owner_id]}.{field.name}"
+            # A member of a type written in place is named by its path.
+            symbol = ".".join((symbols[field.owner_id], *field.within, field.name))
             name = f"{repo_url}::{field.file}::{symbol}::{field.id}"
             field_names[field.id] = name
             nodes.append(

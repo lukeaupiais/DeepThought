@@ -576,6 +576,21 @@ key, and the members of a member's own object type (`'/v1/rooms': { GET:
 () => R }`) are named under it (`Routes./v1/rooms.GET`), so maps keyed by
 paths, event names or settings keep one declaration per key.
 
+A member of a type written in place as another member's type is a field of
+the declared type too, named by the members leading down to it, in every
+language whose indexer names such members: an object type literal of
+TypeScript (`meta?: { label: string }` gives `Bar.meta.label`, from
+scip-typescript's `Bar#meta.typeLiteral0:label.`) and an anonymous struct of
+Go (`Meta struct { Label string }` gives `Bar.Meta.Label`; scip-go names the
+struct by a digest of its shape, `Bar#$anon_3f9e...#Label.`, so the member
+it is the type of is the enclosing type's last member declared before it).
+Go's were fields before but named as if the outer struct declared them
+(`Bar.Label`), and TypeScript's were no fields at all. Python declares no
+types in place. The Field keeps its own name for matching (tags, template
+reads) and is contained by the declared type. On the Vikunja frontend 28
+more template reads of Vue components bind (940 of 969); what is left are
+members of parameter, return and union types written in place.
+
 A member of an object type literal the alias writes inside an
 intersection or union (`type Row = Base & { name: string }`) is a field of
 the alias too (`Row#name.`). scip-typescript names such a member with a
