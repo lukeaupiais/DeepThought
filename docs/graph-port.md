@@ -11797,3 +11797,16 @@ calls is already linked through the call itself.
 | nestjs-boilerplate (SuperTest, types 7) | 0 | 47 linked |
 | testing-nestjs (SuperTest, types 2) | 0 read | 44 read, none linked: every route of the workspace takes the `api` prefix two of its apps set, while the tests build their apps without it (one prefix per Node package; an Nx workspace's apps share one) |
 | miniflux, shiori, jean (Go `httptest`) | 0 | 36, 4 and 1 linked; shiori's handler tests call handlers directly with made-up paths and stay unlinked |
+
+### TypeScript compiler facts on large workspaces
+
+The compiler facts run (`typescript/facts.collect`, native/tsfacts) builds
+the programs of every JavaScript and TypeScript file at once. On a large
+monorepo that can exceed Node's heap. A failed run is now run again alone,
+with its heap sized to the memory free (as the shared literal-members run
+is), and if that still fails it is split in halves, down to a 64th of the
+files. Files no run can hold, or whose run times out, are left without
+compiler facts. The service-contracts tool then reports them in a
+`typescript_facts_unread` warning and the `typescript_facts_unread_files`
+metric, and goes on with the rest. Before, the failed run stopped the
+whole tool, so no routes, requests or messages were written.

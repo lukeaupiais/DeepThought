@@ -130,6 +130,10 @@ class TsFacts:
     programs: dict = field(default_factory=dict)  # file -> tsconfig ("" inferred)
     modules: dict = field(default_factory=dict)  # (file, specifier) -> file
     failures: dict = field(default_factory=dict)  # file -> names not resolved
+    # Files no compiler run could read (Node's heap or time ran out), and
+    # why (``_collect_runs``): they have no facts.
+    unread_files: tuple = ()
+    unread_reasons: tuple = ()
     rejected_configs: list = field(default_factory=list)
     # {file: {(start byte, end byte): ((file, name, line, column), ...)}}: the
     # repository's declarations of the named types a parameter or return
@@ -299,26 +303,18 @@ def collect(
     files = sorted(files)
     if not files:
         return facts
-    script = resources.files(__package__).joinpath("native/tsfacts/main.js")
-    with resources.as_file(script) as path:
-        run = run_node(
-            [
-                node(),
-                str(path),
-                str(typescript()),
-                str(Path(root).resolve()),
-                json.dumps([[d, dict(v)] for d, v in defines]),
-                json.dumps(unbuilt or {}),
-                json.dumps(stand_ins or {}),
-                json.dumps(sent_members or {}),
-            ],
-            input="\n".join(files) + "\n",
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=True,
-        )
-    for line in filter(None, run.stdout.split("\n")):
+    arguments = [
+        json.dumps([[d, dict(v)] for d, v in defines]),
+        json.dumps(unbuilt or {}),
+        json.dumps(stand_ins or {}),
+        json.dumps(sent_members or {}),
+    ]
+    lines, unread = _collect_runs(root, files, arguments, timeout)
+    facts.unread_files = tuple(sorted(unread))
+    facts.unread_reasons = tuple(sorted(set(unread.values())))
+    # Runs over parts of the files each print their programs' facts (the
+    # configurations rejected, a file's program) once.
+    for line in dict.fromkeys(lines):
         item = json.loads(line)
         if "proto" in item:
             facts.protos.append((item["file"], item["proto"]))
@@ -481,6 +477,65 @@ def collect(
     return facts
 
 
+def _collect_runs(root, files, arguments, timeout, depth=0, sized=False):
+    """(the lines printed, {file: why no run read it}) of compiler runs over
+    ``files``. A run that fails is run again with its heap sized to the
+    memory free when it runs alone; one Node's heap still cannot hold (a
+    large monorepo's programs) is split in halves, COLLECT_SPLITS times at
+    most. The files no run holds, or whose run does not answer in
+    ``timeout``, are left unread, so the facts of the other files still
+    serve the analysis."""
+    script = resources.files(__package__).joinpath("native/tsfacts/main.js")
+    try:
+        with resources.as_file(script) as path:
+            run = run_node(
+                [
+                    node(),
+                    str(path),
+                    str(typescript()),
+                    str(Path(root).resolve()),
+                    *arguments,
+                ],
+                input="\n".join(files) + "\n",
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=True,
+                sized=sized,
+            )
+        return [line for line in run.stdout.split("\n") if line], {}
+    except (OSError, subprocess.SubprocessError) as error:
+        timed_out = isinstance(error, subprocess.TimeoutExpired)
+        if not sized and not timed_out:
+            _LOG.warning(
+                "TypeScript facts: the compiler run over %d files failed (%s); "
+                "running it again alone, with a heap sized to the memory free",
+                len(files),
+                _why(error),
+            )
+            return _collect_runs(
+                root, files, arguments, timeout, depth, sized=SHARED_HEAP_SHARE
+            )
+        split = depth < COLLECT_SPLITS and len(files) > 1 and not timed_out
+        _LOG.warning(
+            "TypeScript facts: the compiler run over %d files failed (%s); %s",
+            len(files),
+            _why(error),
+            "running it in two halves" if split else "their facts are left out",
+        )
+        if not split:
+            return [], {file: _cause(error) for file in files}
+    middle = len(files) // 2
+    lines, unread = [], {}
+    for half in (files[:middle], files[middle:]):
+        found, missed = _collect_runs(
+            root, half, arguments, timeout, depth + 1, sized=sized
+        )
+        lines.extend(found)
+        unread.update(missed)
+    return lines, unread
+
+
 def literal_members(root, files, *, timeout=1800):
     """[(file, line, character, end, (declaring file, alias, alias line,
     alias character, member name), whether it is the declaration)] of the names in ``files`` (relative
@@ -589,6 +644,9 @@ _SHARED = {}
 # A shared run Node's heap cannot hold is split in halves this many times
 # at most.
 SHARED_SPLITS = 3
+# A facts run (``collect``) Node's heap cannot hold is split in halves this
+# many times at most: down to a 64th of the files.
+COLLECT_SPLITS = 6
 # The share of the free memory a shared run's heap gets: it runs alone
 # (``callgraph.run_node``) while the analysis waits on it, so it may take
 # more than Jelly's share. Over 1,930 files of a large workspace it needed

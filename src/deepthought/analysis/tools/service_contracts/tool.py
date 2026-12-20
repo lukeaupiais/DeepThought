@@ -12294,7 +12294,17 @@ class ServiceContractTool(AnalysisTool):
                 if result.status != "failed"
                 else []
             )
-            + [grammar_gaps.diagnostic_text(gap) for gap in gaps],
+            + [grammar_gaps.diagnostic_text(gap) for gap in gaps]
+            + (
+                [
+                    "typescript_facts_unread: the TypeScript compiler could not "
+                    f"read {len(scripts.compiler.unread_files)} files "
+                    f"({'; '.join(scripts.compiler.unread_reasons)}); their "
+                    "names' values and types are left out"
+                ]
+                if scripts is not None and scripts.compiler.unread_files
+                else []
+            ),
             custom_metrics={
                 "analysis_status": result.status,
                 "model_tokens": 0,
@@ -12328,6 +12338,9 @@ class ServiceContractTool(AnalysisTool):
                     else {}
                 ),
                 "message_destinations": len(topics),
+                "typescript_facts_unread_files": (
+                    len(scripts.compiler.unread_files) if scripts is not None else 0
+                ),
                 **({"go_gopath_packages": go_gopath} if go_gopath else {}),
                 "test_source_files": test_files,
                 "graphql_fields": len(graphql_fields),
