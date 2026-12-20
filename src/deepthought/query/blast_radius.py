@@ -6671,10 +6671,15 @@ _CHECK_CALLERS = (
     "AND c.source_code IS NOT NULL AND r.line IS NOT NULL "
     "RETURN coalesce(c.file_path, c.path) AS file, c.source_code AS code, "
     "c.start_line AS start, collect(DISTINCT r.line) AS lines, "
-    "collect(DISTINCT s.name) AS names LIMIT $limit"
+    "collect(DISTINCT s.name) AS names, "
+    "collect(DISTINCT s.signature) AS signatures LIMIT $limit"
 )
 _WRITES_DATA = (
     "UNWIND $ids AS id MATCH (s)-[:WRITES|WRITES_COLUMN]->() "
+    "WHERE elementId(s) = id RETURN id LIMIT 1"
+)
+_READS_DATA = (
+    "UNWIND $ids AS id MATCH (s)-[:READS|READS_COLUMN]->() "
     "WHERE elementId(s) = id RETURN id LIMIT 1"
 )
 # Data or fields the declarations, or code they call a few calls down,
@@ -6702,7 +6707,7 @@ _CHECK_CALLEES = (
     "UNWIND $ids AS id MATCH (s)-[r:CALLS]->(t) WHERE elementId(s) = id "
     "AND NOT elementId(t) IN $ids AND r.line IS NOT NULL "
     "AND s.source_code IS NOT NULL "
-    "RETURN elementId(t) AS callee, t.name AS name, "
+    "RETURN elementId(t) AS callee, t.name AS name, t.signature AS signature, "
     "coalesce(s.file_path, s.path) AS file, s.source_code AS code, "
     "s.start_line AS start, collect(DISTINCT r.line) AS lines LIMIT $limit"
 )
@@ -6736,8 +6741,9 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
     # (seeds, creates, updates) does work of its own, whatever it raises.
     if await _rows(tx, _WRITES_DATA, ids=ids):
         return None
+    lookup = bool(await _rows(tx, _READS_DATA, ids=ids))
     for row in await _rows(tx, _CHECK_CODE, ids=ids):
-        if stops_its_caller(row["file"] or "", row["code"] or ""):
+        if stops_its_caller(row["file"] or "", row["code"] or "", lookup=lookup):
             return "can stop its caller"
     for row in await _rows(tx, _CHECK_CALLERS, ids=ids, limit=_CHECK_CALLERS_READ):
         if exclude and _is_test(row["file"]):
@@ -6749,6 +6755,7 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
             row["lines"],
             [n for n in row["names"] if n],
             stops=True,
+            callee_signatures=[g for g in row["signatures"] if g],
         ):
             return "its callers branch on its answer"
     if not passed_on:
@@ -6769,7 +6776,8 @@ async def _is_check(tx, seeds, exclude, repo_url, snapshot_id, passed_on=True):
             [row["name"]],
         )
         thrown = lets_failure_through(*args)
-        if not tests_result(*args, stops=True):
+        signatures = [row["signature"]] if row["signature"] else []
+        if not tests_result(*args, stops=True, callee_signatures=signatures):
             if not (tests_result(*args, failures=True, stops=True) or thrown):
                 continue
             # Code handing a failure on as it goes, or letting it fly, is a

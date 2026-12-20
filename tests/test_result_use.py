@@ -610,3 +610,69 @@ class RefusalConditionsTests(unittest.TestCase):
             "    def check(self):\n        raise X",
         )
         self.assertIsNone(ru.declaration_text("a.py", "x = 1\n", "check"))
+
+
+class LookupTests(unittest.TestCase):
+    """Code that looks stored data up refuses when it has nothing to look
+    up by, and tells its callers whether it found anything: neither is a
+    decision on the value it was given, in any of the languages."""
+
+    def test_a_lookup_refusing_when_no_key_is_given_decides_nothing(self):
+        go = (
+            "func (d *DB) Get(id int, url string) (R, bool, error) {\n"
+            "\tif id != 0 {\n\t\tq = q.Where(id)\n"
+            '\t} else if url != "" {\n\t\tq = q.Where(url)\n'
+            "\t} else {\n"
+            '\t\treturn R{}, false, fmt.Errorf("id or url is required")\n'
+            "\t}\n\treturn r, true, nil\n}"
+        )
+        self.assertTrue(ru.stops_its_caller("a.go", go))
+        self.assertFalse(ru.stops_its_caller("a.go", go, lookup=True))
+        py = (
+            "def get(slug, id=None):\n"
+            "    if not slug and id is None:\n"
+            "        raise ValueError('slug or id is required')\n"
+            "    return db.fetch(slug, id)\n"
+        )
+        self.assertFalse(ru.stops_its_caller("a.py", py, lookup=True))
+        ts = "function get(id) {\n  if (!id) throw new Error('id');\n  return repo.find(id);\n}"
+        self.assertFalse(ru.stops_its_caller("a.ts", ts, lookup=True))
+
+    def test_a_lookup_refusing_on_the_value_still_stops_its_caller(self):
+        py = (
+            "def get(limit):\n"
+            "    if limit > 100:\n"
+            "        raise ValueError('too many')\n"
+            "    return db.fetch(limit)\n"
+        )
+        self.assertTrue(ru.stops_its_caller("a.py", py, lookup=True))
+
+    def test_testing_a_lone_go_error_asks_how_the_call_failed(self):
+        code = (
+            "func f() error {\n"
+            "\tif err := db.Select(&out); err != nil && err != sql.ErrNoRows {\n"
+            "\t\treturn err\n\t}\n\treturn nil\n}\n"
+        )
+        args = ("m.go", code, 1, [2], ["dbbase.Select"])
+        self.assertTrue(ru.tests_result(*args, stops=True))
+        self.assertFalse(
+            ru.tests_result(
+                *args,
+                stops=True,
+                callee_signatures=["func (d *dbbase) Select(dest any) error"],
+            )
+        )
+
+    def test_go_comma_ok_beside_a_value_says_whether_it_was_found(self):
+        code = (
+            "func f(id int) (R, error) {\n"
+            "\tr, ok, err := db.Get(id)\n"
+            "\tif err != nil {\n\t\treturn R{}, err\n\t}\n"
+            "\tif !ok {\n\t\treturn R{}, errNotFound\n\t}\n"
+            "\treturn r, nil\n}\n"
+        )
+        args = ("m.go", code, 1, [2], ["DB.Get"])
+        found = ["func (d *DB) Get(id int) (model.R, bool, error)"]
+        verdict = ["func (d *DB) CanRead(id int) (bool, error)"]
+        self.assertFalse(ru.tests_result(*args, stops=True, callee_signatures=found))
+        self.assertTrue(ru.tests_result(*args, stops=True, callee_signatures=verdict))

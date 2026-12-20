@@ -4491,6 +4491,49 @@ class OneCallTests(unittest.TestCase):
         self.assertIn("drop the old store", answer)
         self.assertNotIn("`helper`", answer)
 
+    def test_the_final_answer_names_each_place_with_its_own_step(self):
+        # Several steps reach the same places (the same query in two back
+        # ends): each place is named with the step that targets it, a place
+        # also given without a line is named once, and a step adding code no
+        # place holds yet is listed with its own line.
+        def place(file, line, name, step_ids, auto="step"):
+            return {
+                "file": file,
+                "line": line,
+                "name": name,
+                "kind": "step" if line else "stated",
+                "auto": auto,
+                "verdict": "change",
+                "decided": False,
+                "steps": step_ids,
+            }
+
+        exported = {
+            "intent": "Pin items",
+            "steps": [
+                {"id": "e1", "op": "modify", "target": "A.Get", "note": "select a.pinned"},
+                {"id": "e2", "op": "modify", "target": "B.Get", "note": "select pinned"},
+                {
+                    "id": "e3",
+                    "op": "add",
+                    "kind": "migration",
+                    "name": "0005_pinned.sql",
+                    "note": "add the pinned column",
+                },
+            ],
+            "places": [
+                place("a.go", 10, "A.Get", ["e1"]),
+                place("b.go", 20, "B.Get", ["e1", "e2"]),
+                place("b.go", None, "B.Get", ["e1", "e2"]),
+            ],
+        }
+        answer = plan_loop.final_answer(exported)
+        self.assertIn("`A.Get` (10): select a.pinned", answer)
+        self.assertIn("`B.Get` (20): select pinned", answer)
+        self.assertNotIn("`B.Get`: ", answer)
+        self.assertEqual(answer.count("select a.pinned"), 1, answer)
+        self.assertIn("- add migration 0005_pinned.sql: add the pinned column", answer)
+
     def test_group_lines_write_the_folder_once(self):
         from deepthought.query import answer_format as fmt
 
@@ -5467,14 +5510,35 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         again = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
         self.assertEqual(again, {"page", "top"}, again)
 
-    async def test_the_graph_drafts_the_plan_and_keeps_the_draft(self):
-        repo, snapshot, names = await self.write(SHARED)
+    async def test_a_plan_opens_with_a_picture_and_asks_about_the_same_job(self):
+        # The goal is about a field: the first reply shows who writes and
+        # who reads it. A step on one writer asks about the other writer
+        # (the same job, no step yet), not about the reader.
+        repo, snapshot, names = await self.write(
+            {
+                "order.py": "class Order:\n"
+                "    def __init__(self):\n"
+                "        self.status = 'new'\n",
+                "pay.py": "from order import Order\n"
+                "\n"
+                "def mark_paid(o: Order):\n"
+                "    o.status = 'paid'\n",
+                "refund.py": "from order import Order\n"
+                "\n"
+                "def mark_refunded(o: Order):\n"
+                "    o.status = 'refunded'\n",
+                "view.py": "from order import Order\n"
+                "\n"
+                "def show(o: Order):\n"
+                "    return o.status\n",
+            }
+        )
         opened = await plan_loop.edit_plan(
             self.service,
-            intent="Cap how many items a page shows",
+            intent="Paid orders get a new status",
             repo_url=repo,
             snapshot_id=snapshot,
-            draft=[names["pick"]],
+            about=["Order.status"],
         )
         plan = opened["plan"]
         self.addAsyncCleanup(
@@ -5482,50 +5546,41 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             plan,
             "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
-        self.assertIn("drafted", opened, opened)
-        exported = await plan_loop.export_plan(self.service, plan)
-        steps = {s["id"]: s for s in exported["steps"]}
-        self.assertEqual(len(steps), 1, exported["steps"])
-        (drafted,) = steps
-        self.assertEqual(steps[drafted]["target"], names["pick"])
-        # The draft reaches what changing pick reaches, with nothing said.
-        stated = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
-        self.assertEqual(stated, {"page", "top"}, stated)
-        # A drafted step is not dropped...
-        gone = await plan_loop.edit_plan(self.service, plan=plan, remove_step=[drafted])
-        self.assertIn("not_removed", gone, gone)
-        # ... nor reworded onto other code: the new step is added, the
-        # drafted one stays.
-        moved = await plan_loop.edit_plan(
+        picture = "\n".join(opened["picture"])
+        written = picture.split("written by")[1].split("read by")[0]
+        self.assertIn("mark_paid", written, picture)
+        self.assertIn("mark_refunded", written, picture)
+        self.assertIn("show", picture.split("read by")[1], picture)
+        await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[
-                {
-                    "op": "change_behaviour",
-                    "target": names["_norm"],
-                    "replaces": [drafted],
-                }
-            ],
+            steps=[{"op": "change_behaviour", "target": names["mark_paid"]}],
         )
-        exported = await plan_loop.export_plan(self.service, plan)
-        self.assertIn(drafted, {s["id"] for s in exported["steps"]}, moved)
-        # Reworded on the same code, it is replaced.
-        again = await plan_loop.edit_plan(
+        text = await plan_loop.round_text(self.service, plan, {})
+        same = text.split("SAME JOB ELSEWHERE?")[1].split("\n\n")[0]
+        self.assertIn("mark_refunded", same, text)
+        self.assertNotIn("show", same, text)
+        # Covered needs a step on the same path: nothing calls both.
+        refused = await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[
-                {
-                    "op": "change_behaviour",
-                    "target": names["pick"],
-                    "signature": "def pick(items, limit, *, strict=False)",
-                    "uses": [],
-                    "replaces": [drafted],
-                }
-            ],
+            decide=["refund.py:3"],
+            verdict="covered",
+            covered_by="e1",
+            reason="handled",
         )
-        exported = await plan_loop.export_plan(self.service, plan)
-        self.assertNotIn(drafted, {s["id"] for s in exported["steps"]}, again)
-        self.assertIn(names["pick"], {s["target"] for s in exported["steps"]})
+        self.assertIn("not_decided", refused, refused)
+        # Answered, it leaves the pile.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["refund.py:3"],
+            verdict="not_same",
+            reason="a refund keeps its own status",
+        )
+        text = await plan_loop.round_text(self.service, plan, {})
+        self.assertNotIn("SAME JOB ELSEWHERE?", text, text)
+        self.assertIn("DECIDED", text, text)
 
     async def test_the_graph_starts_from_code_on_the_same_seam(self):
         # Two functions in different files write the same field and nothing

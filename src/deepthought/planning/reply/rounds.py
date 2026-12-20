@@ -1,0 +1,1082 @@
+"""Planning in rounds: what a plan's replies show, the way a developer
+designs a change.
+
+A plan opens with the goal and what it is about. The first reply is a
+picture of each thing the goal is about: who writes it, who reads it, who
+calls it, and the entry points (routes, RPCs, consumers) above each. Every
+later reply answers the plan as it stands, in piles:
+
+- must change: places a step provably breaks;
+- same job elsewhere?: places doing what a step's code does with no step
+  of their own (the same data the goal is about, read or written the same
+  way; another implementation of the same interface method);
+- ask: the other questions the graph cannot settle;
+- recheck: places whose code still fits but may now behave differently,
+  folded to the entry points above them, never asked;
+- decide: boundaries other code depends on (stored data, a served
+  contract).
+
+Every rule reads graph links only (reads, writes, calls, dispatch,
+handles), the same in every language. Replies are short text: names,
+places and pages, no ids.
+"""
+
+from __future__ import annotations
+
+import re
+
+from ...query import answer_format as fmt
+from ...query import blast_radius as br
+
+# Places listed per section of the first picture before the rest is cut.
+_PICTURE_MOST = 12
+
+FUNCTION_KINDS = ["Function", "Method", "Constructor", "StaticMethod"]
+
+# Direct users of a node: who reads, writes or calls it (and, for a table
+# or a type, its columns, fields and members).
+_USERS = (
+    "UNWIND $ids AS sid MATCH (s) WHERE elementId(s) = sid "
+    "CALL (s) { "
+    "MATCH (u)-[r:READS|WRITES|READS_COLUMN|WRITES_COLUMN|READS_FIELD|WRITES_FIELD"
+    "|READS_VALUE|WRITES_VALUE|CALLS|REFERENCES_FUNCTION|USES_DEPENDENCY]->(s) "
+    "RETURN u, type(r) AS rel "
+    "UNION MATCH (s)-[:HAS_COLUMN|CONTAINS]->(m)"
+    "<-[r:READS|WRITES|READS_COLUMN|WRITES_COLUMN|READS_FIELD|WRITES_FIELD|CALLS]-(u) "
+    "RETURN u, type(r) AS rel } "
+    "WITH u, rel WHERE u.kind IN $kinds AND u.file_path IS NOT NULL "
+    "RETURN DISTINCT elementId(u) AS id, u.name AS name, u.file_path AS file, "
+    "u.start_line AS line, rel"
+)
+# The entry points above a declaration: a contract it (or code calling it,
+# a few calls up) serves, or one its file registers at the line that
+# refers to it.
+_ENTRIES = (
+    "UNWIND $ids AS uid MATCH (u) WHERE elementId(u) = uid "
+    "OPTIONAL MATCH (h)-[:CALLS|USES_DEPENDENCY|DISPATCHES_TO*0..6]->(u) "
+    "WHERE h.repo_url = u.repo_url AND h.snapshot_id = u.snapshot_id "
+    "WITH uid, h WHERE h IS NOT NULL "
+    "CALL (h) { MATCH (h)-[:HANDLES|CONSUMES]->(c:Contract) RETURN c "
+    "UNION MATCH (h)<-[ref:REFERENCES_FUNCTION]-() "
+    "MATCH (f:File {repo_url: h.repo_url, snapshot_id: h.snapshot_id, "
+    "path: ref.file_path})-[k:HANDLES|CONSUMES]->(c:Contract) "
+    "WHERE ref.line >= k.line AND ref.line <= coalesce(k.end_line, k.line) "
+    "RETURN c } "
+    "RETURN uid, collect(DISTINCT c.name) AS serves"
+)
+# Users that only serve other users of the same thing: helpers, folded.
+# A user touching stored data itself is never folded.
+_INNER = (
+    "UNWIND $ids AS uid MATCH (u) WHERE elementId(u) = uid "
+    "AND NOT (u)-[:READS|WRITES|READS_COLUMN|WRITES_COLUMN]->() "
+    "MATCH (o)-[:CALLS*1..3]->(u) WHERE elementId(o) IN $ids AND o <> u "
+    "RETURN DISTINCT uid"
+)
+# Stored data and contracts among nodes.
+_KINDS = (
+    "UNWIND $ids AS i MATCH (n) WHERE elementId(n) = i "
+    "RETURN i AS id, n:DbTable OR n:DbColumn AS stored, n:Contract AS contract, "
+    "coalesce(n.name, n.qualified_name) AS name"
+)
+# Tables a type among nodes is stored in: mapped to the table, or to some
+# of its columns (an ORM model, a struct a query fills by column).
+_STORED_AS = (
+    "UNWIND $ids AS i MATCH (n) WHERE elementId(n) = i "
+    "MATCH (n)-[:MAPS_TO|MAPS_COLUMN]->(d) "
+    "OPTIONAL MATCH (t:DbTable)-[:HAS_COLUMN]->(d) "
+    "WITH n, CASE WHEN d:DbTable THEN d.name ELSE t.name END AS table "
+    "WHERE table IS NOT NULL "
+    "RETURN n.name AS type, collect(DISTINCT table) AS tables"
+)
+_TYPE_NAMES = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "AND (t:Class OR t:Struct OR t:Interface OR t:Type) RETURN t.name AS name"
+)
+# The type a member belongs to.
+_OWNERS = (
+    "UNWIND $ids AS i MATCH (o)-[:CONTAINS]->(m) WHERE elementId(m) = i "
+    "AND NOT o:File RETURN DISTINCT elementId(o) AS id"
+)
+# Types holding one of the types: a member of that type (an embedded
+# struct, a field of a response model) or inheriting from it.
+_HOLDERS = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "CALL (t) { MATCH (h)-[:CONTAINS]->(:Field)-[:USES_TYPE]->(t) RETURN h "
+    "UNION MATCH (h)-[:INHERITS_FROM]->(t) RETURN h } "
+    # A holder stored in a table of its own is another record that links
+    # to this one, not a view of it.
+    "WITH h WHERE NOT (h)-[:MAPS_TO|MAPS_COLUMN]->() "
+    "RETURN DISTINCT elementId(h) AS id, h.name AS name, h.file_path AS file"
+)
+# Entry points whose handler takes or answers one of the types (its
+# header uses it), or gets one back from code it calls (a Go handler
+# writing what a call returned).
+_CONTRACT_TYPES = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "CALL (t) { MATCH (h)-[:SIGNATURE_USES]->(t) RETURN h, null AS g "
+    "UNION MATCH (h)-[:CALLS]->(g)-[:SIGNATURE_USES]->(t) RETURN h, g } "
+    "CALL (h) { MATCH (h)-[:HANDLES|CONSUMES]->(c:Contract) RETURN c "
+    "UNION MATCH (h)<-[ref:REFERENCES_FUNCTION]-() "
+    "MATCH (f:File {repo_url: h.repo_url, snapshot_id: h.snapshot_id, "
+    "path: ref.file_path})-[k:HANDLES|CONSUMES]->(c:Contract) "
+    "WHERE ref.line >= k.line AND ref.line <= coalesce(k.end_line, k.line) "
+    "RETURN c } "
+    "RETURN DISTINCT t.name AS type, c.name AS contract, "
+    "g.source_code AS code, g.file_path AS file"
+)
+# Same data, same way: declarations reading or writing a node a step's
+# code reads or writes, where the node is (or is part of) what the goal is
+# about.
+_SAME_DATA = (
+    "UNWIND $seeds AS sid MATCH (s) WHERE elementId(s) = sid "
+    "MATCH (s)-[r:READS|WRITES|READS_COLUMN|WRITES_COLUMN|READS_FIELD|WRITES_FIELD]->(d) "
+    "WHERE elementId(d) IN $about "
+    "MATCH (p)-[r2]->(d) WHERE type(r2) = type(r) AND p <> s "
+    "AND p.kind IN $kinds AND p.file_path IS NOT NULL "
+    "RETURN DISTINCT elementId(p) AS id, p.name AS name, p.file_path AS file, "
+    "p.start_line AS line, s.name AS like, coalesce(d.name, d.qualified_name) AS data, "
+    "type(r) AS rel"
+)
+# Peers a step's code calls a few calls down: its own helpers, which the
+# step already covers.
+_CALLED_BY_SEEDS = (
+    "UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid "
+    "MATCH (s)-[:CALLS*1..3]->(p) WHERE elementId(s) IN $seeds "
+    "RETURN DISTINCT pid"
+)
+# Of the given places, those reading or writing the goal's data (or a
+# column or field of it), themselves or a call or two down, that do not
+# call a step's code (a caller is reached by the change, not a peer).
+_ON_GOAL_DATA = (
+    "UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid "
+    "AND NOT EXISTS { MATCH (p)-[:CALLS|USES_DEPENDENCY*1..3]->(s) "
+    "WHERE elementId(s) IN $seeds } "
+    "MATCH (p)-[:CALLS*0..2]->()-[:READS|WRITES|READS_COLUMN|WRITES_COLUMN"
+    "|READS_FIELD|WRITES_FIELD]->(d) "
+    "WHERE elementId(d) IN $about "
+    "OR EXISTS { MATCH (a)-[:HAS_COLUMN|CONTAINS]->(d) WHERE elementId(a) IN $about } "
+    "RETURN DISTINCT pid"
+)
+# What a name the goal is about names: declarations, tables, columns and
+# fields called that, or whose name ends with it after a dot
+# (``Repo.get``, ``articles.title``).
+_NAMED = (
+    "MATCH (n) WHERE n.repo_url = $repo AND n.snapshot_id = $snapshot "
+    "AND NOT n:File "
+    "AND (n.name = $name OR n.qualified_name = $name "
+    "OR n.name ENDS WITH $dotted OR n.qualified_name ENDS WITH $dotted) "
+    "AND (n.file_path IS NULL OR NOT n.file_path CONTAINS '/node_modules/') "
+    "RETURN elementId(n) AS id, (n.name = $name OR n.qualified_name = $name) AS exact "
+    "LIMIT 50"
+)
+# Code that loads a value of a type (or of a type holding it) from stored
+# data, where one caller loads it and then hands a value of the type to
+# code that writes stored data: a load-then-save round trip. When the
+# type gains a member, a loader that does not load it makes the save
+# drop it.
+_ROUND_TRIPS = (
+    "UNWIND $types AS tid MATCH (t) WHERE elementId(t) = tid "
+    "AND (t:Struct OR t:Class OR t:Interface OR t:TypeAlias OR t:Type) "
+    "OPTIONAL MATCH (hd)-[:CONTAINS]->(:Symbol)-[:USES_TYPE|SIGNATURE_USES]->(t) "
+    "WITH t, collect(DISTINCT hd) AS hs WITH hs + [t] AS ts "
+    "MATCH (h)-[:CALLS|USES_DEPENDENCY*1..2]->(l0)-[rl:SIGNATURE_USES]->(x) "
+    "WHERE x IN ts AND 'returns' IN rl.roles "
+    "MATCH (h)-[:CALLS*1..2]->(w0)-[rw:SIGNATURE_USES]->(y) "
+    "WHERE y IN ts AND 'takes' IN rw.roles AND w0 <> l0 "
+    "MATCH (w0)-[:CALLS|DISPATCHES_TO*0..3]->()-[:WRITES|WRITES_COLUMN]->(wd) "
+    "WHERE wd:DbTable OR wd:DbColumn "
+    "OPTIONAL MATCH (wt:DbTable)-[:HAS_COLUMN]->(wd) "
+    "WITH ts, h, l0, w0, collect(DISTINCT coalesce(wt, wd)) AS saved "
+    "MATCH (l0)-[:CALLS|DISPATCHES_TO*0..3]->(l)-[rr:SIGNATURE_USES]->(z) "
+    "WHERE z IN ts AND 'returns' IN rr.roles "
+    "AND EXISTS { MATCH (l)-[:READS|READS_COLUMN]->(d) "
+    "WHERE d IN saved OR EXISTS { MATCH (s)-[:HAS_COLUMN]->(d) WHERE s IN saved } } "
+    "AND NOT EXISTS { MATCH (l)-[:WRITES|WRITES_COLUMN]->(d) WHERE d:DbTable OR d:DbColumn } "
+    "AND l.file_path IS NOT NULL "
+    "RETURN elementId(l) AS id, l.name AS name, l.file_path AS file, "
+    "l.start_line AS line, h.name AS via, h.file_path AS via_file, "
+    "w0.name AS saves, [x IN ts WHERE x = z][0].name AS type"
+)
+# Other implementations of the interface method a place implements.
+_SAME_METHOD = (
+    "UNWIND $ids AS uid MATCH (i)-[:DISPATCHES_TO]->(u) WHERE elementId(u) = uid "
+    "MATCH (i)-[:DISPATCHES_TO]->(s) WHERE s <> u AND s.file_path IS NOT NULL "
+    "RETURN DISTINCT elementId(s) AS id, s.name AS name, s.file_path AS file, "
+    "s.start_line AS line, u.name AS like, i.name AS method"
+)
+
+_ROLE = {
+    "READS": "reads",
+    "READS_COLUMN": "reads",
+    "READS_FIELD": "reads",
+    "WRITES": "writes",
+    "WRITES_COLUMN": "writes",
+    "WRITES_FIELD": "writes",
+}
+
+
+async def _read(service, query, **params):
+    async with service.driver.session(
+        database=service.database, default_access_mode="READ"
+    ) as s:
+        return await (await s.run(query, **params)).data()
+
+
+def _plain(why):
+    """An engine reason as a short line: without its tier word ("exact:",
+    "grouped:") or the folder it was grouped in."""
+    why = re.sub(r"^(?:exact|grouped): ", "", why or "")
+    return re.sub(r", in [\w./-]+(?=,|$)", "", why)
+
+
+def _short_why(why, most=200):
+    """A reason cut at a word boundary, never mid-word."""
+    if len(why) <= most:
+        return why
+    return why[:most].rsplit(" ", 1)[0] + " ..."
+
+
+def fold(names, most=3):
+    """Entry points in a short line: up to ``most`` as they are; past that,
+    those sharing a path folded into one ``N under /api/articles``."""
+    names = sorted(set(names or ()))
+    if len(names) <= most:
+        return ", ".join(names)
+    groups = {}
+    for n in names:
+        path = n.split(" ", 1)[-1]
+        parts = [p for p in path.split("/") if p]
+        groups.setdefault(
+            "/" + "/".join(parts[:2]) if len(parts) >= 2 else n, []
+        ).append(path)
+    pieces = []
+    for key, paths in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        if len(paths) == 1:
+            pieces.append(next(n for n in names if n.endswith(paths[0])))
+            continue
+        common = paths[0].split("/")
+        for p in paths[1:]:
+            q = p.split("/")
+            i = 0
+            while i < min(len(common), len(q)) and common[i] == q[i]:
+                i += 1
+            common = common[:i]
+        pieces.append(f"{len(paths)} under {'/'.join(common) or key}")
+    more = f" +{len(pieces) - most}" if len(pieces) > most else ""
+    return ", ".join(pieces[:most]) + more
+
+
+def _entries_text(serves, most=3):
+    s = sorted(serves or ())
+    if not s:
+        return ""
+    return "  <- " + fold(s, most)
+
+
+def _line(name, file, line, why="", serves=()):
+    at = f"{file}:{line}" if line else file
+    return (
+        f"  {fmt.short_name(name) or name}  {at}"
+        + (f"  {why}" if why else "")
+        + _entries_text(serves)
+    )
+
+
+async def named(service, repo_url, snapshot_id, name):
+    """Element ids of what ``name`` names in the snapshot (``_NAMED``)."""
+    rows = await _read(
+        service,
+        _NAMED,
+        repo=repo_url,
+        snapshot=snapshot_id,
+        name=name,
+        dotted="." + name,
+    )
+    # A name that names something exactly means that; a short name for a
+    # member (``GetBookmarks``) means every one called that.
+    exact = [r["id"] for r in rows if r["exact"]]
+    return exact or [r["id"] for r in rows]
+
+
+async def entries(service, ids):
+    """``{element id: [contract names]}``: the entry points above each."""
+    ids = sorted(i for i in ids if i)
+    if not ids:
+        return {}
+    return {r["uid"]: r["serves"] for r in await _read(service, _ENTRIES, ids=ids)}
+
+
+async def picture(service, repo_url, snapshot_id, subjects, lookup):
+    """Round 0: who writes, reads and calls each subject, with the entry
+    points above each. ``lookup(spec)`` resolves a subject to element
+    ids."""
+    lines = []
+    for subject in subjects:
+        ids = await lookup(subject)
+        lines.append("")
+        if not ids:
+            lines.append(f"{subject}: nothing in the graph has this name")
+            continue
+        lines.append(subject)
+        users = [
+            u
+            for u in await _read(service, _USERS, ids=sorted(ids), kinds=FUNCTION_KINDS)
+            if not br._is_test(u["file"])
+        ]
+        serving = await entries(service, [u["id"] for u in users])
+        inner = {
+            r["uid"] for r in await _read(service, _INNER, ids=[u["id"] for u in users])
+        }
+        if not users:
+            lines.append("  nothing in the graph writes, reads or calls it")
+        lookups = await record_lookups(
+            service, [u["id"] for u in users if u["rel"].startswith("READS")]
+        )
+        for title, roles in (
+            ("written by", ("WRITES",)),
+            ("read by", ("READS",)),
+            ("called by", ("CALLS", "REFERENCES_FUNCTION", "USES_DEPENDENCY")),
+        ):
+            mine = {u["id"]: u for u in users if u["rel"].startswith(roles)}
+            if not mine:
+                continue
+            lines.append(f"  {title}")
+            outer = sorted(
+                (u for i, u in mine.items() if i not in inner),
+                key=lambda x: (not serving.get(x["id"]), x["file"], x["line"] or 0),
+            )
+            # Places with an entry point above them first; a long list is
+            # cut, naming the files of the rest.
+            rest = outer[_PICTURE_MOST:]
+            for u in outer[:_PICTURE_MOST]:
+                lines.append(
+                    "  "
+                    + _line(u["name"], u["file"], u["line"], "", serving.get(u["id"]))
+                )
+            if rest:
+                files = sorted({u["file"] for u in rest})
+                lines.append(
+                    f"    +{len(rest)} more in {len(files)} file(s): "
+                    + ", ".join(files[:6])
+                    + (" ..." if len(files) > 6 else "")
+                )
+            helpers = sorted(
+                {
+                    fmt.short_name(u["name"]) or u["name"]
+                    for i, u in mine.items()
+                    if i in inner
+                }
+            )
+            if helpers:
+                more = f" +{len(helpers) - 8}" if len(helpers) > 8 else ""
+                lines.append(
+                    f"    (+ helpers they call: {', '.join(helpers[:8])}{more})"
+                )
+        lines += _ways_in(users, serving, lookups)
+        lines += await _unseen(service, ids, users, serving)
+    return lines
+
+
+# Types stored in the tables or columns among ids (an ORM model, a struct
+# filled by column), and the ids that are types themselves.
+_TYPES_OF = (
+    "UNWIND $ids AS i MATCH (d) WHERE elementId(d) = i "
+    "CALL (d) { MATCH (t)-[:MAPS_TO|MAPS_COLUMN]->(d) RETURN t "
+    "UNION MATCH (d)-[:HAS_COLUMN]->(:DbColumn)<-[:MAPS_COLUMN]-(t) RETURN t "
+    "UNION MATCH (t) WHERE t = d AND (t:Class OR t:Struct OR t:Interface) RETURN t } "
+    "RETURN DISTINCT elementId(t) AS id"
+)
+
+
+async def _unseen(service, ids, users, serving):
+    """Entry points that take or answer the subject's type but have no
+    read or write of it under them in the graph: a link it may miss."""
+    types = [r["id"] for r in await _read(service, _TYPES_OF, ids=sorted(ids))]
+    if not types:
+        return []
+    served, _ = await _served_types(service, set(types))
+    seen = set()
+    for u in users:
+        seen |= set(serving.get(u["id"]) or ())
+    unseen = sorted(served - seen)
+    if not unseen:
+        return []
+    head = (
+        "  not on this map  (take or answer its type, but no read or write of "
+        "it is found under them; the graph may miss a link)"
+    )
+    return [head, "    " + fold(unseen)]
+
+
+# The code and the declared types of declarations: read for what each
+# hands back.
+_SIGNATURE_TYPES = (
+    "UNWIND $ids AS uid MATCH (u) WHERE elementId(u) = uid "
+    "OPTIONAL MATCH (u)-[:SIGNATURE_USES]->(t) "
+    "RETURN uid, u.source_code AS code, u.file_path AS file, "
+    "collect(DISTINCT t.name) AS types, "
+    "EXISTS { (u)-[:WRITES|WRITES_COLUMN]->() } AS writes"
+)
+_OPEN = {"(": ")", "[": "]", "{": "}"}
+
+
+def _returns_text(code, path):
+    """What a declaration's header says it hands back: the text after its
+    parameter list, up to its body (``-> Article``, ``: Promise<ArticleRO>``,
+    ``([]model.BookmarkDTO, error)``)."""
+    code = code or ""
+    start = code.find("(")
+    if start < 0:
+        return ""
+    if path.endswith(".go") and code.lstrip().startswith("func ("):
+        start = code.find("(", _close(code, start) + 1)
+        if start < 0:
+            return ""
+    end = _close(code, start)
+    if end < 0:
+        return ""
+    python = path.endswith(".py")
+    depth, out = 0, []
+    for ch in code[end + 1 :]:
+        if depth == 0 and (ch == "{" and not python or ch == ":" and python and out):
+            break
+        if depth == 0 and ch == "=" and not python:
+            break
+        if ch in _OPEN:
+            depth += 1
+        elif ch in _OPEN.values():
+            depth -= 1
+        out.append(ch)
+    return "".join(out)
+
+
+def _close(text, i):
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] in _OPEN:
+            depth += 1
+        elif text[j] in _OPEN.values():
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+async def record_lookups(service, ids):
+    """Of ``ids``, those handing back a type of the repository (a record,
+    a list of them), not a count, a flag or plain values: where the data
+    leaves for the code that shows it."""
+    out = set()
+    for r in await _read(service, _SIGNATURE_TYPES, ids=sorted(ids)):
+        if r["writes"]:
+            continue
+        back = _returns_text(r["code"], r["file"] or "")
+        if any(
+            re.search(rf"(?<![\w]){re.escape(t)}(?![\w])", back)
+            for t in r["types"]
+            if t
+        ):
+            out.add(r["uid"])
+    return out
+
+
+def _ways_in(users, serving, lookups):
+    """Lines saying which lookups hand the data out and to which entry
+    points, then the entry points reaching the data past all of them: a
+    rule on reading it belongs where most of them pass."""
+    writers = {u["id"] for u in users if u["rel"].startswith("WRITES")}
+    readers = [
+        u for u in users if u["rel"].startswith("READS") and u["id"] not in writers
+    ]
+    reached = (
+        set().union(*(serving.get(u["id"]) or () for u in readers))
+        if readers
+        else set()
+    )
+    found = sorted(
+        (u for u in readers if u["id"] in lookups and serving.get(u["id"])),
+        key=lambda u: (-len(serving[u["id"]]), u["name"]),
+    )
+    if not found or not reached:
+        return []
+    if max(len(serving[u["id"]]) for u in found) < 2:
+        return [
+            (
+                f"  handed out by  no shared lookup: each of the {len(reached)} "
+                "entry points reading it reads it in its own code"
+            )
+        ]
+    lines = [
+        "  handed out by  (lookups returning it, with the entry points above each)"
+    ]
+    covered = set()
+    # Fewest lookups that reach the most entry points: each next one adds
+    # entry points the ones before it do not reach.
+    while found:
+        u = max(
+            found,
+            key=lambda x: (len(set(serving[x["id"]]) - covered), -(x["line"] or 0)),
+        )
+        new = set(serving[u["id"]]) - covered
+        if not new or (covered and len(new) < 2 and len(found) > 3):
+            break
+        found = [x for x in found if x["id"] != u["id"]]
+        covered |= new
+        lines.append(
+            f"    {u['name']}  {u['file']}:{u['line']}  {len(new)} of "
+            f"{len(reached)}" + _entries_text(new)
+        )
+    past = sorted(reached - covered)
+    if past:
+        lines.append("    reading it past all of these: " + fold(past, 4))
+    else:
+        lines.append("    every entry point reading it passes one of these")
+    return lines
+
+
+# What a place does with stored data, read for a same-job reason: the
+# other tables it uses beside the goal's, the columns of the goal's data
+# and the members it reads, and its code (for what it hands back).
+_PEER_FACTS = (
+    "UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid "
+    "OPTIONAL MATCH (p)-[:READS|WRITES]->(o:DbTable) WHERE NOT elementId(o) IN $about "
+    "WITH p, pid, collect(DISTINCT o.name) AS others "
+    "OPTIONAL MATCH (p)-[:READS_COLUMN]->(c)<-[:HAS_COLUMN]-(t) "
+    "WHERE elementId(t) IN $about OR elementId(c) IN $about "
+    "WITH p, pid, others, collect(DISTINCT c.name) AS columns "
+    "OPTIONAL MATCH (p)-[:READS_FIELD]->(f) "
+    "RETURN pid, p.source_code AS code, p.file_path AS file, others, columns, "
+    "collect(DISTINCT f.name) AS fields"
+)
+
+
+def _returns_short(code, file):
+    back = _returns_text(code, file).strip()
+    back = re.sub(r"^(->|:)\s*", "", back)
+    back = re.sub(r"\s+", " ", back).strip()
+    return back if len(back) <= 40 else back[:40].rsplit(" ", 1)[0] + " ..."
+
+
+def _listed(names, most=4):
+    names = sorted(n for n in names if n)
+    more = f" +{len(names) - most}" if len(names) > most else ""
+    return ", ".join(names[:most]) + more
+
+
+async def peer_facts(service, about, ids):
+    """``{id: text}``: what each place does with the data, as facts the
+    agent judges a same job by (``reads articles.id, articles.slug; with
+    users; returns Comment``)."""
+    out = {}
+    for r in await _read(service, _PEER_FACTS, ids=sorted(ids), about=sorted(about)):
+        bits = []
+        if r["columns"]:
+            bits.append("reads " + _listed(r["columns"]))
+        elif r["fields"]:
+            bits.append("reads " + _listed(r["fields"]))
+        if r["others"]:
+            bits.append("with " + _listed(r["others"]))
+        back = _returns_short(r["code"], r["file"] or "")
+        if back:
+            bits.append("returns " + back)
+        out[r["pid"]] = "; ".join(bits)
+    return out
+
+
+async def peers(service, repo_url, snapshot_id, about, seeds, listed):
+    """Places doing the same job as a step's code with no step of their
+    own: code reading or writing, the same way, the data the goal is about
+    that a step's code reads or writes; and other implementations of the
+    interface method a step's code or a listed place implements. Rows
+    ``{id, file, line, name, why}``."""
+    out = {}
+    seeds = sorted(seeds)
+    if about and seeds:
+        rows = await _read(
+            service, _SAME_DATA, seeds=seeds, about=sorted(about), kinds=FUNCTION_KINDS
+        )
+        # Code that writes the data does the writing job: its peers are the
+        # other writers, not every reader.
+        writers = {r["like"] for r in rows if _ROLE.get(r["rel"]) == "writes"}
+        for r in rows:
+            if r["like"] in writers and _ROLE.get(r["rel"]) != "writes":
+                continue
+            out.setdefault(
+                r["id"],
+                {
+                    **r,
+                    "why": f"also {_ROLE.get(r['rel'], 'uses')} {r['data']}, "
+                    f"like {fmt.short_name(r['like']) or r['like']}",
+                },
+            )
+    if out and about:
+        facts = await peer_facts(service, about, list(out))
+        for ident, row in out.items():
+            if facts.get(ident):
+                row["why"] += f" ({facts[ident]})"
+    ids = sorted(set(seeds) | set(listed))
+    if ids:
+        for r in await _read(service, _SAME_METHOD, ids=ids):
+            out.setdefault(
+                r["id"],
+                {
+                    **r,
+                    "why": f"implements {r['method']} like "
+                    f"{fmt.short_name(r['like']) or r['like']}",
+                },
+            )
+    out = {
+        i: r
+        for i, r in out.items()
+        if i not in set(seeds) and not br._is_test(r["file"])
+    }
+    if out:
+        helpers = {
+            r["pid"]
+            for r in await _read(
+                service, _CALLED_BY_SEEDS, ids=sorted(out), seeds=seeds
+            )
+        }
+        out = {i: r for i, r in out.items() if i not in helpers}
+    return list(out.values())
+
+
+async def on_goal_data(service, ids, about, seeds):
+    """Of ``ids``, those working on the data the goal is about (see
+    ``_ON_GOAL_DATA``). With nothing the goal is about, all of them."""
+    ids = sorted(ids)
+    if not about or not ids:
+        return set(ids)
+    rows = await _read(
+        service, _ON_GOAL_DATA, ids=ids, about=sorted(about), seeds=sorted(seeds)
+    )
+    return {r["pid"] for r in rows}
+
+
+async def round_trips(service, types, seeds):
+    """Loaders a type's new member must reach (``_ROUND_TRIPS``), for the
+    types among ``types`` a step changes the shape of; places a step
+    already changes are left out. Rows ``{id, file, line, name, why}``."""
+    if not types:
+        return []
+    out = {}
+    for r in await _read(service, _ROUND_TRIPS, types=sorted(types)):
+        if (
+            r["id"] in seeds
+            or br._is_test(r["file"])
+            or br._is_test(r["via_file"] or "")
+        ):
+            continue
+        out.setdefault(
+            r["id"],
+            {
+                **r,
+                "why": f"loads {r['type']} that {fmt.short_name(r['via']) or r['via']} "
+                f"then saves through {fmt.short_name(r['saves']) or r['saves']}: "
+                "load the new member too, or the save drops it",
+            },
+        )
+    return list(out.values())
+
+
+# Reply keys that say a change was refused or needs more.
+_REFUSALS = (
+    "not_added",
+    "not_decided",
+    "not_found",
+    "not_removed",
+    "refused",
+    "error",
+    "unknown",
+)
+
+
+def refusals(reply):
+    """``REFUSED`` lines, one per refused step or decision, each whole:
+    what was refused and what to do instead."""
+    out = []
+    for key in _REFUSALS:
+        value = (reply or {}).get(key)
+        items = value if isinstance(value, list) else [value] if value else []
+        for item in items:
+            if isinstance(item, dict):
+                what = item.get("target") or item.get("place") or ""
+                says = item.get("says") or item.get("why") or item.get("reason")
+                text = f"{what}: {says}" if what and says else str(says or item)
+                picks = item.get("did_you_mean") or ()
+                if picks:
+                    text += " Did you mean: " + ", ".join(picks[:5])
+            else:
+                text = str(item)
+            out.append(f"REFUSED  {text}")
+    return out
+
+
+async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking=()):
+    """One round as text: the goal, the plan's steps, and the piles of
+    what the steps reach. ``reached`` and ``decisions`` are the planner's
+    (``loop._reached``, ``loop._decisions``), ``steps`` its steps and
+    ``step_nodes`` ``{step id: (element ids, op)}``."""
+    service = plan["service"]
+    out = [f"GOAL  {plan.get('title') or ''}"]
+    refused = refusals(reply)
+    out += refused
+    if not steps:
+        return out
+    out += ["", "PLAN"]
+    for ident, s in steps.items():
+        out.append(f"  {ident}  {_step_line(s)}")
+    must, same, ask, recheck, decided = [], [], [], [], []
+    # A step's own code, reached again at a line inside it, is the step.
+    own = {
+        (row["place"].file, fmt.short_name(row["place"].name) or row["place"].name)
+        for row in reached.values()
+        if row["kind"] == "step"
+    }
+    own_nodes = {i for nodes, _ in step_nodes.values() for i in nodes}
+    # Questions that keep the plan from green come first, as the engine
+    # words them; their places are not listed again.
+    held_back = {a for _, anchors in blocking for a in anchors}
+    for anchor, row in reached.items():
+        place = row["place"]
+        if place.test or row["kind"] == "step" or anchor in held_back:
+            continue
+        if (
+            row.get("node") in own_nodes
+            or (place.file, fmt.short_name(place.name) or place.name) in own
+        ):
+            continue
+        made = decisions.get(anchor)
+        if made:
+            decided.append((place, made))
+            continue
+        why = _plain(row.get("why") or row.get("group_label") or place.mechanism or "")
+        item = (place, why, row.get("node"), row)
+        if row["kind"] in ("forced", "member"):
+            must.append(item)
+        elif row["kind"] == "sibling":
+            same.append(item)
+        elif row["kind"] in ("stated", "exit"):
+            if row.get("asked") or row["kind"] == "exit":
+                ask.append(item)
+            else:
+                recheck.append(item)
+        else:
+            recheck.append(item)
+    # One line per function: a place reached at several lines, or by two
+    # rules, is listed once, in the strongest pile.
+    seen = {(p.file, fmt.short_name(p.name) or p.name) for p, _ in decided}
+    for items in (must, same, ask, recheck):
+        kept = []
+        for item in sorted(items, key=lambda x: (x[0].file, x[0].line or 0)):
+            key = (item[0].file, fmt.short_name(item[0].name) or item[0].name)
+            if key not in seen:
+                seen.add(key)
+                kept.append(item)
+        items[:] = kept
+    serving = await entries(
+        service, [n for _, _, n, _ in must + same + ask + recheck if isinstance(n, str)]
+    )
+
+    def pile(title, items, most):
+        if not items:
+            return
+        out.extend(["", title])
+        items = sorted(items, key=lambda x: (x[0].file, x[0].line or 0))
+        for place, why, node, row in items[:most]:
+            tag = "  (in the plan)" if row.get("auto") == "suggested" else ""
+            # A place asked as part of a group is answered by the group's id.
+            group = row.get("group") if row.get("tier") == "grouped" else None
+            why = (f"[{group}] " if group else "") + _short_why(why)
+            out.append(
+                _line(place.name, place.file, place.line, why, serving.get(node)) + tag
+            )
+        if len(items) > most:
+            files = sorted({p.file for p, *_ in items[most:]})
+            out.append(
+                f"  +{len(items) - most} more in {len(files)} file(s): "
+                + ", ".join(files[:5])
+            )
+
+    if blocking:
+        out.extend(["", "KEEPS THE PLAN FROM GREEN  (answer these first)"])
+        out.extend(f"  {_plain(text)}" for text, _ in list(blocking)[:8])
+        if len(blocking) > 8:
+            out.append(f"  +{len(blocking) - 8} more")
+    pile("MUST CHANGE", must, 20)
+    pile("SAME JOB ELSEWHERE?  (no step yet: change, or covered by a step)", same, 10)
+    pile("ASK", ask, 8)
+    # Recheck places are folded to their entry points: a page or API to
+    # try once, not functions to read.
+    if recheck:
+        out.extend(["", "RECHECK  (not asked)"])
+        by_entry = {}
+        for place, why, node, row in recheck:
+            key = tuple(sorted(serving.get(node) or ())) or ("(no entry point found)",)
+            by_entry.setdefault(key, []).append(place)
+        for key, places in sorted(by_entry.items(), key=lambda kv: -len(kv[1]))[:8]:
+            names = sorted({fmt.short_name(p.name) or p.name for p in places})
+            shown = fold(key)
+            out.append(
+                f"  {shown}: {', '.join(names[:4])}"
+                + (f" +{len(names) - 4}" if len(names) > 4 else "")
+            )
+        if len(by_entry) > 8:
+            out.append(f"  +{len(by_entry) - 8} more entry point group(s)")
+    bounds = await _boundaries(service, step_nodes, steps)
+    if bounds:
+        out.extend(["", "DECIDE"] + [f"  {b}" for b in bounds])
+    if decided:
+        out.extend(["", f"DECIDED  {len(decided)}"])
+        for place, made in decided[:8]:
+            reason = (made.get("reason") or "")[:100]
+            out.append(
+                f"  {fmt.short_name(place.name) or place.name}: {made['verdict']}"
+                + (f" ({reason})" if reason else "")
+            )
+        if len(decided) > 8:
+            out.append(f"  +{len(decided) - 8} more")
+    checked = await goal_check(service, plan.get("about") or (), step_nodes, steps)
+    out.extend(checked)
+    open_ = (
+        len(blocking)
+        + len(same)
+        + len(ask)
+        + sum(1 for x in must if x[3].get("auto") is None)
+    )
+    out.extend(
+        [
+            "",
+            (
+                f"NEXT  {open_} line(s) to answer: a step where code changes, or "
+                'decide=[{"places": [...], "verdict": "change" | "covered" | '
+                '"not_same", "reason": ...}]'
+            )
+            if open_
+            else "NEXT  the refused change(s) above are not in the plan: send "
+            "them again as the refusal says"
+            if refused
+            else "NEXT  no question open; the entry points above have no step on "
+            "their way. checkPlan(report=true) gives the final plan"
+            if checked
+            else "NEXT  nothing left to answer: walk the plan against the goal, "
+            "then checkPlan(report=true) for the final plan",
+        ]
+    )
+    return out
+
+
+# Steps' code and the code it calls a few calls down: whether a step
+# changes how a user of the goal's data works.
+_STEP_REACH = (
+    "UNWIND $seeds AS sid MATCH (s) WHERE elementId(s) = sid "
+    "MATCH (s)-[:CALLS|DISPATCHES_TO*0..3]->(u) WHERE elementId(u) IN $users "
+    "RETURN DISTINCT elementId(u) AS id"
+)
+
+
+async def goal_check(service, about, step_nodes, steps):
+    """Lines walking the plan against the goal: the entry points reading or
+    writing the goal's data with no step on their way, and, when no step
+    yet changes any code using that data (only its shape), the places
+    handing it out where a rule could go. Empty when every entry point
+    passes a step."""
+    if not about:
+        return []
+    users = [
+        u
+        for u in await _read(service, _USERS, ids=sorted(about), kinds=FUNCTION_KINDS)
+        if not br._is_test(u["file"])
+    ]
+    if not users:
+        return []
+    serving = await entries(service, [u["id"] for u in users])
+    behaviour = sorted(
+        {
+            i
+            for sid, (nodes, op) in step_nodes.items()
+            if op in ("change_behaviour", "remove", "replace", "move")
+            for i in nodes
+        }
+    )
+    touched = (
+        {
+            r["id"]
+            for r in await _read(
+                service,
+                _STEP_REACH,
+                seeds=behaviour,
+                users=[u["id"] for u in users],
+            )
+        }
+        if behaviour
+        else set()
+    )
+    on_way = set()
+    step_entries = await entries(service, behaviour) if behaviour else {}
+    for names in step_entries.values():
+        on_way |= set(names)
+    out, shown = [], set()
+    for title, prefix in (("reading", "READS"), ("writing", "WRITES")):
+        mine = set()
+        for u in users:
+            if u["rel"].startswith(prefix):
+                mine |= set(serving.get(u["id"]) or ())
+        left = sorted(mine - on_way - shown)
+        shown |= set(left)
+        if left:
+            out.append(
+                f"  {title} it: "
+                + (
+                    ", ".join(_by(e, users, serving, prefix) for e in left)
+                    if len(left) <= 3
+                    else fold(left)
+                )
+            )
+    if not out:
+        return []
+    head = ["", "NO STEP ON THE WAY  (entry points using it that no step's code is on)"]
+    if not touched:
+        # Only its shape changes: where the data is handed out says more
+        # than every entry point above it.
+        head.append("  no step changes code that reads or writes it, only its shape")
+        lookups = await record_lookups(
+            service, [u["id"] for u in users if u["rel"].startswith("READS")]
+        )
+        ways = _ways_in(users, serving, lookups)
+        if ways:
+            return head + ways
+    return head + out
+
+
+def _by(entry, users, serving, prefix):
+    """An entry point with the code under it that uses the data:
+    ``GET /api/articles (filter_articles)``."""
+    names = sorted(
+        {
+            fmt.short_name(u["name"]) or u["name"]
+            for u in users
+            if u["rel"].startswith(prefix) and entry in (serving.get(u["id"]) or ())
+        }
+    )
+    if not names or len(names) > 2:
+        return entry
+    return f"{entry} ({', '.join(names)})"
+
+
+_ASPECT = {
+    "behaviour": "change behaviour",
+    "signature": "change header",
+    "name": "rename",
+    "location": "move",
+}
+
+
+def _step_line(step):
+    """``op target[.name] [parts]: what``: a step as a developer says it."""
+    op = step.get("op") or ""
+    if op == "modify":
+        op = _ASPECT.get(step.get("aspect"), "change")
+    target = step.get("target") or ""
+    if step.get("op") == "add" and step.get("name"):
+        kind = f"{step['kind']} " if step.get("kind") else ""
+        target = (
+            f"{kind}{step['name']} to {target}" if target else f"{kind}{step['name']}"
+        )
+    elif step.get("name") or step.get("to"):
+        target += f" -> {step.get('name') or step.get('to')}"
+    parts = f" [{', '.join(step['parts'])}]" if step.get("parts") else ""
+    what = step.get("note") or step.get("signature") or ""
+    return f"{op} {target}{parts}" + (f": {what}" if what else "")
+
+
+_SHAPE_OPS = frozenset({"add", "change_signature", "remove", "rename"})
+
+
+async def _boundaries(service, step_nodes, steps=None):
+    """What a step changes that other code depends on: stored data (its
+    rows need a migration) and served contracts (their callers outside)."""
+    ids = sorted({i for nodes, _ in step_nodes.values() for i in nodes})
+    if not ids:
+        return []
+    lines = []
+    for r in await _read(service, _KINDS, ids=ids):
+        if r["stored"]:
+            lines.append(
+                f"{r['name']}: stored data changes; existing rows need a migration"
+            )
+        elif r["contract"]:
+            lines.append(f"{r['name']}: served contract changes; its outside callers")
+    # A step adding or reshaping members of a type stored in a table: the
+    # table needs the column too, or the member stays out of it on purpose.
+    shaped = sorted(
+        {
+            i
+            for sid, (nodes, op) in step_nodes.items()
+            if op in _SHAPE_OPS
+            or (steps or {}).get(sid, {}).get("aspect") in ("signature", "name")
+            for i in nodes
+        }
+    )
+    for r in await _read(service, _STORED_AS, ids=shaped) if shaped else ():
+        tables = ", ".join(sorted(r["tables"]))
+        lines.append(
+            f"{r['type']}: stored in {tables}; a new or changed member needs "
+            "its column and a migration, or stays out of the table on purpose"
+        )
+    lines += await _contracts(service, shaped)
+    return list(dict.fromkeys(lines))
+
+
+async def _served_types(service, start):
+    """``(entry points, holder names)``: the entry points that take or
+    answer one of the types ``start``, or a type holding one of them."""
+    via, seen, frontier = {}, set(start), set(start)
+    for _ in range(3):
+        if not frontier:
+            break
+        nxt = set()
+        for r in await _read(service, _HOLDERS, ids=sorted(frontier)):
+            if r["id"] not in seen and not br._is_test(r["file"] or ""):
+                seen.add(r["id"])
+                nxt.add(r["id"])
+                via[r["name"]] = True
+        frontier = nxt
+    served, holders = set(), set()
+    for r in await _read(service, _CONTRACT_TYPES, ids=sorted(seen)):
+        # A call counts when what it returns is the type.
+        if r["code"] is not None and not re.search(
+            rf"(?<![\w]){re.escape(r['type'] or '')}(?![\w])",
+            _returns_text(r["code"], r["file"] or ""),
+        ):
+            continue
+        served.add(r["contract"])
+        if r["type"] in via:
+            holders.add(r["type"])
+    return served, holders
+
+
+async def _contracts(service, shaped):
+    """Entry points that take or answer a reshaped type, or a type holding
+    it, with the holder named: what their outside callers send or get may
+    change."""
+    if not shaped:
+        return []
+    start = set(shaped) | {r["id"] for r in await _read(service, _OWNERS, ids=shaped)}
+    served, holders = await _served_types(service, start)
+    if not served:
+        return []
+    names = sorted(served)
+    held = f" (through {_listed(holders, 3)})" if holders else ""
+    named = sorted(
+        {
+            fmt.short_name(r["name"]) or r["name"]
+            for r in await _read(service, _TYPE_NAMES, ids=sorted(start))
+            if r["name"]
+        }
+    )
+    line = (
+        f"{_listed(named, 2)}: {len(names)} entry point(s) take or answer it{held}: "
+        f"{fold(names)}; their outside callers see the change"
+    )
+    return [line]

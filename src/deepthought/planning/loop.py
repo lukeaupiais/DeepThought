@@ -50,6 +50,7 @@ from . import check as pc
 from . import docs as docs_
 from . import layer as pl
 from . import overlay as ov
+from .reply import rounds
 from . import shape as shape
 from . import statements as st
 from . import session as ps
@@ -268,8 +269,7 @@ def _reached(plan):
             and (
                 # A place an exact rule reaches is decided by that rule, at its
                 # line: a grouped statement reaching it too does not regroup it.
-                row.get("tier") != "exact"
-                or tier == "exact"
+                row.get("tier") != "exact" or tier == "exact"
             )
         ):
             peers = r["statement"]["kind"] == "peers"
@@ -321,7 +321,9 @@ def _reached(plan):
                                 + (
                                     ["from", r["source"]]
                                     if r.get("source")
-                                    else [r["id"]] if r.get("origin") or own else []
+                                    else [r["id"]]
+                                    if r.get("origin") or own
+                                    else []
                                 )
                             )
                         )
@@ -632,47 +634,142 @@ async def _refresh_holds(plan):
 
 
 async def _refresh_siblings(plan):
-    """Code in other files doing the same work as the code the steps
-    change (``blast_radius._same_pattern``): no link from the change
-    reaches it, so the graph cannot say whether the same change belongs
-    there. Each is a place to decide (``"sibling"``). Read again only when
-    the steps' code or the snapshot changes."""
+    """Places doing the same job as a step's code with no step of their
+    own (``rounds.peers``): code reading or writing the data the goal is
+    about the way a step's code does, and other implementations of an
+    interface method a step's code or a held place implements. No link
+    from the change reaches them, so the graph cannot say whether the same
+    change belongs there: each is a place to decide (``"sibling"``). Read
+    again only when the steps' code, the goal's data or the snapshot
+    changes."""
     if "session_id" not in plan:
         return
     session = ps._session(plan["service"], plan["session_id"])
     prior = plan.get("siblings") or {}
-    # A step on a place listed as doing the same work repeats the change
-    # there: its own peers are not new places doing the change's work, so
-    # they are not asked about (else each answer opens more).
-    listed = set(prior.get("files") or ())
     seeds = {}
     for ident, state in session["edits"].items():
-        if state["edit"]["op"] == "add" or state["root"].get("file") in listed:
+        if state["edit"]["op"] == "add":
             continue
         for node in state.get("seeds") or ():
             seeds.setdefault(node, set()).add(ident)
+    # A step on a place listed as doing the same work repeats the change
+    # there: the pieces it shares are not new places doing the change's
+    # work, so they are not looked for from it (else each answer opens
+    # more).
+    listed = set(prior.get("listed") or ())
+    pattern_seeds = {
+        n
+        for ident, state in session["edits"].items()
+        if state["edit"]["op"] != "add"
+        and not ({state["root"].get("id")} | set(state.get("seeds") or ())) & listed
+        for n in state.get("seeds") or ()
+    }
+    about = sorted(plan.get("about") or ())
+    # Places a step provably breaks are part of the change: another
+    # implementation of the same interface method does the same job.
+    held = sorted(
+        {h["id"] for h in (plan.get("holds") or {}).get("rows") or ()}
+        | {
+            r["node"]
+            for r in _reached(plan).values()
+            if r["kind"] in ("forced", "member") and isinstance(r.get("node"), str)
+        }
+    )
+    # A type that gains or changes members: code loading it for a later
+    # save must load them too.
+    shaped = {
+        state["root"].get("id")
+        for state in session["edits"].values()
+        if state["root"].get("id")
+        and (
+            state["edit"]["op"] in ("add", "change_signature")
+            or state["edit"].get("aspect") == "signature"
+            or state["edit"].get("parts")
+        )
+    }
+    shaped |= {
+        n
+        for state in session["edits"].values()
+        if state["edit"]["op"] == "add"
+        for n in state.get("seeds") or ()
+    }
     adds = await _added_uses(plan, session)
-    key = f"{plan['snapshot_id']}|{','.join(sorted(seeds))}|{','.join(sorted(adds))}"
+    key = "|".join(
+        [
+            plan["snapshot_id"],
+            *(",".join(sorted(x)) for x in (seeds, about, held, adds, shaped)),
+        ]
+    )
     if prior.get("key") == key:
         return
-    rows = []
+    steps = sorted({i for idents in seeds.values() for i in idents})
+    found, rows = [], []
     if seeds:
+        # Code in other files using the same few pieces as the step's code
+        # (functions, values, types, stored data), or the pieces a step
+        # adds: it does the same job by another path.
         try:
             async with plan["service"].driver.session(
                 database=plan["service"].database, default_access_mode="READ"
             ) as s:
-                rows = await br._same_pattern(
-                    s, set(seeds), plan["repo_url"], plan["snapshot_id"], adds=adds
+                rows = (
+                    await br._same_pattern(
+                        s,
+                        pattern_seeds,
+                        plan["repo_url"],
+                        plan["snapshot_id"],
+                        adds=adds,
+                    )
+                    if pattern_seeds
+                    else []
                 )
         except Exception:  # noqa: BLE001 - an addition to the plan, never a failure
             rows = []
-    steps = sorted({i for idents in seeds.values() for i in idents})
+        rows = [r for r in rows if r.get("line")]
+        # When the goal names its data, code doing the same work is code
+        # working on that data.
+        try:
+            keep = await rounds.on_goal_data(
+                plan["service"], {r["id"] for r in rows}, set(about), set(seeds)
+            )
+        except Exception:  # noqa: BLE001 - an addition to the plan, never a failure
+            keep = {r["id"] for r in rows}
+        pattern = [
+            {**r, "why": "does the same work: " + br.same_work(r)}
+            for r in rows
+            if r["id"] in keep
+        ]
+        try:
+            found += await rounds.peers(
+                plan["service"],
+                plan["repo_url"],
+                plan["snapshot_id"],
+                set(about),
+                set(seeds),
+                set(held),
+            )
+        except Exception:  # noqa: BLE001, S110 - an addition to the plan, never a failure
+            pass
+        found += pattern
+    try:
+        found += await rounds.round_trips(plan["service"], shaped, set(seeds))
+    except Exception:  # noqa: BLE001, S110 - an addition to the plan, never a failure
+        pass
+    seen = set()
+    found = [r for r in found if not (r["id"] in seen or seen.add(r["id"]))]
     plan["siblings"] = {
         "key": key,
-        "files": sorted(listed | {r["file"] for r in rows}),
+        "listed": sorted(listed | {r["id"] for r in rows}),
         "rows": [
-            {**r, "steps": steps, "why": "does the same work: " + br.same_work(r)}
-            for r in rows
+            {
+                "id": r["id"],
+                "file": r["file"],
+                "line": r["line"],
+                "name": r["name"],
+                "steps": steps,
+                "why": r["why"],
+            }
+            for r in found
         ],
     }
 
@@ -5270,6 +5367,8 @@ async def _load(service, plan_id, branch="draft"):
     for c in plan["commits"]:
         if c["change"].get("kind") == "revert":
             plan["reverted"].add(c["change"]["commit"])
+        if c["change"].get("kind") == "intent" and c["change"].get("about"):
+            await _resolve_about(plan, c["change"]["about"])
     while len(store) >= MAX_PLANS:
         store.popitem(last=False)
     store[plan_id] = plan
@@ -5331,6 +5430,10 @@ def _resolve(spec, reached, open_only):
     pool = {a: r for a, r in reached.items() if not open_only or a in open_only}
     if spec in reached:
         return [spec]
+    head, _, name = spec.strip().partition(" ")
+    if name and head.rpartition(":")[2].isdigit():
+        # A place as a round lists it: ``file:line Name``.
+        return _resolve(head, reached, open_only)
     hits = [a for a, r in pool.items() if r.get("group") == spec]
     if hits:
         return hits
@@ -6417,7 +6520,7 @@ async def _edit_plan(
     checked_by=None,
     revert=None,
     document=None,
-    draft=None,
+    about=None,
     author="agent",
 ):
     """One recorded change to a plan. Exactly one of: ``intent`` with no
@@ -6478,34 +6581,29 @@ async def _edit_plan(
         while len(store) >= MAX_PLANS:
             store.popitem(last=False)
         store[record["plan_id"]] = record
-        commit = await _commit(
-            record, {"kind": "intent", "intent": intent}, intent, author
-        )
+        subjects = [about] if isinstance(about, str) else [a for a in about or () if a]
+        change = {"kind": "intent", "intent": intent}
+        if subjects:
+            change["about"] = subjects
+        commit = await _commit(record, change, intent, author)
         out = {
             "plan": record["plan_id"],
             "commit": commit["commit_id"],
             "says": f"Plan opened for: {intent}",
         }
-        if draft and not kinds:
-            # The graph drafts the plan from what the intent is about: a
-            # behaviour step on each target with the header it has today.
-            # The agent changes the design on top of it; the draft is what
-            # the plan reaches when it changes nothing.
-            targets = [draft] if isinstance(draft, str) else list(draft)
-            record["draft"] = [t for t in targets if t]
-            steps = await _draft_steps(record, record["draft"])
-            if steps:
-                kinds, author = ["step"], "engine"
-                out["drafted"] = (
-                    "The graph drafted one behaviour step on each target with "
-                    "its current header. Change the design on top of it: give "
-                    "a new header, add members, or reword a step with replaces; "
-                    "a drafted step is reworded, never dropped."
-                )
+        if about:
+            # The goal is about some data, types or functions: the plan
+            # keeps them, and the first reply is a picture of each (who
+            # writes, reads and calls it, and the entry points above).
+
+            await _resolve_about(record, subjects)
+            out["picture"] = await rounds.picture(
+                service, repo_url, snapshot_id, subjects, _about_lookup(record)
+            )
         if not kinds:
             out["next"] = (
-                "Add the first step at the level the change is thought about "
-                "(a service, a contract, a package or a declaration): "
+                "Take the first step where the change is thought about "
+                "(data, a type, a function, a contract): "
                 "editPlan(plan, op=..., target=...)."
             )
             return out
@@ -6678,16 +6776,6 @@ async def _edit_plan(
         current = _steps(record)
         waiting = record.setdefault("refused", {})
         withdrawn = [r for r in removed if r not in current and r in waiting]
-        if withdrawn and record.get("draft"):
-            left = [{"target": t} for t in waiting if t not in withdrawn]
-            lost = _undrafted({"draft": record["draft"]}, list(current.values()) + left)
-            if lost:
-                return {
-                    "plan": plan,
-                    "not_removed": "the graph drafted the plan from the intent's "
-                    "target(s) " + ", ".join(lost) + ": answer what the refused "
-                    "step asks (its header or members) instead of withdrawing it",
-                }
         for r in withdrawn:
             waiting.pop(r)
         removed = [r for r in removed if r not in withdrawn]
@@ -6704,10 +6792,6 @@ async def _edit_plan(
                 "the plan has no step " + ", ".join(repr(r) for r in unknown)
             )
         removed = list(dict.fromkeys(removed))
-        kept = _keeps_draft(record, removed)
-        if kept:
-            _tried(record, "refused_removals")
-            return {"plan": plan, "not_removed": kept}
         # Removing a step is a design choice: the graph re-derives what the
         # plan reaches without it.
         for step_id in removed:
@@ -6770,7 +6854,10 @@ async def _edit_plan(
                 str(spec), before, {**_unasked(before, decided), **before_open}
             )
             if hit:
-                anchors.extend(a for a in hit if a not in anchors)
+                # A name that is a same-job place and also reached at lines
+                # inside it means the same-job place.
+                same = [a for a in hit if before.get(a, {}).get("kind") == "sibling"]
+                anchors.extend(a for a in (same or hit) if a not in anchors)
             else:
                 unknown.append(spec)
         asked = [
@@ -6778,6 +6865,13 @@ async def _edit_plan(
             for a in anchors
             if before[a]["kind"] == "sibling" or before[a].get("asked")
         ]
+        if asked and verdict == "covered" and covered_by:
+            # A place doing the same job is covered by a step when the
+            # graph shows the step's code runs on the same path first: one
+            # caller (a handler, a dependency) reaches both. Text alone
+            # never covers it.
+            proven = await _same_path(record, covered_by, [before[a] for a in asked])
+            asked = [a for a in asked if a not in proven]
         if asked and verdict == "covered":
             # No step changes a place doing the same work or already using
             # what new code will use: a step that only reaches it does not
@@ -6785,12 +6879,12 @@ async def _edit_plan(
             return {
                 "plan": plan,
                 "not_decided": (
-                    "covered is for places a step changes; "
+                    "covered needs a step whose code runs on the same path "
+                    "(one caller reaches both, shown by the graph) as "
                     + ", ".join(asked[:5])
-                    + " are only reached (same work, or already using what "
-                    "new code will use). Say whether the same change belongs "
-                    "there: a step or verdict change, or verdict not_same "
-                    "with why"
+                    + " (covered_by=that step's id). Otherwise say whether "
+                    "the same change belongs there: a step or verdict "
+                    "change, or verdict not_same with why"
                 ),
             }
         weakened = [a for a in anchors if before[a].get("weakened_by")]
@@ -6866,7 +6960,14 @@ async def _edit_plan(
                 for a, d in decided.items()
                 if d.get("verdict") == "not_same" and a not in anchors
             }
-            groups = {before[a].get("group") or a for a in asked}
+            # Same-job places named one by one may share a reason (the
+            # developer says why these differ); engine question groups are
+            # answered one at a time.
+            groups = {
+                before[a].get("group") or a
+                for a in asked
+                if before[a]["kind"] != "sibling"
+            }
             if (reason or "").strip().lower() in said or len(groups) > 1:
                 return {
                     "plan": plan,
@@ -7770,61 +7871,48 @@ def _since_by_key(value, lines, before):
     return out
 
 
-async def _draft_steps(plan, targets):
-    """A behaviour step on each target, with the header the graph holds
-    for it today (a step that keeps the shape)."""
-    out = []
-    for t in targets:
-        _, ids = await ov.lookup(
-            plan["service"], t, plan["repo_url"], plan["snapshot_id"]
-        )
-        step = {"op": "change_behaviour", "target": t, "uses": []}
-        if len(ids) == 1:
-            rows = await _read(plan["service"], _NODE_SOURCE, ids=ids)
-            if rows and rows[0].get("signature"):
-                step["signature"] = rows[0]["signature"]
-        out.append(step)
-    return out
+_SAME_PATH = (
+    "UNWIND $places AS pid MATCH (p) WHERE elementId(p) = pid "
+    "MATCH (h)-[:CALLS|USES_DEPENDENCY|REFERENCES_FUNCTION*0..3]->(p) "
+    "WHERE h.repo_url = p.repo_url AND h.snapshot_id = p.snapshot_id "
+    "MATCH (h)-[:CALLS|USES_DEPENDENCY|REFERENCES_FUNCTION*0..3]->(s) "
+    "WHERE elementId(s) IN $seeds "
+    "RETURN DISTINCT pid"
+)
 
 
-def _same_target(a, b):
-    """Two step targets name the same code, or one holds the other."""
-    a, b = str(a or ""), str(b or "")
-    if not a or not b:
-        return False
-    if a == b:
-        return True
-    short, long_ = sorted((a, b), key=len)
-    return long_.startswith(short) and long_[len(short)] in ".:/#"
-
-
-def _undrafted(plan, remaining):
-    """The drafted targets no remaining step or refused step changes."""
-    targets = [s.get("target") for s in remaining]
-    targets += list((plan.get("refused") or {}).keys())
-    return [
-        t
-        for t in plan.get("draft") or ()
-        if not any(_same_target(t, x) for x in targets)
-    ]
-
-
-def _keeps_draft(plan, step_ids):
-    """Removing the given steps would leave a drafted target unchanged:
-    what the call says instead, else None."""
-    if not plan.get("draft"):
-        return None
-    current = _steps(plan)
-    left = [s for i, s in current.items() if i not in set(step_ids)]
-    lost = _undrafted(plan, left)
-    if not lost:
-        return None
-    return (
-        "the graph drafted the plan from the intent's target(s) "
-        + ", ".join(lost)
-        + ": a drafted step is reworded (a step on the same code, or code "
-        "inside or around it, with replaces=[its id]), never dropped"
+async def _same_path(record, step_id, rows):
+    """Anchors of reached rows whose code shares a caller with the given
+    step's code: the step runs on the same path."""
+    nodes = _step_nodes(record).get(step_id)
+    places = {
+        r["node"]: _anchor(r["place"]) for r in rows if isinstance(r.get("node"), str)
+    }
+    if not nodes or not places:
+        return set()
+    found = await _read(
+        record["service"], _SAME_PATH, places=sorted(places), seeds=sorted(nodes[0])
     )
+    return {places[r["pid"]] for r in found}
+
+
+async def _resolve_about(record, subjects):
+    """Keep what the goal is about: its names and their element ids."""
+    record["about_names"] = list(subjects)
+    record["about"] = set()
+    for subject in subjects:
+        record["about"] |= set(await _about_lookup(record)(subject))
+
+
+def _about_lookup(record):
+    """Resolve a subject the goal is about to element ids."""
+
+    async def lookup(subject):
+        return await rounds.named(
+            record["service"], record["repo_url"], record["snapshot_id"], subject
+        )
+
+    return lookup
 
 
 async def _replace_steps(plan, given, refused, any_added, author, made=None):
@@ -7844,12 +7932,6 @@ async def _replace_steps(plan, given, refused, any_added, author, made=None):
             by.setdefault(i, []).extend((made or {}).get(id(edit), ()))
     if not replaced:
         return ""
-    if _keeps_draft(plan, replaced):
-        # A rewording that moves off the drafted code adds the new step but
-        # keeps the drafted one.
-        replaced = [i for i in replaced if not _keeps_draft(plan, [i])]
-        if not replaced:
-            return "kept the drafted step(s): the new step is on other code"
     _carry_children(plan, {i: by.get(i) or [] for i in replaced})
     for step_id in replaced:
         await ps.drop_edit(plan["service"], plan["session_id"], step_id)
@@ -8229,6 +8311,10 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
         # its source is regenerated, not by an edit of its own.
         if x.get("file") and not ps._is_test(x["file"]) and not x.get("generated")
     ]
+    # A place given both with its line and without one is named once, at
+    # its line.
+    lined = {(x["file"], x.get("name")) for x in rows if x.get("line")}
+    rows = [x for x in rows if x.get("line") or (x["file"], x.get("name")) not in lined]
     touched = {
         x["file"]
         for x in rows
@@ -8238,7 +8324,13 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
     changes, open_ = OrderedDict(), OrderedDict()
 
     def why_step(x):
-        for sid in x.get("steps") or ():
+        # A place several steps reach is named with the step that targets
+        # it; reached by several and targeted by none, it names them all.
+        sids = list(x.get("steps") or ())
+        own = [sid for sid in sids if _step_names(steps.get(sid) or {}, x)]
+        if not own and len(sids) > 1:
+            return "reached by steps " + ", ".join(sorted(sids, key=_step_order))
+        for sid in own or sids:
             step = steps.get(sid) or {}
             words = step.get("note") or step.get("why") or ""
             if words:
@@ -8325,6 +8417,16 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
 
     parts = [f"# {exported.get('intent') or 'Plan'}"]
     done = block(changes)
+    # Steps that add code no place holds yet (a migration, a new file): the
+    # step's own line says what it adds.
+    held = {sid for x in rows for sid in x.get("steps") or ()}
+    for sid in sorted(steps, key=_step_order):
+        step = steps[sid]
+        if step.get("op") != "add" or sid in held:
+            continue
+        what = " ".join(str(step.get(k) or "") for k in ("kind", "name")).strip()
+        note = str(step.get("note") or step.get("why") or "").strip()
+        done.append(f"- add {what or sid}" + (f": {note}" if note else ""))
     if done:
         parts.append("## Changes\n" + "\n".join(done))
     left = block(open_)
@@ -8334,6 +8436,28 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
             + "\n".join(left)
         )
     return "\n\n".join(parts) + "\n"
+
+
+def _step_order(sid):
+    digits = "".join(ch for ch in str(sid) if ch.isdigit())
+    return (int(digits) if digits else 0, str(sid))
+
+
+def _step_names(step, x):
+    """Whether ``step`` targets the place ``x``: its target is the place,
+    by qualified name (``repo::file::name::id``) or by name."""
+    target = str(step.get("target") or "")
+    if not target:
+        return False
+    parts = target.split("::")
+    if len(parts) >= 3:
+        if parts[1] != x.get("file"):
+            return False
+        target = parts[2]
+    name = str(x.get("name") or "")
+    return bool(name) and (
+        name == target or name.endswith("." + target) or target.endswith("." + name)
+    )
 
 
 def _only_why(x, why_step):
@@ -8801,3 +8925,47 @@ async def check_plan_soon(service, plan, *args, **kwargs):
             )
         reply = _lead(await _check_plan(service, plan, *args, **kwargs), service)
         return _with_landed(queue, reply)
+
+
+_FIRST_STEP = (
+    "NEXT  Take the first step where the change is thought about "
+    "(data, a type, a function, a contract): editPlan(plan, op=..., "
+    "target=...)."
+)
+
+
+async def round_text(service, plan_id, reply):
+    """A plan's reply as one round (see ``rounds``): the plan id, the goal,
+    and either the picture of what the goal is about (on open) or the
+    piles of what the steps reach."""
+    reply = reply if isinstance(reply, dict) else {}
+    plan_id = reply.get("plan") or plan_id
+    record = await _load(service, plan_id)
+    if "picture" in reply or not _steps(record):
+        lines = [f"GOAL  {record.get('title') or ''}"]
+        lines += reply.get("picture") or []
+        lines += rounds.refusals(reply)
+        lines += ["", _FIRST_STEP]
+    else:
+        await _refresh_siblings(record)
+        reached, decided = _reached(record), _decisions(record)
+        blocking, _ = _questions(reached, decided)
+        # Places a step provably breaks are shown as MUST CHANGE.
+        blocking = [
+            (text, anchors)
+            for text, anchors in blocking
+            if not any(
+                (reached.get(a) or {}).get("kind") in ("forced", "member")
+                for a in anchors
+            )
+        ]
+        lines = await rounds.render(
+            record,
+            reply,
+            reached=reached,
+            decisions=decided,
+            blocking=blocking,
+            steps=_steps(record),
+            step_nodes=_step_nodes(record),
+        )
+    return f"PLAN {plan_id}\n" + "\n".join(lines)

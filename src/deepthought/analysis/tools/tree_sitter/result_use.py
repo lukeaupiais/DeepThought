@@ -383,6 +383,24 @@ def _go_failure_last(signature):
     return failure, len(results) > (1 if failure else 0)
 
 
+def _go_found_flag(signatures):
+    """Where Go headers that all hand back a value with a ``bool`` beside it
+    (``(T, bool)``, ``(T, bool, error)``) put that flag: by the language's
+    comma-ok convention it says whether the value was found. None when any
+    header has no such flag, or the same place does not hold it in all."""
+    found = set()
+    for sig in signatures or ():
+        results = _go_results(sig)
+        if not results:
+            return None
+        kept = results[:-1] if results[-1] == "error" else results
+        flags = [i for i, r in enumerate(kept) if r == "bool"]
+        if len(flags) != 1 or len(kept) < 2:
+            return None
+        found.add(flags[0])
+    return found.pop() if len(found) == 1 else None
+
+
 # Member access in each grammar: the node kind, and the fields holding the
 # value read from and the member read.
 _MEMBERS = {
@@ -668,6 +686,51 @@ def _presence_test(condition, content, own):
     )
 
 
+# The empty value of each kind a parameter can be left at: "not given".
+_EMPTY = frozenset({b'""', b"''", b"``", b"0", b"false", b"False"})
+_BOOLEAN_OPS = frozenset({b"and", b"or", b"&&", b"||"})
+
+
+def _parameters(tree, content):
+    """The names the declaration's own parameters bind (its receiver
+    aside)."""
+    for node in _walk_nodes(tree.root_node):
+        params = node.child_by_field_name("parameters")
+        if params is not None:
+            return {
+                content[n.start_byte : n.end_byte]
+                for n in _walk_nodes(params)
+                if n.type == "identifier"
+            }
+    return set()
+
+
+def _given_test(condition, content, params):
+    """Whether a condition only asks if parameters were given at all: each
+    of its terms, joined by and/or, compares a parameter with nothing or
+    its empty value (``id != 0``, ``url == ""``, ``not slug``,
+    ``!id``)."""
+    node = condition
+    while node is not None and node.type == "parenthesized_expression":
+        node = node.named_children[0] if node.named_children else None
+    if node is None:
+        return False
+    if node.type in _COMPARISONS | {"boolean_operator"} and node.named_child_count == 2:
+        op = node.child_by_field_name("operator")
+        text = content[op.start_byte : op.end_byte] if op is not None else b""
+        if node.type == "boolean_operator" or text in _BOOLEAN_OPS:
+            return all(_given_test(c, content, params) for c in node.named_children)
+        a, b = node.named_children
+        for one, other in ((a, b), (b, a)):
+            value = content[other.start_byte : other.end_byte]
+            if value in _NOTHING or value in _EMPTY:
+                return _given_test(one, content, params)
+        return False
+    if node.type in _NEGATIONS and node.named_child_count == 1:
+        return _given_test(node.named_children[0], content, params)
+    return node.type == "identifier" and content[node.start_byte : node.end_byte] in params
+
+
 _GO_FUNCTIONS = frozenset(
     {"function_declaration", "method_declaration", "func_literal"}
 )
@@ -773,17 +836,21 @@ def _stops(node, content):
     return False
 
 
-def stops_its_caller(path, source_code):
+def stops_its_caller(path, source_code, lookup=False):
     """Whether a declaration's own code decides that its caller may not go
     on: it raises, throws, panics or asserts on a condition, other than
     passing on a failure it caught or failing because a value it got
     itself is missing (``_presence_test``). An unconditional stop (not
-    implemented) decides nothing. ``None`` when the language has no
-    grammar."""
+    implemented) decides nothing. With ``lookup`` (the declaration reads
+    stored data), failing because a parameter was not given at all
+    (``_given_test``: no id and no url to look up by) is the lookup's
+    precondition, not a decision on the value. ``None`` when the language
+    has no grammar."""
     tree, content = _tree(path, source_code)
     if tree is None:
         return None
     own = _locals(tree, content)
+    params = _parameters(tree, content) if lookup else set()
     go = path.endswith(".go")
     for node in _walk_nodes(tree.root_node):
         refuses = go and not _stops(node, content) and _go_refuses(node, content, own)
@@ -802,7 +869,11 @@ def stops_its_caller(path, source_code):
         if up is None or up.type in _CATCHES:
             continue
         condition = up.child_by_field_name("condition")
-        if condition is not None and not _presence_test(condition, content, own):
+        if (
+            condition is not None
+            and not _presence_test(condition, content, own)
+            and not (params and _given_test(condition, content, params))
+        ):
             return True
     return False
 
@@ -1049,7 +1120,15 @@ def lets_failure_through(path, source_code, start_line, lines, names):
 
 
 def tests_result(
-    path, source_code, start_line, lines, names, *, failures=False, stops=False
+    path,
+    source_code,
+    start_line,
+    lines,
+    names,
+    *,
+    failures=False,
+    stops=False,
+    callee_signatures=(),
 ):
     """Whether the calls to any of ``names`` on ``lines`` (1-based file
     lines) of a declaration whose text is ``source_code`` starting at
@@ -1061,8 +1140,17 @@ def tests_result(
     ``failures``. With ``stops``, only a branch that stops with a failure
     counts (``_decides_failure``): the caller does not go on when the answer
     says no, as a check decides; a flag or a getter whose answer only picks
-    what to do next is no check. ``None`` when the language has no
+    what to do next is no check. ``callee_signatures``: the headers of the
+    declarations called, when known; a Go call whose every header ends its
+    results with ``error`` hands its failure in the last name it is
+    assigned to, even when that is its only result (``err := save(...)``),
+    so a test of that name (``err != sql.ErrNoRows`` too) asks how it
+    failed, not what it answered. ``None`` when the language has no
     grammar."""
+    go_failure = bool(callee_signatures) and all(
+        _go_failure_last(sig)[0] for sig in callee_signatures
+    )
+    found_at = _go_found_flag(callee_signatures)
     decides = (
         (lambda n: _decides_failure(n, content))
         if stops
@@ -1127,12 +1215,22 @@ def tests_result(
                     if (
                         not failures
                         and path.endswith(".go")
-                        and left.named_child_count > 1
+                        and (left.named_child_count > 1 or go_failure)
                     ):
                         # Go returns a failure as the last result: testing it
                         # asks whether the call failed, not what it answered.
                         last = left.named_children[-1]
                         targets = [n for n in targets if n.id != last.id]
+                    if (
+                        not failures
+                        and path.endswith(".go")
+                        and found_at is not None
+                        and found_at < left.named_child_count
+                    ):
+                        # Go's comma-ok answer: the flag beside a value says
+                        # whether anything was found, as a nil would.
+                        flag = left.named_children[found_at]
+                        targets = [n for n in targets if n.id != flag.id]
                     held |= {content[n.start_byte : n.end_byte] for n in targets}
     if not held:
         return False

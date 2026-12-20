@@ -549,191 +549,45 @@ def create_server(instructions=None):
         checked_by: str | None = None,
         revert: str | None = None,
         document: dict | None = None,
-    ) -> dict:
-        """Make one recorded change to a plan kept in the graph.
+        about: list[str] | None = None,
+    ) -> dict | str:
+        """Plan a change in rounds, the way a developer designs it.
 
-        A change to an open plan answers at once: one still being read
-        says so (``reading``) and is recorded in the background, in the
-        order sent; ``checkPlan`` waits for it and answers with what it
-        added, and what it said comes with the next answer (``landed``).
-        A ``checkPlan`` whose time runs out first gives its last answer to
-        work on meanwhile, saying how many changes are still recorded.
+        Open: ``intent`` (the goal in your words), ``about`` (names of the
+        data, types or functions it is about; a short name means every
+        declaration called that), ``repository_id`` and ``snapshot_id``
+        (optional when the database holds one). The answer is a picture of each:
+        who writes it, who reads it, who calls it, and the entry points
+        (routes, RPCs, consumers) above each.
 
-        A plan is refined in rounds, never settled in one answer. Open it
-        with ``intent`` (the change, in your words, at any size),
-        ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
-        Give ``target`` (or ``targets``) with the intent and no ``op``,
-        and the graph drafts the first steps: a behaviour step on each,
-        with its current header. Change the design on top of the draft;
-        a drafted step is reworded (``replaces``) on the same code or
-        code inside or around it, never removed or withdrawn. Every
-        step also reaches the code on the same seam as what it changes:
-        other code writing the same data, the interface member it
-        implements and its other implementations, and the code serving
-        the same contract or the contract it calls. Something shared by
-        more than ten others is a hub, not a seam, and reaches nothing.
-        Then, per call:
+        Then one change per call:
+        - a step: ``op`` on ``target`` with ``note`` (what changes there).
+          ``change_behaviour`` keeps the header; ``change_signature``
+          (with ``signature``), ``rename``, ``move``, ``remove``,
+          ``replace`` change it; ``add`` (``kind``, ``name``, ``uses``:
+          the existing code it will use, [] for none) adds code or data.
+          ``parts`` names the members a change is about. ``steps`` adds
+          several at once; ``replaces`` rewords a step.
+        - ``decide=[{"places": [...], "verdict": "change" | "covered" |
+          "not_same", "reason": ..., "covered_by": step id}]``.
+        - ``remove_step`` (step ids) or ``revert`` (a commit id).
 
-        - a step: what the code should become, as general moves on any
-          node the graph holds (a declaration, file, component, route,
-          RPC, topic, table, configuration key) or any link between two:
-          ``op`` add (new code: ``name``, and ``target`` for where it
-          goes), remove, modify (``aspect`` name, location, signature or
-          behaviour; ``to`` for the new name or location; ``parts`` for
-          the members, fields or columns that change, or a file's
-          declarations and the RPCs or routes it declares: a step that
-          changes a file's code names the parts that change: one naming
-          none is refused with the file's declarations listed), link or unlink
-          (from ``target`` to ``to``, ``kind`` the link's type such as
-          CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
-          replace (``to`` replaces ``target``). rename, move,
-          change_signature, change_behaviour and deprecate are
-          shorthands for modify. Say what changes shape: when a name,
-          signature, field, location or the code itself goes, use
-          rename, change_signature, move, remove or replace (with
-          ``parts`` for the members that change). Every place such a
-          step provably breaks becomes a suggested edit, in the plan
-          unless you reject it with a reason, as a refactoring tool
-          updates every reference. change_behaviour keeps the shape:
-          its users are only re-tested and counted, not asked about. A
-          change_behaviour or modify step on code others use through its
-          signature gives the header it ends with: ``signature`` for one
-          declaration, ``signatures`` ({name: header}) for the parts it
-          names; give the current header when it stays. The engine
-          compares them with the graph's: a changed header (parameters,
-          result or name) makes the step a signature change and its
-          users suggested edits; an unchanged header, or one that only
-          adds parameters callers may leave out, keeps it a behaviour
-          change. Such a step also gives ``uses``: the code its new
-          behaviour uses that it does not use today (names, or names the
-          plan adds; [] when nothing new). Without the headers and
-          ``uses`` the step is refused, with the current headers listed.
-          A step whose code takes a new input (a parameter callers may
-          leave out, or a member added to a record its code takes) gives
-          ``without``: what its code does when a caller passes no such
-          input (for example "drops the filter", "uses the default
-          zone"). Every question about a caller that passes none shows
-          it, and the plan is not green until each such step says it.
-          An add step gives ``uses`` too: the existing code, data or
-          contracts the new code will use ([] when none). The code that
-          already uses them is reached, as peers of the step: each is
-          changed, reused, or ruled out with a reason.
-          A header change that breaks users says how it treats them:
-          ``callers`` change (all of them change; with a ``reason`` when
-          they span more than one file), optional or default (a header
-          whose new parameters callers may leave out: none change), or
-          beside (the new header under a new name is added beside the
-          old one, which stays); {name: choice} per part. Without it the
-          step is refused with the break counted. ``arguments`` says
-          what existing calls pass for each new parameter: {parameter:
-          value} for every call, or {parameter: {caller: value, "*":
-          value for the other callers}}; once the plan is green, the
-          language's refactoring tool writes them into the calls. A declaration whose
-          shape stays but that does not reach what it now ``uses`` (an
-          instance of the type holding it: not its owner, not in its
-          signature, not a field it or its parameters hold, not used
-          there today) gets a suggested shape change: its owner's
-          constructor takes it, else its users hand it over. A
-          behaviour step on code other files use reaches every user of
-          it in other files, the clients of contracts it serves and the
-          readers of data it writes: the graph, not the step, says who
-          may see a difference. ``exactly`` [{"kind", "part", "why",
-          "of"}] adds places further away: range (what it returns or
-          answers covers more or less), failure (how it fails, what it
-          refuses or a check it makes changes), effects (what it writes,
-          sends or deletes changes; needs ``data``, the fields, columns,
-          tables or keys whose writing changes, so readers of the rest stay
-          out), order (when it runs, or what runs
-          before it, changes), input (it needs more from what it is
-          given: callers through pass-through callers), every (the
-          change applies to every user of one shared declaration:
-          ``of``), or shape (give the header instead). ``answer`` on
-          range names the one member of the answer that changes, and
-          ``data`` on failure, effects or order the data whose writing
-          changes: users reading only other members or other data are
-          then proven unaffected and left out. Shape and
-          failure places are exact (each reads the changed part or
-          handles the failure, or not); the others come grouped by how
-          they use the changed thing. A step on a data
-          record other files use gives the record's members. Each place
-          reached this way is listed by group, to check; decide
-          change where code there changes. A step that changes a check (code
-          whose callers act on its answer) lists, past the check's
-          direct users, the callers that hand it what it decides on,
-          nearest levels first; ``reach`` (a number of caller levels)
-          widens or narrows how many levels it lists. ``part`` on
-          failure names the parameter the check decides on: the graph
-          then traces each value reaching it back to where it starts.
-          Callers that build that value themselves are proven safe;
-          each outside input (a route, consumer, command or function
-          handed on as a value) that reaches the check comes as one
-          line with its path, those that skip the plan's other checks
-          first. ``links`` lists the links new or changed
-          code makes ("CALLS Store.save", "IMPLEMENTS Reader"), to code or
-          to names the plan adds. ``targets`` applies one move to
-          several targets; ``steps`` adds several steps in one call,
-          each a dict of these fields (``op``, ``target``, ``parts``,
-          ``note`` ...). Start at the level the change is thought
-          about, then add the preparations and consumer work the impact
-          calls for.
-        - a decision: ``decide`` (places as ``file:line``, whole files,
-          impact group ids, areas or component names), ``verdict`` change (needs its own
-          work), covered (a step handles it; ``covered_by`` names the
-          step), or not_same with a reason, only for a place listed as
-          "same change here?" (code elsewhere doing the same work, which
-          no link from the change reaches) or in will_use (code already
-          using a piece new code will use). There is no not_affected
-          verdict: other places leave the plan only when its steps no
-          longer reach them. A place where outside input reached a
-          check a step removes or changes (unchecked_inputs,
-          skips_check) closes as not_same only with ``checked_by``:
-          the qualified name of another check the graph shows on its
-          path (called there, or applied as decorator or middleware).
-          Several decisions go
-          in one call as ``{"places": [...], "reason": ...}`` items
-          (``verdict``, ``covered_by`` and ``checked_by`` too, else
-          the call's);
-          ``{"place", "reason"}`` gives one place a reason of its own.
-        - a decision document: ``document`` with ``title``,
-          ``rationale``, ``context``, ``constraints`` and ``acceptance``
-          (lists), ``about`` (the code it concerns, named as for
-          ``target``), ``steps`` (the step ids it motivates) and
-          ``status`` (proposed, accepted, superseded, rejected). Pass
-          its ``id`` to revise one: only the fields given change. A
-          document goes stale when code it is about changes or goes.
-        - ``remove_step`` (a step id, or a list of them to remove at
-          once) or ``revert`` (a commit id). To reword a step, add the
-          new wording with ``replaces`` (the ids it replaces) instead
-          of removing and adding again. The graph alone says what a
-          change reaches; places that use a changed result are always
-          listed to check.
-
-        Every change is a commit: nothing is overwritten, and the code
-        graph is never edited; proposed code is kept beside it. The
-        answer says what changed, ``added`` (the follow-on edits the
-        graph put in the plan itself: places a step provably breaks,
-        each with the step it follows from and the link that proves
-        it; and, once the language's refactoring tool has written a
-        rename, move or signature step with its call sites, one line
-        saying so), ``answer_now`` (at most eight questions: ``first`` keep the
-        plan from green, ``also`` are the strongest of the rest;
-        ``look_here`` counts the other open places, listed in the answer
-        and not asked), ``forgot`` (answers that went with a removed or
-        replaced step), ``held`` (the declarations each new step holds, a file's or a
-        class's, with the outside packages and library names each uses:
-        the step's own code; say in the plan which of them change),
-        ``dropped_from_plan`` (when a removed or
-        reverted step takes places out of the plan), ``proposed_code``, ``overlay_conflicts``
-        (a new link to code the plan removes, a link to remove that the
-        code does not have, a name already taken), ``open_count``,
-        ``contradicted`` (decisions the graph disagrees with) and
-        ``next``.
+        Every answer is one round: the plan's steps, then
+        MUST CHANGE (places a step provably breaks; most are put in the
+        plan for you), SAME JOB ELSEWHERE? (code doing what a step's code
+        does with no step of its own: answer each, a step or a decision;
+        covered needs a step whose code runs on the same path), ASK (other
+        questions the graph cannot settle), RECHECK (still fits, may now
+        behave differently; not asked), DECIDE (stored data and served
+        contracts a step changes) and NEXT. When nothing is left to answer,
+        walk the plan against the goal and call ``checkPlan(report=true)``.
+        ``document`` records a decision document (id, title, context,
+        decision, target, steps, status) and answers as before.
         """
-        draft = None
         if intent and not plan and not op and not steps and (target or targets):
-            # Opening with the code the change is about: the graph drafts
-            # the plan's first steps from it.
-            draft = [t for t in [target, *(targets or [])] if t]
+            # Opening with the code the change is about: that is what the
+            # goal is about.
+            about = [*(about or []), *[t for t in [target, *(targets or [])] if t]]
             target, targets = None, None
         try:
             step = plan_steps(
@@ -770,8 +624,9 @@ def create_server(instructions=None):
                     newest,
                 ) = await ctx.request_context.lifespan_context.sole_snapshot()
                 snapshot_id = snapshot_id or newest
-            reply = await plan_loop.edit_plan_soon(
-                ctx.request_context.lifespan_context,
+            service = ctx.request_context.lifespan_context
+            reply = await plan_loop.edit_plan(
+                service,
                 plan=plan,
                 repo_url=repository_id,
                 snapshot_id=snapshot_id,
@@ -785,11 +640,13 @@ def create_server(instructions=None):
                 checked_by=checked_by,
                 revert=revert,
                 document=document,
-                draft=draft,
+                about=about,
             )
+            if document is not None:
+                return _fit(reply, plan)
+            return await plan_loop.round_text(service, plan, reply)
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
-        return _fit(reply, plan)
 
     @server.tool()
     async def checkPlan(
@@ -802,7 +659,7 @@ def create_server(instructions=None):
         parts: list[str] | None = None,
         answer: str = "",
         more: bool = False,
-    ) -> dict:
+    ) -> dict | str:
         """What changed in a plan since the last check: the next
         questions (``answer_now``: at most eight, those keeping the plan
         from green first), decisions newly contradicted by the graph or
@@ -880,6 +737,12 @@ def create_server(instructions=None):
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
+        if not (report or diff or answer or parts or full):
+            # Between steps a check is one more round: the plan as it
+            # stands, in piles.
+            return await plan_loop.round_text(
+                ctx.request_context.lifespan_context, plan, reply
+            )
         # A check gives the plan as it is now: lines held from an earlier
         # reply for a part it gives whole are out of date.
         return _fit(reply, plan, current=plan_loop.whole_part)
