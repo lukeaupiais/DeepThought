@@ -413,6 +413,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
                 lines.append(
                     f"    (+ helpers they call: {', '.join(helpers[:8])}{more})"
                 )
+        lines += await _shown_in(service, ids)
         lines += _ways_in(users, serving, lookups)
         lines += await _stored(service, repo_url, snapshot_id, ids)
         routes |= {c for u in users for c in serving.get(u["id"]) or ()}
@@ -592,6 +593,40 @@ async def _holds(service, ids):
             + (f", {where}" if where else "")
             + ")"
         )
+    return out
+
+
+# Pages (template files) that show a subject or one of its members, and
+# the code rendering each page.
+_SHOWN = (
+    "UNWIND $ids AS i MATCH (x) WHERE elementId(x) = i "
+    "CALL (x) { MATCH (p:File)-[:READS_FIELD|CALLS]->(x) RETURN p "
+    "UNION MATCH (x)-[:CONTAINS]->(m) MATCH (p:File)-[:READS_FIELD|CALLS]->(m) "
+    "RETURN p } "
+    "OPTIONAL MATCH (h)-[:CALLS]->(p) WHERE NOT h:File "
+    "RETURN p.path AS page, collect(DISTINCT elementId(h)) AS by, "
+    "collect(DISTINCT h.name) AS names ORDER BY page"
+)
+
+
+async def _shown_in(service, ids):
+    """``shown in`` lines: the pages showing the subject and what renders
+    each, with the entry points above it."""
+    rows = [r for r in await _read(service, _SHOWN, ids=sorted(ids)) if r["page"]]
+    if not rows:
+        return []
+    serving = await entries(service, sorted({i for r in rows for i in r["by"]}))
+    out = ["  shown in"]
+    for r in rows[:_PICTURE_MOST]:
+        routes = sorted({c for i in r["by"] for c in serving.get(i) or ()})
+        by = ", ".join(fmt.short_name(n) or n for n in sorted(r["names"])[:2])
+        out.append(
+            f"    {r['page']}"
+            + (f"  rendered by {by}" if by else "  (nothing in the graph renders it)")
+            + (f"  <- {fold(routes)}" if routes else "")
+        )
+    if len(rows) > _PICTURE_MOST:
+        out.append(f"    +{len(rows) - _PICTURE_MOST} more page(s)")
     return out
 
 
