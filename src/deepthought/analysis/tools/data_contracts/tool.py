@@ -638,6 +638,19 @@ DJANGO_ACCESS_RULE = register_rule(
         "and delete(), other managers and raw SQL are not read.",
     )
 )
+DJANGO_RELATION_LOAD_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.django-relation-load",
+        "resolved",
+        "A QuerySet linked by django-scip-manager-call (or its historical "
+        "variant) that calls select_related or prefetch_related also reads "
+        "the table of each model a named lookup path walks to (forward "
+        "relations, and reverse ones by related_query_name, else related "
+        "name), as Django documents; the models come from the project's "
+        "own model fields. Prefetch objects and select_related() with no "
+        "names are not read.",
+    )
+)
 DJANGO_HISTORICAL_RULE = register_rule(
     EvidenceRule(
         "data-contracts.django-historical-manager-call",
@@ -1389,6 +1402,17 @@ PRISMA_COLUMN_RULE = register_rule(
         "DMMF; used for a table whose migrations give no columns. The DMMF "
         "leaves out Unsupported and @ignore fields, so the table's columns "
         "are not marked all known.",
+    )
+)
+PRISMA_RELATION_LOAD_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.prisma-relation-load",
+        "pattern_matched",
+        "A reading Prisma Client call (data-contracts.prisma-client) also "
+        "reads the table of each relation its select or include returns "
+        "rows of (a relation field set to true or to its own query "
+        "arguments, at any depth), as Prisma documents; the relation's "
+        "model is the one the schema's DMMF names for the field.",
     )
 )
 PRISMA_COLUMN_KEY_RULE = register_rule(
@@ -3350,6 +3374,21 @@ class DataContractTool(AnalysisTool):
                     django_keys(
                         access.file, keyed, chain[-1][0] if chain else "objects"
                     )
+                    for walked, related, _, _ in keyed.loads:
+                        django_columns_counts["relation_loads"] += 1
+                        link(
+                            "READS",
+                            source,
+                            related,
+                            DJANGO_RELATION_LOAD_RULE,
+                            {
+                                "model": access.model,
+                                "line": access.line,
+                                "column": access.column,
+                                "relation": "__".join(walked),
+                                "loaded_with": targets[0],
+                            },
+                        )
                     properties["columns_resolved"] = keyed.complete and not keyed.rows
                     django_columns_counts["calls_resolved"] += properties[
                         "columns_resolved"
@@ -5437,6 +5476,24 @@ class DataContractTool(AnalysisTool):
                             ),
                         },
                         labels=("DbColumn", "Contract"),
+                    )
+                for path, related_name, line, column in found.loads:
+                    related = prisma_models.get((model_scope, related_name))
+                    if related is None:
+                        continue
+                    prisma_counts["relation_loads"] += 1
+                    link(
+                        "READS",
+                        code(use.file, use.caller_id),
+                        table(related.file, table_key(related.table)),
+                        PRISMA_RELATION_LOAD_RULE,
+                        {
+                            "model": use.model,
+                            "line": use.line,
+                            "column": use.column,
+                            "relation": ".".join(path),
+                            "loaded_with": target,
+                        },
                     )
                 for kind, used in (("READS", use.reads), ("WRITES", use.writes)):
                     if used:
