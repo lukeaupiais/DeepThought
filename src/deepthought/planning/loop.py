@@ -848,6 +848,8 @@ def _statement_words(x):
     return words
 
 
+# What an add step calls a type's member.
+_MEMBER_KINDS = ("field", "member", "property", "attribute", "column", "prop")
 _TYPE_LABELS = ("Class", "Struct", "Interface", "TypeAlias", "Type", "Enum")
 
 
@@ -3784,6 +3786,7 @@ def _recorded(plan):
                 "code": (change.get("code") or {}).get(anchor),
                 "snapshot": commit.get("snapshot"),
                 "dropped": (change.get("dropped") or {}).get(anchor),
+                **({"no_change": True} if change.get("no_change") else {}),
             }
     return out
 
@@ -5936,6 +5939,50 @@ _SAME_NAMED = (
 )
 
 
+_TYPE_LABELS = ("Class", "Struct", "Interface", "TypeAlias", "Record", "Enum")
+_TYPES_OF = (
+    "MATCH (n) WHERE elementId(n) IN $ids "
+    "AND any(l IN labels(n) WHERE l IN $labels) RETURN count(n) AS n"
+)
+
+
+async def _member_add(record, edit):
+    """An add step naming a member of a type that exists (``Owner.member``,
+    or ``Owner.member: type = default``) is a step on the type giving the
+    new member as a part: the way a developer says "add this field"."""
+    name = str(edit.get("name") or "")
+    if (
+        edit.get("op") != "add"
+        or edit.get("target")
+        or "." not in name
+        or str(edit.get("kind") or "field").lower() not in _MEMBER_KINDS
+    ):
+        return edit
+    at_line = re.match(r"(\S+:\d+)\.(.+)", name)
+    if at_line:
+        # The owner picked by where it is (``src/x.ts:5.author``).
+        owner, decl = at_line.group(1), at_line.group(2).strip()
+    else:
+        head = re.split(r"[:=(\s]", name, maxsplit=1)[0]
+        if "." not in head or "/" in head:
+            return edit
+        owner = head.rsplit(".", 1)[0]
+        decl = name[len(owner) + 1 :].strip()
+    if not decl:
+        return edit
+    if not at_line:
+        ids = await rounds.named(
+            record["service"], record["repo_url"], record["snapshot_id"], owner
+        )
+        rows = ids and await rounds._read(
+            record["service"], _TYPES_OF, ids=ids, labels=list(_TYPE_LABELS)
+        )
+        if not (rows and rows[0]["n"]):
+            return edit
+    out = {k: v for k, v in edit.items() if k not in ("op", "name", "kind", "uses")}
+    return {**out, "op": "change_signature", "target": owner, "parts": [decl]}
+
+
 async def _per_implementation(record, edit, refused=None):
     """A step on a name that names interface methods and the
     implementations they dispatch to becomes one step per implementation,
@@ -7123,6 +7170,7 @@ async def _edit_plan(
         # The steps each given step became (by the given step's identity).
         made = {}
         earlier = _changes(record)
+        given = [await _member_add(record, edit) for edit in given]
         given = [
             g for edit in given for g in await _per_implementation(record, edit, refused)
         ]
@@ -7544,31 +7592,6 @@ async def _edit_plan(
                         "reason=...)"
                     ),
                 }
-        if asked and verdict == "not_same":
-            # One answer per question: a reason already given for other
-            # places says nothing about these.
-            said = {
-                (d.get("reason") or "").strip().lower()
-                for a, d in decided.items()
-                if d.get("verdict") == "not_same" and a not in anchors
-            }
-            # Same-job places named one by one may share a reason (the
-            # developer says why these differ); engine question groups are
-            # answered one at a time.
-            groups = {
-                before[a].get("group") or a
-                for a in asked
-                if before[a]["kind"] != "sibling"
-            }
-            if (reason or "").strip().lower() in said or len(groups) > 1:
-                return {
-                    "plan": plan,
-                    "not_decided": (
-                        "each question needs its own reason: answer one group "
-                        "or same-work place per decision, saying what differs "
-                        "there, not a reason already given for others"
-                    ),
-                }
         lost_inputs = [
             a
             for a in anchors
@@ -7634,6 +7657,8 @@ async def _edit_plan(
                     "verdict": verdict,
                     "reason": reason or "",
                     "step": covered_by,
+                    # The agent said these need no change of their own.
+                    **({"no_change": True} if as_covered else {}),
                     # The check the graph found on each answered input's
                     # path (``_lost_check_evidence``).
                     **({"checked_by": evidence} if evidence else {}),
@@ -9102,9 +9127,14 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
                     continue
                 seen.add(n)
                 said.append(x)
+                if n == file:
+                    # A step on the whole file: the file names it.
+                    names.append("")
+                    continue
                 names.append(f"`{n}` ({x['line']})" if x.get("line") else f"`{n}`")
             if names:
-                out.append(f"- `{file}`: " + ", ".join(names) + f": {why}")
+                names = [n for n in names if n]
+                out.append(f"- `{file}`: " + (", ".join(names) + ": " if names else "") + why)
         return out
 
     parts = [f"# {exported.get('intent') or 'Plan'}"]

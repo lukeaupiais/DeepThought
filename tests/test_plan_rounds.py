@@ -127,3 +127,44 @@ class DefaultTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MemberAddTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from unittest import mock
+
+        from deepthought.planning import loop
+
+        self.loop = loop
+        self.record = {"service": object(), "repo_url": "r", "snapshot_id": "s"}
+        self.patches = [
+            mock.patch.object(rounds, "named", mock.AsyncMock(return_value=["t1"])),
+            mock.patch.object(rounds, "_read", mock.AsyncMock(return_value=[{"n": 1}])),
+        ]
+        for p in self.patches:
+            p.start()
+
+    async def asyncTearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    async def test_adding_a_member_of_a_type_is_a_step_on_the_type(self):
+        step = await self.loop._member_add(
+            self.record,
+            {"op": "add", "kind": "field", "name": "Article.saved: bool = False", "note": "n"},
+        )
+        self.assertEqual(
+            step,
+            {"op": "change_signature", "target": "Article", "parts": ["saved: bool = False"], "note": "n"},
+        )
+
+    async def test_the_owner_can_be_picked_by_where_it_is(self):
+        step = await self.loop._member_add(
+            self.record, {"op": "add", "name": "src/a.ts:5.author: User"}
+        )
+        self.assertEqual(step["target"], "src/a.ts:5")
+        self.assertEqual(step["parts"], ["author: User"])
+
+    async def test_a_new_method_stays_an_add(self):
+        edit = {"op": "add", "kind": "method", "name": "Service.run", "uses": []}
+        self.assertEqual(await self.loop._member_add(self.record, edit), edit)
