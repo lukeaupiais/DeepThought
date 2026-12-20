@@ -8169,8 +8169,11 @@ async def _resolve_about(record, subjects):
     """Keep what the goal is about: its names and their element ids."""
     record["about_names"] = list(subjects)
     record["about"] = set()
+    record["about_ids"] = {}
     for subject in subjects:
-        record["about"] |= set(await _about_lookup(record)(subject))
+        ids = set(await _about_lookup(record)(subject))
+        record["about_ids"][subject] = sorted(ids)
+        record["about"] |= ids
 
 
 def _about_lookup(record):
