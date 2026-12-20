@@ -3271,8 +3271,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             radius["left_out"],
-            "Not listed: 2 declarations that only log, count or trace the "
-            "changed value and 1 test double (mocks and fakes) that receive it.",
+            "Also reached, left out of the places above: 2 declarations that "
+            "only log, count or trace the changed value (note, trace) and 1 test "
+            "double (mocks and fakes) that receive it (record).",
         )
 
     async def test_a_changed_value_flows_through_returns_and_fields(self):

@@ -88,6 +88,10 @@ _STORED_AS = (
     "WHERE table IS NOT NULL "
     "RETURN n.name AS type, collect(DISTINCT table) AS tables"
 )
+_WHOLE_TYPES = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "AND (t:Class OR t:Struct OR t:Type) RETURN i AS id"
+)
 _TYPE_NAMES = (
     "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
     "AND (t:Class OR t:Struct OR t:Interface OR t:Type) RETURN t.name AS name"
@@ -350,6 +354,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
             continue
         lines.append(subject)
         lines += await _holds(service, ids)
+        lines += await _data_of(service, ids)
         users = [
             u
             for u in await _read(service, _USERS, ids=sorted(ids), kinds=FUNCTION_KINDS)
@@ -587,6 +592,62 @@ async def _holds(service, ids):
             + (f", {where}" if where else "")
             + ")"
         )
+    return out
+
+
+# The tables code reads or writes itself, with their columns: the data a
+# function subject works on.
+_DATA_OF = (
+    "UNWIND $ids AS i MATCH (f) WHERE elementId(f) = i "
+    "AND (f:Function OR f:Method) "
+    "MATCH (f)-[r:READS|WRITES]->(t:DbTable) "
+    "OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c) "
+    "WITH t, collect(DISTINCT type(r)) AS how, collect(DISTINCT c.name) AS cols "
+    "RETURN t.name AS table, how, cols ORDER BY t.name"
+)
+
+
+async def _data_of(service, ids):
+    """``reads``/``writes`` lines: the tables a function subject touches
+    and what each holds."""
+    out = []
+    for r in await _read(service, _DATA_OF, ids=sorted(ids)):
+        how = " and ".join(
+            w for w in ("reads", "writes") if w.upper() in r["how"]
+        )
+        cols = sorted({c.rsplit(".", 1)[-1] for c in r["cols"] if c})
+        more = f" +{len(cols) - 16}" if len(cols) > 16 else ""
+        held = f"  holds {', '.join(cols[:16])}{more}" if cols else ""
+        out.append(f"  {how} table {r['table']}{held}")
+    return out
+
+
+# The members of a type and the project types they hold: what code added
+# to the type can reach through it.
+_HAS = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "AND (t:Class OR t:Struct) "
+    "MATCH (t)-[:CONTAINS]->(m:Field) "
+    "OPTIONAL MATCH (m)-[:USES_TYPE]->(u) "
+    "WITH t, m, collect(DISTINCT u.name) AS types ORDER BY m.name "
+    "RETURN t.name AS type, collect([m.name, types]) AS members"
+)
+
+
+async def _has(service, ids):
+    """``has`` lines for steps adding code to a type: its members and the
+    types they hold, so what the new code can reach is in view."""
+    out = []
+    for r in await _read(service, _HAS, ids=sorted(ids)):
+        held = [
+            (m.rsplit(".", 1)[-1], [t for t in types if t])
+            for m, types in r["members"]
+            if m
+        ]
+        held.sort(key=lambda h: not h[1])
+        shown = [f"{n} ({', '.join(t)})" if t else n for n, t in held[:8]]
+        more = f" +{len(held) - 8}" if len(held) > 8 else ""
+        out.append(f"      {r['type']} has: {', '.join(shown)}{more}")
     return out
 
 
@@ -963,6 +1024,9 @@ def refusals(reply):
                 picks = item.get("did_you_mean") or ()
                 if picks:
                     text += " Did you mean: " + ", ".join(picks[:5])
+                    # The words in brackets describe a pick; the target to
+                    # send is what comes before them.
+                    text += f" (send the part before the brackets, e.g. {picks[0].split(' (')[0]})"
             else:
                 text = str(item)
             out.append(f"REFUSED  {text}")
@@ -984,6 +1048,8 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
     out += ["", "PLAN"]
     for ident, s in steps.items():
         out.append(f"  {ident}  {_step_line(s)}")
+        if s.get("op") == "add" and ident in step_nodes:
+            out += await _has(service, step_nodes[ident][0])
     must, same, ask, recheck, decided = [], [], [], [], []
     # A step's own code, reached again at a line inside it, is the step.
     own = {
@@ -1328,6 +1394,12 @@ async def _boundaries(service, step_nodes, steps=None):
             or (steps or {}).get(sid, {}).get("aspect") in ("signature", "name")
             for i in nodes
         }
+    )
+    # A step on a whole record type may change what it holds even when it
+    # names no member, so its tables are said too.
+    shaped = sorted(
+        set(shaped)
+        | {r["id"] for r in await _read(service, _WHOLE_TYPES, ids=ids)}
     )
     for r in await _read(service, _STORED_AS, ids=shaped) if shaped else ():
         tables = ", ".join(sorted(r["tables"]))

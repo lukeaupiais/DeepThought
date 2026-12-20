@@ -8552,8 +8552,17 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
         for sid in own or sids:
             step = steps.get(sid) or {}
             words = step.get("note") or step.get("why") or ""
+            # An add step held by the place it adds to says what it adds.
+            added = (
+                " ".join(str(step.get(k) or "") for k in ("kind", "name")).strip()
+                if step.get("op") == "add"
+                else ""
+            )
             if words:
-                return _reason_words(str(words), x.get("file"))
+                words = _reason_words(str(words), x.get("file"))
+                return f"add {added}: {words}" if added else words
+            if added:
+                return f"add {added}"
             if step.get("op"):
                 return f"{step['op'].replace('_', ' ')} ({sid})"
         return "a step of the plan changes it"
