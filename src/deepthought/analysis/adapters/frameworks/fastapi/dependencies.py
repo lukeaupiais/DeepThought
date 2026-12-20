@@ -19,6 +19,12 @@ Session, Depends(get_db)]``) injects ``f`` wherever a parameter is annotated
 with it: the index resolves the annotation to the alias's definition, and the
 function holding that parameter depends on ``f``. The alias itself is no use.
 
+A dependency written as a call (``Depends(get_current_user(required=
+True))``, ``Depends(get_repository(UsersRepository))``) is what that call
+returns: each name the called function's ``return`` statements give (both
+arms of a conditional, a function it defines inside) that the index
+resolves to one parsed declaration, else the called function itself.
+
 Not read: a dependency given as an instance (``Security(auth)`` with
 ``auth = Auth()``), whose ``__call__`` runs; an alias of an alias, or one
 written inside another annotation (``Optional[SessionDep]``); and files
@@ -41,7 +47,8 @@ class DependencyUse:
     ``(file, None)`` for the top level of the file; ``dependency`` the parsed
     declaration; ``name``, ``line`` and UTF-8 byte ``column`` what is written
     and where: the dependency, or the alias that injects it, with
-    ``alias`` the ``file:line`` that defines that alias."""
+    ``alias`` the ``file:line`` that defines that alias, or the factory
+    whose call returns it."""
 
     consumer: tuple
     dependency: object
@@ -50,6 +57,9 @@ class DependencyUse:
     column: int
     injector: str
     alias: str | None = None
+    # ``file:line`` of the factory a ``Depends(factory(...))`` calls, whose
+    # result ``dependency`` is.
+    factory: str | None = None
 
 
 def _last_name(node):
@@ -191,7 +201,9 @@ def dependency_facts(tree):
         if argument is None:
             # Depends() calls the parameter's declared type.
             argument = declared.get(id(call))
-        written = _last_name(argument)
+        # Depends(factory(...)): FastAPI calls what the call returns.
+        factory = isinstance(argument, ast.Call)
+        written = _last_name(argument.func if factory else argument)
         if written is None:
             continue
         owner = owners.get(id(call))
@@ -202,6 +214,7 @@ def dependency_facts(tree):
                 "written": list(written),
                 "owner": None if owner is None else owner.lineno,
                 "alias": None if alias is None else [alias.lineno, alias.col_offset],
+                **({"factory": True} if factory else {}),
             }
         )
     parameters = []
@@ -219,7 +232,45 @@ def dependency_facts(tree):
                 parameters.append(
                     {"function": function.lineno, "annotation": list(written)}
                 )
-    return {"calls": calls, "parameters": parameters}
+    return {"calls": calls, "parameters": parameters, "returns": _returns(tree)}
+
+
+def _returned_names(value):
+    """The plain or dotted names an expression may evaluate to: itself,
+    either arm of a conditional, any operand of ``and``/``or``."""
+    if isinstance(value, ast.IfExp):
+        return _returned_names(value.body) + _returned_names(value.orelse)
+    if isinstance(value, ast.BoolOp):
+        return [n for v in value.values for n in _returned_names(v)]
+    written = _last_name(value)
+    return [] if written is None else [list(written)]
+
+
+def _returns(tree):
+    """``{def line: [[name, line, UTF-8 column], ...]}``: the names each
+    function's own ``return`` statements may give back (not those of
+    functions nested in it)."""
+    found = {}
+
+    def visit(node, function):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            for child in ast.iter_child_nodes(node):
+                visit(child, node)
+            return
+        if (
+            isinstance(node, ast.Return)
+            and node.value is not None
+            and function is not None
+            and not isinstance(function, ast.Lambda)
+        ):
+            names = _returned_names(node.value)
+            if names:
+                found.setdefault(str(function.lineno), []).extend(names)
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, None)
+    return found
 
 
 def _injected(path, call, references):
@@ -245,6 +296,20 @@ def _injected(path, call, references):
     return targets[0], injector
 
 
+def _factory_results(declaration, facts, references):
+    """The declarations a dependency factory may return: the names its
+    ``return`` statements give, each resolved by the index to one parsed
+    declaration (a function it defines inside, or one defined elsewhere).
+    Empty when it returns none the index resolves."""
+    returns = facts.get(declaration.file, {}).get("returns", {})
+    found = []
+    for name, line, column in returns.get(str(declaration.line), ()):
+        targets = references.declarations(declaration.file, line, column, name)
+        if len(targets or ()) == 1 and targets[0] not in found:
+            found.append(targets[0])
+    return found
+
+
 def dependency_uses(facts, references):
     """Every FastAPI dependency use in ``facts`` (repository-relative path
     to ``dependency_facts`` of that file). ``references`` is a
@@ -263,6 +328,22 @@ def dependency_uses(facts, references):
                 site = (path, *call["alias"])
                 aliases.setdefault(site, []).append(found)
                 continue
+            if call.get("factory"):
+                # FastAPI calls what the factory returns; a factory whose
+                # results the index does not resolve stands for them.
+                results = _factory_results(declaration, facts, references)
+                uses.extend(
+                    DependencyUse(
+                        (path, call["owner"]),
+                        result,
+                        *call["written"],
+                        injector,
+                        factory=f"{declaration.file}:{declaration.line}",
+                    )
+                    for result in results
+                )
+                if results:
+                    continue
             uses.append(
                 DependencyUse(
                     (path, call["owner"]), declaration, *call["written"], injector

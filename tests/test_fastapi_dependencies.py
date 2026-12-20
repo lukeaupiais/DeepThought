@@ -325,6 +325,79 @@ class DependencyTests(unittest.TestCase):
             ],
         )
 
+    def test_a_dependency_written_as_a_call_is_what_the_call_returns(self):
+        auth = (
+            "def _user():\n"
+            "    pass\n"
+            "def _maybe_user():\n"
+            "    pass\n"
+            "def authorizer(required=True):\n"
+            "    return _user if required else _maybe_user\n"
+            "def repository(kind):\n"
+            "    def _repo():\n"
+            "        return kind()\n"
+            "    return _repo\n"
+            "class Checker:\n"
+            "    pass\n"
+        )
+        routes = (
+            "from fastapi import Depends\n"
+            "from app.auth import Checker, authorizer, repository\n"
+            "def view(u=Depends(authorizer()), r=Depends(repository(int)),"
+            " c=Depends(Checker())):\n"
+            "    pass\n"
+        )
+        a = _APP + "`app.auth`/"
+        occurrences = {
+            "app/auth.py": [
+                (0, "_user", 0, a + "_user().", True),
+                (2, "_maybe_user", 0, a + "_maybe_user().", True),
+                (4, "authorizer", 0, a + "authorizer().", True),
+                (5, "_user", 0, a + "_user().", False),
+                (5, "_maybe_user", 0, a + "_maybe_user().", False),
+                (6, "repository", 0, a + "repository().", True),
+                (7, "_repo", 0, a + "repository()._repo().", True),
+                (9, "_repo", 0, a + "repository()._repo().", False),
+                (10, "Checker", 0, a + "Checker#", True),
+            ],
+            "app/routes.py": [
+                (2, "Depends", 0, DEPENDS, False),
+                (2, "authorizer", 0, a + "authorizer().", False),
+                (2, "Depends", 1, DEPENDS, False),
+                (2, "repository", 0, a + "repository().", False),
+                (2, "Depends", 2, DEPENDS, False),
+                (2, "Checker", 0, a + "Checker#", False),
+            ],
+        }
+        sources = {
+            "app/__init__.py": "",
+            "app/auth.py": auth,
+            "app/routes.py": routes,
+        }
+        output = analyze(sources, occurrences)
+        found = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].split("::")[2],
+                r.properties["name"],
+                r.properties.get("factory"),
+            )
+            for r in output.relationships
+            if r.type == "USES_DEPENDENCY"
+        )
+        self.assertEqual(
+            found,
+            [
+                # A class called in place returns no name: the class stands.
+                ("view", "Checker", "Checker", None),
+                # Either arm of the conditional the factory returns.
+                ("view", "_maybe_user", "authorizer", "app/auth.py:5"),
+                ("view", "_user", "authorizer", "app/auth.py:5"),
+                # A function the factory defines inside and returns.
+                ("view", "repository._repo", "repository", "app/auth.py:7"),
+            ],
+        )
+
     @unittest.skipUnless(sys.version_info >= (3, 12), "type statements")
     def test_a_type_statement_alias_injects_too(self):
         sources = {

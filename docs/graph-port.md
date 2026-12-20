@@ -3844,6 +3844,17 @@ app or router made with `dependencies=[...]`). Python's `ast` reads only that
 placement; FastAPI itself is never imported or run. `get_impact` follows
 USES_DEPENDENCY backwards, so a changed dependency reaches its endpoints.
 
+A dependency written as a call (`Depends(get_current_user(required=True))`,
+`Depends(get_repository(UsersRepository))`) is what that call returns, which
+FastAPI then calls: each name the called function's own `return` statements
+give (either arm of a conditional, any operand of `and`/`or`, a function it
+defines inside) that the index resolves to one parsed declaration. The edge
+keeps the factory's name and carries `factory` (its `file:line`). A factory
+whose results the index does not resolve (a class called in place) stands
+for them. Before, such a call linked nothing: on fastapi-realworld every
+endpoint reached its login dependency only this way, and now 57 more edges
+link endpoints to the functions that read the token and the repositories. On five of Airflow's API route modules, the 42 `Depends(requires_access_*(...))` permission checks now each reach the `inner` check the factory returns (none before).
+
 A type alias of `Annotated[T, Depends(f)]` (`SessionDep = Annotated[Session,
 Depends(get_db)]`, at module, class or function level, or a `type`
 statement) injects `f` wherever a parameter is annotated with it. The index
