@@ -5176,6 +5176,16 @@ def _go_messaging_facts(root, sources):
     )
     if not routers and not serving:
         routing = []
+    # Files registering net/http handlers: the type checker says which
+    # module function each registration runs (mux_handlers below).
+    muxing = [
+        c.file
+        for c, content, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and b'"net/http"' in content
+        and (b".HandleFunc(" in content or b".Handle(" in content)
+    ]
     # protoc-gen-go output: its TypeBuilder names the Go type of each
     # message and enum of the .proto file.
     generated = [
@@ -5260,6 +5270,7 @@ def _go_messaging_facts(root, sources):
         and not kubernetes_files
         and not handlers
         and not routing
+        and not muxing
         and not generated
         and not environment
         and not datastore_files
@@ -5270,7 +5281,7 @@ def _go_messaging_facts(root, sources):
             {},
             {},
             {},
-            ([], []),
+            ([], [], {}),
             {},
             set(),
             (),
@@ -5293,6 +5304,7 @@ def _go_messaging_facts(root, sources):
                 *files,
                 *handlers,
                 *routing,
+                *muxing,
                 *generated,
                 *environment,
                 *datastore_files,
@@ -5327,6 +5339,19 @@ def _go_messaging_facts(root, sources):
         for file in routers
         if file in facts.uncovered
     )
+    # net/http ServeMux registrations: the module function the type checker
+    # says the handler argument runs, the one it names or calls, or the one
+    # an adapter or middleware call is given as a value
+    # (ToHTTPHandler(deps, api.HandleListTags)), by the call's position.
+    mux_handlers = {
+        (call.file, call.line, call.column): ref
+        for call in facts.calls
+        if call.receiver == ("net/http", "ServeMux")
+        and call.method in ("Handle", "HandleFunc")
+        and len(call.functions) > 1
+        and (ref := call.functions[1] or call.wrapped[1]) is not None
+    }
+    routes = (*routes, mux_handlers)
     passes = defaultdict(list)
     for item in facts.passes:
         passes[item.file].append(item)
@@ -7807,7 +7832,7 @@ class ServiceContractTool(AnalysisTool):
             go_messaging,
             go_gopath,
             go_handler_calls,
-            (go_found_routes, go_route_unread),
+            (go_found_routes, go_route_unread, go_mux_handlers),
             go_passes,
             go_fiber_next,
             go_structs,
@@ -7913,6 +7938,11 @@ class ServiceContractTool(AnalysisTool):
                 route,
                 handler,
             )
+        mux_handlers = defaultdict(dict)
+        for (file, line, column), reference in go_mux_handlers.items():
+            ids = go_declarations.get(reference[1:3], [])
+            if len(ids) == 1:
+                mux_handlers[file][(line, column)] = ids[0]
         unread.extend(
             Unread(file, line, "route", reason)
             for file, line, reason in go_route_unread
@@ -8517,6 +8547,7 @@ class ServiceContractTool(AnalysisTool):
                             else None
                         ),
                         go_routes=go_routes.get(coverage.file, {}),
+                        go_mux_handlers=mux_handlers.get(coverage.file, {}),
                         externals=(
                             scripts.externals(coverage.file)
                             if scripts is not None

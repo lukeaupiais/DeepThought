@@ -4609,13 +4609,15 @@ def _go_known_route(context, node, route, handler):
         )
 
 
-def extract_go(context, package, go_routes):
+def extract_go(context, package, go_routes, mux_handlers=None):
     """``package`` is (functions, methods): function and method names mapped
     to the declarations of that name in the file's package directory, to
     anchor ``handler`` and ``s.handler`` net/http handlers. ``go_routes``
     are the file's gin, Echo, chi and Fiber routes, as the type checker
     gives them (``go_routes``), by the (line, column, method) of their
-    call."""
+    call. ``mux_handlers`` maps the (line, column) of a net/http ServeMux
+    registration to the module function the type checker says its handler
+    argument runs (one an adapter or middleware call wraps included)."""
     package_functions, package_methods = package
     content, root = context.content, context.root
     imports = _go_imports(root, content)
@@ -4700,6 +4702,13 @@ def extract_go(context, package, go_routes):
                 name = text(handler_node.child_by_field_name("field"), content)
                 found = package_methods.get(name, [])
             handler = found[0] if len(found) == 1 else None
+            # The type checker's answer, where it has one: it also follows
+            # a handler wrapped by an adapter or middleware call.
+            typed = (mux_handlers or {}).get(
+                (node.start_point.row + 1, node.start_point.column)
+            )
+            if typed is not None:
+                handler = typed
             context.route(node, methods, path, "go-net-http", handler, base_unknown)
             continue
         if operand_text not in http_names:
@@ -4834,6 +4843,7 @@ def extract_web(
     parameter_routers=None,
     axios_imported=None,
     go_routes=None,
+    go_mux_handlers=None,
     python_router_of=None,
     script_route_of=None,
     script_router_value=None,
@@ -4857,7 +4867,9 @@ def extract_web(
     ``compose_express_prefixes``); ``axios_imported`` the base URLs of the
     axios instances a script imports by name (``axios_imports``);
     ``go_routes`` the Go file's router routes from the type checker,
-    {(line, column, method): (GoRoute, handler declaration id)};
+    {(line, column, method): (GoRoute, handler declaration id)}, and
+    ``go_mux_handlers`` its net/http ServeMux handlers from the type checker,
+    {(line, column): handler declaration id};
     ``python_router_of(file, receiver node)`` the (framework, full prefixes)
     of a router another Python module defines, as the SCIP index resolves
     the receiver name (``_python_router_resolver``), or None;
@@ -4903,5 +4915,5 @@ def extract_web(
         extract_javascript(context, nest, axios_imported)
         spec_requests(context, spec_operations)
     elif language == "go":
-        extract_go(context, package or ({}, {}), go_routes or {})
+        extract_go(context, package or ({}, {}), go_routes or {}, go_mux_handlers)
     return context.routes, context.requests, context.unread
