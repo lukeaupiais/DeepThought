@@ -3787,6 +3787,7 @@ def _recorded(plan):
                 "snapshot": commit.get("snapshot"),
                 "dropped": (change.get("dropped") or {}).get(anchor),
                 **({"no_change": True} if change.get("no_change") else {}),
+                **({"on_path": True} if anchor in (change.get("on_path") or ()) else {}),
             }
     return out
 
@@ -4248,6 +4249,7 @@ def _contradicted(reached, decided):
             d["verdict"] == "covered"
             and d.get("step")
             and d["step"] not in row["steps"]
+            and not d.get("on_path")
         ):
             out.append(
                 f"{anchor} {row['place'].name}: marked covered by {d['step']}, "
@@ -5618,9 +5620,22 @@ def _resolve(spec, reached, open_only):
         # A short path (as a group line writes it) that ends two reached
         # files names neither: the decision must say which.
         if len({reached[a]["place"].file for a in hits}) == 1:
-            return hits[:1]
+            # The place nearest the line given is the one meant.
+            def gap(a):
+                r = reached[a]
+                return min(
+                    abs(n - int(line))
+                    for n in (r.get("lines") or ()) or [r["place"].line or -9]
+                )
+
+            return sorted(hits, key=gap)[:1]
         if hits:
             return []
+    # A place listed by its own name (a whole file's row is named by its
+    # path) is that place, not everything in the file.
+    hits = [a for a, r in pool.items() if r["place"].name == spec.strip()]
+    if hits:
+        return hits
     hits = [a for a, r in pool.items() if _same_file(r["place"].file, spec)]
     if hits:
         return hits
@@ -7511,12 +7526,15 @@ async def _edit_plan(
             # never covers it.
             proven = await _same_path(record, covered_by, [before[a] for a in asked])
             asked = [a for a in asked if a not in proven]
-        said_fine = False
+        said_fine, shown_by = False, None
         if asked and verdict == "covered" and (reason or "").strip():
             # No step's code runs on these places' path, so no step handles
             # them; the agent's reason says they need no change of their
             # own, which is the answer to the question they were asked.
             verdict, said_fine = "not_same", True
+            # The step named does not handle them: the answer is the
+            # agent's, not a step's (so the graph has nothing to contradict).
+            shown_by, covered_by = covered_by, None
         elif asked and verdict == "covered":
             return {
                 "plan": plan,
@@ -7645,6 +7663,18 @@ async def _edit_plan(
                     ),
                 }
         commit = None
+        on_path = set()
+        if anchors and verdict == "covered" and covered_by:
+            # A place whose code runs the covering step's code (or shares a
+            # caller with it) is reached by that step, whichever step's
+            # statement listed it.
+            off = [
+                before[a]
+                for a in anchors
+                if covered_by not in (before[a].get("steps") or ())
+            ]
+            if off:
+                on_path = await _same_path(record, covered_by, off)
         if anchors:
             code = await _prints(record, {a: before[a] for a in anchors})
             commit = await _commit(
@@ -7659,6 +7689,7 @@ async def _edit_plan(
                     "step": covered_by,
                     # The agent said these need no change of their own.
                     **({"no_change": True} if as_covered else {}),
+                    **({"on_path": sorted(on_path)} if on_path else {}),
                     # The check the graph found on each answered input's
                     # path (``_lost_check_evidence``).
                     **({"checked_by": evidence} if evidence else {}),
@@ -7697,8 +7728,8 @@ async def _edit_plan(
             ]
             if said_fine:
                 out["recorded"][0] += (
-                    f"; no code of {covered_by} runs on their path"
-                    if covered_by
+                    f"; no code of {shown_by} runs on their path"
+                    if shown_by
                     else "; no step's code runs on their path"
                 )
             rest = [b for b in boundary if b not in names]
