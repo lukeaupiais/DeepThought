@@ -846,6 +846,23 @@ cache. An offline host installs it ahead, from that directory, with
 `GOBIN=<dir on PATH> go install .`, which names it `deepthought-genfiles`.
 `DEEPTHOUGHT_GENFILES` names another build.
 
+### Build output
+
+A walk of the repository's own files (`deepthought.common.walk.kept_directories`)
+does not enter a folder holding what a build wrote from sources elsewhere in
+the repository: every JavaScript file in it (`.js`, `.mjs`, `.cjs`) ends with
+a `sourceMappingURL` comment whose source map (beside it or inline) lists
+sources that all lie outside the folder, one of which exists. tsc with
+`sourceMap`, Babel, esbuild, webpack, Rollup, ncc and the CoffeeScript compiler
+write such maps whatever the folder is called. Such files are copies of their
+sources, and reading them again would name every declaration, route and query
+twice. A folder with one JavaScript file without a map, or whose map names its
+own files, is read. On nestjs-realworld (a committed `dist/` of tsc output),
+1,278 of the snapshot's 1,924 nodes were that copy; none remain and the edges
+among the sources are the same. GitHub's typescript-action template (an ncc
+bundle in `dist/`) is detected the same way. An `index --exclude` naming a
+folder of the workspace also leaves out the files in it (`--exclude dist`).
+
 ### Indexer symbols and parsed declarations
 
 Tree-sitter File nodes carry `file_sha256`, the digest of the analyzed bytes

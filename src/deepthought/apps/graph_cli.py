@@ -744,6 +744,17 @@ def _report_coverage(report):
 async def execute(args):
 
     scip_report, scip_indexes, scratch, packages = None, [], None, None
+    if args.command == "index" and args.exclude:
+        # A pattern naming one of the workspace's folders leaves out what is
+        # in it (``--exclude dist``), as .gitignore reads a folder's name.
+        args.exclude = [
+            *args.exclude,
+            *(
+                f"{pattern.rstrip('/')}/*"
+                for pattern in args.exclude
+                if Path(args.workspace, pattern).is_dir()
+            ),
+        ]
     if args.command == "index":
         from ..common.scratch import make_directory, remove_abandoned
 
