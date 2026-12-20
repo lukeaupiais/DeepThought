@@ -205,7 +205,7 @@ def django_routes(
         if root is not None
     }
 
-    content_of = {}
+    content_of, app_names = {}, {}
     for coverage, content, tree in python_sources:
         if b"urlpatterns" not in content:
             continue
@@ -235,6 +235,16 @@ def django_routes(
             bound.setdefault(text(left, content), []).append(
                 (statement.end_byte, assignment.type == "assignment", right)
             )
+
+        # The application namespace the URLconf declares (``app_name``),
+        # which names its routes for ``reverse("app:name")``.
+        declared = [
+            folder.evaluate(value)
+            for _, assigned, value in bound.get("app_name", ())
+            if assigned
+        ]
+        if len(declared) == 1 and declared[0] and PLACEHOLDER not in declared[0]:
+            app_names[file] = declared[0]
 
         def values_at(name, position, bound=bound):
             """The values ``name`` is bound to where the code at
@@ -383,30 +393,45 @@ def django_routes(
 
     parents = {}
     for file, found in entries.items():
-        for kind, path, child, *_ in found:
+        for kind, path, child, node, *_ in found:
             if kind == "include":
-                parents.setdefault(child, []).append((file, path))
+                namespace = _keyword_string(
+                    _include_call(node), "namespace", content_of[file]
+                )
+                parents.setdefault(child, []).append((file, path, namespace))
 
-    def prefixes(file, active):
+    def mounts(file, active):
+        """(path prefix, namespace prefix) pairs the URLconf is mounted
+        under."""
+        own = app_names.get(file)
         if file not in parents:
             # Not the root URLconf and included nowhere the code fixes.
-            return {PLACEHOLDER} if roots and file not in roots else {""}
+            outer = {PLACEHOLDER} if roots and file not in roots else {""}
+            return {(o, f"{own}:" if own else "") for o in outer}
         found = set()
-        for parent, path in parents[file]:
+        for parent, path, namespace in parents[file]:
             if parent in active:
                 continue
-            for outer in prefixes(parent, active | {file}):
-                found.add(outer + path)
+            namespace = namespace or own
+            for outer, spaces in mounts(parent, active | {file}):
+                found.add(
+                    (outer + path, spaces + (f"{namespace}:" if namespace else ""))
+                )
         return found
 
     routes, ordinals = [], {}
     for file in sorted(entries):
-        outer = sorted(prefixes(file, frozenset({file})))
+        outer = sorted(mounts(file, frozenset({file})))
         for kind, path, view, node, methods, site, framework in entries[file]:
             if kind != "view":
                 continue
             methods = methods or (ANY_METHOD,)
-            for prefix in outer:
+            name = (
+                _keyword_string(node, "name", content_of[site])
+                if framework == "django" and site in content_of
+                else None
+            )
+            for prefix, spaces in outer:
                 written = prefix + path
                 base_unknown = PLACEHOLDER in written
                 if base_unknown:
@@ -427,12 +452,47 @@ def django_routes(
                         framework=framework,
                         base_unknown=base_unknown,
                         base_written=base_unknown,
+                        registered_name=None if name is None else spaces + name,
                     )
                 )
     unread.extend(
         Unread(f, line, "route", reason) for f, line, reason in sorted(set(drf.unread))
     )
     return routes, unread
+
+
+def _include_call(node):
+    """The ``include(...)`` call a ``path()`` entry mounts, else None."""
+    if node is None or node.type != "call":
+        return None
+    arguments = node.child_by_field_name("arguments")
+    positional = [
+        c
+        for c in (arguments.named_children if arguments else ())
+        if c.type not in ("keyword_argument", "comment")
+    ]
+    if len(positional) > 1 and positional[1].type == "call":
+        return positional[1]
+    return None
+
+
+def _keyword_string(call, keyword, content):
+    """The string literal given to ``keyword`` in ``call``, else None."""
+    arguments = None if call is None else call.child_by_field_name("arguments")
+    for argument in arguments.named_children if arguments else ():
+        if argument.type != "keyword_argument":
+            continue
+        key, value = (
+            argument.child_by_field_name("name"),
+            argument.child_by_field_name("value"),
+        )
+        if key is None or text(key, content) != keyword or value is None:
+            continue
+        parts = [] if value.type != "string" else value.named_children
+        if [c.type for c in parts] == ["string_start", "string_content", "string_end"]:
+            return text(parts[1], content)
+        return None
+    return None
 
 
 def _list_addition(call, content):

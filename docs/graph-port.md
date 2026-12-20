@@ -11755,3 +11755,32 @@ For AnalysisTool agent evaluations, prefer the verified Neo4j preparation in
 run: actual query receipts must match the verified database/repository/snapshot.
 Optional `DEEPTHOUGHT_EVAL_*` audit settings instrument this same CLI/MCP query
 implementation without exposing credentials or the oracle to the actor.
+
+### Requests to a route by its name, and web framework test clients
+
+Tests often reach a route without writing its path: they ask the framework
+for the path of a route by the name it was registered under
+(`reverse("shop:item")` in Django, `app.url_path_for("articles:get-article")`
+in Starlette and FastAPI), and send the request through the framework's own
+test client (`self.client.get(...)`). Both are framework plugin
+contributions to the service-contracts tool, matched on the SCIP symbol the
+index gives the called name, so a call through any variable or fixture of
+the right type counts and a same-named function of the repository does not:
+
+- `URL_BUILDERS` (`UrlBuilder`): the builder function or method and where
+  its route name argument is. The folder reads such a call as the marked
+  route name; once every file's routes are read, the name becomes the path
+  of the one route registered under it (`HttpRoute.registered_name`: the
+  route decorator's `name=`, or Django's `path(..., name=)` behind the
+  namespaces of the includes above it, `include(namespace=)` or the
+  URLconf's `app_name`). A name no route, or more than one path, is
+  registered under stays unknown text, so the request is not linked.
+- `CLIENT_METHODS` (`ClientMethod`): Python client methods named after the
+  HTTP method that take the URL first, such as Django's and Django REST
+  framework's test clients. Starlette's and FastAPI's test clients are
+  httpx and requests clients, which the tool already reads.
+
+| App (untuned) | Before | After |
+|---|---|---|
+| fastapi-realworld-example-app (tests build URLs with `url_path_for`) | 0 test requests linked | 40 linked; the rest pass the route name in as a pytest parameter |
+| djangoproject.com (`self.client`, `reverse`) | 0 test requests linked | 103 linked, 26 of the 36 `client.get(reverse(...))` sites among them. The other 10 name routes that the admin or third-party apps (registration, auth) register, use django-hosts' own `reverse`, or name routes the URLconf reader does not read |

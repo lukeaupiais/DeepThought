@@ -135,6 +135,16 @@ def _string_list(folder, node):
     return values
 
 
+def _route_name(folder, node):
+    """The name a route is registered under, when the code fixes it."""
+    if node is None:
+        return None
+    value = folder.evaluate(node)
+    if not value or PLACEHOLDER in value:
+        return None
+    return value
+
+
 def _keyword_arguments(arguments, content):
     found, positional = {}, []
     for child in arguments.named_children:
@@ -253,6 +263,7 @@ class _Context:
         middleware=(),
         handler_node=None,
         found_by=None,
+        name=None,
     ):
         """``middleware`` holds the ids of declarations in the file and the
         (line, column, name) of names it does not declare (``written_name``);
@@ -317,6 +328,7 @@ class _Context:
                 middleware_written=tuple(
                     m for m in middleware if not isinstance(m, str)
                 ),
+                registered_name=name,
             )
         )
 
@@ -1400,6 +1412,7 @@ def extract_python(context):
                     else ()
                 )
                 written = context.paths(path_node)
+                route_name = _route_name(context.folder, keywords.get("name"))
                 for prefix in prefixes:
                     for declared in written:
                         path = _python_path(prefix + declared, framework)
@@ -1415,6 +1428,7 @@ def extract_python(context):
                             base_unknown,
                             payloads=payloads,
                             receiver_indexed=indexed,
+                            name=route_name,
                         )
         elif node.type == "call":
             function = node.child_by_field_name("function")

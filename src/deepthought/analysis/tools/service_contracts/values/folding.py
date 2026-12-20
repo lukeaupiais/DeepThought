@@ -101,6 +101,27 @@ def module_constants(resolvers):
         yield
 
 
+# {id(file content): reader}: the files whose calls of a web framework's
+# URL builder (``reverse("name")``, ``app.url_path_for("name")``) fold to
+# the named route (``url_builders``).
+_URL_BUILDERS = _Layers()
+
+# Marks the name of a route in folded text: ``ROUTE_NAME + name +
+# ROUTE_NAME`` stands for the path of the route of that name, which the
+# routes of every file give once they are read (``tool._named_route_requests``).
+ROUTE_NAME = "\x02"
+
+
+@contextmanager
+def url_builders(readers):
+    """Within the block, folders of the files whose contents are keys of
+    ``readers`` ({content bytes: reader}) fold a call to
+    ``reader.value(node, folder)`` when that is not None: the route name a
+    URL builder call is given, marked with ROUTE_NAME."""
+    with _URL_BUILDERS.entered(readers):
+        yield
+
+
 # {id(file content): reader}: the files whose environment variable reads
 # fold to a value (``environment_values``).
 _ENVIRONMENT = _Layers()
@@ -3831,6 +3852,12 @@ class Folder:
             if value is not None:
                 return value
         content, kind = self.content, node.type
+        if kind in ("call", "call_expression"):
+            builder = _URL_BUILDERS.get(id(content))
+            if builder is not None:
+                value = builder.value(node, self)
+                if value is not None:
+                    return value
         if self.modules is not None and kind in (
             "identifier",
             "attribute",
