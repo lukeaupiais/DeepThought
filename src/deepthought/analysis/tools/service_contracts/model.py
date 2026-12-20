@@ -78,6 +78,10 @@ class HttpRoute:
     # route's and the name is no parsed declaration (``const create =
     # wrap(async (req, res) => ...)``): HANDLES then comes from that file.
     handler_file: str | None = None
+    # The name the route is registered under (FastAPI's ``name=``, Django's
+    # ``path(..., name=)`` with its ``app_name`` namespace), which a URL
+    # builder (``reverse``, ``url_path_for``) turns back into its path.
+    registered_name: str | None = None
     middleware_written: tuple = ()
     # The last line of the registration call, when the route is registered
     # by a call whose arguments may hold the handler as a function literal

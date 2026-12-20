@@ -57,6 +57,7 @@ from .contributions import (
     go_handler_bodies,
     go_routers,
     script_client_methods,
+    client_methods,
     message_readers,
     indexed_route_readers,
     project_route_readers,
@@ -64,6 +65,7 @@ from .contributions import (
     route_payloads as route_payload_readers,
     script_reply_objects,
     script_request_bodies,
+    url_builders,
     wire_names,
 )
 from .rpc import grpc as grpc_contracts
@@ -108,6 +110,8 @@ from .values.folding import (
     environment_values,
     module_constants,
     remember_environment,
+    ROUTE_NAME,
+    url_builders as folded_url_builders,
 )
 from .values.python_constants import ModuleConstants
 from .values.script_returns import ScriptReturns
@@ -4648,14 +4652,92 @@ _CLIENT_METHODS = (
 )
 
 
+def _named_route_requests(routes, requests):
+    """Requests whose URL was built from a route's name (``ROUTE_NAME``,
+    ``_UrlBuilderCalls``), with the name replaced by the path of the one
+    route registered under it, else by unknown text."""
+    paths = {}
+    for route in routes:
+        if route.registered_name is not None:
+            paths.setdefault(route.registered_name, set()).add(route.path)
+    named = re.compile(f"{ROUTE_NAME}([^{ROUTE_NAME}]*){ROUTE_NAME}")
+
+    def path_of(match):
+        found = paths.get(match.group(1), ())
+        return next(iter(found)) if len(found) == 1 else PLACEHOLDER
+
+    return [
+        (
+            dataclasses.replace(request, url=named.sub(path_of, request.url))
+            if ROUTE_NAME in request.url
+            else request
+        )
+        for request in requests
+    ]
+
+
+class _UrlBuilderCalls:
+    """The route names a file's calls of web framework URL builders are
+    given (``contributions.URL_BUILDERS``), for the folder
+    (``folding.url_builders``): the called name is known by the symbol the
+    SCIP index resolves it to."""
+
+    def __init__(self, references, file, builders):
+        self.references, self.file, self.builders = references, file, builders
+
+    def value(self, node, folder):
+        function = node.child_by_field_name("function")
+        if function is None:
+            return None
+        if function.type in ("attribute", "member_expression"):
+            name = function.child_by_field_name(
+                "attribute" if function.type == "attribute" else "property"
+            )
+        elif function.type == "identifier":
+            name = function
+        else:
+            return None
+        if name is None:
+            return None
+        symbols = self.references.symbols(
+            self.file, name.start_point.row + 1, name.start_point.column
+        )
+        builder = next(
+            (b for b in self.builders for s in symbols if b.symbol.match(s)), None
+        )
+        arguments = node.child_by_field_name("arguments")
+        if builder is None or arguments is None:
+            return None
+        positional, given = [], None
+        for argument in arguments.named_children:
+            if argument.type == "keyword_argument":
+                key = argument.child_by_field_name("name")
+                if (
+                    builder.keyword is not None
+                    and key is not None
+                    and key.text.decode("utf-8", "replace") == builder.keyword
+                ):
+                    given = argument.child_by_field_name("value")
+            elif argument.type != "comment":
+                positional.append(argument)
+        if given is None and builder.argument < len(positional):
+            given = positional[builder.argument]
+        if given is None:
+            return None
+        route_name = folder.evaluate(given)
+        if not route_name or PLACEHOLDER in route_name:
+            return None
+        return ROUTE_NAME + route_name + ROUTE_NAME
+
+
 def _client_resolver(references):
     """``client_of(file, name node)``: the HTTP client library whose
     request method the SCIP index resolves the called name to
     (``_CLIENT_METHODS``, and the methods framework plugins contribute,
-    ``contributions.SCRIPT_CLIENT_METHODS``), else None. The client object
-    is known by its type, wherever it was made."""
+    ``contributions.SCRIPT_CLIENT_METHODS`` and ``CLIENT_METHODS``), else
+    None. The client object is known by its type, wherever it was made."""
     methods = _CLIENT_METHODS + tuple(
-        (m.symbol, m.client) for m in script_client_methods()
+        (m.symbol, m.client) for m in (*script_client_methods(), *client_methods())
     )
 
     def client_of(file, name):
@@ -8149,6 +8231,13 @@ class ServiceContractTool(AnalysisTool):
             if language not in ("python", "javascript", "typescript"):
                 return contextlib.nullcontext()
             scope = contextlib.ExitStack()
+            builders = url_builders()
+            if builders and indexed.covers(file):
+                scope.enter_context(
+                    folded_url_builders(
+                        {content: _UrlBuilderCalls(indexed, file, builders)}
+                    )
+                )
             if language == "python":
                 # Every Python file's: a value folded through the calls of
                 # a function (indexed_calls) is read in the calling file.
@@ -9413,6 +9502,7 @@ class ServiceContractTool(AnalysisTool):
                 span[0] == r.file and span[1] <= r.line <= span[2]
             ):
                 handlers[r.id] = r.handler_id
+        requests = _named_route_requests(routes, requests)
         resolutions = contract_rules.resolve_requests(
             routes,
             requests,

@@ -116,6 +116,22 @@ method) to (direction, "request" or "response", index of the argument
 holding the body); ``imports`` are the import path prefixes that mark a
 file whose handlers may make such calls.
 
+``URL_BUILDERS``: a ``UrlBuilder`` for a function or method of a web
+framework that gives the path of a route from the route's name
+(``reverse("articles:detail")``, ``app.url_path_for("get-article")``):
+``symbol``, a pattern of the SCIP symbol the index resolves the called name
+to; ``argument``, the index of the positional argument holding the name;
+``keyword``, the keyword argument that may hold it instead. A request to
+such a call's result reaches the route of that name
+(``HttpRoute.registered_name``).
+
+``CLIENT_METHODS``: a ``ClientMethod`` for a Python HTTP client, such as a
+web framework's test client, whose request methods are named after the
+HTTP method and take the URL first (``client.get(url)``,
+``client.request(method, url)``): ``symbol``, a pattern of the SCIP symbol
+the index resolves the called name to, and the ``client`` name the
+requests are recorded under.
+
 ``SCRIPT_CLIENT_METHODS``: a ``ScriptClientMethod`` for a JavaScript or
 TypeScript HTTP client whose request method is called with fetch's shape
 (``send(url, {method, ...})``, GET without a method): ``symbol``, a
@@ -165,6 +181,8 @@ ROUTE_PAYLOADS = "service_contracts.route_payloads"
 GO_ROUTERS = "service_contracts.go_routers"
 GO_HANDLER_BODIES = "service_contracts.go_handler_bodies"
 SCRIPT_CLIENT_METHODS = "service_contracts.script_client_methods"
+CLIENT_METHODS = "service_contracts.client_methods"
+URL_BUILDERS = "service_contracts.url_builders"
 SCRIPT_REPLY_OBJECTS = "service_contracts.script_reply_objects"
 SCRIPT_REQUEST_BODIES = "service_contracts.script_request_bodies"
 NAME_CONVERTERS = "service_contracts.name_converters"
@@ -205,6 +223,19 @@ class GoRouter:
 class GoHandlerBodies:
     calls: dict
     imports: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class UrlBuilder:
+    symbol: re.Pattern
+    argument: int = 0
+    keyword: str | None = None
+
+
+@dataclass(frozen=True)
+class ClientMethod:
+    symbol: re.Pattern
+    client: str
 
 
 @dataclass(frozen=True)
@@ -254,6 +285,14 @@ def go_handler_bodies():
 
 def script_client_methods():
     return _values(SCRIPT_CLIENT_METHODS)
+
+
+def client_methods():
+    return _values(CLIENT_METHODS)
+
+
+def url_builders():
+    return _values(URL_BUILDERS)
 
 
 def script_reply_objects():
