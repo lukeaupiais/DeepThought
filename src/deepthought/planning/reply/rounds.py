@@ -29,7 +29,7 @@ from ...query import answer_format as fmt
 from ...query import blast_radius as br
 
 # Places listed per section of the first picture before the rest is cut.
-_PICTURE_MOST = 12
+_PICTURE_MOST = 6
 
 FUNCTION_KINDS = ["Function", "Method", "Constructor", "StaticMethod"]
 
@@ -195,7 +195,8 @@ _ROUND_TRIPS = (
     "AND l.file_path IS NOT NULL "
     "RETURN elementId(l) AS id, l.name AS name, l.file_path AS file, "
     "l.start_line AS line, h.name AS via, h.file_path AS via_file, "
-    "w0.name AS saves, [x IN ts WHERE x = z][0].name AS type"
+    "w0.name AS saves, [x IN ts WHERE x = z][0].name AS type, "
+    "[s IN saved | s.name] AS saved"
 )
 # Other implementations of the interface method a place implements.
 _SAME_METHOD = (
@@ -273,6 +274,33 @@ def _entries_text(serves, most=3):
     return "  <- " + fold(s, most)
 
 
+def _alike(users, serving):
+    """Users as picture rows: methods of one name on several types (the
+    implementations of one interface: a store per database, a handler per
+    API version) folded into one row naming the types, the first one's
+    place, and the entry points above any of them."""
+    groups = {}
+    for u in users:
+        name = fmt.short_name(u["name"]) or u["name"]
+        owner, _, method = name.rpartition(".")
+        groups.setdefault(method if owner else name, []).append((owner, u))
+    out = []
+    for key, members in groups.items():
+        owners = sorted({o for o, _ in members if o})
+        first = members[0][1]
+        serves = sorted({c for _, u in members for c in serving.get(u["id"]) or ()})
+        if len(owners) < 2:
+            out += [u | {"serves": serving.get(u["id"])} for _, u in members]
+            continue
+        shown = ", ".join(owners[:3]) + (
+            f" +{len(owners) - 3}" if len(owners) > 3 else ""
+        )
+        out.append(
+            first | {"name": f"{key} x{len(owners)} ({shown})", "serves": serves}
+        )
+    return out
+
+
 def _line(name, file, line, why="", serves=()):
     at = f"{file}:{line}" if line else file
     return (
@@ -313,7 +341,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
     """Round 0: who writes, reads and calls each subject, with the entry
     points above each. ``lookup(spec)`` resolves a subject to element
     ids."""
-    lines = []
+    lines, routes = [], set()
     for subject in subjects:
         ids = await lookup(subject)
         lines.append("")
@@ -336,6 +364,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
         lookups = await record_lookups(
             service, [u["id"] for u in users if u["rel"].startswith("READS")]
         )
+        written = {u["id"] for u in users if u["rel"].startswith("WRITES")}
         for title, roles in (
             ("written by", ("WRITES",)),
             ("read by", ("READS",)),
@@ -351,11 +380,14 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
             )
             # Places with an entry point above them first; a long list is
             # cut, naming the files of the rest.
+            if title == "read by":
+                # A writer that also reads is said once, under written by.
+                outer = [u for u in outer if u["id"] not in written]
+            outer = _alike(outer, serving)
             rest = outer[_PICTURE_MOST:]
             for u in outer[:_PICTURE_MOST]:
                 lines.append(
-                    "  "
-                    + _line(u["name"], u["file"], u["line"], "", serving.get(u["id"]))
+                    "  " + _line(u["name"], u["file"], u["line"], "", u["serves"])
                 )
             if rest:
                 files = sorted({u["file"] for u in rest})
@@ -378,13 +410,13 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
                 )
         lines += _ways_in(users, serving, lookups)
         lines += await _stored(service, repo_url, snapshot_id, ids)
-        lines += await _checks_on_way(
-            service,
-            repo_url,
-            snapshot_id,
-            {c for u in users for c in serving.get(u["id"]) or ()},
-        )
+        routes |= {c for u in users for c in serving.get(u["id"]) or ()}
         lines += await _unseen(service, ids, users, serving)
+    # The checks on the way are said once, for the entry points above all
+    # the subjects together.
+    checks = await _checks_on_way(service, repo_url, snapshot_id, routes)
+    if checks:
+        lines += [""] + [c[2:] for c in checks]
     return lines
 
 
@@ -446,9 +478,9 @@ async def _stored(service, repo_url, snapshot_id, ids):
 # linked to a route, and functions a route-registering file names on the
 # route's lines (handlers registered in place).
 _HANDLERS = (
-    "MATCH (h)-[:HANDLES]->(c:Contract) "
+    "MATCH (h)-[k:HANDLES]->(c:Contract) "
     "WHERE h.repo_url = $repo AND h.snapshot_id = $snapshot AND NOT h:File "
-    "RETURN elementId(h) AS h, c.name AS route "
+    "RETURN elementId(h) AS h, c.name AS route, k.middleware AS middleware "
     "UNION MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot})"
     "-[k:HANDLES]->(c:Contract) "
     "MATCH ()-[ref:REFERENCES_FUNCTION]->(h) "
@@ -456,7 +488,7 @@ _HANDLERS = (
     "AND ref.line <= coalesce(k.end_line, k.line) "
     "AND h.repo_url = $repo AND h.snapshot_id = $snapshot AND NOT h:File "
     "AND h.file_path <> f.path "
-    "RETURN elementId(h) AS h, c.name AS route"
+    "RETURN elementId(h) AS h, c.name AS route, k.middleware AS middleware"
 )
 # What each handler runs within three calls (dependencies and functions it
 # hands on included): where a check on the request sits.
@@ -479,17 +511,20 @@ async def _checks_on_way(service, repo_url, snapshot_id, routes):
         return []
 
     async def read(tx):
-        handled = {}
+        handled, found = {}, {}
         for r in await br._rows(tx, _HANDLERS, repo=repo_url, snapshot=snapshot_id):
             if r["route"] in routes:
                 handled.setdefault(r["h"], set()).add(r["route"])
+                # Middleware the route registration applies runs before
+                # the handler: a check on the way whatever it calls.
+                for m in r["middleware"] or ():
+                    found.setdefault(fmt.short_name(m) or m, set()).add(r["route"])
         if not handled:
             return {}, {}
         on, names = {}, {}
         for r in await br._rows(tx, _ON_THE_WAY, ids=sorted(handled)):
             on.setdefault(r["g"], set()).update(handled[r["h"]])
             names[r["g"]] = r["name"]
-        found = {}
         for g, served in on.items():
             if len(served) < 2 or names[g] in found:
                 continue
@@ -831,7 +866,7 @@ async def on_goal_data(service, ids, about, seeds):
     return {r["pid"] for r in rows}
 
 
-async def round_trips(service, types, seeds):
+async def round_trips(service, types, seeds, kept_out=()):
     """Loaders a type's new member must reach (``_ROUND_TRIPS``), for the
     types among ``types`` a step changes the shape of; places a step
     already changes are left out. Rows ``{id, file, line, name, why}``."""
@@ -843,6 +878,9 @@ async def round_trips(service, types, seeds):
             r["id"] in seeds
             or br._is_test(r["file"])
             or br._is_test(r["via_file"] or "")
+            # Saved to a table the new member stays out of: the member is
+            # never stored, so no save drops it.
+            or set(r["saved"] or ()) & set(kept_out)
         ):
             continue
         out.setdefault(
