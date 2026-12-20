@@ -954,6 +954,35 @@ class FieldTypeUsesTest(unittest.TestCase):
         for field in ("Bar.meta.label", "Bar.meta.deep.x", "Row.extra.note"):
             self.assertIn(("READS_FIELD", "show", field), edges, edges)
 
+    def test_typescript_filter_keys_read_the_field(self):
+        # A key of a query filter (its type maps the member to values it
+        # could not hold) reads the field; a patch of the type writes it.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "package.json").write_text('{"name": "app"}')
+            (root / "tsconfig.json").write_text('{"compilerOptions": {"strict": true}}')
+            (root / "app.ts").write_text(
+                "export class User {\n"
+                "  name!: string\n"
+                "}\n"
+                "class Operator<T> { constructor(readonly value: T) {} }\n"
+                "type Where<T> = { [P in keyof T]?: T[P] | Operator<T[P]> }\n"
+                "type Patch<T> = { [P in keyof T]?: T[P] }\n"
+                "declare function find(where: Where<User>): User[]\n"
+                "declare function save(patch: Patch<User>): void\n"
+                "export function lookup(name: string) {\n"
+                "  return find({ name: name })\n"
+                "}\n"
+                "export function store(name: string) {\n"
+                "  save({ name })\n"
+                "}\n"
+            )
+            _, edges = _edges(root, ("typescript",))
+        self.assertIn(("READS_FIELD", "lookup", "User.name"), edges, edges)
+        self.assertNotIn(("WRITES_FIELD", "lookup", "User.name"), edges)
+        self.assertIn(("WRITES_FIELD", "store", "User.name"), edges, edges)
+
     @unittest.skipUnless(
         indexers.locate(indexers.INDEXERS["scip-python"]), "Install scip-python"
     )

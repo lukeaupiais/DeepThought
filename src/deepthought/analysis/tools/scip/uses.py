@@ -56,6 +56,9 @@ USES_TYPE = "USES_TYPE"
 REFERENCES_FUNCTION = "REFERENCES_FUNCTION"
 READS_FIELD = "READS_FIELD"
 WRITES_FIELD = "WRITES_FIELD"
+# SCIP occurrence roles.
+_WRITE_ACCESS = 4
+_READ_ACCESS = 8
 READS_VALUE = "READS_VALUE"
 WRITES_VALUE = "WRITES_VALUE"
 COPIES_FIELD = "COPIES_FIELD"
@@ -341,6 +344,22 @@ class _Writes:
                     return False
             child = parent
         return False
+
+
+    def object_key(self, file, line, column):
+        """Whether the position is the key of a JavaScript or TypeScript
+        object literal property (``{postId: v}``, ``{postId}``)."""
+        language, tree = self._tree(file)
+        if tree is None or language not in ("typescript", "javascript"):
+            return False
+        point = (line - 1, column)
+        node = tree.root_node.named_descendant_for_point_range(point, point)
+        parent = node.parent if node is not None else None
+        if parent is None:
+            return False
+        if parent.type == "pair":
+            return parent.child_by_field_name("key") == node
+        return parent.type == "object" and node.type == "shorthand_property_identifier"
 
 
 class _Copies(_Writes):
@@ -1379,6 +1398,16 @@ def bind_uses(result: AnalysisResult, indexes, root):
                     target_kind = (
                         write
                         if writes(reference.file, reference.line, column)
+                        and not (
+                            # A key the index marks as only reading the
+                            # member (a query filter's condition, as a
+                            # language plugin's checker finds it).
+                            reference.symbol_roles & _READ_ACCESS
+                            and not reference.symbol_roles & _WRITE_ACCESS
+                            and writes.object_key(
+                                reference.file, reference.line, column
+                            )
+                        )
                         else read
                     )
                     method_at = (

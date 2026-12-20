@@ -3250,6 +3250,71 @@ function derivedMembers(checker, file, out) {
   visit(file);
 }
 
+// The keys of the file's object literals that name a member of a type as a
+// condition on it, not a value for it: the literal's contextual type maps
+// each member of the declared type to a value type (a query filter's
+// `T[P] | FindOperator<T[P]>`, a selector's `Condition<T[P]>`), and the
+// value type its key takes is not one the member could hold (null and
+// undefined aside, as an optional member admits them), or is `any` where
+// the member's is not (a selector type that drops the member's type). A literal building
+// the type itself, or a partial of it (`Partial<T>`, `DeepPartial<T>`),
+// gives values the member can hold: those keys are writes. Each as {line,
+// character, end} of the key, 0-based lines and UTF-16 characters.
+function conditionKeys(checker, file, out) {
+  if (typeof checker.isTypeAssignableTo !== "function") return;
+  // The member a property of a type derived from a declared type stands
+  // for (a mapped type's member, or a union's of them): the one symbol its
+  // declarations declare, when that is not the property itself.
+  const origin = (symbol) => {
+    const declarations = (symbol && symbol.declarations) || [];
+    const members = new Set();
+    for (const declaration of declarations) {
+      if (!declaration.name) return null;
+      const declared = checker.getSymbolAtLocation(declaration.name);
+      if (!declared) return null;
+      members.add(declared);
+    }
+    if (members.size !== 1) return null;
+    const member = [...members][0];
+    return member === symbol ? null : member;
+  };
+  const visit = (node) => {
+    try {
+      if (
+        (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+        (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+        ts.isObjectLiteralExpression(node.parent)
+      ) {
+        const type = checker.getContextualType(node.parent);
+        const property = type && checker.getPropertyOfType(type, node.name.text);
+        const member = origin(property);
+        const declaration = member && (member.declarations || [])[0];
+        const declared = declaration && relative(declaration.getSourceFile().fileName);
+        if (declared && !declared.startsWith("..") && !declared.split("/").includes("node_modules")) {
+          const takes = checker.getNonNullableType(checker.getTypeOfSymbol(property));
+          const holds = checker.getNonNullableType(checker.getTypeOfSymbol(member));
+          const erased = takes.flags & ts.TypeFlags.Any && !(holds.flags & ts.TypeFlags.Any);
+          if (erased || !checker.isTypeAssignableTo(takes, holds)) {
+            const at = file.getLineAndCharacterOfPosition(node.name.getStart(file));
+            emit({
+              file: out,
+              condition: {
+                line: at.line,
+                character: at.character,
+                end: at.character + (node.name.getEnd() - node.name.getStart(file)),
+              },
+            });
+          }
+        }
+      }
+    } catch (error) {
+      // not resolved: left to the syntax
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+}
+
 const MODE = process.env.TSFACTS_MODE || "";
 
 const done = new Set();
@@ -3263,6 +3328,7 @@ for (const [config, names, options] of programs()) {
     if (MODE === "literal-members") {
       literalMembers(checker, file, rel);
       derivedMembers(checker, file, rel);
+      conditionKeys(checker, file, rel);
       continue;
     }
     emit({ file: rel, program: config });
