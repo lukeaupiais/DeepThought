@@ -214,7 +214,7 @@ def _reached(plan):
                 if site.get("lead") and site.get("way"):
                     row["lead"], row["way"] = site["lead"], site["way"]
     for node, site in forced.items():
-        put(
+        row = put(
             node,
             ps._place(site),
             "forced",
@@ -226,12 +226,22 @@ def _reached(plan):
                     "suggested"
                     # Generated code changes when it is regenerated from its
                     # source, never by hand: it is not an edit to suggest.
+                    # A check is not either: what it refuses after the
+                    # change is the agent's decision, and a step on it
+                    # asks what still checks the paths through it.
                     if site.get("evidence_type") == "resolved"
                     and not site.get("generated")
+                    and not site.get("checks")
                     else None
                 )
             ),
         )
+        if row is not None and site.get("checks") and row.get("auto") is None:
+            row["why"] = (
+                f"a check ({site['checks']}) that uses what the change "
+                "breaks: whatever it refuses afterwards is what every path "
+                "through it lets in"
+            )
     for r in (plan.get("stated") or {}).get("rows") or ():
         place = fmt.Place(
             file=r["file"],
