@@ -334,6 +334,9 @@ def _reached(plan):
             row["group"] = "s" + hashlib.sha1(gkey.encode()).hexdigest()[:8]
             row["tier"] = tier
             row["asked"] = r.get("asked")
+            if r["statement"].get("kind") == "input":
+                row["input_of"] = (r["step"], r["statement"].get("part"))
+                row["said"] = row.get("said", True) and bool(r.get("said"))
             if r.get("child_key"):
                 row["child_key"] = r["child_key"]
             row["group_label"] = (
@@ -2170,8 +2173,13 @@ async def _missing_inputs_of(plan, session):
         # listed, not asked one by one (``PEERS_ASKED``): counted by the
         # questions they make.
         questions = {a.get("source") or a["id"] for a in asked}
-        flag = "input" if len(questions) <= PEERS_ASKED else None
-        rows += [r | {"asked": flag, "absent": absent} for r in asked] + listed
+        # A step that says what its code does without the input has
+        # answered for every caller leaving it out: those callers are
+        # listed with what the step said, not asked one by one.
+        flag = "input" if not said and len(questions) <= PEERS_ASKED else None
+        rows += [
+            r | {"asked": flag, "absent": absent, "said": bool(said)} for r in asked
+        ] + listed
     rows += await _saved_readers(plan, saved, changed)
     # A step owes ``without`` only where some caller passes no such input.
     asked_steps = {(r["step"], r["statement"]["part"]) for r in rows}
@@ -4106,6 +4114,10 @@ def _open(reached, decided):
         and a not in decided
         and (r["kind"] != "retest" or r.get("only"))
         and not (r["kind"] in ("stated", "retest") and _runs_only(r))
+        # A caller leaving out an input the step says what its code does
+        # without is answered by the step's own words (which say, too, how
+        # it behaves as a user of the step's code).
+        and not (r.get("said") and (r.get("statements") or {""}) <= {"input", "users"})
     }
 
 
@@ -4762,6 +4774,48 @@ _AREAS_SHOWN = 40
 
 
 _GROUPS_SHOWN = 40
+
+
+def _one_input_question(blocking, reached, decided):
+    """Callers leaving out an input a step's code now depends on, asked as
+    one question about the step: what its code does when the input is
+    missing answers for every such caller (``without``), whatever their
+    number. The callers are named once, with their group ids for the ones
+    that should pass it instead."""
+    of = {
+        a: r["input_of"]
+        for a, r in _open(reached, decided).items()
+        if r.get("asked") == "input" and r.get("input_of")
+    }
+    kept, asked = [], {}
+    for text, anchors in blocking:
+        keys = {of.get(a) for a in anchors}
+        if not anchors or None in keys or len(keys) != 1:
+            kept.append((text, anchors))
+            continue
+        one = asked.setdefault(keys.pop(), {"ids": [], "names": [], "anchors": []})
+        one["ids"].append(text.partition(":")[0])
+        one["anchors"].extend(anchors)
+        for a in anchors:
+            name = reached[a]["place"].name
+            name = fmt.short_name(name) or name
+            if name not in one["names"]:
+                one["names"].append(name)
+    lines = []
+    for (step, part), one in sorted(asked.items(), key=lambda kv: str(kv[0])):
+        names = one["names"]
+        shown = ", ".join(names[:5]) + (f" +{len(names) - 5}" if len(names) > 5 else "")
+        lines.append(
+            (
+                f"{step} depends on {part}; {len(names)} place(s) reach it "
+                f"without {part}: {shown}. One answer covers them all: "
+                f"{step} given again with without= (what its code does then) "
+                f"and replaces={step}. A caller is answered alone by its id: "
+                f"{', '.join(one['ids'][:6])}",
+                one["anchors"],
+            )
+        )
+    return lines + kept
 
 
 def _stated_lines(rows):
@@ -5610,6 +5664,9 @@ def _new_member_steps(c, edit, answer):
             "name": name,
             "uses": [],
             "note": f"member added by the step on {edit.get('target')}",
+            # What the code does without the new member is said once, on
+            # the step naming it, and holds for the member it adds.
+            **({"without": edit["without"]} if edit.get("without") else {}),
         }
         for name in dict.fromkeys(names.values())
     ]
@@ -7956,7 +8013,10 @@ def _about_lookup(record):
 
 async def _replace_steps(plan, given, refused, any_added, author, made=None):
     """Drop the steps the given steps replace, in the same change."""
-    current = _steps(plan)
+    # A step replaces earlier steps only: never one this same call made
+    # (a first step given replaces=e1 is itself e1).
+    new = {i for ids in (made or {}).values() for i in ids}
+    current = [i for i in _steps(plan) if i not in new]
     replaced, by = [], {}
     for edit in given:
         ids = edit.get("replaces") or []
@@ -9000,6 +9060,7 @@ async def round_text(service, plan_id, reply):
                 for a in anchors
             )
         ]
+        blocking = _one_input_question(blocking, reached, decided)
         lines = await rounds.render(
             record,
             reply,

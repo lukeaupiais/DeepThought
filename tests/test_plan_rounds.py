@@ -60,5 +60,41 @@ class AnsweredTests(unittest.TestCase):
         self.assertEqual(rounds.recorded({}), [])
 
 
+class OneInputQuestionTests(unittest.TestCase):
+    def test_callers_leaving_out_a_new_input_are_one_question_at_the_step(self):
+        from deepthought.planning import loop
+        from deepthought.query import answer_format as fmt
+
+        def row(file, line, name):
+            return {
+                "place": fmt.Place(file, line, name, ""),
+                "kind": "stated",
+                "auto": None,
+                "asked": "input",
+                "input_of": ("e3", "expires_in"),
+            }
+
+        reached = {
+            "a.py:3": row("a.py", 3, "login"),
+            "b.py:9": row("b.py", 9, "register"),
+        }
+        blocking = [
+            ("s1: exact: step e3 ... pass no expires_in", ["a.py:3"]),
+            ("s2: exact: step e3 ... pass no expires_in", ["b.py:9"]),
+            ("other question", ["c.py:1"]),
+        ]
+        lines = loop._one_input_question(blocking, reached, {})
+        self.assertEqual(len(lines), 2)
+        text, anchors = lines[0]
+        self.assertTrue(text.startswith("e3 depends on expires_in; 2 place(s)"))
+        self.assertIn("login, register", text)
+        self.assertIn("s1, s2", text)
+        self.assertEqual(anchors, ["a.py:3", "b.py:9"])
+        self.assertEqual(lines[1][0], "other question")
+        # Decided callers are no longer asked.
+        lines = loop._one_input_question(blocking[:1], reached, {"a.py:3": {}})
+        self.assertEqual(lines, blocking[:1])
+
+
 if __name__ == "__main__":
     unittest.main()

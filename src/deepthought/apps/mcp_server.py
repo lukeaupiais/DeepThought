@@ -431,52 +431,21 @@ def create_server(instructions=None):
     ) -> dict:
         """Every place a change or a failure reaches, across files and services.
 
-        ``subject`` is what changes or fails: a qualified name, a place
-        (``file:line``), a file path, a contract (``GET /api/x``, a gRPC
-        method, a table) or a shared resource: a datastore (``redis``), a
-        message destination (``orders:created``), a configuration key
-        (``redis.address``) or a deployed service by name (``api``). A shared
-        resource reaches every place that uses it in one call: prefer it to
-        one call per file. Walks callers, interface dispatch, function
-        values, and the routes, messages, tables and settings that join
-        services, as deep as they go.
+        ``subject``: a qualified name, ``file:line``, a file, a contract
+        (``GET /api/x``, a gRPC method, a table) or a shared resource (a
+        datastore, a message destination, a configuration key, a deployed
+        service by name). The reply says in one sentence what it reaches,
+        then lists every place, one line per file, with what happens at
+        the first places of each component; ``completeness`` says whether
+        a text search would find more.
 
-        Answers like grep: ``says`` in one sentence, then ``paste``: every
-        place, one line per file (``file: Name (line), ...``) under a header
-        that counts them; put every line in your answer. ``by_component``
-        then says what happens at the first places of each component
-        (``file:line Name: how the change reaches it, what happens there``:
-        ``calls DataCache.get, falls back to the database``); ``group`` (a
-        component, ``tests`` or ``mocks``) describes all of one. A
-        datastore or a deployed service is walked as a failure (``failure``
-        overrides): where a caller handles the error and carries on, the walk
-        stops, and what lies behind is counted under
-        ``behind_handled_errors``; code that reads what the failed side
-        writes or sends works on stale or missing data, and says which.
-        ``completeness`` says whether the list is everything.
-        ``text_search`` accounts for every line of the analyzed files that
-        names the subject (a declaration, a variable or a message
-        destination): uses by the places listed, imports, comments, other
-        declarations of the name, calls no resolver linked and why, and the
-        lines nothing accounts for, by file:line. When nothing is left,
-        ``completeness`` says a text search for the name finds nothing more:
-        do not grep for it. One call answers the question: calling again with
-        the same subject returns the same answer.
-
-        ``guard`` (an access, tenancy or feature check, named as a subject
-        is, or a list of them) lists only what reaches the subject without
-        passing through any of them: code that calls the guard, or a wrapper that calls it,
-        is not walked past. With the subject the protected data (a table,
-        a model, a store method), it answers "what reads this without the
-        check": jobs, notifications, search, commands and handlers that
-        skip it. Its ``goes_out`` says where the data goes once read,
-        checked or not: one line per declaration that hands it out of the
-        code (a reply, a request, a message, another table, a library),
-        those without the check first; a reply after the check goes to the
-        caller it asked about and is only counted. ``same_data`` names the
-        tables the subject checks (its model's, what it reads itself) and
-        those most of its callers go on to read, each with that call ready
-        to make.
+        - ``group`` (a component, ``tests`` or ``mocks``): all of one group.
+        - ``failure=true``: walk it as a failure; callers that handle the
+          error stop the walk.
+        - ``guard`` (an access, tenancy or feature check, or several): only
+          what reaches the subject without passing through it, and where
+          that data goes out.
+        - ``exclude_tests=true``: leave test code out.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
@@ -552,38 +521,28 @@ def create_server(instructions=None):
         document: dict | None = None,
         about: list[str] | None = None,
     ) -> dict | str:
-        """Plan a change in rounds, the way a developer designs it.
+        """Plan a change in rounds. You decide; each reply states what the
+        graph knows about the decision you just made.
 
-        Open: ``intent`` (the goal in your words), ``about`` (names of the
-        data, types or functions it is about; a short name means every
-        declaration called that), ``repository_id`` and ``snapshot_id``
-        (optional when the database holds one). The answer is a picture of each:
-        who writes it, who reads it, who calls it, and the entry points
-        (routes, RPCs, consumers) above each.
+        Open: ``intent`` (the goal) and ``about`` (the data, types or
+        functions it is about; a short name means every declaration called
+        that). The reply shows who writes, reads and calls each, what it
+        holds, and the routes above it.
 
         Then one change per call:
-        - a step: ``op`` on ``target`` with ``note`` (what changes there).
-          ``change_behaviour`` keeps the header; ``change_signature``
-          (with ``signature``), ``rename``, ``move``, ``remove``,
-          ``replace`` change it; ``add`` (``kind``, ``name``, ``uses``:
-          the existing code it will use, [] for none) adds code or data.
-          ``parts`` names the members a change is about. ``steps`` adds
-          several at once; ``replaces`` rewords a step.
+        - a step: ``op`` on ``target`` with a ``note``. ``op`` is
+          ``change_behaviour`` (header stays), ``change_signature`` (with
+          ``signature``), ``rename``, ``move``, ``remove``, ``replace``, or
+          ``add`` (with ``kind``, ``name`` and ``uses``: existing code it
+          calls, [] for none). ``steps=[...]`` adds several;
+          ``replaces`` (step ids) rewords earlier steps.
         - ``decide=[{"places": [...], "verdict": "change" | "covered" |
-          "not_same", "reason": ..., "covered_by": step id}]``.
+          "not_same", "reason": ..., "covered_by": step id}]`` answers
+          what a reply asks.
         - ``remove_step`` (step ids) or ``revert`` (a commit id).
 
-        Every answer is one round: the plan's steps, then
-        MUST CHANGE (places a step provably breaks; most are put in the
-        plan for you), SAME JOB ELSEWHERE? (code doing what a step's code
-        does with no step of its own: answer each, a step or a decision;
-        covered needs a step whose code runs on the same path), ASK (other
-        questions the graph cannot settle), RECHECK (still fits, may now
-        behave differently; not asked), DECIDE (stored data and served
-        contracts a step changes) and NEXT. When nothing is left to answer,
-        walk the plan against the goal and call ``checkPlan(report=true)``.
-        ``document`` records a decision document (id, title, context,
-        decision, target, steps, status) and answers as before.
+        Each reply lists only what is new or still open. When nothing is
+        open, ``checkPlan(report=true)`` gives the plan to hand on.
         """
         if intent and not plan and not op and not steps and (target or targets):
             # Opening with the code the change is about: that is what the
@@ -662,66 +621,22 @@ def create_server(instructions=None):
         answer: str = "",
         more: bool = False,
     ) -> dict | str:
-        """What changed in a plan since the last check: the next
-        questions (``answer_now``: at most eight, those keeping the plan
-        from green first), decisions newly contradicted by the graph or
-        stale (no longer reached), and one line of counts. Earlier checks are not
-        repeated. ``report=true`` lists the whole plan once, for the
-        final report: every step, everything open, ``plan_places``
-        (every place the plan changes, one line per file, to report as
-        is), ``changes`` (the same places grouped by reason, each reason
-        once with the files and names it changes:
-        ``{why: ["path: A, B", ...]}``). A report gives every short
-        part whole, and names the long parts
-        (``changes``, ``steps``, ``open``, ``open_groups`` (the open
-        re-test places by impact group, every group, to decide by id),
-        ``open_tests_and_generated``, ``overlay``, ``documents``,
-        ``plan_places``) with their line counts
-        in ``more_parts``: ``parts=["open", ...]`` lists those,
-        ``full=true`` every part. Every report names
-        ``final_answer`` (the answer written from the plan, to hand in
-        as it is; ``parts=["final_answer"]`` gives it whole) and
-        ``plan_places`` in ``more_parts``:
-        a wrong or missing line is fixed in the plan, not the text. A
-        part an earlier report gave and that has not
-        changed since is named in ``same_as_last_report`` instead of
-        repeated, with ``full=true`` too; a part asked for again gives
-        only its lines new since it was last given, with how many are
-        gone. A
-        newer
-        ``snapshot_id`` re-reads the plan on that snapshot
-        first. ``stale_documents`` lists decision documents whose code
-        changed or went since they were written. ``diff`` (a unified
-        diff of proposed .proto or OpenAPI files, against the snapshot's
-        source) is checked with buf breaking and oasdiff breaking:
-        ``contract_breaks`` lists each break with the RPC, field or
-        operation it is about and the step that covers it, if any. The
-        plan is
-        kept in the graph as a layer of proposed code beside the
-        snapshot: a ``Layer`` (``layer_id`` = the plan id) with changed
-        copies of the code it changes and ``Decision`` nodes ``ABOUT``
-        code. ``answer`` (your
-        draft final answer): ``answer_not_in_plan`` lists, per file, the
-        declarations it names that the plan does not change (no step
-        targets or reaches them); add a step for each that really
-        changes, or leave it out. ``answer_omits`` lists the places the
-        plan decided change or covered that the answer leaves out, and
-        ``answer_undecided`` the places still open in files the answer
-        names: name or decide each. With ``report`` and
-        ``parts=["final_answer"]`` too, ``final_answer`` is the answer
-        to hand in (a report names it, given when asked), written from the plan
-        alone: each place your draft names is first recorded in the plan
-        as changing, with the draft's line as its reason
-        (``answer_recorded``); then every place a step names or a
-        decision says changes, and the places the change forces or
-        reaches in files the plan changes with no decision yet (they
-        count as changing). The plan keeps the checked draft: to
-        check again, send only the lines of the files you changed (they
-        replace those files' lines), or answer="same" to check the kept
-        draft as it is. A reply longer than the server's reply limit
-        keeps the first lines of its longest parts and ends with
-        ``more`` (how many lines of which parts follow): ``more=true``
-        lists them, oldest first."""
+        """Where the plan stands, as one round: what is still open, what
+        changed since the last check, and decisions the graph now
+        contradicts.
+
+        - ``report=true``: the whole plan once, for the hand-off. It names
+          its long parts with line counts; ``parts=[...]`` lists them,
+          ``full=true`` lists everything. ``parts=["final_answer"]`` is
+          the answer written from the plan; fix a wrong line in the plan,
+          not in the text.
+        - ``answer``: your draft answer; the reply lists what it names
+          that the plan does not change and what it leaves out.
+        - ``diff``: proposed .proto or OpenAPI files, checked for
+          breaking changes.
+        - ``snapshot_id``: re-read the plan on a newer snapshot.
+        - ``more=true``: the rest of a reply cut at the size limit.
+        """
         from ..planning import loop as plan_loop
 
         if more:
