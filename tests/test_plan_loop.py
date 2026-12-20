@@ -6241,7 +6241,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("run_job", asked, report)
         self.assertIn("pass no strict", asked, report)
         # The step owes what its code does without the input; once it says
-        # so, every question shows it.
+        # so, its words answer for every caller leaving the input out.
         self.assertIn("with no without", report["green"], report["green"])
         step_id = report["green"].split("no without: ", 1)[1].split(" ", 1)[0]
         await plan_loop.edit_plan(
@@ -6259,11 +6259,11 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
-        asked = " ".join(report.get("no_input") or [])
-        self.assertIn(
-            "says without strict its code keeps the lenient parse", asked, report
-        )
+        self.assertFalse(report.get("no_input"), report)
         self.assertNotIn("with no without", report["green"], report["green"])
+        self.assertNotIn(
+            "says without strict", json.dumps(report.get("answer_now") or {})
+        )
 
         # A parameter whose type now also takes a type the plan adds: the
         # code takes what that type carries, and no caller gives it yet.

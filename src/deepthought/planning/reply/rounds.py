@@ -377,8 +377,146 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
                     f"    (+ helpers they call: {', '.join(helpers[:8])}{more})"
                 )
         lines += _ways_in(users, serving, lookups)
+        lines += await _stored(service, repo_url, snapshot_id, ids)
+        lines += await _checks_on_way(
+            service,
+            repo_url,
+            snapshot_id,
+            {c for u in users for c in serving.get(u["id"]) or ()},
+        )
         lines += await _unseen(service, ids, users, serving)
     return lines
+
+
+# The table a subject is, or the table its type maps to, with the files
+# that create it (a migration, a schema file) and where else migrations
+# live in the snapshot: how a change to the table ships.
+_STORED = (
+    "UNWIND $ids AS i MATCH (x) WHERE elementId(x) = i "
+    "OPTIONAL MATCH (x)-[:MAPS_TO]->(m:DbTable) "
+    "WITH x, m UNWIND [t IN [x, m] WHERE t:DbTable] AS t "
+    "WITH DISTINCT t "
+    "OPTIONAL MATCH (f:File)-[d:DECLARES]->(t) "
+    "OPTIONAL MATCH (c)-[:MAPS_TO]->(t) "
+    "RETURN t.name AS table, collect(DISTINCT [f.path, d.rule_id]) AS made, "
+    "collect(DISTINCT [c.name, coalesce(c.file_path, c.path)]) AS mapped"
+)
+_SCHEMA_FILES = (
+    "MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot})-[:DECLARES]->"
+    "(:DbTable) RETURN DISTINCT f.path AS path"
+)
+
+
+async def _stored(service, repo_url, snapshot_id, ids):
+    """``table`` lines: what creates each table a subject is or maps to,
+    and the folders the snapshot's table-creating files are in."""
+    rows = await _read(service, _STORED, ids=sorted(ids))
+    if not rows:
+        return []
+    folders = {}
+    for r in await _read(service, _SCHEMA_FILES, repo=repo_url, snapshot=snapshot_id):
+        folder = r["path"].rsplit("/", 1)[0] if "/" in r["path"] else "."
+        folders[folder] = folders.get(folder, 0) + 1
+    out = []
+    for r in rows:
+        made = [(f, rule) for f, rule in r["made"] if f]
+        mapped = [f"{fmt.short_name(n) or n} ({f})" for n, f in r["mapped"] if n]
+        if made:
+            how = ", ".join(
+                f"{f} ({str(rule or '').rsplit('.', 1)[-1] or 'declared'})"
+                for f, rule in made[:3]
+            )
+            out.append(f"  table {r['table']}  created by {how}")
+        else:
+            out.append(
+                f"  table {r['table']}  no file in the graph creates it"
+                + (f"; mapped from {', '.join(mapped[:2])}" if mapped else "")
+            )
+        if folders:
+            shown = sorted(folders.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+            out.append(
+                "    tables are created in: "
+                + ", ".join(f"{d} ({n} file(s))" for d, n in shown)
+                + (f" +{len(folders) - 4}" if len(folders) > 4 else "")
+            )
+    return out
+
+
+# Route handlers of the snapshot with the routes each serves: functions
+# linked to a route, and functions a route-registering file names on the
+# route's lines (handlers registered in place).
+_HANDLERS = (
+    "MATCH (h)-[:HANDLES]->(c:Contract) "
+    "WHERE h.repo_url = $repo AND h.snapshot_id = $snapshot AND NOT h:File "
+    "RETURN elementId(h) AS h, c.name AS route "
+    "UNION MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot})"
+    "-[k:HANDLES]->(c:Contract) "
+    "MATCH ()-[ref:REFERENCES_FUNCTION]->(h) "
+    "WHERE ref.file_path = f.path AND ref.line >= k.line "
+    "AND ref.line <= coalesce(k.end_line, k.line) "
+    "AND h.repo_url = $repo AND h.snapshot_id = $snapshot AND NOT h:File "
+    "AND h.file_path <> f.path "
+    "RETURN elementId(h) AS h, c.name AS route"
+)
+# What each handler runs within three calls (dependencies and functions it
+# hands on included): where a check on the request sits.
+_ON_THE_WAY = (
+    "UNWIND $ids AS i MATCH (h) WHERE elementId(h) = i "
+    "MATCH (h)-[:CALLS|USES_DEPENDENCY|REFERENCES_FUNCTION*1..3]->(g) "
+    "WHERE g.repo_url = h.repo_url AND g.snapshot_id = h.snapshot_id "
+    "AND NOT g:File AND NOT g:Contract "
+    "RETURN DISTINCT i AS h, elementId(g) AS g, g.name AS name"
+)
+_CHECKS_SHOWN = 4
+
+
+async def _checks_on_way(service, repo_url, snapshot_id, routes):
+    """``checks on the way`` lines: of the entry points above a subject,
+    which run each check found in the graph (code that can stop the
+    request, or whose answer the caller branches on: ``br._is_check``),
+    and which run none of them."""
+    if len(routes) < 2:
+        return []
+
+    async def read(tx):
+        handled = {}
+        for r in await br._rows(tx, _HANDLERS, repo=repo_url, snapshot=snapshot_id):
+            if r["route"] in routes:
+                handled.setdefault(r["h"], set()).add(r["route"])
+        if not handled:
+            return {}, {}
+        on, names = {}, {}
+        for r in await br._rows(tx, _ON_THE_WAY, ids=sorted(handled)):
+            on.setdefault(r["g"], set()).update(handled[r["h"]])
+            names[r["g"]] = r["name"]
+        found = {}
+        for g, served in on.items():
+            if len(served) < 2 or names[g] in found:
+                continue
+            if await br._is_check(tx, [g], True, repo_url, snapshot_id):
+                found[names[g]] = found.get(names[g], set()) | served
+        return found, handled
+
+    found, handled = await br._in_read(service, 20, read)
+    if not handled:
+        return []
+    seen = set().union(*handled.values())
+    if not found:
+        return [
+            f"  checks on the way  none found in the graph on {len(seen)} entry points"
+        ]
+    ranked = sorted(found.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    out = ["  checks on the way  (code that can stop the request, found in the graph)"]
+    for name, served in ranked[:_CHECKS_SHOWN]:
+        out.append(
+            f"    {fmt.short_name(name) or name}: {len(served)} of {len(seen)} entry points"
+        )
+    if len(ranked) > _CHECKS_SHOWN:
+        out.append(f"    +{len(ranked) - _CHECKS_SHOWN} more")
+    bare = seen - set().union(*found.values())
+    if bare:
+        out.append(f"    no check found on: {fold(bare)}")
+    return out
 
 
 # What a record or table holds: the fields a type declares, the columns a
@@ -878,8 +1016,25 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
     pile("ASK", ask, 8)
     # Recheck places are folded to their entry points: a page or API to
     # try once, not functions to read.
-    if recheck:
+    # Callers leaving out an input the step said what to do without: the
+    # step's words answer for them, named once.
+    without = {}
+    for item in recheck:
+        key = item[3].get("input_of")
+        if key and str((steps.get(key[0]) or {}).get("without") or "").strip():
+            without.setdefault(key, []).append(item)
+    recheck = [i for i in recheck if not any(i in v for v in without.values())]
+    if recheck or without:
         out.extend(["", "RECHECK  (not asked)"])
+    for (step, part), items in sorted(without.items(), key=lambda kv: str(kv[0])):
+        names = sorted({fmt.short_name(p.name) or p.name for p, *_ in items})
+        said = str(steps[step]["without"]).strip()
+        out.append(
+            f"  reach {step} without {part} ({step}: {said[:80]}): "
+            + ", ".join(names[:4])
+            + (f" +{len(names) - 4}" if len(names) > 4 else "")
+        )
+    if recheck:
         by_entry = {}
         for place, why, node, row in recheck:
             key = tuple(sorted(serving.get(node) or ())) or ("(no entry point found)",)
