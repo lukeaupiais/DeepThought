@@ -3920,8 +3920,10 @@ def _not_green(reached, decided):
     contradicted = _contradicted(reached, decided)
     if contradicted:
         out.append(
-            f"{len(contradicted)} decision(s) the graph contradicts (covered by "
-            "a step that does not reach the place): decide again or add a step"
+            f"{len(contradicted)} decision(s) the graph contradicts ("
+            + "; ".join(contradicted[:3])
+            + (f"; +{len(contradicted) - 3} more" if len(contradicted) > 3 else "")
+            + "): decide again (no change needed, and why) or add a step"
         )
     return out
 
@@ -5632,13 +5634,37 @@ def _resolve(spec, reached, open_only):
     ]
 
 
+# How a verdict reads in a reply.
+_VERDICT_WORDS = {"not_same": "no change needed"}
+
+
+def _decided_section(record):
+    """The final answer's decisions on what the change crosses (stored
+    data, served contracts): each answer that changes something, with its
+    reason, once."""
+    seen, lines = [], []
+    for name, made in rounds.boundary_decisions(record).items():
+        if made.get("verdict") != "change" or any(m is made for m in seen):
+            continue
+        seen.append(made)
+        what = ", ".join(made.get("lines") or made.get("names") or [name])
+        lines.append(f"- {what}: {made.get('reason') or 'changes'}")
+    if not lines:
+        return ""
+    return "\n## Decided\n" + "\n".join(lines) + "\n"
+
+
 def _recorded_line(names, verdict, covered_by, reason):
     """A RECORDED line: the names a decision answered and how."""
     return (
         ", ".join(names[:4])
         + (f" +{len(names) - 4}" if len(names) > 4 else "")
-        + f": {verdict}"
-        + (f" by {covered_by}" if covered_by and verdict == "covered" else "")
+        + f": {_VERDICT_WORDS.get(verdict, verdict)}"
+        + (
+            f" by {covered_by}"
+            if covered_by and verdict in ("covered", "no change needed")
+            else ""
+        )
         + (f" ({reason[:80]})" if reason else "")
     )
 
@@ -7334,7 +7360,7 @@ async def _edit_plan(
         # type): the line asks about it.
         walked = set()
         heads = await _boundary_names(record, walked)
-        boundary = []
+        boundary, lines = [], []
         for spec in list(specs):
             key = str(spec).strip().lower()
             names = heads.get(key)
@@ -7344,6 +7370,9 @@ async def _edit_plan(
                 key = key.split(":", 1)[0].strip()
                 names = heads.get(key)
                 if names:
+                    # It answers that line only, not another line about
+                    # the same names.
+                    lines.append(str(spec).strip())
                     head = str(spec).split(":", 1)[0].strip()
                     specs[specs.index(spec)] = spec = head
             if names:
@@ -7402,6 +7431,7 @@ async def _edit_plan(
                 {
                     "kind": "decide_boundary",
                     "names": boundary,
+                    **({"lines": lines} if lines else {}),
                     "verdict": verdict,
                     "reason": reason or "",
                     "step": covered_by,
@@ -7433,19 +7463,20 @@ async def _edit_plan(
             # never covers it.
             proven = await _same_path(record, covered_by, [before[a] for a in asked])
             asked = [a for a in asked if a not in proven]
-        if asked and verdict == "covered":
-            # No step changes a place doing the same work or already using
-            # what new code will use: a step that only reaches it does not
-            # handle it. Either the same change belongs there or not.
+        said_fine = False
+        if asked and verdict == "covered" and (reason or "").strip():
+            # No step's code runs on these places' path, so no step handles
+            # them; the agent's reason says they need no change of their
+            # own, which is the answer to the question they were asked.
+            verdict, said_fine = "not_same", True
+        elif asked and verdict == "covered":
             return {
                 "plan": plan,
                 "not_decided": (
-                    "covered needs a step whose code runs on the same path "
-                    "(one caller reaches both, shown by the graph) as "
+                    "no step's code runs on the same path as "
                     + ", ".join(asked[:5])
-                    + " (covered_by=that step's id). Otherwise say whether "
-                    "the same change belongs there: a step or verdict "
-                    "change, or verdict not_same with why"
+                    + ": add a step there, or say why it needs no change "
+                    "(a reason)"
                 ),
             }
         weakened = [a for a in anchors if before[a].get("weakened_by")]
@@ -7631,11 +7662,19 @@ async def _edit_plan(
             names = sorted(
                 {fmt.short_name(before[a]["place"].name) or before[a]["place"].name for a in anchors}
             )
-            out["recorded"] = [_recorded_line(names, verdict, covered_by, reason)]
-            if as_covered:
+            out["recorded"] = [
+                _recorded_line(
+                    names,
+                    "no change needed" if as_covered or said_fine else verdict,
+                    None if said_fine else covered_by,
+                    reason,
+                )
+            ]
+            if said_fine:
                 out["recorded"][0] += (
-                    " (sent as not_same; the change reaches these and they need "
-                    "no edit of their own, so they count as covered)"
+                    f"; no code of {covered_by} runs on their path"
+                    if covered_by
+                    else "; no step's code runs on their path"
                 )
             rest = [b for b in boundary if b not in names]
             if rest:
@@ -7986,7 +8025,9 @@ async def _check_plan(
         record["shown_groups"] = sorted(shown)
         if group_questions:
             out["group_questions"] = group_questions
-        out["final_answer"] = final_answer(await export_plan(service, plan, branch))
+        out["final_answer"] = final_answer(
+            await export_plan(service, plan, branch)
+        ) + _decided_section(record)
         if not open_rows and not contradicted:
             out["next"] = _ANSWER_NEXT
         missing = _unsaid(record) + _not_green(reached, decided)
@@ -8530,6 +8571,13 @@ async def _replace_steps(plan, given, refused, any_added, author, made=None):
             by.setdefault(i, []).extend((made or {}).get(id(edit), ()))
     if not replaced:
         return ""
+    steps = _steps(plan)
+    kept = {steps[i].get("target") for i in new if i in steps}
+    left = []
+    for i in replaced:
+        target = (steps.get(i) or {}).get("target")
+        if target and target not in kept and target not in left:
+            left.append(target)
     _carry_children(plan, {i: by.get(i) or [] for i in replaced})
     for step_id in replaced:
         await _drop_held(plan["service"], plan["session_id"], step_id)
@@ -8539,7 +8587,9 @@ async def _replace_steps(plan, given, refused, any_added, author, made=None):
             f"remove {step_id} (replaced)",
             author,
         )
-    return f"replaced {', '.join(replaced)} (steps dropped from the plan)"
+    return f"replaced {', '.join(replaced)} (steps dropped from the plan)" + (
+        f"; no step is on {', '.join(left[:6])} now" if left else ""
+    )
 
 
 def _carry_children(plan, replaced):

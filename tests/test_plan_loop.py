@@ -5582,8 +5582,19 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         same = text.split("SAME JOB ELSEWHERE?")[1].split("\n\n")[0]
         self.assertIn("mark_refunded", same, text)
         self.assertNotIn("show", same, text)
-        # Covered needs a step on the same path: nothing calls both.
+        # Covered needs a step on the same path: nothing calls both, so
+        # without a reason it is refused.
         refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["refund.py:3"],
+            verdict="covered",
+            covered_by="e1",
+        )
+        self.assertIn("not_decided", refused, refused)
+        # With a reason it is the agent's "no change needed", with the
+        # graph's fact beside it.
+        said = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=["refund.py:3"],
@@ -5591,7 +5602,8 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             covered_by="e1",
             reason="handled",
         )
-        self.assertIn("not_decided", refused, refused)
+        self.assertIn("no change needed", said["recorded"][0], said)
+        self.assertIn("no code of e1 runs on their path", said["recorded"][0], said)
         # Answered, it leaves the pile.
         await plan_loop.edit_plan(
             self.service,
@@ -5617,7 +5629,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 reason="the table keeps its columns",
             )
         self.assertEqual(
-            answer.get("recorded"), ["orders: not_same (the table keeps its columns)"]
+            answer.get("recorded"), ["orders: no change needed (the table keeps its columns)"]
         )
         self.assertNotIn("not_found", answer, answer)
 
@@ -5981,7 +5993,8 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("will use", report["green"], report["green"])
         self.assertEqual(len(report["will_use"]), 1, report["will_use"])
         group = report["will_use"][0].split(":", 1)[0]
-        # A step that only reaches them does not cover them.
+        # A step that only reaches them does not cover them: the answer is
+        # recorded as needing no change, with that fact.
         covered = await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -5989,7 +6002,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             verdict="covered",
             reason="The new code shares the limit.",
         )
-        self.assertIn("not_decided", covered, covered)
+        self.assertIn("no step's code runs on their path", covered["recorded"][0], covered)
         ruled = await plan_loop.edit_plan(
             self.service,
             plan=plan,
