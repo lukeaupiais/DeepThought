@@ -354,6 +354,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
             continue
         lines.append(subject)
         lines += await _holds(service, ids)
+        lines += await _named_as(service, ids)
         lines += await _data_of(service, ids)
         users = [
             u
@@ -364,7 +365,11 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
         inner = {
             r["uid"] for r in await _read(service, _INNER, ids=[u["id"] for u in users])
         }
-        if not users:
+        served = sorted({r["c"] for r in await _read(service, _SERVES, ids=sorted(ids))})
+        if served:
+            # An entry point's caller is outside the repository.
+            lines.append(f"  serves  {fold(served)}  (called from outside)")
+        if not users and not served:
             lines.append("  nothing in the graph writes, reads or calls it")
         lookups = await record_lookups(
             service, [u["id"] for u in users if u["rel"].startswith("READS")]
@@ -575,6 +580,39 @@ _HOLDS = (
 )
 
 
+# Field names that differ on the wire (JSON) or in the table (column).
+_NAMED_AS = (
+    "UNWIND $ids AS i MATCH (t) WHERE elementId(t) = i "
+    "MATCH (t)-[:CONTAINS]->(f:Field) "
+    "OPTIONAL MATCH (t)-[m:MAPS_COLUMN]->(c:DbColumn) WHERE m.field = f.name "
+    "OR f.name ENDS WITH '.' + m.field "
+    "RETURN f.name AS field, f.wire_name AS wire, collect(DISTINCT c.name) AS cols"
+)
+
+
+async def _named_as(service, ids):
+    """``sent as`` / ``stored as`` lines: members whose JSON or column name
+    is not their own name."""
+    wire, cols, same = [], [], 0
+    for r in await _read(service, _NAMED_AS, ids=sorted(ids)):
+        short = (r["field"] or "").rsplit(".", 1)[-1]
+        if r["wire"] and r["wire"] != short:
+            wire.append(f"{short}->{r['wire']}")
+        elif r["wire"]:
+            same += 1
+        for c in r["cols"]:
+            col = (c or "").rsplit(".", 1)[-1]
+            if col and col != short:
+                cols.append(f"{short}->{col}")
+    out = [] if wire or not same else ["  sent as  its own field names"]
+    for title, pairs in (("sent as", wire), ("stored as", cols)):
+        if pairs:
+            pairs = sorted(set(pairs))
+            more = f" +{len(pairs) - 10}" if len(pairs) > 10 else ""
+            out.append(f"  {title}  {', '.join(pairs[:10])}{more}")
+    return out
+
+
 async def _holds(service, ids):
     """``holds`` lines: the members of each record or table a subject
     names, with where it is declared."""
@@ -594,6 +632,19 @@ async def _holds(service, ids):
             + ")"
         )
     return out
+
+
+# The entry points a subject itself serves: it handles the route, or a
+# route table names it within the route's lines.
+_SERVES = (
+    "UNWIND $ids AS i MATCH (h) WHERE elementId(h) = i "
+    "CALL (h) { MATCH (h)-[:HANDLES|CONSUMES]->(c:Contract) RETURN c "
+    "UNION MATCH (h)<-[ref:REFERENCES_FUNCTION]-() "
+    "MATCH (f:File {repo_url: h.repo_url, snapshot_id: h.snapshot_id, "
+    "path: ref.file_path})-[k:HANDLES|CONSUMES]->(c:Contract) "
+    "WHERE ref.line >= k.line AND ref.line <= coalesce(k.end_line, k.line) "
+    "RETURN c } RETURN DISTINCT c.name AS c"
+)
 
 
 # Pages (template files) that show a subject or one of its members, and
