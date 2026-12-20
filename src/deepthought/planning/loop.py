@@ -5628,9 +5628,11 @@ async def _tables_kept_out(record):
     return tables
 
 
-async def _boundary_names(record):
+async def _boundary_names(record, walked=None):
     """``{lower-case name: [names]}`` of what the plan's DECIDE lines are
-    about (``rounds._boundaries``): the names before each line's colon."""
+    about (``rounds._boundaries``): the names before each line's colon.
+    ``walked`` (a set) gets the lower-case names only NO STEP ON THE WAY
+    prints: code on a path, which is also a reached place."""
     out = {}
     for line in await rounds._boundaries(
         record["service"], _step_nodes(record), _steps(record)
@@ -5657,6 +5659,8 @@ async def _boundary_names(record):
         names=printed,
     )
     for name in printed:
+        if walked is not None and name.lower() not in out:
+            walked.add(name.lower())
         out.setdefault(name.lower(), [name])
     return out
 
@@ -5863,6 +5867,35 @@ _FILE_THERE = (
     "WHERE f.path = $path OR f.path ENDS WITH '/' + $path "
     "RETURN count(f) AS n"
 )
+
+
+_FOLDER_THERE = (
+    "MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot}) "
+    "WHERE f.path STARTS WITH $path + '/' OR f.path CONTAINS '/' + $path + '/' "
+    "RETURN count(f) AS n"
+)
+
+
+async def _new_file_in_folder(record, target, name):
+    """The path of a new file when ``target`` is an existing folder and
+    ``name`` is a file name in it that no file has yet, else None."""
+    target = str(target or "").strip().rstrip("/")
+    name = str(name or "").strip().lstrip("/")
+    if not target or not re.fullmatch(r"[\w.@-]+(/[\w.@-]+)*", target):
+        return None
+    if not re.fullmatch(r"[\w.@-]+(/[\w.@-]+)*\.\w+", name):
+        return None
+    rows = await rounds._read(
+        record["service"],
+        _FOLDER_THERE,
+        repo=record["repo_url"],
+        snapshot=record["snapshot_id"],
+        path=target,
+    )
+    if not (rows and rows[0]["n"]):
+        return None
+    path = f"{target}/{name}"
+    return path if await _new_file(record, path) else None
 
 
 async def _new_file(record, target):
@@ -6931,10 +6964,19 @@ async def _edit_plan(
             await ov.annotate(
                 service, c, earlier + added, record["repo_url"], record["snapshot_id"]
             )
-            if c["op"] == "add" and await _new_file(record, c.get("target")):
+            in_folder = (
+                await _new_file_in_folder(record, c.get("target"), c.get("name"))
+                if c["op"] == "add"
+                else None
+            )
+            if in_folder or (
+                c["op"] == "add" and await _new_file(record, c.get("target"))
+            ):
                 # New code in a file that does not exist yet: the file is
-                # where it goes, not a place it is added to.
-                path = c.pop("target")
+                # where it goes, not a place it is added to. A folder
+                # target with a file name is the same new file.
+                path = in_folder or c.get("target")
+                c.pop("target", None)
                 c["note"] = f"in new file {path}" + (
                     f": {c['note']}" if c.get("note") else ""
                 )
@@ -7147,13 +7189,23 @@ async def _edit_plan(
         # A name a DECIDE line prints is about that line, even where a
         # reached place carries the same name (a member called like its
         # type): the line asks about it.
-        heads = await _boundary_names(record)
+        walked = set()
+        heads = await _boundary_names(record, walked)
         boundary = []
         for spec in list(specs):
             names = heads.get(str(spec).strip().lower())
             if names:
                 boundary.extend(n for n in names if n not in boundary)
-                specs.remove(spec)
+                if str(spec).strip().lower() not in walked:
+                    specs.remove(spec)
+        # Code NO STEP ON THE WAY names is also a place the plan reaches:
+        # the answer settles both, or it stays open in the report.
+        specs = [
+            s
+            for s in specs
+            if str(s).strip().lower() not in walked
+            or _resolve(str(s), before, {**_unasked(before, decided), **before_open})
+        ]
         for spec in specs:
             # Places no one is asked about can still be decided, by group
             # or area too (a report lists them as group questions).
@@ -7433,9 +7485,12 @@ async def _edit_plan(
                     " (sent as not_same; the change reaches these and they need "
                     "no edit of their own, so they count as covered)"
                 )
-            if boundary:
+            rest = [b for b in boundary if b not in names]
+            if rest:
                 out["recorded"].append(
-                    _recorded_line(boundary, verdict, covered_by, reason)
+                    _recorded_line(
+                        rest, "not_same" if as_covered else verdict, covered_by, reason
+                    )
                 )
         if unknown:
             out["not_found"] = [_not_found(str(u), before) for u in unknown]
