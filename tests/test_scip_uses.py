@@ -899,6 +899,62 @@ class FieldTypeUsesTest(unittest.TestCase):
         self.assertNotIn(("USES_TYPE", "Worker", "Stream"), edges)
 
     @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-go"]) and shutil.which("go"),
+        "Install scip-go and Go",
+    )
+    def test_go_anonymous_struct_fields_are_named_by_their_path(self):
+        # A field of an anonymous struct that is a field's type belongs to
+        # the named struct, under the fields leading down to it.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "go.mod").write_text("module example.com/srv\n\ngo 1.21\n")
+            (root / "srv.go").write_text(
+                "package srv\n\n"
+                "type Bar struct {\n"
+                "\tID   int\n"
+                "\tMeta struct {\n"
+                "\t\tLabel string\n"
+                "\t\tDeep  struct{ X int }\n"
+                "\t}\n"
+                "\tItems []struct{ Note string }\n"
+                "}\n\n"
+                "func Show(b Bar) (string, int, string) {\n"
+                "\treturn b.Meta.Label, b.Meta.Deep.X, b.Items[0].Note\n"
+                "}\n"
+            )
+            _, edges = _edges(root, ("go",))
+        for field in ("Bar.Meta.Label", "Bar.Meta.Deep.X", "Bar.Items.Note"):
+            self.assertIn(("READS_FIELD", "Show", field), edges, edges)
+            self.assertIn(("CONTAINS", "Bar", field), edges, edges)
+        self.assertNotIn(("READS_FIELD", "Show", "Bar.Label"), edges)
+
+    def test_typescript_inline_object_type_members_are_named_by_their_path(self):
+        # A member of an object type literal that is a member's type belongs
+        # to the declared type, under the members leading down to it.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "package.json").write_text('{"name": "app"}')
+            (root / "tsconfig.json").write_text('{"compilerOptions": {"strict": true}}')
+            (root / "app.ts").write_text(
+                "export interface Bar {\n"
+                "  id: number\n"
+                "  meta?: {\n"
+                "    label: string\n"
+                "    deep: { x: number }\n"
+                "  }\n"
+                "}\n"
+                "export type Row = { kind: string; extra: { note: string } }\n"
+                "export function show(b: Bar, r: Row) {\n"
+                "  return [b.meta?.label, b.meta?.deep.x, r.extra.note]\n"
+                "}\n"
+            )
+            _, edges = _edges(root, ("typescript",))
+        for field in ("Bar.meta.label", "Bar.meta.deep.x", "Row.extra.note"):
+            self.assertIn(("READS_FIELD", "show", field), edges, edges)
+
+    @unittest.skipUnless(
         indexers.locate(indexers.INDEXERS["scip-python"]), "Install scip-python"
     )
     def test_python_annotated_class_fields_use_their_types(self):

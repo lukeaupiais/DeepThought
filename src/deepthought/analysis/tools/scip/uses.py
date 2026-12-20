@@ -87,6 +87,30 @@ VALUE_RULE = "scip.value-definition"
 # (``Alias#typeLiteral0:name.``, as scip-typescript names an anonymous
 # object type).
 _FIELD = re.compile(r"#(?:typeLiteral\d+:)?(`[^`]+`|[^#./()`:\s]+)\.$")
+# A member of a type written in place as another member's type: its symbol
+# names the path of members down to it. scip-typescript writes the members
+# of an object type literal (or an object literal) under the member holding
+# it (``Type#meta.typeLiteral0:label.``); scip-go names an anonymous struct
+# by a digest of its shape (``Type#$anon_3f9e#Label.``), declared right
+# after the member it is the type of.
+_MEMBER_PATH = re.compile(r"#((?:(?:typeLiteral\d+:)?(?:`[^`]+`|[^#./()`:\s]+)\.)+)$")
+_PATH_TERM = re.compile(r"(?:typeLiteral\d+:)?(`[^`]+`|[^#./()`:\s]+)\.")
+_ANONYMOUS_TYPE = re.compile(r"\$anon_[0-9a-f]+#")
+_DIRECT_MEMBER = re.compile(r"^(.*#)(`[^`]+`|[^#./()`:\s]+)\.$")
+
+
+class _MemberMatch:
+    """A member's name and where its type's ``#`` stands in its symbol, as
+    a match of ``_FIELD`` gives them."""
+
+    def __init__(self, start, name):
+        self._start, self._name = start, name
+
+    def start(self):
+        return self._start
+
+    def group(self, _):
+        return self._name
 # A TypeScript constructor parameter property (``constructor(private x: T)``):
 # the index names it as the constructor's parameter (``#`<constructor>`().(x)``)
 # though the class holds it as a field, read as ``this.x`` by its members.
@@ -117,6 +141,9 @@ class Field:
     producer: tuple
     # A constructor parameter property: its constructor sets it.
     parameter: bool = False
+    # The members down to it from its type, when it is a member of a type
+    # written in place as a member's type (``meta`` of ``meta.label``).
+    within: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -1028,11 +1055,54 @@ def bind_uses(result: AnalysisResult, indexes, root):
         )
 
     fields = {}
+    # Per view: {symbol up to a member's name: [direct member definitions]}.
+    members_by_prefix = {}
+
+    def anonymous_within(scip, view):
+        """The members down to a member of an anonymous type from the named
+        type holding it: the member the anonymous type follows (the last
+        member of the enclosing type declared before it in the file), and
+        that member's own path. None when no member is declared before."""
+        native = scip.native_id
+        anonymous = list(_ANONYMOUS_TYPE.finditer(native))[-1]
+        prefix = native[: anonymous.start()]
+        grouped = members_by_prefix.get(id(view))
+        if grouped is None:
+            grouped = members_by_prefix[id(view)] = defaultdict(list)
+            for key, found in view.definitions.items():
+                direct = _DIRECT_MEMBER.match(key[0]) if len(key) == 1 else None
+                if direct is not None and isinstance(key[0], str):
+                    grouped[direct.group(1)].extend(found)
+        point = (scip.line, scip.column)
+        before = [
+            d
+            for d in grouped.get(prefix, ())
+            if d.file == scip.file and (d.line, d.column) < point
+        ]
+        if not before:
+            return None
+        parent = max(before, key=lambda d: (d.line, d.column))
+        name = member_name(_DIRECT_MEMBER.match(parent.native_id).group(2).strip("`"))
+        if _ANONYMOUS_TYPE.search(prefix):
+            up = anonymous_within(parent, view)
+            return None if up is None else (*up, name)
+        return (name,)
 
     def _field_of(scip, view):
         native = scip.native_id or ""
         match = _FIELD.search(native)
         parameter = False
+        within = ()
+        if match is None:
+            match = _MEMBER_PATH.search(native)
+            if match is not None:
+                terms = _PATH_TERM.findall(match.group(1))
+                within = tuple(member_name(t.strip("`")) for t in terms[:-1])
+                match = _MemberMatch(match.start(), terms[-1])
+        elif _ANONYMOUS_TYPE.search(native):
+            within = anonymous_within(scip, view)
+            if within is None:
+                return None
         if match is None:
             match = _PARAMETER.search(native)
             parameter = match is not None
@@ -1069,6 +1139,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 scip.native_id,
                 (view.tool, view.receipt),
                 parameter,
+                within,
             )
         return fields[key]
 
