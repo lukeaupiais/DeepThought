@@ -64,7 +64,11 @@ from deepthought.analysis.adapters.frameworks.pytest.fixtures import (
     _is_test_module as is_test_module,
 )
 from ..scip import uses as scip_uses
+from deepthought.analysis.tools.service_contracts.contributions import wire_names
 from deepthought.analysis.tools.service_contracts.environment import environment_reads
+from deepthought.analysis.tools.service_contracts.payloads.wire_fields import (
+    members_for,
+)
 from ..components.tool import environment_name
 from ..scip import imports as scip_imports
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
@@ -1635,6 +1639,103 @@ def _unnamed_field_writes(root, coverage):
     return found
 
 
+def _linked_bases(result, base_bindings):
+    """{type id: [base type ids]} of the supertypes the bindings link."""
+    owners = {item.id: item.owner_id for item in result.supertypes}
+    linked = defaultdict(list)
+    for binding in base_bindings:
+        resolution = binding.resolution
+        if resolution.status == "linked":
+            linked[owners[resolution.call_id]].append(resolution.target_id)
+    return linked
+
+
+def _wire_names(root, fields, definitions, languages_of, bases_of):
+    """``{field id: name}``: the name each field travels under when its
+    type is written to a document, as the language plugins read it from the
+    declaration (``service_contracts`` ``WIRE_NAMES``: a Go struct tag or
+    the field's own name, a serialization alias), for the fields whose
+    type a plugin reads. A field the serializer leaves out, or flattens
+    into its holder, has none."""
+    readers = wire_names()
+    if not readers:
+        return {}
+    by_owner = defaultdict(list)
+    for field in fields:
+        if not field.within:
+            by_owner[field.owner_id].append(field)
+    sources, parsers, found = {}, {}, {}
+
+    def parsed(definition):
+        """(language, content, tree) of a definition's file, or None."""
+        language = languages_of.get(definition.file)
+        if language is None:
+            return None
+        if definition.file not in sources:
+            sources[definition.file] = None
+            try:
+                content = (Path(root) / definition.file).read_bytes()
+            except OSError:
+                return None
+            suffix, content = script_source(definition.file, content)
+            key = (language, suffix)
+            if key not in parsers:
+                try:
+                    parsers[key] = make_parser(language, suffix)
+                except (LookupError, ValueError, OSError):
+                    parsers[key] = None
+            parser = parsers[key]
+            if parser is not None:
+                sources[definition.file] = (language, content, parser.parse(content))
+        return sources[definition.file]
+
+    def place(definition, seen):
+        """(tree, content, line, bases) of a declaration (``members_for``)."""
+        _, content, tree = parsed(definition)
+        return (
+            tree,
+            content,
+            definition.line,
+            lambda: [
+                place(definitions[base], (*seen, base))
+                for base in bases_of.get(definition.id, ())
+                if base in definitions
+                and base not in seen
+                and parsed(definitions[base]) is not None
+            ],
+        )
+
+    for owner_id, held in by_owner.items():
+        owner = definitions.get(owner_id)
+        source = parsed(owner) if owner is not None else None
+        if source is None:
+            continue
+        language, content, tree = source
+        try:
+            read = members_for(
+                readers,
+                language,
+                tree,
+                content,
+                owner.line,
+                True,
+                place(owner, (owner_id,))[3],
+            )
+        except (ValueError, IndexError, AttributeError):
+            continue
+        if read is None:
+            continue
+        named = {}
+        for member, line, name, *_ in read[0]:
+            if member is not None and name is not None:
+                named[(member, line)] = name
+        for field in held:
+            name = named.get((field.name, field.line))
+            if name is not None:
+                found[field.id] = name
+    return found
+
+
 def _writes_complete(unnamed, language, owner, name):
     if language not in unnamed:
         return False
@@ -2364,6 +2465,18 @@ class TreeSitterTool(AnalysisTool):
         # name no field, outside what the scan found (``contributions``).
         unnamed = _unnamed_field_writes(self.repo_path, result.coverage)
         languages_of = {c.file: c.language for c in result.coverage}
+        base_bindings = list(
+            scip_bases.bind_supertypes(
+                result, base_rules.resolve_supertypes(result), references
+            )
+        )
+        travels_as = _wire_names(
+            self.repo_path,
+            fields,
+            {d.id: d for d in result.definitions},
+            languages_of,
+            _linked_bases(result, base_bindings),
+        )
         environment_nodes = {}
         line_cache = {}
         for field in fields:
@@ -2389,6 +2502,11 @@ class TreeSitterTool(AnalysisTool):
                         "end_column": field.column + len(field.name.encode()),
                         "coordinate_encoding": "utf-8",
                         "native_id": field.native_id,
+                        **(
+                            {"wire_name": travels_as[field.id]}
+                            if field.id in travels_as
+                            else {}
+                        ),
                         **_produced(field.producer),
                         **(
                             {"writes_complete": True}
@@ -2610,9 +2728,7 @@ class TreeSitterTool(AnalysisTool):
             )
         bases = {item.id: item for item in result.supertypes}
         base_counts = {}
-        for base_binding in scip_bases.bind_supertypes(
-            result, base_rules.resolve_supertypes(result), references
-        ):
+        for base_binding in base_bindings:
             resolution = base_binding.resolution
             key = resolution.status + (
                 ":" + resolution.reason if resolution.reason else ""
