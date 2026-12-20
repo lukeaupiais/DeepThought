@@ -4730,6 +4730,25 @@ class _UrlBuilderCalls:
         return ROUTE_NAME + route_name + ROUTE_NAME
 
 
+def _factory_name(name):
+    """The name of the function called for the object whose method ``name``
+    is (``request`` in ``request(app).get``), else None."""
+    member = name.parent
+    if member is None or member.type not in ("member_expression", "attribute"):
+        return None
+    made = member.child_by_field_name("object")
+    if made is None or made.type not in ("call_expression", "call"):
+        return None
+    function = made.child_by_field_name("function")
+    if function is not None and function.type in ("member_expression", "attribute"):
+        function = function.child_by_field_name(
+            "property" if function.type == "member_expression" else "attribute"
+        )
+    if function is None or function.type not in ("identifier", "property_identifier"):
+        return None
+    return function
+
+
 def _client_resolver(references):
     """``client_of(file, name node)``: the HTTP client library whose
     request method the SCIP index resolves the called name to
@@ -4738,6 +4757,9 @@ def _client_resolver(references):
     None. The client object is known by its type, wherever it was made."""
     methods = _CLIENT_METHODS + tuple(
         (m.symbol, m.client) for m in (*script_client_methods(), *client_methods())
+    )
+    factories = tuple(
+        (m.factory, m.client) for m in client_methods() if m.factory is not None
     )
 
     def client_of(file, name):
@@ -4751,6 +4773,19 @@ def _client_resolver(references):
             for pattern, client in methods
             if pattern.match(symbol)
         }
+        made = _factory_name(name)
+        if not found and factories and made is not None:
+            # A method called on what a client factory returns
+            # (``request(app).get(url)``), where the index does not resolve
+            # the method itself (its types live in a package not installed).
+            found = {
+                client
+                for symbol in references.symbols(
+                    file, made.start_point.row + 1, made.start_point.column
+                )
+                for pattern, client in factories
+                if pattern.match(symbol)
+            }
         return found.pop() if len(found) == 1 else None
 
     return client_of

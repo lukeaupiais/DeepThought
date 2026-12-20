@@ -11775,12 +11775,25 @@ the right type counts and a same-named function of the repository does not:
   namespaces of the includes above it, `include(namespace=)` or the
   URLconf's `app_name`). A name no route, or more than one path, is
   registered under stays unknown text, so the request is not linked.
-- `CLIENT_METHODS` (`ClientMethod`): Python client methods named after the
-  HTTP method that take the URL first, such as Django's and Django REST
-  framework's test clients. Starlette's and FastAPI's test clients are
-  httpx and requests clients, which the tool already reads.
+- `CLIENT_METHODS` (`ClientMethod`): client methods named after the HTTP
+  method that take the URL first, such as Django's and Django REST
+  framework's test clients and SuperTest's (`request(app).get("/users")`).
+  Starlette's and FastAPI's test clients are httpx and requests clients,
+  which the tool already reads. A `factory` pattern also names the
+  function whose result the methods are called on, for when the index
+  does not resolve the methods themselves (SuperTest's earlier types take
+  them from superagent's, often not installed).
+
+Go's `httptest.NewRequest` and `NewRequestWithContext` (standard library)
+are read like `http.NewRequest`, as client `go-httptest`. A test that
+hands such a request straight to one handler function, with a made-up
+path, links to whatever route has that path, or to none; the handler it
+calls is already linked through the call itself.
 
 | App (untuned) | Before | After |
 |---|---|---|
 | fastapi-realworld-example-app (tests build URLs with `url_path_for`) | 0 test requests linked | 40 linked; the rest pass the route name in as a pytest parameter |
 | djangoproject.com (`self.client`, `reverse`) | 0 test requests linked | 103 linked, 26 of the 36 `client.get(reverse(...))` sites among them. The other 10 name routes that the admin or third-party apps (registration, auth) register, use django-hosts' own `reverse`, or name routes the URLconf reader does not read |
+| nestjs-boilerplate (SuperTest, types 7) | 0 | 47 linked |
+| testing-nestjs (SuperTest, types 2) | 0 read | 44 read, none linked: every route of the workspace takes the `api` prefix two of its apps set, while the tests build their apps without it (one prefix per Node package; an Nx workspace's apps share one) |
+| miniflux, shiori, jean (Go `httptest`) | 0 | 36, 4 and 1 linked; shiori's handler tests call handlers directly with made-up paths and stay unlinked |

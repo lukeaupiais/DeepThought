@@ -1,7 +1,7 @@
 """Requests to the path a web framework's URL builder gives from a route's
-name (Django's ``reverse``, Starlette's ``url_path_for``), and requests a
-framework's test client sends, reach the route registered under that
-name, through the scip-python index."""
+name (Django's ``reverse``, Starlette's ``url_path_for``) reach the route
+registered under that name, and the requests test clients send (Django's,
+SuperTest, Go's httptest) reach the route of their path."""
 
 import asyncio
 import tempfile
@@ -240,3 +240,107 @@ class RouteNameTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GO_FILES = {
+    "go.mod": "module example.com/app\n\ngo 1.22\n",
+    "main.go": """package main
+
+import "net/http"
+
+func main() {
+	http.HandleFunc("GET /items/{id}", getItem)
+}
+
+func getItem(w http.ResponseWriter, r *http.Request) {}
+""",
+    "main_test.go": """package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestGetItem(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/items/7", nil)
+	w := httptest.NewRecorder()
+	http.DefaultServeMux.ServeHTTP(w, r)
+}
+""",
+}
+
+SUPERTEST = "scip-typescript npm @types/supertest 2.0.16 `index.d.ts`/"
+AGENT = "scip-typescript npm @types/supertest 7.2.0 lib/`agent.d.ts`/TestAgent#"
+SCRIPT_FILES = {
+    "package.json": '{"name": "app", "dependencies": {"express": "4"}}',
+    "src/app.ts": """import express from 'express';
+
+export const app = express();
+app.get('/users/:id', (req, res) => res.json({}));
+app.post('/users', (req, res) => res.json({}));
+""",
+    "test/users.spec.ts": """import request from 'supertest';
+import { app } from '../src/app';
+
+it('reads a user', () => request(app).get('/users/1').expect(200));
+it('adds a user', () => request(app).post('/users').send({}));
+""",
+}
+SCRIPT_OCCURRENCES = {
+    "src/app.ts": [],
+    "test/users.spec.ts": [
+        # Earlier types: only the function the methods are called on.
+        (3, "request", 0, SUPERTEST + "supertest().", False),
+        # Later types: the agent's method itself.
+        (4, "post", 0, AGENT + "post().", False),
+    ],
+}
+
+
+def linked_requests(files, occurrences, languages, client):
+    """(file, line, method, route path) of the requests of ``client``
+    linked to a route."""
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        tempfile.TemporaryDirectory() as scratch,
+    ):
+        for path, text in files.items():
+            (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(directory) / path).write_text(text)
+        tool = ServiceContractTool(Path(directory))
+        indexes = [scip_index(scratch, files, occurrences)] if occurrences else []
+        asyncio.run(tool.analyze("r", languages=languages, scip_indexes=indexes))
+        _, routes, requests, _, resolutions = tool.last_facts
+        paths = {r.id: r.path for r in routes}
+        sites = {r.id: r for r in requests}
+        return sorted(
+            (
+                sites[r.request_id].file,
+                sites[r.request_id].line,
+                sites[r.request_id].method,
+                paths[r.route_id],
+            )
+            for r in resolutions
+            if r.status == "linked" and sites[r.request_id].client == client
+        )
+
+
+@unittest.skipUnless(READY, "tree-sitter Python grammar not installed")
+class TestClientTests(unittest.TestCase):
+    def test_go_httptest_request_reaches_the_route(self):
+        self.assertEqual(
+            linked_requests(GO_FILES, None, {"go"}, "go-httptest"),
+            [("main_test.go", 10, "GET", "/items/{id}")],
+        )
+
+    def test_supertest_requests_reach_the_routes(self):
+        self.assertEqual(
+            linked_requests(
+                SCRIPT_FILES, SCRIPT_OCCURRENCES, {"typescript"}, "supertest"
+            ),
+            [
+                ("test/users.spec.ts", 4, "GET", "/users/{var}"),
+                ("test/users.spec.ts", 5, "POST", "/users"),
+            ],
+        )

@@ -32,7 +32,7 @@ from ..values.folding import (
     environment_sources,
     text,
 )
-from ..contributions import script_client_methods
+from ..contributions import client_methods, script_client_methods
 from .script_replies import reply_payloads, request_payloads
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
@@ -3842,23 +3842,26 @@ def extract_javascript(context, nest=None, axios_imports=None):
             )
             if isinstance(base, OpenapiFetchBase):
                 continue
-            if (
-                base is None
+            made_elsewhere = (
+                context.client_of(context.file, function.child_by_field_name("property"))
+                if base is None
                 and verb in _VERBS
                 and positional
                 and context.client_of is not None
-                and context.client_of(
-                    context.file, function.child_by_field_name("property")
-                )
-                == "axios"
-            ):
+                else None
+            )
+            if made_elsewhere == "axios" or made_elsewhere in {
+                m.client for m in client_methods()
+            }:
                 # An axios instance made elsewhere (an injected or imported
-                # client), which the index resolves the method of: the base
-                # URL it was made with is not known here.
+                # client), which the index resolves the method of, or a
+                # client a framework plugin contributes that is called the
+                # same way (a test client): the base URL it was made with
+                # is not known here.
                 context.request_folded(
                     node,
                     lambda f, u=positional[0], m=_VERBS[verb]: (m, f.evaluate(u)),
-                    "axios",
+                    made_elsewhere,
                 )
                 continue
             if base is not None and verb == "request":
@@ -4636,6 +4639,9 @@ def extract_go(context, package, go_routes, mux_handlers=None):
     content, root = context.content, context.root
     imports = _go_imports(root, content)
     http_names = {n for n, p in imports.items() if p == "net/http"}
+    # httptest builds the requests a test serves to a handler or router
+    # (``httptest.NewRequest(method, target, body)``).
+    test_names = {n for n, p in imports.items() if p == "net/http/httptest"}
     # protoc-gen-connect-go's handlers serve each RPC at its procedure
     # path; the RPC contract (``grpc``) stands for them.
     routing = (
@@ -4724,6 +4730,21 @@ def extract_go(context, package, go_routes, mux_handlers=None):
             if typed is not None:
                 handler = typed
             context.route(node, methods, path, "go-net-http", handler, base_unknown)
+            continue
+        if operand_text in test_names and field in (
+            "NewRequest",
+            "NewRequestWithContext",
+        ):
+            offset = 1 if field == "NewRequestWithContext" else 0
+            if len(positional) >= offset + 2:
+                context.request_folded(
+                    node,
+                    lambda f, method=positional[offset], url=positional[offset + 1]: (
+                        _go_method(f, method, content),
+                        f.evaluate(url),
+                    ),
+                    "go-httptest",
+                )
             continue
         if operand_text not in http_names:
             continue

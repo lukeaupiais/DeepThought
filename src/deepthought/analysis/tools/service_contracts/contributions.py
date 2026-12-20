@@ -125,12 +125,14 @@ to; ``argument``, the index of the positional argument holding the name;
 such a call's result reaches the route of that name
 (``HttpRoute.registered_name``).
 
-``CLIENT_METHODS``: a ``ClientMethod`` for a Python HTTP client, such as a
-web framework's test client, whose request methods are named after the
-HTTP method and take the URL first (``client.get(url)``,
+``CLIENT_METHODS``: a ``ClientMethod`` for an HTTP client, such as a web
+framework's test client, whose request methods are named after the HTTP
+method and take the URL first (``client.get(url)``, Python's
 ``client.request(method, url)``): ``symbol``, a pattern of the SCIP symbol
-the index resolves the called name to, and the ``client`` name the
-requests are recorded under.
+the index resolves the called method to; ``factory``, a pattern of the
+symbol of a function whose result such methods are called on
+(``request(app).get(url)``), for when the index does not resolve the
+method; and the ``client`` name the requests are recorded under.
 
 ``SCRIPT_CLIENT_METHODS``: a ``ScriptClientMethod`` for a JavaScript or
 TypeScript HTTP client whose request method is called with fetch's shape
@@ -236,6 +238,7 @@ class UrlBuilder:
 class ClientMethod:
     symbol: re.Pattern
     client: str
+    factory: re.Pattern | None = None
 
 
 @dataclass(frozen=True)
