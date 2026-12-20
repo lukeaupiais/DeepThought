@@ -5,9 +5,11 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from typescript_ready import needs_typescript
 
+from deepthought.analysis.tools.service_contracts import tool as service_contracts_tool
 from deepthought.analysis.tools.service_contracts.tool import ServiceContractTool
 from deepthought.core.tools.evidence import get_rule
 
@@ -583,9 +585,11 @@ class NestWorkspaceTests(unittest.TestCase):
             sorted(
                 (
                     q.file,
-                    by_id[status[q.id].route_id].file
-                    if status[q.id].route_id
-                    else None,
+                    (
+                        by_id[status[q.id].route_id].file
+                        if status[q.id].route_id
+                        else None
+                    ),
                 )
                 for q in requests
             ),
@@ -595,5 +599,116 @@ class NestWorkspaceTests(unittest.TestCase):
                     "apps/orders/src/orders.controller.ts",
                 ),
                 ("apps/orders/src/self.client.ts", None),
+            ],
+        )
+
+
+MIDDLEWARE_FILES = {
+    "package.json": "{}",
+    "src/main.ts": """
+import { NestFactory } from '@nestjs/core';
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  app.setGlobalPrefix('api');
+}
+""",
+    "src/cats.controller.ts": """
+import { Controller, Get, Post } from '@nestjs/common';
+
+@Controller('cats')
+export class CatsController {
+  @Get('public')
+  open() {}
+
+  @Post(':id/vote')
+  vote() {}
+}
+""",
+    "src/users.controller.ts": """
+import { Controller, Get, Put } from '@nestjs/common';
+
+@Controller('user')
+export class UsersController {
+  @Get()
+  me() {}
+
+  @Put()
+  update() {}
+}
+""",
+    "src/app.module.ts": """
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
+import { AuthMiddleware } from './auth.middleware';
+import { logger } from './logger';
+import { CatsController } from './cats.controller';
+import { UsersController } from './users.controller';
+
+@Module({ controllers: [CatsController, UsersController] })
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer
+      .apply(AuthMiddleware)
+      .exclude({ path: 'cats/public', method: RequestMethod.GET })
+      .forRoutes(CatsController, { path: 'user', method: RequestMethod.PUT });
+    consumer.apply(logger).forRoutes('*');
+  }
+}
+
+// Another library's consumer of the same shape is not Nest's.
+export function wire(consumer: OtherConsumer) {
+  consumer.apply(AuthMiddleware).forRoutes('*');
+}
+""",
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class NestMiddlewareTests(unittest.TestCase):
+    """Middleware a Nest module applies with ``consumer.apply(...)
+    .forRoutes(...)`` runs before the routes it names: paths (with a
+    method, or every method), controllers and wildcards, less ``exclude``."""
+
+    def test_routes_take_the_middleware_applied_to_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write(root, MIDDLEWARE_FILES)
+            tool = ServiceContractTool(root)
+            # The names as written, before an index resolves them (this
+            # test runs without one).
+            with mock.patch.object(
+                service_contracts_tool,
+                "_indexed_handlers",
+                lambda routes, *args, **kwargs: routes,
+            ):
+                asyncio.run(tool.analyze("r"))
+            _, routes, _, _, _ = tool.last_facts
+        found = sorted(
+            (
+                " ".join(r.methods) + " " + r.path,
+                tuple((w[2], w[5], w[6]) for w in r.middleware_written),
+            )
+            for r in routes
+            if r.framework == "nestjs"
+        )
+        self.assertEqual(
+            found,
+            [
+                ("GET /api/cats/public", (("logger", "src/app.module.ts", "use"),)),
+                ("GET /api/user", (("logger", "src/app.module.ts", "use"),)),
+                (
+                    "POST /api/cats/{var}/vote",
+                    (
+                        ("AuthMiddleware", "src/app.module.ts", "use"),
+                        ("logger", "src/app.module.ts", "use"),
+                    ),
+                ),
+                (
+                    "PUT /api/user",
+                    (
+                        ("AuthMiddleware", "src/app.module.ts", "use"),
+                        ("logger", "src/app.module.ts", "use"),
+                    ),
+                ),
             ],
         )

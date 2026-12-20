@@ -4783,22 +4783,38 @@ def _indexed_handlers(routes, references, assigned=None, definitions=()):
     for d in definitions:
         if d.kind in ("Function", "Method"):
             functions[(d.file, d.line)].append(d.id)
+    # Each class's methods, by (class id, method name).
+    classes = {(d.file, d.symbol): d.id for d in definitions if d.kind == "Class"}
+    members = {
+        (classes[(d.file, owner)], member): d.id
+        for d in definitions
+        if d.kind == "Method"
+        for owner, _, member in [d.symbol.rpartition(".")]
+        if (d.file, owner) in classes
+    }
+    classes = set(classes.values())
 
     def declared(route, written):
         """(declaration id, None) the name resolves to, else (None, the one
         other file the index defines it in), else (None, None)."""
-        line, column, name, start, end = written
-        found = _declared(route, line, column, name)
+        line, column, name, start, end, *elsewhere = written
+        # A name written in another file than the route's (middleware a
+        # module applies to routes) is resolved where it is written; a
+        # class there runs the member given after the file.
+        file = elsewhere[0] if elsewhere else route.file
+        found = _declared(file, line, column, name)
+        if len(elsewhere) > 1 and found[0] in classes:
+            found = (members.get((found[0], elsewhere[1])), None)
         if found != (None, None) or assigned is None:
             return found
-        target = assigned.get(route.file, {}).get((start, end))
+        target = assigned.get(file, {}).get((start, end))
         if target is None:
             return None, None
         ids = functions.get(target, [])
         return (ids[0], None) if len(ids) == 1 else (None, target[0])
 
-    def _declared(route, line, column, name):
-        sites, seen = [(route.file, line, column)], set()
+    def _declared(file, line, column, name):
+        sites, seen = [(file, line, column)], set()
         # An index may define the name where it is exported rather than
         # declared (``module.exports = { create }``, ``export { create }``):
         # the name written there refers on to the declaration.
@@ -4819,7 +4835,7 @@ def _indexed_handlers(routes, references, assigned=None, definitions=()):
             if not reached:
                 break
             sites = reached
-        files = {site[0] for site in seen} - {route.file}
+        files = {site[0] for site in seen} - {file}
         return None, (files.pop() if len(files) == 1 else None)
 
     resolved = []
@@ -6965,12 +6981,14 @@ def _nest_applications(root, sources):
                 b"enableVersioning",
                 b"RouterModule",
                 b"controllers",
+                b"forRoutes",
             )
         ):
             continue
         package = _node_package(root, coverage.file)
         settings.setdefault(package, []).extend(
-            nest_settings(tree, content, coverage.language)
+            (kind, (coverage.file, *value)) if kind == "middleware" else (kind, value)
+            for kind, value in nest_settings(tree, content, coverage.language)
         )
     found = {}
     for package, facts in settings.items():
@@ -7021,6 +7039,9 @@ def _nest_applications(root, sources):
                 None
                 if any(e is None for e in exclusions)
                 else tuple(p for e in exclusions for p in e),
+                # (file, middleware, routes, excluded routes) of each
+                # module's forRoutes.
+                tuple(v for k, v in facts if k == "middleware"),
             )
     return found
 

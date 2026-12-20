@@ -4094,6 +4094,10 @@ def nest_settings(tree, content, language):
                     )
         elif name == "enableVersioning":
             found.append(_nest_versioning(folder, positional, content))
+        elif name == "forRoutes":
+            applied = _nest_middleware_use(folder, node, modules, content)
+            if applied is not None:
+                found.append(("middleware", applied))
         elif modules.get(owner) == "@nestjs/core.RouterModule":
             routes = (
                 _nest_router_routes(folder, positional[0], content, "")
@@ -4276,6 +4280,132 @@ def _nest_payloads(method, modules, content):
     return tuple(found)
 
 
+# A class Nest applies as middleware runs this method of it (NestMiddleware).
+_NEST_MIDDLEWARE_MEMBER = "use"
+
+
+def _nest_targets(folder, nodes, content):
+    """(path template, methods or None for every method) or ("controller",
+    class name) of each route a ``forRoutes`` or ``exclude`` argument
+    names: a path string, a ``{path, method}`` object (``RequestMethod.X``,
+    ``ALL`` for every method) or a controller class; None when one is
+    none of those."""
+    found = []
+    for node in nodes:
+        if node.type == "identifier":
+            found.append(("controller", text(node, content)))
+            continue
+        method = None
+        if node.type == "object":
+            options = _js_object(node, content)
+            if "path" not in options:
+                return None
+            path = folder.evaluate(options["path"])
+            given = options.get("method")
+            if given is not None:
+                if given.type != "member_expression":
+                    return None
+                verb = text(given.child_by_field_name("property"), content).upper()
+                method = None if verb == "ALL" else verb
+        else:
+            path = folder.evaluate(node)
+        if PLACEHOLDER in path:
+            return None
+        found.append((_nest_path(join_paths(path)), method))
+    return found
+
+
+def _nest_middleware_use(folder, node, modules, content):
+    """(middleware written names, routes, excluded routes) of a Nest
+    module's ``consumer.apply(m...).exclude(r...).forRoutes(r...)`` on the
+    ``MiddlewareConsumer`` from @nestjs/common its ``configure`` method
+    takes (the parameter's declared type); routes as ``_nest_targets``.
+    None for another receiver or arguments it cannot read."""
+    applied = excluded = None
+    targets = node.child_by_field_name("arguments")
+    current = node.child_by_field_name("function").child_by_field_name("object")
+    while current is not None and current.type == "call_expression":
+        function = current.child_by_field_name("function")
+        if function is None or function.type != "member_expression":
+            return None
+        arguments = current.child_by_field_name("arguments")
+        given = (
+            []
+            if arguments is None
+            else [c for c in arguments.named_children if c.type != "comment"]
+        )
+        step = text(function.child_by_field_name("property"), content)
+        if step == "apply":
+            applied = given
+        elif step == "exclude":
+            excluded = given
+        else:
+            return None
+        current = function.child_by_field_name("object")
+    if applied is None or current is None or current.type != "identifier":
+        return None
+    receiver = text(current, content)
+    scope = node.parent
+    while scope is not None and scope.type not in (
+        "method_definition",
+        "function_declaration",
+        "function_expression",
+        "arrow_function",
+    ):
+        scope = scope.parent
+    parameters = None if scope is None else scope.child_by_field_name("parameters")
+    typed = None
+    for parameter in [] if parameters is None else parameters.named_children:
+        pattern = parameter.child_by_field_name("pattern")
+        if pattern is not None and text(pattern, content) == receiver:
+            annotation = parameter.child_by_field_name("type")
+            typed = (
+                None
+                if annotation is None
+                else text(annotation, content).lstrip(":").strip()
+            )
+    if modules.get(typed) != f"{_NEST}.MiddlewareConsumer":
+        return None
+    named = [] if targets is None else targets.named_children
+    routes = _nest_targets(folder, [c for c in named if c.type != "comment"], content)
+    skipped = _nest_targets(folder, excluded or [], content)
+    written = [written_name(m, content, called=True) for m in applied]
+    if routes is None or skipped is None or None in written:
+        return None
+    return tuple(written), tuple(routes), tuple(skipped)
+
+
+def _nest_pattern_part(part):
+    """The regular expression of a piece of a route template: ``{var}`` one
+    segment, ``{*rest}`` or ``*`` anything, other text itself."""
+    if part.startswith("{*") or part == "*":
+        return ".*"
+    if part.startswith("{"):
+        return "[^/]+"
+    return re.escape(part)
+
+
+def _nest_route_matches(targets, path, method, controller):
+    """Whether a route (its path without the global prefix, its method and
+    its controller class) is one of ``targets`` (``_nest_targets``). A
+    target path matches as Nest's router does: ``{var}`` one segment,
+    ``*`` anything."""
+    for target in targets:
+        if target[0] == "controller":
+            if target[1] == controller:
+                return True
+            continue
+        pattern, verb = target
+        if verb is not None and method not in (verb, ANY_METHOD):
+            continue
+        expression = "".join(
+            map(_nest_pattern_part, re.split(r"(\{[^}]*\}|\*)", pattern))
+        )
+        if re.fullmatch(expression, path) or re.fullmatch(expression, path + "/"):
+            return True
+    return False
+
+
 def extract_nest(context, modules, nest):
     """Routes of NestJS controllers: a class decorated ``@Controller(path)``
     whose methods carry ``@Get(path)`` and the like, all from
@@ -4289,6 +4419,9 @@ def extract_nest(context, modules, nest):
     # Paths the global prefix leaves out (setGlobalPrefix's exclude); None
     # when they are not read, and then every route takes the prefix.
     excluded = rest[0] if rest else ()
+    # Middleware the application's modules apply to routes (forRoutes),
+    # with the file each is written in.
+    applied = rest[1] if len(rest) > 1 else ()
     for node in _walk(context.root):
         if node.type != "class_declaration":
             continue
@@ -4397,6 +4530,23 @@ def extract_nest(context, modules, nest):
                                 )
                                 if PLACEHOLDER in base or PLACEHOLDER in path:
                                     full = PLACEHOLDER
+                                middleware = [
+                                    (*m, file, _NEST_MIDDLEWARE_MEMBER)
+                                    for file, written, routes, skipped in applied
+                                    if _nest_route_matches(
+                                        routes,
+                                        unprefixed,
+                                        _NEST_VERBS[name],
+                                        class_name,
+                                    )
+                                    and not _nest_route_matches(
+                                        skipped,
+                                        unprefixed,
+                                        _NEST_VERBS[name],
+                                        class_name,
+                                    )
+                                    for m in written
+                                ]
                                 context.route(
                                     item,
                                     [_NEST_VERBS[name]],
@@ -4404,6 +4554,7 @@ def extract_nest(context, modules, nest):
                                     "nestjs",
                                     handler,
                                     payloads=payloads,
+                                    middleware=middleware,
                                 )
 
 

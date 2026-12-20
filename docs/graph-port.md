@@ -1495,7 +1495,7 @@ the chat model. The port answers from stored edges only:
   written before the route (or before the group made from it), and the
   middleware arguments of the groups it is made under (`Group(prefix,
   mw...)`, chi's `With`); Express routes take the route's own middleware
-  arguments and the router's `use` calls written before it. A JavaScript
+  arguments and the router's `use` calls written before it; NestJS routes take the middleware a module applies with `consumer.apply(m...).exclude(...).forRoutes(...)` on the `MiddlewareConsumer` from @nestjs/common its `configure` takes: routes named by path (with a `RequestMethod`, or every method; `*` and `:param` as Nest's router matches them, without the global prefix) or by controller class, less the excluded ones, the middleware resolved where the module writes it (a class runs its `use`). On nestjs-realworld 13 of its 21 routes carry `AuthMiddleware.use`, exactly the ones its modules list, and the same holds on MikroORM's rewrite of that app. A JavaScript
   route's handler or middleware written as a name its file does not
   declare (an imported controller's `users.create`, an imported `auth`
   check) is the declaration the SCIP index resolves that reference to,
