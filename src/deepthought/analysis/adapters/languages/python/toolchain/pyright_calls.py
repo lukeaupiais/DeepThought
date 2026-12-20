@@ -12,11 +12,11 @@ never a silent fallback.
 
 import json
 import os
-from pathlib import Path
 import queue
 import shutil
 import subprocess
 import threading
+from pathlib import Path
 from urllib.parse import unquote
 
 PYRIGHT_NAME = "pyright"
@@ -63,12 +63,16 @@ class PyrightDefinitions:
     """A pyright language server over ``root``: ``definitions(file, line,
     column)`` gives where pyright says the name at that position is defined.
     Positions are 1-based lines and UTF-16 columns, as LSP counts them.
-    Use as a context manager; the server stops on exit."""
+    ``settings`` ({section: value}) answers the server's configuration
+    requests (``{"python.analysis": {"extraPaths": [...]}}``), so it reads
+    packages installed outside the workspace. Use as a context manager; the
+    server stops on exit."""
 
     tool = PYRIGHT_TOOL
 
-    def __init__(self, root, server=None):
+    def __init__(self, root, server=None, settings=None):
         self.root = Path(root).resolve()
+        self.settings = dict(settings or {})
         self.server = Path(server) if server is not None else locate_pyright()
         self._process = None
         self._messages = None
@@ -101,7 +105,10 @@ class PyrightDefinitions:
                 "processId": os.getpid(),
                 "rootUri": uri,
                 "workspaceFolders": [{"uri": uri, "name": self.root.name}],
-                "capabilities": {"general": {"positionEncodings": ["utf-16"]}},
+                "capabilities": {
+                    "general": {"positionEncodings": ["utf-16"]},
+                    "workspace": {"configuration": bool(self.settings)},
+                },
             },
         )
         self._send({"method": "initialized", "params": {}})
@@ -127,6 +134,39 @@ class PyrightDefinitions:
         )
         return self._places(found)
 
+    def open_text(self, file, text):
+        """Read ``file`` as ``text`` rather than its bytes on disk (before any
+        question about it)."""
+        self._opened.add(file)
+        self._send(
+            {
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": (self.root / file).as_uri(),
+                        "languageId": "python",
+                        "version": 1,
+                        "text": text,
+                    }
+                },
+            }
+        )
+
+    def definition_paths(self, file, line, column):
+        """(absolute path, line, UTF-16 column) of each definition pyright
+        gives, inside the workspace or not."""
+        found = self._request(
+            "textDocument/definition", self._position(file, line, column)
+        )
+        return [
+            (
+                unquote(item["uri"].removeprefix("file://")),
+                item["range"]["start"]["line"] + 1,
+                item["range"]["start"]["character"],
+            )
+            for item in found or ()
+        ]
+
     def ask_ahead(self, positions):
         """Ask for the definitions at every (file, line, column) of
         ``positions`` at once, without waiting for each answer before the
@@ -149,7 +189,7 @@ class PyrightDefinitions:
             while waiting:
                 message = self._read()
                 if "method" in message and "id" in message:
-                    self._send({"id": message["id"], "result": None})
+                    self._answer(message)
                 elif message.get("id") in waiting:
                     position = waiting.pop(message["id"])
                     if "error" in message:
@@ -158,6 +198,18 @@ class PyrightDefinitions:
                             f"{message['error']}"
                         )
                     self._answers[position] = self._places(message.get("result"))
+
+    def _answer(self, message):
+        """Answer a request from the server: its configuration from
+        ``settings``; anything else (progress) empty, which leaves pyright's
+        defaults."""
+        result = None
+        if message["method"] == "workspace/configuration":
+            result = [
+                self.settings.get(item.get("section"))
+                for item in message.get("params", {}).get("items", ())
+            ]
+        self._send({"id": message["id"], "result": result})
 
     def _position(self, file, line, column):
         """The definition request's parameters, the file opened first."""
@@ -222,9 +274,7 @@ class PyrightDefinitions:
         while True:
             message = self._read()
             if "method" in message and "id" in message:
-                # A request from the server (configuration, progress): an
-                # empty answer leaves pyright's defaults.
-                self._send({"id": message["id"], "result": None})
+                self._answer(message)
             elif message.get("id") == ident:
                 if "error" in message:
                     raise PyrightUnavailable(

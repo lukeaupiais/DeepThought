@@ -3833,6 +3833,44 @@ at run time (a name built from a request, data from an interface parameter
 no caller fixes), templates parsed from strings, and renderers a framework
 runs in its own code (gin's `HTML`, echo's `Renderer`) are not followed.
 
+### Jinja templates
+
+Python code renders Jinja templates the same way, and their reads are linked
+the same way, through the type checker rather than by name
+(`src/deepthought/analysis/adapters/languages/python/toolchain/templates.py`).
+A render call is a call of Flask's `render_template` or `stream_template` or
+of Starlette's (and so FastAPI's) `Jinja2Templates.TemplateResponse`, as
+pyright resolves the callee (when the library is not installed, a file
+importing it). Its template name must be a constant: the template is the
+project's file (`.html`, `.htm`, `.jinja`, `.jinja2`, `.j2`, `.xml`, parsed
+by Jinja 3.1.6) whose path ends with the name, nearest the calling file and
+then the fewest folders deep. Its context is the call's keywords, or a dict
+built in place, held by a local (with the keys set on it later), or returned
+by a function of the project (each `return` of one, a few calls deep).
+
+The template's syntax tree is then written back as Python that pyright reads
+in place of the code (an edited copy handed to the language server, never
+written to disk): before the statement holding the context, each key becomes
+a variable assigned the key's own expression, and each expression of the
+template becomes the Python it stands for: attribute and constant-key reads,
+calls, `first`/`last`/`default`, `for` (its names bound to the loop),
+`with` and `set`; included and extended templates are read with the same
+context. Pyright's definition of each attribute is the field or method read.
+The project's declared packages are installed for pyright as they are for
+scip-python, so a value coming from a library (a SQLAlchemy query) has its
+type. Reads and runs land as for Go (`jinja.template-read`,
+`jinja.template-run`): the template File `READS_FIELD` each field and
+`CALLS` each method, and the function holding the render call `CALLS` every
+template file it enters.
+
+On a FastAPI to-do app (SQLAlchemy models, contexts held by locals) its
+three templates read 5 fields and six render calls link their pages; on
+AutomationPanda/bulldoggy-reminders-app (pydantic models, contexts built by
+helper functions, HTMX partials included in pages) 29 reads bind (2 do not:
+library members) and 14 render calls link their templates. A name or
+context computed at run time, macros' arguments, Django templates and
+renderers called through the project's own wrappers are not followed.
+
 ### pytest fixtures
 
 pytest hands a test the fixtures its parameters name, so the test depends on
