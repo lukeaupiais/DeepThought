@@ -5989,6 +5989,20 @@ def _places(
     on}, said on the place's paste line. ``wrapped``: see ``_wrappers``."""
     wrapped = wrapped or {}
     entry_of = {node: (kind, label) for kind, label, node in entries}
+    exercising = []
+
+    def exercises(node):
+        """Whether a test reaches the subject itself: it calls or passes
+        the subject, or requests a contract the subject serves."""
+        hop = parent.get(node)
+        if hop is None:
+            return False
+        if depth.get(hop[0]) == 0:
+            return True
+        if (nodes.get(hop[0]) or {}).get("contract"):
+            up = parent.get(hop[0])
+            return up is not None and depth.get(up[0]) == 0
+        return False
 
     def direct(node):
         return depth.get(node) == 0 or bool(nodes[node].get("contract"))
@@ -6179,15 +6193,32 @@ def _places(
         )
         if (entry and entry[0] == "test") or _is_test(file):
             tests.append(place)
+            if exercises(node):
+                exercising.append(place)
         elif not direct(hop[0]) and _is_noise(info):
             noise.append(place)
         else:
             places.append(place)
     subject_words = _subject_words(root)
     if group == "tests":
+        # Tests that call it, request its route or pass it on themselves
+        # come first: they exercise it. The rest reach it through other
+        # code (a shared helper, data both touch) and are counted after.
+        direct = [p for p in tests if any(p is q for q in exercising)]
+        further = [p for p in tests if not any(p is q for q in exercising)]
+        says = f"{fmt.counted(tests, unit='test')} reach {subject_words}"
+        if further and direct:
+            says += (
+                f": {len(direct)} call it, pass it or request its route "
+                f"themselves; {len(further)} more only through other code, "
+                "listed after"
+            )
         return {
-            "says": f"{fmt.counted(tests, unit='test')} reach {subject_words}.",
-            "tests": _cap_lines([p.line_text() for p in sorted(tests, key=_order)]),
+            "says": says + ".",
+            "tests": _cap_lines(
+                [p.line_text() for p in sorted(direct, key=_order)]
+                + [p.line_text() for p in sorted(further, key=_order)]
+            ),
         }
     if group == "mocks":
         return {
