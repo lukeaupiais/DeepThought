@@ -1753,6 +1753,7 @@ class TreeSitterTool(AnalysisTool):
         skip_patterns=None,
         previous=None,
         scip_indexes=None,
+        packages_directory=None,
     ):
         """Analyze the workspace; ``previous`` is an earlier AnalysisResult.
 
@@ -1764,11 +1765,14 @@ class TreeSitterTool(AnalysisTool):
         report is kept on ``last_scip_report``. ``scip_indexes`` instead passes
         indexes a caller already ran: pairs of an ingested index (with the
         workspace's file paths) and the digest of its receipt.
+        ``packages_directory`` is where the run installs the workspace's
+        packages (the indexers' install), handed to the template readers.
 
         Unchanged files reuse ``previous`` facts (see analyze_repository); the
         output equals a full run. The analysis and reuse counts are kept on
         ``last_analysis`` and ``last_reuse``, outside the published metadata.
         """
+        self._packages_directory = packages_directory
         try:
             return await self._analyze(
                 repo_url,
@@ -2684,7 +2688,12 @@ class TreeSitterTool(AnalysisTool):
         # off the data it hands them (each language plugin's readers).
         template_reads, template_runs, template_unbound = [], [], 0
         for read_templates in template_readers():
-            reads, runs, unbound = read_templates(self.repo_path, result, fields)
+            reads, runs, unbound = read_templates(
+                self.repo_path,
+                result,
+                fields,
+                packages_directory=getattr(self, "_packages_directory", None),
+            )
             template_reads.extend(reads)
             template_runs.extend(runs)
             template_unbound += unbound

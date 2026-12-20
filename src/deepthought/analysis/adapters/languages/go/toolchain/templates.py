@@ -125,7 +125,7 @@ def executions(facts, result):
     return sorted(found, key=lambda e: (e.caller, e.line, e.column, e.file)), unbound
 
 
-def read(root, result, fields):
+def read(root, result, fields, packages_directory=None):
     """The template files the Go code of ``result`` runs and the members
     they read, bound to ``fields`` and ``result``'s definitions (the
     tree-sitter tool's ``TEMPLATE_READS``): (reads, runs, unbound)."""

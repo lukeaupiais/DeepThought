@@ -626,7 +626,7 @@ def _written(module, insertions):
     return "\n".join(out), at
 
 
-def read(root, result, fields, settings=None, server=None):
+def read(root, result, fields, settings=None, server=None, packages_directory=None):
     """The Jinja templates the Python code of ``result`` renders and the
     members they read, bound to ``fields`` and ``result``'s definitions (the
     tree-sitter tool's ``TEMPLATE_READS``): (reads, runs, unbound)."""

@@ -12,7 +12,8 @@ the plugin's languages. A field of those languages outside both sets has
 every write named in the index, and the tool marks it ``writes_complete``;
 a field of a language with no such function is never marked.
 
-``TEMPLATE_READS``: a function ``read(root, result, fields)`` giving the
+``TEMPLATE_READS``: a function ``read(root, result, fields,
+packages_directory=None)`` giving the
 template files the repository's code runs and what they read, as the
 plugin's language and template engine decide them: ``(reads, runs,
 unbound)``. ``reads`` are objects with ``file``, ``line`` and ``column``
@@ -26,6 +27,9 @@ both carry the ``rule`` (an EvidenceRule) their edge is marked with.
 one declaration of the graph. The tool adds a File node for each template
 file no language tool reads, a READS_FIELD (field) or CALLS (method) edge
 for each read and a CALLS edge from each caller to the template file.
+``packages_directory``, when the run installs the workspace's packages, is
+the directory the indexers installed them into (``prepare_once`` of the
+language plugin reads it).
 """
 
 from deepthought.core.plugins import plugin_registry
