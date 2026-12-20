@@ -4837,6 +4837,12 @@ async def _walk(
         )
         if left_out:
             answer["left_out"] = left_out
+        if group is None and root.get("contract") and " reaches 0 places" in answer.get(
+            "says", ""
+        ):
+            served = await _served_by_line(tx, seeds, root, subject)
+            if served:
+                answer["served_by"] = served
         if group is None:
             shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
             if shared:
@@ -5846,6 +5852,34 @@ _ENTRY_IS = {
     "uncalled": "nothing in the graph calls it",
 }
 _BEHIND_LISTED = 15
+
+
+_HANDLERS_OF = (
+    "UNWIND $ids AS i MATCH (c) WHERE elementId(c) = i "
+    "MATCH (h)-[:HANDLES|CONSUMES]->(c) "
+    "RETURN DISTINCT coalesce(h.qualified_name, h.name, h.path) AS name, "
+    "coalesce(h.file_path, h.path) AS file, h.start_line AS line"
+)
+
+
+async def _served_by_line(tx, seeds, root, subject):
+    """For an entry point nothing in the repository calls: the code that
+    serves it, and how to ask what that code reaches."""
+    rows = await _rows(tx, _HANDLERS_OF, ids=sorted(seeds))
+    if not rows:
+        return None
+    named = [
+        f"{fmt.short_name(r['name']) or r['name']} ({r['file']}"
+        + (f":{r['line']}" if r["line"] else "")
+        + ")"
+        for r in rows[:3]
+    ]
+    first = fmt.short_name(rows[0]["name"]) or rows[0]["name"]
+    return (
+        f"{_subject_words(root)} is served by {', '.join(named)}. Nothing in "
+        "the repository calls it, so whoever calls it is outside. What the "
+        f"code serving it reaches: getBlastRadius(subject={first!r})"
+    )
 
 
 def _subject_words(root):

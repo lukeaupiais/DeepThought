@@ -5642,6 +5642,11 @@ async def _boundary_names(record):
         head = line.split(":", 1)[0].strip()
         if len(names) > 1:
             out.setdefault(head.lower(), names)
+        # An entry point the line prints answers it by its route.
+        for route in re.findall(
+            r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /[^\s,;)]*", line
+        ):
+            out.setdefault(route.lower(), [route])
     # The entry points NO STEP ON THE WAY names, and the code under them.
     printed = set()
     await rounds.goal_check(
@@ -7162,6 +7167,23 @@ async def _edit_plan(
                 anchors.extend(a for a in (same or hit) if a not in anchors)
             else:
                 unknown.append(spec)
+        # An entry point a reply printed (a RECHECK group, a place's route)
+        # names the reached places under it.
+        routes = [
+            u
+            for u in unknown
+            if re.fullmatch(r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*", str(u))
+        ]
+        if routes:
+            nodes = {
+                a: r["node"] for a, r in before.items() if isinstance(r.get("node"), str)
+            }
+            serving = await rounds.entries(record["service"], sorted(set(nodes.values())))
+            for route in routes:
+                hit = [a for a, n in nodes.items() if route in (serving.get(n) or ())]
+                if hit:
+                    unknown.remove(route)
+                    anchors.extend(a for a in hit if a not in anchors)
         # A name a DECIDE line is about (stored data, a served contract, a
         # stored type) is answered by that name: the line asks about it,
         # not about a place the steps reach.
