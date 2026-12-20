@@ -1671,6 +1671,18 @@ SEQUELIZE_TABLE_RULE = register_rule(
         "tableName option.",
     )
 )
+SEQUELIZE_INCLUDE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.sequelize-include",
+        "pattern_matched",
+        "A reading static call linked by sequelize-call (findAll, findOne, "
+        "...) whose options' include names a model (written as the model, "
+        "{ model }, or an array of them, nested includes too) also reads "
+        "that model's table, as Sequelize documents; the model name is "
+        "resolved as the call's own receiver is. Includes by association "
+        "name are not read.",
+    )
+)
 SEQUELIZE_DEFAULT_RULE = register_rule(
     EvidenceRule(
         "data-contracts.sequelize-default-table-name",
@@ -6679,6 +6691,24 @@ class DataContractTool(AnalysisTool):
                 continue
             sequelize_counts["linked"] += 1
             source = code(use.file, use.caller_id)
+            for path, name in use.includes:
+                included = _nearest(sequelize_targets.get(name, set()), scope(use.file))
+                if len(included) != 1:
+                    continue
+                sequelize_counts["includes"] = sequelize_counts.get("includes", 0) + 1
+                link(
+                    "READS",
+                    source,
+                    next(iter(included)),
+                    SEQUELIZE_INCLUDE_RULE,
+                    {
+                        "model": use.model,
+                        "line": use.line,
+                        "column": use.column,
+                        "relation": ".".join(path),
+                        "loaded_with": next(iter(targets)),
+                    },
+                )
             for kind, used in (("READS", use.reads), ("WRITES", use.writes)):
                 if used:
                     link(
