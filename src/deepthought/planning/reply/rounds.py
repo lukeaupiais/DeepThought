@@ -43,6 +43,9 @@ _USERS = (
     "RETURN u, type(r) AS rel "
     "UNION MATCH (s)-[:HAS_COLUMN|CONTAINS]->(m)"
     "<-[r:READS|WRITES|READS_COLUMN|WRITES_COLUMN|READS_FIELD|WRITES_FIELD|CALLS]-(u) "
+    "RETURN u, type(r) AS rel "
+    # A type stored in a table: code reading or writing the table uses it.
+    "UNION MATCH (s)-[:MAPS_TO]->(:DbTable)<-[r:READS|WRITES]-(u) "
     "RETURN u, type(r) AS rel } "
     "WITH u, rel WHERE u.kind IN $kinds AND u.file_path IS NOT NULL "
     "RETURN DISTINCT elementId(u) AS id, u.name AS name, u.file_path AS file, "
