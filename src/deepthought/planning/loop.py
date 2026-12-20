@@ -848,6 +848,41 @@ def _statement_words(x):
     return words
 
 
+_TYPE_LABELS = ("Class", "Struct", "Interface", "TypeAlias", "Type", "Enum")
+
+
+async def _callable_uses(plan, uses):
+    """Of a step's ``uses``, the names that are not types: code, data or
+    contracts the new code calls or reads. A name the graph does not hold
+    is kept (the plan may add it)."""
+    out = []
+    for name in uses:
+        _, found = await ov.lookup(
+            plan["service"], str(name), plan["repo_url"], plan["snapshot_id"]
+        )
+        if found:
+            rows = await _read(
+                plan["service"],
+                _ONLY_TYPES,
+                ids=sorted(found),
+                labels=list(_TYPE_LABELS),
+                name=str(name),
+            )
+            if rows and rows[0]["types"]:
+                continue
+        out.append(name)
+    return out
+
+
+_ONLY_TYPES = (
+    "UNWIND $ids AS i MATCH (n) WHERE elementId(n) = i "
+    "AND any(l IN labels(n) WHERE l IN $labels) AND NOT n:DbTable "
+    "AND (n.name = $name OR n.name ENDS WITH '.' + $name "
+    "OR n.qualified_name = $name) "
+    "RETURN count(n) AS types"
+)
+
+
 async def _refresh_stated(plan):
     """The places the plan's statements reach (``plan_statements``), read
     again only when the statements, their steps or the snapshot change.
@@ -875,8 +910,11 @@ async def _refresh_stated(plan):
         # New behaviour or new code that uses existing code: the code that
         # already uses it is where the same thing is done today. A design
         # that adds its own way must say what happens to the old one.
-        if c.get("uses"):
-            said.append({"kind": "peers", "of": sorted(c["uses"])})
+        # A type the new code only holds or passes (a field of that type)
+        # is not something it calls: the type's users do other jobs.
+        called = await _callable_uses(plan, c.get("uses") or ())
+        if called:
+            said.append({"kind": "peers", "of": sorted(called)})
         for x in said:
             if x["kind"] in st.REACHING:
                 wanted.append((c["id"], x, sorted(state.get("seeds") or ())))
@@ -5762,6 +5800,59 @@ def _new_member_steps(c, edit, answer):
     return out
 
 
+# Declarations a bare name names, and for each interface method among
+# them the implementations it dispatches to.
+_SAME_NAMED = (
+    "MATCH (m {repo_url: $repo, snapshot_id: $snapshot}) "
+    "WHERE (m.name = $name OR m.name ENDS WITH $dotted) "
+    "AND (m:Function OR m:Method OR m:Field) "
+    "OPTIONAL MATCH (m)-[:DISPATCHES_TO]->(i) "
+    "RETURN elementId(m) AS id, m.name AS qname, m.file_path AS file, "
+    "m.start_line AS line, collect(DISTINCT elementId(i)) AS impls"
+)
+
+
+async def _per_implementation(record, edit):
+    """A step on a bare name that names one interface method and the
+    implementations it dispatches to (and nothing else) becomes one step
+    per implementation, plus the interface itself when its header
+    changes: the agent means them all."""
+    target = str(edit.get("target") or "")
+    if (
+        edit.get("op") not in ("change_behaviour", "change_signature")
+        or not target
+        or re.search(r"[./:\s]", target)
+    ):
+        return [edit]
+    rows = await rounds._read(
+        record["service"],
+        _SAME_NAMED,
+        repo=record["repo_url"],
+        snapshot=record["snapshot_id"],
+        name=target,
+        dotted="." + target,
+    )
+    impls = {i for r in rows for i in r["impls"]}
+    heads = {r["qname"] for r in rows if r["impls"]}
+    if len(impls) < 2 or not all(
+        r["id"] in impls or r["qname"] in heads for r in rows
+    ):
+        return [edit]
+    keep = [r for r in rows if r["id"] in impls]
+    if edit.get("op") == "change_signature":
+        keep += [r for r in rows if r["qname"] in heads and r["file"]][:1]
+    out = []
+    for r in sorted(keep, key=lambda r: (r["file"] or "", r["line"] or 0)):
+        unique = sum(1 for o in rows if o["qname"] == r["qname"]) == 1
+        out.append(
+            {**edit, "target": r["qname"] if unique else f"{r['file']}:{r['line']}"}
+        )
+    # The step's replaces applies once.
+    for extra in out[1:]:
+        extra.pop("replaces", None)
+    return out
+
+
 _FILE_THERE = (
     "MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot}) "
     "WHERE f.path = $path OR f.path ENDS WITH '/' + $path "
@@ -6827,6 +6918,7 @@ async def _edit_plan(
         # The steps each given step became (by the given step's identity).
         made = {}
         earlier = _changes(record)
+        given = [g for edit in given for g in await _per_implementation(record, edit)]
         for edit in given:
             c = ov.normal(edit)
             c.pop("replaces", None)
