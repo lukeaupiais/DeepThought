@@ -1430,6 +1430,21 @@ async def render(
             return
         out.extend(["", title])
         items = sorted(items, key=lambda x: (x[0].file, x[0].line or 0))
+        # Places asked as one group (one answer for all) are one line.
+        by_group = {}
+        for item in items:
+            if item[3].get("tier") == "grouped" and item[3].get("group"):
+                by_group.setdefault(item[3]["group"], []).append(item)
+        folded = {g: xs for g, xs in by_group.items() if len(xs) > 2}
+        for group, xs in folded.items():
+            names = sorted({fmt.short_name(p.name) or p.name for p, *_ in xs})
+            out.append(
+                f"  [{group}] {len(xs)} places, one answer: "
+                + ", ".join(names[:5])
+                + (f" +{len(names) - 5}" if len(names) > 5 else "")
+                + f": {_short_why(xs[0][1])}"
+            )
+        items = [x for x in items if x[3].get("group") not in folded or x[3].get("tier") != "grouped"]
         for place, why, node, row in items[:most]:
             tag = (
                 "  (counted as changing: a suggested edit, no step needed)"
@@ -1531,7 +1546,11 @@ async def render(
             reason = (made.get("reason") or "")[:100]
             out.append(
                 f"  {name}: "
-                + ("no change needed" if made["verdict"] == "not_same" else made["verdict"])
+                + (
+                    "no change needed"
+                    if made["verdict"] == "not_same" or made.get("no_change")
+                    else made["verdict"]
+                )
                 + (f" ({reason})" if reason else "")
             )
         if len(shown) > 8:

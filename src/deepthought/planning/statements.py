@@ -419,9 +419,9 @@ def records(facts):
 def record_question(names):
     """What a step on a record without its members is asked."""
     return (
-        f"{', '.join(names)} hold(s) only members: say which, with "
-        "parts=[...] (a new one, e.g. parts=[\"newField?: string\"], "
-        "becomes a step adding it) or the whole new header in signature. "
+        f"{', '.join(names)} hold(s) only members: to add one, "
+        f"op=add, name=\"{names[0]}.newField: type\"; to change one, "
+        "parts=[...] naming it, or the whole new header in signature. "
         "Members kept, values they accept changed: failure or range."
     )
 
