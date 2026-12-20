@@ -8305,6 +8305,10 @@ class GormUse:
     # the value is a parameter: a helper saving whatever it is given, bound
     # at each call by the argument's type.
     parameter: tuple | None = None
+    # (association path, line, column) of each association the chain's
+    # Preload calls load (``("Orders", "Items")`` for ``"Orders.Items"``,
+    # ``("*",)`` for clause.Associations).
+    preloads: tuple = ()
 
 
 def _go_parameter_at(value, content):
@@ -8945,6 +8949,51 @@ def extract_gorm(tree, content, file, definitions, checked=None):
             return None, ()
         return " ".join([table, *joins]), tuple(models)
 
+    def chain_preloads(call):
+        """The associations the Preload calls of the whole chain ``call``
+        is in name (GORM loads each with the chain's rows)."""
+        top = call
+        while (
+            top.parent is not None
+            and top.parent.type == "selector_expression"
+            and top.parent.parent is not None
+            and top.parent.parent.type == "call_expression"
+        ):
+            top = top.parent.parent
+        found, node = [], top
+        while node is not None and node.type == "call_expression":
+            function = node.child_by_field_name("function")
+            if function is None or function.type != "selector_expression":
+                break
+            if _text(function.child_by_field_name("field"), content) == "Preload":
+                arguments = node.child_by_field_name("arguments")
+                first = (
+                    arguments.named_children[0]
+                    if arguments is not None and arguments.named_children
+                    else None
+                )
+                at = (
+                    (first.start_point.row + 1, first.start_point.column)
+                    if first is not None
+                    else None
+                )
+                if first is not None and first.type in (
+                    "interpreted_string_literal",
+                    "raw_string_literal",
+                ):
+                    text = _text(first, content)[1:-1]
+                    if text:
+                        found.append((tuple(text.split(".")), *at))
+                elif (
+                    first is not None
+                    and first.type == "selector_expression"
+                    and _text(first.child_by_field_name("field"), content)
+                    == "Associations"
+                ):
+                    found.append((("*",), *at))
+            node = function.child_by_field_name("operand")
+        return tuple(reversed(found))
+
     for call in _descendants(root, "call_expression"):
         function = call.child_by_field_name("function")
         if function is None or function.type != "selector_expression":
@@ -9058,6 +9107,7 @@ def extract_gorm(tree, content, file, definitions, checked=None):
                 table_models,
                 generic,
                 parameter,
+                chain_preloads(call) if reads else (),
             )
         )
     return models, uses, naming
