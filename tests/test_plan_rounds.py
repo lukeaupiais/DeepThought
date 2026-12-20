@@ -96,5 +96,18 @@ class OneInputQuestionTests(unittest.TestCase):
         self.assertEqual(lines, blocking[:1])
 
 
+class AlikeTests(unittest.TestCase):
+    def test_one_method_on_several_types_is_one_row(self):
+        users = [
+            {"id": "a", "name": "MySQL.Save", "file": "mysql.go", "line": 3},
+            {"id": "b", "name": "PG.Save", "file": "pg.go", "line": 4},
+            {"id": "c", "name": "Other.Load", "file": "o.go", "line": 5},
+        ]
+        rows = rounds._alike(users, {"a": ["POST /x"], "b": ["PUT /x"]})
+        self.assertEqual(rows[0]["name"], "Save x2 (MySQL, PG)")
+        self.assertEqual(rows[0]["serves"], ["POST /x", "PUT /x"])
+        self.assertEqual(rows[1]["name"], "Other.Load")
+
+
 if __name__ == "__main__":
     unittest.main()

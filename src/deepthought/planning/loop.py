@@ -701,6 +701,13 @@ async def _refresh_siblings(plan):
         [
             plan["snapshot_id"],
             *(",".join(sorted(x)) for x in (seeds, about, held, adds, shaped)),
+            ",".join(
+                sorted(
+                    n
+                    for n, made in rounds.boundary_decisions(plan).items()
+                    if made.get("verdict") == "not_same"
+                )
+            ),
         ]
     )
     if prior.get("key") == key:
@@ -755,7 +762,12 @@ async def _refresh_siblings(plan):
             pass
         found += pattern
     try:
-        found += await rounds.round_trips(plan["service"], shaped, set(seeds))
+        # A member that stays out of its table on purpose (the agent's
+        # answer to a "stored in" line) is never saved: no save drops it.
+        kept_out = await _tables_kept_out(plan)
+        found += await rounds.round_trips(
+            plan["service"], shaped, set(seeds), kept_out=kept_out
+        )
     except Exception:  # noqa: BLE001, S110 - an addition to the plan, never a failure
         pass
     seen = set()
@@ -5542,6 +5554,32 @@ def _recorded_line(names, verdict, covered_by, reason):
         + (f" by {covered_by}" if covered_by and verdict == "covered" else "")
         + (f" ({reason[:80]})" if reason else "")
     )
+
+
+async def _tables_kept_out(record):
+    """Tables the agent said a changed type's new member stays out of: a
+    ``not_same`` answer to a DECIDE line about stored data
+    (``X: stored in t``, or a table's own ``t: stored data changes``)."""
+    out_of = {
+        n
+        for n, made in rounds.boundary_decisions(record).items()
+        if made.get("verdict") == "not_same"
+    }
+    if not out_of:
+        return set()
+    tables = set()
+    for line in await rounds._boundaries(
+        record["service"], _step_nodes(record), _steps(record)
+    ):
+        head, _, rest = line.partition(":")
+        if not set(rounds.line_names(line)) & out_of:
+            continue
+        rest = rest.strip()
+        if rest.startswith("stored in "):
+            tables |= {t.strip() for t in rest[10:].split(";")[0].split(",")}
+        elif rest.startswith("stored data changes"):
+            tables.add(head.strip())
+    return tables
 
 
 async def _boundary_names(record):
