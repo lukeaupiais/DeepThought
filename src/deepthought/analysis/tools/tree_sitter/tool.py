@@ -68,7 +68,7 @@ from deepthought.analysis.tools.service_contracts.environment import environment
 from ..components.tool import environment_name
 from ..scip import imports as scip_imports
 from deepthought.analysis.adapters.languages.go import callgraph as go_callgraph
-from .contributions import unnamed_field_writes
+from .contributions import template_reads as template_readers, unnamed_field_writes
 from deepthought.analysis.engine.reuse.file_facts import (
     keep_fact,
     keep_file_facts,
@@ -1084,6 +1084,14 @@ SCIP_GO_IMPLEMENTATION_RULE = register_rule(
         "promoted methods included, has every interface method), or from a "
         "method to an interface method: the type IMPLEMENTS the interface, "
         "and the interface method DISPATCHES_TO the method.",
+    )
+)
+TEMPLATE_FILE_RULE = register_rule(
+    EvidenceRule(
+        "tree-sitter.repository-contains-template",
+        "resolved",
+        "The repository has this template file at this path, and the "
+        "repository's code executes it.",
     )
 )
 GO_TYPES_IMPLEMENTATION_RULE = register_rule(
@@ -2672,6 +2680,94 @@ class TreeSitterTool(AnalysisTool):
         # rule only for files it could not check, and for interfaces
         # declared inside a function (gofacts reads package-level types).
         typed = go_types_implements.collect(self.repo_path, result)
+        # Template files the code runs, and the fields and methods they read
+        # off the data it hands them (each language plugin's readers).
+        template_reads, template_runs, template_unbound = [], [], 0
+        for read_templates in template_readers():
+            reads, runs, unbound = read_templates(self.repo_path, result, fields)
+            template_reads.extend(reads)
+            template_runs.extend(runs)
+            template_unbound += unbound
+
+        def template_file(path):
+            """The File node of a template file the code runs, added when no
+            language tool reads it; None when it cannot be read."""
+            if path not in files:
+                try:
+                    digest = sha256((self.repo_path / path).read_bytes())
+                except OSError:
+                    return None
+                files[path] = f"{repo_url}::{path}::file"
+                nodes.append(
+                    NodeData(
+                        ["File"],
+                        {
+                            "qualified_name": files[path],
+                            "repo_url": repo_url,
+                            "path": path,
+                            "file_path": path,
+                            "name": path,
+                            "language": "template",
+                            "file_sha256": digest.hexdigest(),
+                        },
+                    )
+                )
+                relationships.append(
+                    RelationshipData(
+                        "CONTAINS",
+                        ["Repository"],
+                        {"qualified_name": repository_name, "repo_url": repo_url},
+                        ["File"],
+                        {"qualified_name": files[path], "repo_url": repo_url},
+                        _evidence(TEMPLATE_FILE_RULE),
+                    )
+                )
+            return files[path]
+
+        for run in template_runs:
+            template = template_file(run.file)
+            if template is None:
+                template_unbound += 1
+                continue
+            relationships.append(
+                RelationshipData(
+                    "CALLS",
+                    [kinds[run.caller], "Symbol"],
+                    {"qualified_name": qualified[run.caller], "repo_url": repo_url},
+                    ["File"],
+                    {"qualified_name": template, "repo_url": repo_url},
+                    {
+                        "line": run.line,
+                        "column": run.column,
+                        **_evidence(run.rule),
+                    },
+                )
+            )
+        for read in template_reads:
+            if template_file(read.file) is None:
+                template_unbound += 1
+                continue
+            if read.kind == "Field":
+                kind, target_labels = "READS_FIELD", ["Field", "Symbol"]
+                target = field_names[read.target]
+            else:
+                kind, target_labels = "CALLS", [kinds[read.target], "Symbol"]
+                target = qualified[read.target]
+            relationships.append(
+                RelationshipData(
+                    kind,
+                    ["File"],
+                    {"qualified_name": files[read.file], "repo_url": repo_url},
+                    target_labels,
+                    {"qualified_name": target, "repo_url": repo_url},
+                    {
+                        "file_path": read.file,
+                        "line": read.line,
+                        "column": read.column,
+                        **_evidence(read.rule),
+                    },
+                )
+            )
         declared = {d.id: d for d in result.definitions}
         implementations = [
             item
@@ -3074,6 +3170,11 @@ class TreeSitterTool(AnalysisTool):
                 "capabilities": artifact["capabilities"],
                 # Unlinked calls are stored as UnresolvedCall nodes.
                 "unresolved_call_sites": True,
+                # Members template files read, calls running a template
+                # file, and those found but tied to no declaration.
+                "template_reads": len(template_reads),
+                "template_runs": len(template_runs),
+                "template_unbound": template_unbound,
                 "source_facts_schema_version": result.schema_version,
                 "import_resolution": status_counts,
                 # Of those, the imports an index decided, by language.

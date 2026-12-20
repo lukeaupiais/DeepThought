@@ -11,6 +11,21 @@ not name at all. The tool calls it on the syntax tree of each source file in
 the plugin's languages. A field of those languages outside both sets has
 every write named in the index, and the tool marks it ``writes_complete``;
 a field of a language with no such function is never marked.
+
+``TEMPLATE_READS``: a function ``read(root, result, fields)`` giving the
+template files the repository's code runs and what they read, as the
+plugin's language and template engine decide them: ``(reads, runs,
+unbound)``. ``reads`` are objects with ``file``, ``line`` and ``column``
+(0-based) of the read in the template file, ``kind`` ("Field": ``target`` is
+the id of one of ``fields``, the SCIP field definitions; "Method": the id of
+a definition of ``result``) and ``target``; ``runs`` have ``caller`` (a
+function or method definition id of ``result``), the ``line`` and
+``column`` of the call running the template, and the template ``file``;
+both carry the ``rule`` (an EvidenceRule) their edge is marked with.
+``unbound`` counts the reads and runs the plugin found but could not tie to
+one declaration of the graph. The tool adds a File node for each template
+file no language tool reads, a READS_FIELD (field) or CALLS (method) edge
+for each read and a CALLS edge from each caller to the template file.
 """
 
 from deepthought.core.plugins import plugin_registry
@@ -24,3 +39,11 @@ def unnamed_field_writes():
     return tuple(
         (plugin_registry.plugins[c.plugin].languages, c.value) for c in contributions
     )
+
+
+TEMPLATE_READS = "tree_sitter.template_reads"
+
+
+def template_reads():
+    """The template readers, in the order plugins loaded."""
+    return tuple(c.value for c in plugin_registry.contributions(TEMPLATE_READS))

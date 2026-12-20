@@ -15,12 +15,16 @@ from deepthought.analysis.tools.refactor.contributions import (
     GENERATORS,
 )
 from deepthought.analysis.tools.service_contracts.contributions import WIRE_NAMES
-from deepthought.analysis.tools.tree_sitter.contributions import UNNAMED_FIELD_WRITES
+from deepthought.analysis.tools.tree_sitter.contributions import (
+    TEMPLATE_READS,
+    UNNAMED_FIELD_WRITES,
+)
 from deepthought.core.plugins import Plugin
 
 from .format import FORMATTER
 from .generate import GENERATOR
 from .refactor import ENGINE
+from .toolchain.templates import read as template_reads
 from .tree_sitter import scan as unnamed_field_writes
 from .wire import WIRE_NAMES as JSON_NAMES
 
@@ -31,6 +35,7 @@ def register(registry):
     registry.contribute(GENERATORS, GENERATOR)
     registry.contribute(WIRE_NAMES, JSON_NAMES)
     registry.contribute(UNNAMED_FIELD_WRITES, unnamed_field_writes)
+    registry.contribute(TEMPLATE_READS, template_reads)
 
 
 PLUGIN = Plugin(
@@ -43,6 +48,7 @@ PLUGIN = Plugin(
         "https://pkg.go.dev/cmd/gofmt",
         "https://pkg.go.dev/golang.org/x/tools/go/packages",
         "https://pkg.go.dev/encoding/json#Marshal",
+        "https://pkg.go.dev/text/template",
     ),
     register=register,
 )

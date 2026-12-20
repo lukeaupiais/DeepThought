@@ -3785,6 +3785,54 @@ so scip-go, skips; they are ordinary imports of the chi packages. Every other
 import in these corpora names the standard library or a third-party module
 (`outside_module`).
 
+### Go templates
+
+A page an `html/template` or `text/template` template renders reads the
+fields of the data the code hands it, and those reads are links like any
+code's (`src/deepthought/analysis/adapters/languages/go/toolchain/templates.py`,
+gofacts `template_read` and `template_execute`). gofacts follows each
+`Execute` and `ExecuteTemplate` call back to:
+
+- the template it runs: `ExecuteTemplate`'s constant name, or the root name a
+  `Template` gets from `New(name)` or its first parsed file, followed through
+  the module's own functions that pass the name on (a `Render(w, name,
+  data)` helper the handlers call) a few calls up;
+- the files the template was parsed from: `ParseFiles`, `ParseGlob` and
+  `ParseFS` patterns (matched on the file's last path segments), through
+  `template.Must`, chained `New`/`Delims`/`Funcs`, package variables, struct
+  fields and locals assigned once, and module functions returning a
+  template (their parameters bound to the call's arguments; when the
+  patterns are computed from them, the file names the call hands over name
+  the files). Constant `Delims` pairs are tried on every template file;
+- the data: the type of the argument, or, for a map literal of string keys
+  (in place or a local assigned one and filled with `m["k"] = v`), each
+  key's value type.
+
+The template's parse tree (`text/template/parse`) is then walked with that
+type as its dot: field and method chains, `with` and `range` (which change
+the dot, with their variables), `$` and declared variables, and each
+`{{template}}` it calls, with the dot it hands that template. Each member
+declared in the repository is reported with the file and line declaring it
+(promoted fields at their own struct). A template file the code runs becomes
+a File node (`language` `template`, `tree-sitter.repository-contains-template`),
+which reads each field (`READS_FIELD`) and calls each method (`CALLS`) at the
+line of the read (`gofacts.go-template-read`); the function or method holding
+the call that names the template (or hands an `Execute` its data, outermost
+through the module's functions) `CALLS` every template file the run enters
+(`gofacts.go-template-execute`). So a field's readers include the pages that
+show it, and their callers the handlers rendering them. Template file bytes
+are part of the gofacts run key.
+
+On go-shiori/shiori its three pages read 18 bookmark fields through a
+`$$`-delimited set parsed from an embedded file system and a render helper
+taking a `map[string]any`; on tailscale/golink seven pages built by a helper
+from their file names read 57 fields of their typed page data, each page
+through the base template it is rendered in. No field read was left unbound
+and no other link changed. A template whose name or data the code computes
+at run time (a name built from a request, data from an interface parameter
+no caller fixes), templates parsed from strings, and renderers a framework
+runs in its own code (gin's `HTML`, echo's `Renderer`) are not followed.
+
 ### pytest fixtures
 
 pytest hands a test the fixtures its parameters name, so the test depends on

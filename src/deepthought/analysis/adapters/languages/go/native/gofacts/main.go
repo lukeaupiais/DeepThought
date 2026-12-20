@@ -66,6 +66,13 @@
 //     function declared outside the standard library, with its type
 //     arguments and the declaration the place is written in (see
 //     instances).
+//   - "template_read": a field or method a template file reads off the
+//     data handed to Execute/ExecuteTemplate (File, Line, Column in the
+//     template; Type = owner, Value = member, Path = declaration).
+//   - "template_execute": a call running a template file (Path): the call
+//     naming the template (ExecuteTemplate) or handing it its data
+//     (Execute), outermost through the module's functions; the files of the
+//     templates the template calls are run there too.
 //   - "error": a package that did not type-check completely; its facts are
 //     still printed where go/types could type them.
 //
@@ -101,6 +108,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/template/parse"
 )
 
 type namedType struct {
@@ -2702,6 +2710,7 @@ func main() {
 			argumentTypes(c.files, c.info, emit, where, named, withMethods, seenArguments)
 		}
 	}
+	templateReads(units, root, emit, where, named)
 }
 
 // builderTableMethods are the query builder methods and package functions
@@ -10995,4 +11004,1027 @@ func fieldReads(fd *ast.FuncDecl, info *types.Info, objectRef func(types.Object)
 	if len(out.ReadFields) > 0 || len(out.Methods) > 0 {
 		emit(out)
 	}
+}
+
+// -- Go templates -------------------------------------------------------------
+
+// templateSuffixes are the file suffixes Go templates are kept under.
+var templateSuffixes = []string{".html", ".htm", ".tmpl", ".gohtml", ".tpl", ".gotmpl", ".gotxt"}
+
+// templateFile is one template file of the module, parsed with the
+// delimiters that read it.
+type templateFile struct {
+	rel   string
+	text  string
+	trees map[string]*parse.Tree
+}
+
+// templateSite is a call in the module's code: the call, its package's
+// type information and the function it is written in.
+type templateSite struct {
+	call *ast.CallExpr
+	info *types.Info
+	in   *types.Func
+}
+
+// templateData is what a template runs with: a type, and for a map
+// literal of string keys, the type of each key's value.
+type templateData struct {
+	t       types.Type
+	entries map[string]types.Type
+}
+
+// templateExecution is a template the module's code runs and the data it
+// runs it with: the template's name ("" for the root of its set) and the
+// files of the set it is looked up in (nil when not known: every file).
+type templateExecution struct {
+	name  string
+	files map[string]bool
+	data  templateData
+	// at is the call that names the template (ExecuteTemplate) or hands
+	// it its data (Execute), outermost through the module's functions.
+	at token.Pos
+}
+
+func isTemplateType(t types.Type) bool {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := t.(*types.Named)
+	if !ok || n.Obj().Pkg() == nil || n.Obj().Name() != "Template" {
+		return false
+	}
+	path := n.Obj().Pkg().Path()
+	return path == "html/template" || path == "text/template"
+}
+
+// templateMethod is the method of html/template's or text/template's
+// Template a call runs, or "".
+func templateMethod(call *ast.CallExpr, info *types.Info) string {
+	fn := calleeFunc(call, info)
+	if fn == nil {
+		return ""
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil || !isTemplateType(sig.Recv().Type()) {
+		return ""
+	}
+	return fn.Name()
+}
+
+// templateReads reports the struct fields the module's Go template files
+// read from the data the module's code executes them with.
+//
+// A template runs where code calls Execute or ExecuteTemplate on an
+// html/template or text/template Template. The template's name and its
+// data are the call's arguments, followed through the parameters of the
+// module's functions to what their callers pass (a helper such as
+// render(w, name, data)), a few calls up. The data's type is the
+// argument's type, or for a map literal with string keys (held in a local,
+// with its later m["key"] = v writes), each key's value type. The template
+// set is the one the receiver was parsed into (template.Must, New(name),
+// ParseFS, ParseFiles and ParseGlob with constant patterns, Delims), else
+// every template file of the module. Each file is parsed with Go's own
+// template parser (text/template/parse), with the delimiters the module's
+// Delims calls give or the default ones, whichever reads it. A field chain
+// (.A.B, $.A, $x.A) is resolved against the data's type with go/types,
+// through range, with and template calls, which set the dot.
+func templateReads(units []*checkedPackage, root string, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType) {
+	callers := map[string][]templateSite{}
+	bodies := map[string]*ast.FuncDecl{}
+	infos := map[string]*types.Info{}
+	assigned := map[string][]templateSite{}
+	var executions []templateSite
+	delims := [][2]string{{"{{", "}}"}}
+	seenDelims := map[[2]string]bool{{"{{", "}}"}: true}
+	for _, c := range units {
+		for _, file := range c.files {
+			for _, decl := range file.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				var in *types.Func
+				if ok {
+					in, _ = c.info.Defs[fd.Name].(*types.Func)
+					if in != nil {
+						bodies[objectKey(in)] = fd
+						infos[objectKey(in)] = c.info
+					}
+				}
+				ast.Inspect(decl, func(n ast.Node) bool {
+					switch n := n.(type) {
+					case *ast.CallExpr:
+						if fn := calleeFunc(n, c.info); fn != nil {
+							callers[objectKey(fn.Origin())] = append(callers[objectKey(fn.Origin())], templateSite{n, c.info, in})
+						}
+						switch templateMethod(n, c.info) {
+						case "Execute", "ExecuteTemplate":
+							executions = append(executions, templateSite{n, c.info, in})
+						case "Delims":
+							if len(n.Args) == 2 {
+								l, lok := constantString(n.Args[0], c.info)
+								r, rok := constantString(n.Args[1], c.info)
+								pair := [2]string{l, r}
+								if lok && rok && l != "" && r != "" && !seenDelims[pair] {
+									seenDelims[pair] = true
+									delims = append(delims, pair)
+								}
+							}
+						}
+					case *ast.AssignStmt:
+						for i, lhs := range n.Lhs {
+							key := templateKey(lhs, c.info)
+							if key == "" {
+								continue
+							}
+							rhs := n.Rhs[0]
+							if len(n.Rhs) == len(n.Lhs) {
+								rhs = n.Rhs[i]
+							}
+							if call, ok := ast.Unparen(rhs).(*ast.CallExpr); ok {
+								assigned[key] = append(assigned[key], templateSite{call, c.info, in})
+							}
+						}
+					case *ast.ValueSpec:
+						for i, id := range n.Names {
+							key := templateKey(id, c.info)
+							if key == "" || len(n.Values) == 0 {
+								continue
+							}
+							rhs := n.Values[0]
+							if len(n.Values) == len(n.Names) {
+								rhs = n.Values[i]
+							}
+							if call, ok := ast.Unparen(rhs).(*ast.CallExpr); ok {
+								assigned[key] = append(assigned[key], templateSite{call, c.info, in})
+							}
+						}
+					}
+					return true
+				})
+			}
+		}
+	}
+	if len(executions) == 0 {
+		return
+	}
+	files := readTemplateFiles(root, delims)
+	if len(files) == 0 {
+		return
+	}
+	resolver := &templateResolver{assigned, bodies, infos, files}
+	var runs []templateExecution
+	for _, site := range executions {
+		method := templateMethod(site.call, site.info)
+		receiver := ast.Expr(nil)
+		if sel, ok := ast.Unparen(site.call.Fun).(*ast.SelectorExpr); ok {
+			receiver = sel.X
+		}
+		set, rootName := resolver.set(receiver, site.info, nil, nil, 0)
+		if method == "ExecuteTemplate" {
+			if len(site.call.Args) < 3 {
+				continue
+			}
+			// The name and the data are followed up together, so each caller
+			// pairs the template it names with the data it hands over.
+			for _, pair := range argumentsAt(site, []int{1, 2}, callers, 0) {
+				name, ok := constantString(pair[0].call.Args[pair[0].index], pair[0].info)
+				if !ok {
+					continue
+				}
+				if data, ok := templateDataOf(pair[1].call.Args[pair[1].index], pair[1].info, bodies[objectKey(pair[1].in)]); ok {
+					runs = append(runs, templateExecution{name, set, data, pair[0].call.Pos()})
+				}
+			}
+			continue
+		}
+		if len(site.call.Args) < 2 || rootName == "" {
+			continue
+		}
+		for _, pair := range argumentsAt(site, []int{1}, callers, 0) {
+			if data, ok := templateDataOf(pair[0].call.Args[pair[0].index], pair[0].info, bodies[objectKey(pair[0].in)]); ok {
+				runs = append(runs, templateExecution{rootName, set, data, pair[0].call.Pos()})
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, run := range runs {
+		for _, file := range files {
+			if run.files != nil && !run.files[file.rel] {
+				continue
+			}
+			tree := file.trees[run.name]
+			if tree == nil {
+				continue
+			}
+			w := &templateWalker{
+				files: files, set: run.files, file: file, data: run.data,
+				emit: emit, where: where, named: named, seen: seen, visited: map[string]bool{},
+				walked: map[string]bool{},
+			}
+			w.tree(tree, file, run.data.t, true)
+			// The call runs the template's file and every file whose
+			// templates it calls, with the data it hands over.
+			if at, line, column := where(run.at); at != "" {
+				for _, f := range files {
+					key := fmt.Sprintf("execute:%s:%d:%d:%s", at, line, column, f.rel)
+					if w.walked[f.rel] && !seen[key] {
+						seen[key] = true
+						emit(fact{Kind: "template_execute", File: at, Line: line, Column: column, Path: f.rel})
+					}
+				}
+			}
+		}
+	}
+}
+
+// constantString is the string constant an expression is, if any.
+func constantString(e ast.Expr, info *types.Info) (string, bool) {
+	tv, ok := info.Types[e]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(tv.Value), true
+}
+
+// templateArgument is an argument of a call: the call, which argument,
+// and where the call is written.
+type templateArgument struct {
+	call  *ast.CallExpr
+	index int
+	info  *types.Info
+	in    *types.Func
+}
+
+// argumentsAt is the arguments at indexes of site's call. Where one is a
+// parameter of the function the call is written in, it is taken from each
+// of the module's callers of that function instead (a few calls up), and
+// the others with it, so every result holds the arguments one chain of
+// calls gives together.
+func argumentsAt(site templateSite, indexes []int, callers map[string][]templateSite, depth int) [][]templateArgument {
+	here := make([]templateArgument, len(indexes))
+	for i, index := range indexes {
+		here[i] = templateArgument{site.call, index, site.info, site.in}
+	}
+	if site.in == nil || depth > 3 {
+		return [][]templateArgument{here}
+	}
+	sig, _ := site.in.Type().(*types.Signature)
+	if sig == nil {
+		return [][]templateArgument{here}
+	}
+	// up[i] is the caller's argument index for indexes[i], or -1 where the
+	// argument is settled here.
+	up := make([]int, len(indexes))
+	climbing := false
+	for i, index := range indexes {
+		up[i] = -1
+		if index >= len(site.call.Args) {
+			continue
+		}
+		id, ok := ast.Unparen(site.call.Args[index]).(*ast.Ident)
+		if !ok {
+			continue
+		}
+		param, _ := site.info.Uses[id].(*types.Var)
+		for p := 0; param != nil && p < sig.Params().Len(); p++ {
+			if sig.Params().At(p) == param && !(sig.Variadic() && p == sig.Params().Len()-1) {
+				up[i] = p
+				climbing = true
+			}
+		}
+	}
+	if !climbing {
+		return [][]templateArgument{here}
+	}
+	var found [][]templateArgument
+	for _, caller := range callers[objectKey(site.in)] {
+		var wanted []int
+		for _, p := range up {
+			if p >= 0 {
+				if p >= len(caller.call.Args) {
+					wanted = nil
+					break
+				}
+				wanted = append(wanted, p)
+			}
+		}
+		if len(wanted) == 0 {
+			continue
+		}
+		for _, above := range argumentsAt(caller, wanted, callers, depth+1) {
+			pair := make([]templateArgument, len(indexes))
+			next := 0
+			for i, p := range up {
+				if p >= 0 {
+					pair[i] = above[next]
+					next++
+				} else {
+					pair[i] = here[i]
+				}
+			}
+			found = append(found, pair)
+		}
+	}
+	if len(found) == 0 {
+		return [][]templateArgument{here}
+	}
+	return found
+}
+
+// templateDataOf is the data an expression gives a template: its type,
+// and the keys of a map literal of string keys (the expression itself, or
+// a local of fn it is assigned to, with that local's later m["k"] = v).
+func templateDataOf(e ast.Expr, info *types.Info, fn *ast.FuncDecl) (templateData, bool) {
+	e = ast.Unparen(e)
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		e = ast.Unparen(u.X)
+	}
+	t := info.TypeOf(e)
+	if t == nil {
+		return templateData{}, false
+	}
+	data := templateData{t: t}
+	var literals []*ast.CompositeLit
+	var local *types.Var
+	switch x := e.(type) {
+	case *ast.CompositeLit:
+		literals = append(literals, x)
+	case *ast.Ident:
+		local, _ = info.Uses[x].(*types.Var)
+	}
+	if local != nil && fn != nil && fn.Body != nil {
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for i, lhs := range n.Lhs {
+					if i >= len(n.Rhs) {
+						break
+					}
+					switch l := lhs.(type) {
+					case *ast.Ident:
+						if info.ObjectOf(l) == local {
+							if lit, ok := ast.Unparen(n.Rhs[i]).(*ast.CompositeLit); ok {
+								literals = append(literals, lit)
+							}
+						}
+					case *ast.IndexExpr:
+						if id, ok := ast.Unparen(l.X).(*ast.Ident); ok && info.ObjectOf(id) == local {
+							if key, ok := constantString(l.Index, info); ok {
+								if data.entries == nil {
+									data.entries = map[string]types.Type{}
+								}
+								data.entries[key] = info.TypeOf(n.Rhs[i])
+							}
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				for i, id := range n.Names {
+					if info.Defs[id] == local && i < len(n.Values) {
+						if lit, ok := ast.Unparen(n.Values[i]).(*ast.CompositeLit); ok {
+							literals = append(literals, lit)
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	for _, lit := range literals {
+		m, ok := info.TypeOf(lit).Underlying().(*types.Map)
+		if !ok {
+			if len(literals) == 1 {
+				data.t = info.TypeOf(lit)
+			}
+			continue
+		}
+		if b, ok := m.Key().Underlying().(*types.Basic); !ok || b.Info()&types.IsString == 0 {
+			continue
+		}
+		for _, elt := range lit.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, ok := constantString(kv.Key, info)
+			if !ok {
+				continue
+			}
+			if data.entries == nil {
+				data.entries = map[string]types.Type{}
+			}
+			data.entries[key] = info.TypeOf(kv.Value)
+		}
+	}
+	if _, isInterface := data.t.Underlying().(*types.Interface); isInterface && data.entries == nil {
+		return templateData{}, false
+	}
+	return data, true
+}
+
+// templateBound is what a parameter of a function being followed into
+// stands for: the call's argument (every argument from there on for a
+// variadic parameter), read where the call is written.
+type templateBound struct {
+	args []ast.Expr
+	info *types.Info
+	env  map[*types.Var]templateBound
+}
+
+// templateResolver follows a Template expression back to how it was built.
+type templateResolver struct {
+	assigned map[string][]templateSite
+	bodies   map[string]*ast.FuncDecl
+	infos    map[string]*types.Info
+	files    []*templateFile
+}
+
+// templateKey names what an assignment's left side or an expression reads:
+// a package variable, a local (by object), or a struct field.
+func templateKey(e ast.Expr, info *types.Info) string {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		v, _ := info.ObjectOf(x).(*types.Var)
+		if v == nil || v.Pkg() == nil {
+			return ""
+		}
+		if v.Parent() == v.Pkg().Scope() {
+			return objectKey(v)
+		}
+		return fmt.Sprintf("local %p", v)
+	case *ast.SelectorExpr:
+		if v, _ := info.ObjectOf(x.Sel).(*types.Var); v != nil && v.IsField() && v.Pkg() != nil {
+			return "field " + v.Pkg().Path() + "." + v.Name()
+		}
+		if _, isPackage := info.Uses[plainIdent(x.X)].(*types.PkgName); isPackage {
+			return templateKey(x.Sel, info)
+		}
+	}
+	return ""
+}
+
+// text is the string an expression holds: a constant, or a parameter of a
+// function being followed into, read at its call.
+func (r *templateResolver) text(e ast.Expr, info *types.Info, env map[*types.Var]templateBound) (string, bool) {
+	if text, ok := constantString(e, info); ok {
+		return text, true
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		if v, _ := info.Uses[x].(*types.Var); v != nil {
+			if b, ok := env[v]; ok && len(b.args) == 1 {
+				if _, variadic := v.Type().(*types.Slice); !variadic {
+					return r.text(b.args[0], b.info, b.env)
+				}
+			}
+		}
+	case *ast.IndexExpr:
+		v, _ := info.Uses[plainIdent(x.X)].(*types.Var)
+		b, ok := env[v]
+		index := info.Types[x.Index].Value
+		if ok && index != nil && index.Kind() == constant.Int {
+			if k, exact := constant.Int64Val(index); exact && k >= 0 && int(k) < len(b.args) {
+				return r.text(b.args[k], b.info, b.env)
+			}
+		}
+	}
+	return "", false
+}
+
+// set is the files a Template expression was parsed from (nil when not
+// known) and the name of its root template ("" when not known). hints are
+// the strings handed to the module functions followed into on the way: when
+// a parse call's file names are computed, those strings name the files.
+func (r *templateResolver) set(e ast.Expr, info *types.Info, env map[*types.Var]templateBound, hints []string, depth int) (map[string]bool, string) {
+	if e == nil || depth > 6 {
+		return nil, ""
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident, *ast.SelectorExpr:
+		sites := r.assigned[templateKey(x, info)]
+		if len(sites) != 1 {
+			return nil, ""
+		}
+		return r.set(sites[0].call, sites[0].info, env, hints, depth+1)
+	case *ast.CallExpr:
+		fn := calleeFunc(x, info)
+		if fn == nil {
+			return nil, ""
+		}
+		if fn.Pkg() == nil || (fn.Pkg().Path() != "html/template" && fn.Pkg().Path() != "text/template") {
+			return r.through(x, fn, info, env, hints, depth)
+		}
+		// template.Must(t, err) is t; so is template.Must(parse call).
+		if fn.Name() == "Must" && len(x.Args) > 0 {
+			return r.set(x.Args[0], info, env, hints, depth+1)
+		}
+		var receiver ast.Expr
+		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+			if _, isPackage := info.Uses[plainIdent(sel.X)].(*types.PkgName); !isPackage {
+				receiver = sel.X
+			}
+		}
+		set, name := map[string]bool(nil), ""
+		if receiver != nil {
+			set, name = r.set(receiver, info, env, hints, depth+1)
+		}
+		var patterns []ast.Expr
+		switch fn.Name() {
+		case "New":
+			if len(x.Args) == 1 && name == "" {
+				name, _ = r.text(x.Args[0], info, env)
+			}
+			return set, name
+		case "ParseFiles", "ParseGlob":
+			patterns = x.Args
+		case "ParseFS":
+			if len(x.Args) > 1 {
+				patterns = x.Args[1:]
+			}
+		default:
+			return set, name
+		}
+		var texts []string
+		for _, p := range patterns {
+			text, ok := r.text(p, info, env)
+			if !ok {
+				texts = hints
+				break
+			}
+			texts = append(texts, text)
+		}
+		added := map[string]bool{}
+		first := ""
+		for _, text := range texts {
+			for _, f := range r.files {
+				if templatePatternMatches(text, f.rel) {
+					added[f.rel] = true
+				}
+			}
+			if first == "" && !strings.ContainsAny(text, "*?[") {
+				first = pathpkg.Base(text)
+			}
+		}
+		if len(added) == 0 {
+			return nil, name
+		}
+		if set == nil {
+			set = map[string]bool{}
+		}
+		for f := range added {
+			set[f] = true
+		}
+		if name == "" {
+			name = first
+		}
+		return set, name
+	}
+	return nil, ""
+}
+
+// through follows a call of a module function into what it returns, with
+// its parameters bound to the call's arguments.
+func (r *templateResolver) through(call *ast.CallExpr, fn *types.Func, info *types.Info, env map[*types.Var]templateBound, hints []string, depth int) (map[string]bool, string) {
+	key := objectKey(fn.Origin())
+	body, inner := r.bodies[key], r.infos[key]
+	if body == nil || body.Body == nil || inner == nil {
+		return nil, ""
+	}
+	def, _ := inner.Defs[body.Name].(*types.Func)
+	if def == nil {
+		return nil, ""
+	}
+	sig := def.Type().(*types.Signature)
+	bound := map[*types.Var]templateBound{}
+	var passed []string
+	for i := 0; i < sig.Params().Len(); i++ {
+		var args []ast.Expr
+		switch {
+		case sig.Variadic() && i == sig.Params().Len()-1 && call.Ellipsis == token.NoPos:
+			if i < len(call.Args) {
+				args = call.Args[i:]
+			}
+		case i < len(call.Args):
+			args = call.Args[i : i+1]
+		}
+		bound[sig.Params().At(i)] = templateBound{args, info, env}
+		for _, a := range args {
+			if text, ok := r.text(a, info, env); ok {
+				passed = append(passed, text)
+			}
+		}
+	}
+	if len(passed) > 0 {
+		hints = passed
+	}
+	var set map[string]bool
+	name := ""
+	ast.Inspect(body.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(n.Results) > 0 && set == nil {
+				set, name = r.set(n.Results[0], inner, bound, hints, depth+1)
+			}
+		}
+		return true
+	})
+	return set, name
+}
+
+func plainIdent(e ast.Expr) *ast.Ident {
+	id, _ := ast.Unparen(e).(*ast.Ident)
+	return id
+}
+
+// templatePatternMatches says whether a file of the module (rel) is one a
+// ParseFiles, ParseGlob or ParseFS pattern names: the pattern matches the
+// path's last segments (an embedded file system or the working directory
+// is rooted somewhere in the module).
+func templatePatternMatches(pattern, rel string) bool {
+	pattern = strings.TrimPrefix(pathpkg.Clean(filepath.ToSlash(pattern)), "./")
+	want := strings.Count(pattern, "/") + 1
+	parts := strings.Split(rel, "/")
+	if want > len(parts) {
+		return false
+	}
+	ok, _ := pathpkg.Match(pattern, strings.Join(parts[len(parts)-want:], "/"))
+	return ok
+}
+
+// readTemplateFiles parses each template file of the module with each pair
+// of delimiters, keeping the parse that reads it with the most actions.
+func readTemplateFiles(root string, delims [][2]string) []*templateFile {
+	var found []*templateFile
+	filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if path != root && (ignored(entry.Name()) || entry.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			if path != root {
+				if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		suffixed := false
+		for _, s := range templateSuffixes {
+			if strings.HasSuffix(entry.Name(), s) {
+				suffixed = true
+			}
+		}
+		if !suffixed {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) > 2<<20 {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		var best map[string]*parse.Tree
+		bestActions := 0
+		for _, d := range delims {
+			if !strings.Contains(string(data), d[0]) {
+				continue
+			}
+			trees := map[string]*parse.Tree{}
+			t := parse.New(entry.Name())
+			t.Mode = parse.SkipFuncCheck
+			if _, err := t.Parse(string(data), d[0], d[1], trees); err != nil {
+				continue
+			}
+			actions := 0
+			for _, tree := range trees {
+				actions += countActions(tree.Root)
+			}
+			if actions > bestActions {
+				best, bestActions = trees, actions
+			}
+		}
+		if best != nil {
+			found = append(found, &templateFile{rel, string(data), best})
+		}
+		return nil
+	})
+	return found
+}
+
+func countActions(n parse.Node) int {
+	count := 0
+	walkTemplate(n, func(parse.Node) { count++ })
+	return count
+}
+
+func walkTemplate(n parse.Node, visit func(parse.Node)) {
+	switch n := n.(type) {
+	case *parse.ListNode:
+		if n == nil {
+			return
+		}
+		for _, c := range n.Nodes {
+			walkTemplate(c, visit)
+		}
+	case *parse.ActionNode:
+		visit(n)
+	case *parse.IfNode:
+		visit(n)
+		walkTemplate(n.List, visit)
+		walkTemplate(n.ElseList, visit)
+	case *parse.RangeNode:
+		visit(n)
+		walkTemplate(n.List, visit)
+		walkTemplate(n.ElseList, visit)
+	case *parse.WithNode:
+		visit(n)
+		walkTemplate(n.List, visit)
+		walkTemplate(n.ElseList, visit)
+	case *parse.TemplateNode:
+		visit(n)
+	}
+}
+
+// position is the 1-based line and column of an offset of the file's text
+// (0, 0 past its end).
+func (f *templateFile) position(pos parse.Pos) (int, int) {
+	offset := int(pos)
+	if offset > len(f.text) {
+		return 0, 0
+	}
+	before := f.text[:offset]
+	return strings.Count(before, "\n") + 1, offset - strings.LastIndex(before, "\n")
+}
+
+// templateWalker follows a template's field chains from the data's type.
+type templateWalker struct {
+	files   []*templateFile
+	set     map[string]bool
+	file    *templateFile
+	data    templateData
+	emit    func(fact)
+	where   func(token.Pos) (string, int, int)
+	named   func(types.Type) *namedType
+	seen    map[string]bool
+	visited map[string]bool
+	// walked holds the files whose templates the walk entered.
+	walked map[string]bool
+	root   types.Type
+	vars   []map[string]types.Type
+}
+
+func (w *templateWalker) tree(t *parse.Tree, file *templateFile, dot types.Type, top bool) {
+	key := fmt.Sprintf("%s\x00%s\x00%s", file.rel, t.ParseName+"/"+t.Name, types.TypeString(dot, nil))
+	if w.visited[key] || len(w.visited) > 200 {
+		return
+	}
+	w.visited[key] = true
+	w.walked[file.rel] = true
+	saved, savedVars, savedRoot := w.file, w.vars, w.root
+	w.file = file
+	if top {
+		w.root = dot
+	}
+	w.vars = []map[string]types.Type{{"$": dot}}
+	w.list(t.Root, dot)
+	w.file, w.vars, w.root = saved, savedVars, savedRoot
+}
+
+func (w *templateWalker) list(n *parse.ListNode, dot types.Type) {
+	if n == nil {
+		return
+	}
+	for _, c := range n.Nodes {
+		w.node(c, dot)
+	}
+}
+
+func (w *templateWalker) scoped(f func()) {
+	w.vars = append(w.vars, map[string]types.Type{})
+	f()
+	w.vars = w.vars[:len(w.vars)-1]
+}
+
+func (w *templateWalker) node(n parse.Node, dot types.Type) {
+	switch n := n.(type) {
+	case *parse.ActionNode:
+		w.pipe(n.Pipe, dot)
+	case *parse.IfNode:
+		w.scoped(func() {
+			w.pipe(n.Pipe, dot)
+			w.list(n.List, dot)
+		})
+		w.list(n.ElseList, dot)
+	case *parse.WithNode:
+		w.scoped(func() {
+			inner := w.pipe(n.Pipe, dot)
+			w.list(n.List, inner)
+		})
+		w.list(n.ElseList, dot)
+	case *parse.RangeNode:
+		w.scoped(func() {
+			over := w.pipeValue(n.Pipe, dot)
+			key, elem := rangeTypes(over)
+			if len(n.Pipe.Decl) == 1 {
+				w.vars[len(w.vars)-1][n.Pipe.Decl[0].Ident[0]] = elem
+			} else if len(n.Pipe.Decl) == 2 {
+				w.vars[len(w.vars)-1][n.Pipe.Decl[0].Ident[0]] = key
+				w.vars[len(w.vars)-1][n.Pipe.Decl[1].Ident[0]] = elem
+			}
+			w.list(n.List, elem)
+		})
+		w.list(n.ElseList, dot)
+	case *parse.TemplateNode:
+		var inner types.Type
+		if n.Pipe != nil {
+			inner = w.pipe(n.Pipe, dot)
+		}
+		if inner == nil {
+			return
+		}
+		for _, f := range w.files {
+			if w.set != nil && !w.set[f.rel] {
+				continue
+			}
+			if t := f.trees[n.Name]; t != nil {
+				w.tree(t, f, inner, false)
+			}
+		}
+	}
+}
+
+// pipe reads a pipeline's commands and binds its declared variables; it
+// returns the pipeline's type when known.
+func (w *templateWalker) pipe(p *parse.PipeNode, dot types.Type) types.Type {
+	if p == nil {
+		return nil
+	}
+	result := w.pipeValue(p, dot)
+	if len(p.Decl) == 1 && len(w.vars) > 0 {
+		w.vars[len(w.vars)-1][p.Decl[0].Ident[0]] = result
+	}
+	return result
+}
+
+func (w *templateWalker) pipeValue(p *parse.PipeNode, dot types.Type) types.Type {
+	if p == nil {
+		return nil
+	}
+	var result types.Type
+	for i, cmd := range p.Cmds {
+		var last types.Type
+		for j, arg := range cmd.Args {
+			t := w.value(arg, dot)
+			if j == 0 {
+				last = t
+			}
+		}
+		if len(cmd.Args) == 1 {
+			result = last
+		} else {
+			// A function or method called with arguments: its result
+			// type is not followed.
+			result = nil
+		}
+		_ = i
+	}
+	return result
+}
+
+func (w *templateWalker) lookupVar(name string) types.Type {
+	for i := len(w.vars) - 1; i >= 0; i-- {
+		if t, ok := w.vars[i][name]; ok {
+			return t
+		}
+	}
+	return nil
+}
+
+// value reads one argument of a command and returns its type when known.
+func (w *templateWalker) value(n parse.Node, dot types.Type) types.Type {
+	switch n := n.(type) {
+	case *parse.DotNode:
+		return dot
+	case *parse.FieldNode:
+		return w.chain(dot, n.Ident, n.Position(), dot == w.root)
+	case *parse.VariableNode:
+		start := w.lookupVar(n.Ident[0])
+		return w.chain(start, n.Ident[1:], n.Position(), n.Ident[0] == "$")
+	case *parse.ChainNode:
+		start := w.value(n.Node, dot)
+		return w.chain(start, n.Field, n.Position(), false)
+	case *parse.PipeNode:
+		return w.pipeValue(n, dot)
+	}
+	return nil
+}
+
+// chain resolves the fields named from t, reporting each struct field
+// read, and returns the type reached (nil when not known). fromRoot says
+// t is the data itself, whose map literal keys are known.
+func (w *templateWalker) chain(t types.Type, names []string, pos parse.Pos, fromRoot bool) types.Type {
+	for i, name := range names {
+		if t == nil {
+			return nil
+		}
+		if i == 0 && fromRoot && w.data.entries != nil {
+			next, ok := w.data.entries[name]
+			if !ok {
+				return nil
+			}
+			t = next
+			continue
+		}
+		base := t
+		if p, ok := base.Underlying().(*types.Pointer); ok {
+			base = p.Elem()
+		}
+		if m, ok := base.Underlying().(*types.Map); ok {
+			t = m.Elem()
+			continue
+		}
+		obj, _, _ := types.LookupFieldOrMethod(t, true, nil, name)
+		switch o := obj.(type) {
+		case *types.Var:
+			if o.IsField() {
+				w.report(o, base, name, pos)
+			}
+			t = o.Type()
+		case *types.Func:
+			w.report(o, base, name, pos)
+			sig := o.Type().(*types.Signature)
+			if sig.Results().Len() == 0 {
+				return nil
+			}
+			t = sig.Results().At(0).Type()
+		default:
+			return nil
+		}
+	}
+	return t
+}
+
+// report emits one read of a field, or call of a method, at the template
+// position.
+func (w *templateWalker) report(member types.Object, owner types.Type, name string, pos parse.Pos) {
+	file, line, column := w.where(member.Pos())
+	if file == "" {
+		return
+	}
+	readLine, readColumn := w.file.position(pos)
+	if readLine == 0 {
+		return
+	}
+	key := fmt.Sprintf("%s:%d:%d:%s:%d:%d", w.file.rel, readLine, readColumn, file, line, column)
+	if w.seen[key] {
+		return
+	}
+	w.seen[key] = true
+	w.emit(fact{
+		Kind: "template_read", File: w.file.rel, Line: readLine, Column: readColumn,
+		Type: w.named(owner), Value: name, Path: fmt.Sprintf("%s:%d:%d", file, line, column),
+	})
+}
+
+// rangeTypes is the key and element types a range over t gives.
+func rangeTypes(t types.Type) (types.Type, types.Type) {
+	if t == nil {
+		return nil, nil
+	}
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		if a, ok := p.Elem().Underlying().(*types.Array); ok {
+			return types.Typ[types.Int], a.Elem()
+		}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		return types.Typ[types.Int], u.Elem()
+	case *types.Array:
+		return types.Typ[types.Int], u.Elem()
+	case *types.Map:
+		return u.Key(), u.Elem()
+	case *types.Chan:
+		return u.Elem(), u.Elem()
+	}
+	return nil, nil
+}
+
+// objectKey names a package-level function, method or variable the same way
+// in every package: each package is checked on its own, so the objects an
+// importer hands out for another package's names are not the ones that
+// package defines.
+func objectKey(obj types.Object) string {
+	if obj == nil || reflect.ValueOf(obj).IsNil() {
+		return ""
+	}
+	if fn, ok := obj.(*types.Func); ok {
+		return fn.FullName()
+	}
+	if obj.Pkg() == nil {
+		return obj.Name()
+	}
+	return obj.Pkg().Path() + "." + obj.Name()
 }
