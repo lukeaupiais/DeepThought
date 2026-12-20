@@ -5755,6 +5755,45 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         reached = {p["name"] for p in exported["places"] if p.get("kind") == "stated"}
         self.assertNotIn("notifyRefunded", reached, exported["places"])
 
+    async def test_a_file_name_added_to_a_folder_is_a_new_file(self):
+        # A step that adds a file by name to a folder that exists creates
+        # that file: it is not refused as a folder, and the step says where
+        # the new file goes.
+        repo, snapshot, _ = await self.write(
+            {
+                "service.py": "def list_items():\n    return [1, 2]\n",
+                "migrations/first.py": "def up():\n    return 1\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Store item order",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "add",
+                    "kind": "migration",
+                    "name": "second.py",
+                    "target": "migrations",
+                    "uses": [],
+                }
+            ],
+        )
+        self.assertNotIn("not_added", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        self.assertIn("in new file migrations/second.py", str(exported), exported)
+
     async def test_adding_to_a_file_does_not_take_over_its_code(self):
         # New code added to a file changes none of what is already there:
         # the file's functions stay outside the step, so a function that is
