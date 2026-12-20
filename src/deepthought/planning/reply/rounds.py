@@ -269,7 +269,17 @@ def fold(names, most=3):
             while i < min(len(common), len(q)) and common[i] == q[i]:
                 i += 1
             common = common[:i]
-        pieces.append(f"{len(paths)} under {'/'.join(common) or key}")
+        base = "/".join(common) or key
+        # Each route under the shared path, as method and the rest of its
+        # path, so the folded line still says what it holds.
+        tails = []
+        for n in names:
+            verb, _, path = n.rpartition(" ")
+            if path in paths and path.startswith(base):
+                rest = path[len(base):]
+                tails.append(" ".join(x for x in (verb, rest) if x))
+        shown = ", ".join(tails[:6]) + (f" +{len(tails) - 6}" if len(tails) > 6 else "")
+        pieces.append(f"{len(paths)} under {base} ({shown})")
     more = f" +{len(pieces) - most}" if len(pieces) > most else ""
     return ", ".join(pieces[:most]) + more
 
@@ -723,6 +733,47 @@ _HAS = (
 )
 
 
+_UNPLACED_SAME_NAME = (
+    "UNWIND $ids AS i MATCH (d) WHERE elementId(d) = i "
+    "WITH collect(DISTINCT d.file_path) AS files, "
+    "collect(DISTINCT d.repo_url)[0] AS repo, "
+    "collect(DISTINCT d.snapshot_id)[0] AS snap "
+    "MATCH (c:UnresolvedCall {repo_url: repo, snapshot_id: snap, name: $name}) "
+    "WHERE NOT c.file_path IN files "
+    "RETURN c.file_path AS file, c.line AS line, c.callee AS callee "
+    "ORDER BY file, line LIMIT 4"
+)
+
+
+async def _unplaced_same_name(service, step, ids):
+    """For a step whose target is a bare name: where it was bound, and the
+    calls elsewhere to something of that name the index could not place
+    (the agent may have meant that)."""
+    target = str(step.get("target") or "").strip()
+    if not ids or not target or re.search(r"[./:\s]", target):
+        return []
+    rows = await _read(service, _UNPLACED_SAME_NAME, ids=sorted(ids), name=target)
+    if not rows:
+        return []
+    files = sorted({r["file"] for r in await _read(service, _FILES_OF, ids=sorted(ids))})
+    calls = ", ".join(
+        f"{r['file']}:{r['line']}" + (f" ({r['callee']})" if r.get("callee") else "")
+        for r in rows
+    )
+    return [
+        (
+            f"      {target} is bound to the declaration in {', '.join(files)}; "
+            f"also called, unplaced by the index, at {calls}"
+        )
+    ]
+
+
+_FILES_OF = (
+    "UNWIND $ids AS i MATCH (d) WHERE elementId(d) = i AND d.file_path IS NOT NULL "
+    "RETURN DISTINCT d.file_path AS file"
+)
+
+
 _IMPLEMENTED_BY = (
     "UNWIND $ids AS i MATCH (t:Interface) WHERE elementId(t) = i "
     "MATCH (x)-[:IMPLEMENTS]->(t) "
@@ -1159,8 +1210,14 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
     if not steps:
         return out
     out += ["", "PLAN"]
+    # Steps this call made or changed (``e3: ...`` in what the reply says).
+    new_ids = set(
+        re.findall(r"(?:^|; )(e[\w.]+): ", str((reply or {}).get("says") or ""))
+    )
     for ident, s in steps.items():
         out.append(f"  {ident}  {_step_line(s)}")
+        if ident in step_nodes and ident in new_ids:
+            out += await _unplaced_same_name(service, s, step_nodes[ident][0])
         if s.get("op") == "add" and ident in step_nodes:
             owner = str(s.get("name") or "").rpartition(".")[0].rsplit(".", 1)[-1]
             out += await _has(service, step_nodes[ident][0], owner)

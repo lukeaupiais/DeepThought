@@ -419,14 +419,10 @@ def records(facts):
 def record_question(names):
     """What a step on a record without its members is asked."""
     return (
-        f"{', '.join(names)} hold(s) members and no code of their own, so what "
-        "changes there is the members: name the new or changed ones in "
-        "parts=[...] (a new one becomes a step adding it), or give the "
-        "record's whole new header in signature, and the engine lists the "
-        "code that copies or builds it. Where the members "
-        "stay but what one accepts changes (a check on it, a wider type), "
-        "say failure or range instead; a record nothing changes in needs no "
-        "step."
+        f"{', '.join(names)} hold(s) only members: say which, with "
+        "parts=[...] (a new one, e.g. parts=[\"newField?: string\"], "
+        "becomes a step adding it) or the whole new header in signature. "
+        "Members kept, values they accept changed: failure or range."
     )
 
 
