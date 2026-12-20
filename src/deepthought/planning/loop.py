@@ -7195,6 +7195,15 @@ async def _edit_plan(
                 for a in anchors
                 if before[a]["kind"] != "sibling" and not before[a].get("asked")
             ]
+            # A place the change reaches but that needs no edit of its own,
+            # in the agent's words, is covered: the change takes care of
+            # it. Only a place the change provably breaks cannot be.
+            if (
+                linked
+                and (reason or "").strip()
+                and not any(before[a]["kind"] in _MUST for a in linked)
+            ):
+                verdict, linked = "covered", []
             if linked or not (reason or "").strip():
                 return {
                     "plan": plan,
