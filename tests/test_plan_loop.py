@@ -2755,6 +2755,77 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("not_decided", decided, decided)
 
+    async def test_the_check_the_changed_check_runs_does_not_close_it(self):
+        # The changed check runs another check under its own conditions:
+        # naming that one says nothing about the input whose condition the
+        # step changes, so it does not close the question.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (file text, attachment text);\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "def check_id(value):\n"
+                "    if not value.isalnum():\n"
+                "        raise ValueError(value)\n"
+                "\n"
+                "def validate(file, attachment):\n"
+                "    if file:\n"
+                "        check_id(file)\n"
+                "    if attachment:\n"
+                "        check_id(attachment)\n"
+                "\n"
+                "def save(file, attachment):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                "    conn.execute(\n"
+                '        "INSERT INTO notes (file, attachment) VALUES (?, ?)",\n'
+                "        (file, attachment),\n"
+                "    )\n"
+                "\n"
+                '@app.post("/notes")\n'
+                "def create(file: str, attachment: str):\n"
+                "    validate(file, attachment)\n"
+                "    save(file, attachment)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Stop checking the attachment",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["validate"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        line = next(x for x in report["unchecked_inputs"] if " create: " in x)
+        refused = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[line.split(" ")[0]],
+            verdict="not_same",
+            checked_by=names["check_id"],
+            reason="ids are still checked",
+        )
+        self.assertIn(
+            "check_id runs inside the check the step changes",
+            refused.get("not_decided", ""),
+            refused,
+        )
+
     async def test_a_wrapper_letting_a_checks_refusal_through_is_a_check(self):
         # A route runs a helper that only calls the body check: what the
         # check raises stops the helper and the route alike, so the helper
