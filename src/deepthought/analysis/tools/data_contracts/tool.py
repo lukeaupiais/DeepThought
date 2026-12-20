@@ -163,6 +163,7 @@ from .tables import (
     typeorm_builder,
     typeorm_call_entities,
     _TYPEORM_READS,
+    _TYPEORM_ROW_METHODS,
     _TYPEORM_WRITES,
     extract_sequelize,
     extract_mongodb_collections,
@@ -1580,6 +1581,22 @@ TYPEORM_SCIP_RULE = register_rule(
         "class extending it), a TypeORM getRepository(E) call or a variable "
         "holding one, or an entity manager method's first argument; every "
         "name resolved through the index.",
+    )
+)
+
+TYPEORM_RELATION_LOAD_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.typeorm-relation-load",
+        "resolved",
+        "A find of TypeORM's Repository or EntityManager that returns "
+        "entities (find, findOne, findBy and the like), linked as for "
+        "data-contracts.typeorm-scip, also reads the table of each relation "
+        "it loads, as TypeORM documents: the relations its entity marks "
+        "eager: true (unless the find sets loadEagerRelations: false), those "
+        "its relations option names (object keys or strings, a dotted name "
+        "following a relation of a relation), and the eager relations of "
+        "every entity so loaded. Each relation's related class is read from "
+        "its decorator, as for data-contracts.typeorm-foreign-key.",
     )
 )
 
@@ -5777,6 +5794,8 @@ class DataContractTool(AnalysisTool):
         typeorm_property_at = defaultdict(dict)
         # table -> {property: (column or None, related)}
         typeorm_fields = {}
+        # table -> {property} of the relations it loads with every find
+        typeorm_eager = defaultdict(set)
         typeorm_property_name = {}
         requests, planned = set(), []
         for file, name, owner in entity_tables:
@@ -5796,6 +5815,8 @@ class DataContractTool(AnalysisTool):
             for cls, prop in properties.values():
                 if prop.kind == "relation":
                     fields[prop.name] = (None, (cls.file, prop.target))
+                    if prop.eager:
+                        typeorm_eager[owner].add(prop.name)
                     if not prop.owning:
                         continue
                     if prop.custom is not None:
@@ -6160,6 +6181,32 @@ class DataContractTool(AnalysisTool):
             "generic_bindings": 0,
         }
 
+        def typeorm_loads(owner, keyed):
+            """(table, relation path, eager) of each relation a find of
+            ``owner`` loads: the ones its ``relations`` option names, its
+            eager relations, and the eager relations of each loaded entity."""
+            found, queue = {}, []
+            if keyed.eager:
+                queue.extend(((name,), owner, True) for name in typeorm_eager[owner])
+            for path, _, _ in keyed.loads:
+                queue.append((path, owner, False))
+            while queue:
+                path, at, eager = queue.pop(0)
+                related = at
+                for step in path:
+                    related = typeorm_fields.get(related, {}).get(step, (None, None))[1]
+                    if related is None:
+                        break
+                if related is None or ".".join(path) in found:
+                    continue
+                found[".".join(path)] = (related, eager)
+                if keyed.eager and len(path) < 8:
+                    queue.extend(
+                        ((*path, name), owner, True)
+                        for name in sorted(typeorm_eager[related])
+                    )
+            return [(t, p, e) for p, (t, e) in sorted(found.items())]
+
         def typeorm_keys(call, content, node, method, owner, chain, manager=False):
             """Read a repository call's (or query builder's) keys and link
             the columns they name; returns the TypeormColumns."""
@@ -6321,6 +6368,23 @@ class DataContractTool(AnalysisTool):
                     typeorm_columns["call_keys_resolved"] += properties[
                         "columns_resolved"
                     ]
+                    if call.method in _TYPEORM_ROW_METHODS:
+                        for related, path, eager in typeorm_loads(targets[0], keyed):
+                            typeorm_columns["relation_loads"] += 1
+                            link(
+                                "READS",
+                                code(call.file, call.caller_id),
+                                related,
+                                TYPEORM_RELATION_LOAD_RULE,
+                                {
+                                    "method": call.method,
+                                    "line": call.line,
+                                    "column": call.column,
+                                    "relation": path,
+                                    "eager": eager,
+                                    "loaded_with": targets[0],
+                                },
+                            )
                 link(
                     "WRITES" if writes else "READS",
                     code(call.file, call.caller_id),

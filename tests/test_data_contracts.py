@@ -2346,7 +2346,7 @@ TYPEORM_COLUMNS = {
     "export declare function Column(o?: any): PropertyDecorator;\n"
     "export declare function PrimaryGeneratedColumn(): PropertyDecorator;\n"
     "export declare function CreateDateColumn(): PropertyDecorator;\n"
-    "export declare function ManyToOne(t: () => any): PropertyDecorator;\n"
+    "export declare function ManyToOne(t: () => any, o?: any): PropertyDecorator;\n"
     "export type FindOptionsWhere<E> = { [P in keyof E]?: any };\n"
     "export declare class UpdateQueryBuilder<E> {\n"
     "  set(v: any): this; where(w: any): this; execute(): Promise<any>;\n"
@@ -2377,7 +2377,7 @@ TYPEORM_COLUMNS = {
     "  @PrimaryGeneratedColumn() id: number;\n"
     "  @Column({ name: 'email_address' }) email: string;\n"
     "  @Column() firstName: string;\n"
-    "  @ManyToOne(() => Role) role: Role;\n"
+    "  @ManyToOne(() => Role, { eager: true }) role: Role;\n"
     "}\n",
     "src/user.service.ts": "import { Repository } from 'typeorm';\n"
     "import { User } from './user.entity';\n"
@@ -2387,7 +2387,7 @@ TYPEORM_COLUMNS = {
     "  rename(u: User) { u.firstName = 'x'; return u.email; }\n"
     "  add() { return this.repo.save({ email: 'a', role: { id: 1 } }); }\n"
     "  change(id: number) { return this.repo.update({ id }, { firstName: 'b' }); }\n"
-    "  dynamic(where: any) { return this.repo.find({ where }); }\n"
+    "  dynamic(where: any) { return this.repo.find({ where, relations: ['role'], loadEagerRelations: false }); }\n"
     "  keep(u: User) { return this.repo.save(u); }\n"
     "}\n",
     "src/more.ts": "import { Repository, EntityManager, FindOptionsWhere } from 'typeorm';\n"
@@ -9253,6 +9253,37 @@ class TypeormColumnTests(unittest.TestCase):
         path.write_bytes(index.SerializeToString())
         return deepthought.ingest_scip(path, repository_id="r"), "sha256:test"
 
+    def test_typeorm_finds_read_the_tables_of_the_relations_they_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, TYPEORM_COLUMNS)
+            output = asyncio.run(
+                DataContractTool(directory).analyze(
+                    "r", languages=["typescript"], scip_indexes=[self.index(directory)]
+                )
+            )
+        loads = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].split("::db-table::")[-1],
+                r.properties["relation"],
+                r.properties["eager"],
+            )
+            for r in output.relationships
+            if r.properties.get("rule_id") == "data-contracts.typeorm-relation-load"
+        )
+        # Every find of a user loads its eager role, unless it turns eager
+        # relations off, as one naming the role in relations does; saves
+        # and updates load nothing.
+        self.assertEqual(
+            loads,
+            [
+                ("More.named", "roles", "role", True),
+                ("UserService.byEmail", "roles", "role", True),
+                ("UserService.dynamic", "roles", "role", False),
+                ("scoped", "roles", "role", True),
+            ],
+        )
+
     def test_typeorm_columns(self):
         with tempfile.TemporaryDirectory() as directory:
             write(directory, TYPEORM_COLUMNS)
@@ -9311,6 +9342,8 @@ class TypeormColumnTests(unittest.TestCase):
                 ("READS_COLUMN", "UserService.byEmail", users + "id", 5, key),
                 ("READS_COLUMN", "UserService.byEmail", users + "roleId", 5, key),
                 ("READS_COLUMN", "UserService.change", users + "id", 8, key),
+                # A relation named in a string array reads its foreign key.
+                ("READS_COLUMN", "UserService.dynamic", users + "roleId", 9, key),
                 (
                     "READS_COLUMN",
                     "UserService.rename",

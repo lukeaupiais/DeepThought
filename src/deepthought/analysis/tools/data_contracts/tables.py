@@ -5274,7 +5274,8 @@ class TypeormProperty:
     name its options give), or a relation (``kind`` "relation", ``target``
     the related class's name, ``custom`` and ``referenced`` its
     @JoinColumn's name and referencedColumnName; ``owning`` when it holds a
-    foreign key: a ManyToOne, or a OneToOne with a @JoinColumn)."""
+    foreign key: a ManyToOne, or a OneToOne with a @JoinColumn; ``eager``
+    when its options load it with every find of the entity)."""
 
     name: str
     kind: str
@@ -5284,6 +5285,7 @@ class TypeormProperty:
     target: str | None = None
     owning: bool = False
     referenced: str | None = None
+    eager: bool = False
 
 
 @dataclass(frozen=True)
@@ -5317,6 +5319,23 @@ def _typeorm_option(options, key, content):
             continue
         return True, _script_string(pair.child_by_field_name("value"), content)
     return False, None
+
+
+def _typeorm_flag(options, key, content):
+    """Whether a decorator's options object sets ``key`` to ``true``."""
+    for pair in () if options is None else options.named_children:
+        if pair.type != "pair":
+            continue
+        name = pair.child_by_field_name("key")
+        value = pair.child_by_field_name("value")
+        if (
+            name is not None
+            and _text(name, content).strip("\"'") == key
+            and value is not None
+            and value.type == "true"
+        ):
+            return True
+    return False
 
 
 def extract_typeorm_classes(tree, content, file):
@@ -5426,6 +5445,9 @@ def extract_typeorm_classes(tree, content, file):
                         target=target,
                         owning=owning,
                         referenced=referenced,
+                        eager=_typeorm_flag(
+                            _typeorm_options(args[1:], content), "eager", content
+                        ),
                     )
                 )
         if properties or _script_base_class(node, content):
@@ -5856,6 +5878,12 @@ class TypeormColumns:
     # variable, a call's result) saved or given to update, whose every
     # column the call may write.
     whole: set = _field(default_factory=set)
+    # (relation path, line, column) of each relation a find's ``relations``
+    # option loads (``("author", "profile")`` for ``"author.profile"``).
+    loads: list = _field(default_factory=list)
+    # False when the find turns off its entity's eager relations
+    # (``loadEagerRelations: false``).
+    eager: bool = True
 
 
 # Find options that name no column.
@@ -6030,11 +6058,31 @@ def typeorm_columns(call, content, method, entity, entities, manager=False, chai
                 # gives the related entity is written only by a cascade.
                 use(ent, name, True, line, column)
 
-    def relations(node, ent):
-        # Joining a relation reads the foreign key the entity holds; a
-        # string array names relations too.
+    def relations(node, ent, path=()):
+        # Joining a relation reads the foreign key the entity holds, and
+        # loads the related rows; a string array names relations too, a
+        # dotted name a relation of a relation.
         for item in _prisma_alternatives(node):
             if item.type == "array":
+                for element in item.named_children:
+                    name = (
+                        _script_string(element, content)
+                        if element.type == "string"
+                        else None
+                    )
+                    if name is None:
+                        found.complete = False
+                        continue
+                    at = ent
+                    line = element.start_point.row + 1
+                    column = element.start_point.column + 1
+                    for step in name.split("."):
+                        fields = entities.get(at, {})
+                        if step not in fields or fields[step][1] is None:
+                            break
+                        use(at, step, False, line, column)
+                        at = fields[step][1]
+                    found.loads.append((tuple(name.split(".")), line, column))
                 continue
             for name, line, column, value in _prisma_pairs(item, content, found):
                 fields = entities.get(ent, {})
@@ -6042,8 +6090,11 @@ def typeorm_columns(call, content, method, entity, entities, manager=False, chai
                     continue
                 use(ent, name, False, line, column)
                 value = _prisma_object(value)
+                if value is not None and value.type == "false":
+                    continue
+                found.loads.append(((*path, name), line, column))
                 if value is not None and value.type == "object":
-                    relations(value, fields[name][1])
+                    relations(value, fields[name][1], (*path, name))
 
     def options(node):
         selected = False
@@ -6057,6 +6108,10 @@ def typeorm_columns(call, content, method, entity, entities, manager=False, chai
                 order(value, entity)
             elif name == "relations":
                 relations(value, entity)
+            elif name == "loadEagerRelations":
+                found.eager = _prisma_object(value) is None or (
+                    _prisma_object(value).type != "false"
+                )
             elif name not in _TYPEORM_OPTIONS_IGNORED:
                 found.complete = False
         return selected
