@@ -857,11 +857,30 @@ async def round_trips(service, types, seeds):
     return list(out.values())
 
 
+def boundary_decisions(plan):
+    """``{name: decision}``: DECIDE lines answered by the name they print."""
+    out = {}
+    for commit in plan.get("commits") or ():
+        if commit["commit_id"] in (plan.get("reverted") or ()):
+            continue
+        change = commit["change"]
+        if change.get("kind") != "decide_boundary":
+            continue
+        for name in change.get("names") or ():
+            out[name] = change
+    return out
+
+
+def line_names(boundary):
+    """The names a DECIDE line is about: those before its colon."""
+    head = boundary.split(":", 1)[0]
+    return [n.split(" +")[0] for n in head.split(", ") if n and not n.startswith("+")]
+
+
 def _answers(boundary, answered):
     """The decision answering a DECIDE line, when every name it is about
     (``Bookmark, Options +1: ...``) is decided; else None."""
-    head = boundary.split(":", 1)[0]
-    names = [n.split(" +")[0] for n in head.split(", ") if n and not n.startswith("+")]
+    names = line_names(boundary)
     if not names:
         return None
     made = [answered.get(n) for n in names]
@@ -945,6 +964,7 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
         if decisions.get(anchor):
             name = fmt.short_name(row["place"].name) or row["place"].name
             answered.setdefault(name, decisions[anchor])
+    answered.update(boundary_decisions(plan))
     for anchor, row in reached.items():
         place = row["place"]
         if place.test or row["kind"] == "step" or anchor in held_back:
@@ -992,7 +1012,11 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
         out.extend(["", title])
         items = sorted(items, key=lambda x: (x[0].file, x[0].line or 0))
         for place, why, node, row in items[:most]:
-            tag = "  (in the plan)" if row.get("auto") == "suggested" else ""
+            tag = (
+                "  (counted as changing: a suggested edit, no step needed)"
+                if row.get("auto") == "suggested"
+                else ""
+            )
             # A place asked as part of a group is answered by the group's id.
             group = row.get("group") if row.get("tier") == "grouped" else None
             why = (f"[{group}] " if group else "") + _short_why(why)
@@ -1088,6 +1112,7 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
         + len(same)
         + len(ask)
         + sum(1 for x in must if x[3].get("auto") is None)
+        + len(bounds)
     )
     out.extend(
         [
@@ -1098,8 +1123,8 @@ async def render(plan, reply, *, reached, decisions, steps, step_nodes, blocking
                 '"not_same", "reason": ...}]'
             )
             if open_
-            else "NEXT  the refused change(s) above are not in the plan: send "
-            "them again as the refusal says"
+            else "NEXT  what was REFUSED above is not recorded: send it again "
+            "as the refusal says"
             if refused
             else "NEXT  no question open; the entry points above have no step on "
             "their way. checkPlan(report=true) gives the final plan"

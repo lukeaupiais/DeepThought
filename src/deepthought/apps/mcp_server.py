@@ -538,7 +538,10 @@ def create_server(instructions=None):
           ``replaces`` (step ids) rewords earlier steps.
         - ``decide=[{"places": [...], "verdict": "change" | "covered" |
           "not_same", "reason": ..., "covered_by": step id}]`` answers
-          what a reply asks.
+          what a reply asks, by the id or name it prints: ``change`` (it
+          changes too), ``covered`` (step ``covered_by`` takes care of
+          it), ``not_same`` (a same-job place this change does not
+          belong in, or a DECIDE line left as it is).
         - ``remove_step`` (step ids) or ``revert`` (a commit id).
 
         Each reply lists only what is new or still open. When nothing is

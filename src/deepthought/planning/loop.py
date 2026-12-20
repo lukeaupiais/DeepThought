@@ -5533,6 +5533,29 @@ def _resolve(spec, reached, open_only):
     ]
 
 
+def _recorded_line(names, verdict, covered_by, reason):
+    """A RECORDED line: the names a decision answered and how."""
+    return (
+        ", ".join(names[:4])
+        + (f" +{len(names) - 4}" if len(names) > 4 else "")
+        + f": {verdict}"
+        + (f" by {covered_by}" if covered_by and verdict == "covered" else "")
+        + (f" ({reason[:80]})" if reason else "")
+    )
+
+
+async def _boundary_names(record):
+    """``{lower-case name: name}`` of what the plan's DECIDE lines are
+    about (``rounds._boundaries``): the names before each line's colon."""
+    out = {}
+    for line in await rounds._boundaries(
+        record["service"], _step_nodes(record), _steps(record)
+    ):
+        for name in rounds.line_names(line):
+            out.setdefault(name.lower(), name)
+    return out
+
+
 def _not_found(spec, reached):
     """Why a decision's ``spec`` named no place: a short ``file:line`` that
     ends more than one reached file says which files it could be."""
@@ -6945,6 +6968,47 @@ async def _edit_plan(
                 anchors.extend(a for a in (same or hit) if a not in anchors)
             else:
                 unknown.append(spec)
+        # A name a DECIDE line is about (stored data, a served contract, a
+        # stored type) is answered by that name: the line asks about it,
+        # not about a place the steps reach.
+        boundary = []
+        if unknown:
+            heads = await _boundary_names(record)
+            for spec in list(unknown):
+                name = heads.get(str(spec).strip().lower())
+                if name:
+                    boundary.append(name)
+                    unknown.remove(spec)
+        if boundary and not (reason or "").strip():
+            return {
+                "plan": plan,
+                "not_decided": f"{', '.join(boundary)}: a decision needs a reason",
+            }
+        if boundary:
+            await _commit(
+                record,
+                {
+                    "kind": "decide_boundary",
+                    "names": boundary,
+                    "verdict": verdict,
+                    "reason": reason or "",
+                    "step": covered_by,
+                },
+                f"{verdict}: {', '.join(boundary)}" + (f" ({reason})" if reason else ""),
+                author,
+            )
+            if not anchors:
+                out = _answer(
+                    record,
+                    before,
+                    _decisions(record),
+                    before_open,
+                    f"{', '.join(boundary)} decided {verdict.replace('_', ' ')}.",
+                )
+                out["recorded"] = [_recorded_line(boundary, verdict, covered_by, reason)]
+                if unknown:
+                    out["not_found"] = [_not_found(str(u), before) for u in unknown]
+                return out
         asked = [
             a
             for a in anchors
@@ -7096,7 +7160,9 @@ async def _edit_plan(
                         "saying why the change does not belong there"
                         + (
                             ": " + ", ".join(linked[:5]) + " are reached by "
-                            "the change itself"
+                            "the change itself. A reached place that needs no "
+                            "edit of its own is covered: verdict covered, "
+                            "covered_by the step it relies on, and why"
                             if linked
                             else ""
                         )
@@ -7143,13 +7209,11 @@ async def _edit_plan(
             names = sorted(
                 {fmt.short_name(before[a]["place"].name) or before[a]["place"].name for a in anchors}
             )
-            out["recorded"] = [
-                ", ".join(names[:4])
-                + (f" +{len(names) - 4}" if len(names) > 4 else "")
-                + f": {verdict}"
-                + (f" by {covered_by}" if covered_by and verdict == "covered" else "")
-                + (f" ({reason[:80]})" if reason else "")
-            ]
+            out["recorded"] = [_recorded_line(names, verdict, covered_by, reason)]
+            if boundary:
+                out["recorded"].append(
+                    _recorded_line(boundary, verdict, covered_by, reason)
+                )
         if unknown:
             out["not_found"] = [_not_found(str(u), before) for u in unknown]
     elif kinds == ["document"]:
