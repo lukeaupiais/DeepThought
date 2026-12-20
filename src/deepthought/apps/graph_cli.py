@@ -892,7 +892,11 @@ async def _execute(args, scip_report, scip_indexes, packages=None):
                 # The indexes this run ingested once serve every tool that
                 # resolves names through them.
                 options = (
-                    {"previous": earlier, "scip_indexes": scip_indexes}
+                    {
+                        "previous": earlier,
+                        "scip_indexes": scip_indexes,
+                        "packages_directory": packages,
+                    }
                     if name == "tree-sitter"
                     else {"scip_indexes": scip_indexes, "packages_directory": packages}
                     if name == "service-contracts"

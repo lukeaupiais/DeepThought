@@ -3871,6 +3871,32 @@ library members) and 14 render calls link their templates. A name or
 context computed at run time, macros' arguments, Django templates and
 renderers called through the project's own wrappers are not followed.
 
+### Vue component templates
+
+A Vue single-file component reads the members its template names, and Vue's
+own language tools already type that template as TypeScript, so the reads
+are taken from them (`src/deepthought/analysis/adapters/languages/typescript/templates/vue.py`).
+@vue/language-core (pinned through vue-tsc 3.4.3) writes each component as
+the code vue-tsc checks: the script and every template expression in the
+scope the template gives it (props, the bindings of `<script setup>` or the
+Options API, `v-for` and slot variables, refs unwrapped), with a source map
+back to the component. @volar/typescript serves that code to the TypeScript
+compiler (the project's own when it installs one) for every tsconfig of the
+workspace that includes components, and each name the map leads back into
+the `<template>` block is resolved by the type checker. A property or method
+declared by an interface, type literal or class of the project outside the
+component is a read (`vue.template-read`): the component's File node
+`READS_FIELD` the field (a SCIP field at that line) or `CALLS` the method.
+The workspace's packages are read from the copy the run installs them into,
+since `ref`, `defineProps` and stores are typed by the library.
+
+On mutoe/vue3-realworld-example-app (generated API types, `<script setup>`
+props) all 81 reads bind; on the Vikunja frontend (255 components, a
+generated API client, composables) 912 of 969 bind, the rest being members
+of nested inline object types, which have no Field node. Without installed
+packages the component's context is untyped and nothing is read; which
+parent component renders which child is left to the component imports.
+
 ### pytest fixtures
 
 pytest hands a test the fixtures its parameters name, so the test depends on
