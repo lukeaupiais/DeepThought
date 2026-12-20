@@ -58,7 +58,7 @@ from ..analysis.tools.tree_sitter import result_use as result_use_mod
 from ..analysis.tools.tree_sitter import syntax as syntax_mod
 from ..analysis.tools.tree_sitter.result_use import result_use, value_flow
 
-VERDICTS = ("change", "covered", "not_same")
+VERDICTS = ("change", "covered", "not_same", "said")
 # The most places outside the plan (tests left out) that may already use a
 # piece new code will use for those places to be asked about (optional, not
 # needed for green): one answer per piece (its group), change them, reuse it, or rule it out.
@@ -4181,18 +4181,27 @@ def _unchecked_questions(unchecked):
         changes, _, said = first["unchecked"].partition(": ")
         out.append(
             (
-                f"{gid}: {changes}: {len(anchors)} place(s) where outside input "
-                "reaches it with no other check on the way, one answer for "
-                "all by this id (change with covered_by= the step when it "
-                "keeps what the check refuses, or the step refusing it there "
-                "instead; not_same with checked_by= another check that still "
-                f"runs); at {anchors[0]} "
-                f"{first['place'].name}: {said}; to decide: "
-                + ", ".join(f"{a} {unchecked[a]['place'].name}" for a in anchors),
+                f"{_question_handle(changes) or gid}: {changes}; "
+                f"{len(anchors)} place(s) take outside input with no other "
+                f"check on the way. At {first['place'].name}: {said}. The "
+                "others: "
+                + ", ".join(
+                    fmt.short_name(unchecked[a]["place"].name)
+                    or unchecked[a]["place"].name
+                    for a in anchors[1:6]
+                )
+                + (f" +{len(anchors) - 6}" if len(anchors) > 6 else ""),
                 anchors,
             )
         )
     return out
+
+
+def _question_handle(changes):
+    """``inputs to Check``: how a question about the inputs a changed check
+    no longer refuses is named, and answered by name."""
+    found = re.match(r"step \S+ \w+ ([^,]+)", changes or "")
+    return f"inputs to {found.group(1).strip()}" if found else None
 
 
 def _no_input(rows):
@@ -5663,7 +5672,7 @@ def _resolve(spec, reached, open_only):
 
 
 # How a verdict reads in a reply.
-_VERDICT_WORDS = {"not_same": "no change needed"}
+_VERDICT_WORDS = {"not_same": "no change needed", "said": "you said"}
 
 
 def _decided_section(record):
@@ -6961,6 +6970,75 @@ async def _values_left(plan, entry, lost, named):
     return list(dict.fromkeys(left))
 
 
+async def _record_said(
+    record, before, before_open, anchors, boundary, lines, unknown, words, author
+):
+    """Record what the agent said about places and lines it was shown, in
+    its words, and answer with what the plan reaches now."""
+    if boundary:
+        await _commit(
+            record,
+            {
+                "kind": "decide_boundary",
+                "names": boundary,
+                **({"lines": lines} if lines else {}),
+                "verdict": "said",
+                "reason": words,
+                "step": None,
+            },
+            f"said: {', '.join(boundary)}" + (f" ({words})" if words else ""),
+            author,
+        )
+    commit = None
+    if anchors:
+        commit = await _commit(
+            record,
+            {
+                "kind": "decide",
+                "places": anchors,
+                "names": {a: before[a]["place"].name for a in anchors},
+                "code": await _prints(record, {a: before[a] for a in anchors}),
+                "verdict": "said",
+                "reason": words,
+                "step": None,
+                "dropped": {
+                    a: list(before[a].get("dropped") or ())
+                    for a in anchors
+                    if before[a].get("weakened_by")
+                },
+            },
+            f"said: {len(anchors)} place(s)" + (f" ({words})" if words else ""),
+            author,
+        )
+    out = _answer(
+        record,
+        before,
+        _decisions(record),
+        before_open,
+        f"Recorded what you said about {len(anchors) + len(boundary)} item(s).",
+    )
+    names = sorted(
+        {fmt.short_name(before[a]["place"].name) or before[a]["place"].name for a in anchors}
+        | set(boundary)
+    )
+    if names:
+        out["recorded"] = [
+            ", ".join(names[:4])
+            + (f" +{len(names) - 4}" if len(names) > 4 else "")
+            + (f": {words[:100]}" if words else "")
+        ]
+    if unknown:
+        out["not_found"] = [_not_found(str(u), before) for u in unknown]
+    if commit:
+        out["commit"] = commit["commit_id"]
+    batch = record.get("_decide_batch")
+    if batch is None or batch.get("last"):
+        await _refresh_holds(record)
+        await _materialize(record, _reached(record), _decisions(record))
+        await _documents(record)
+    return json.loads(json.dumps(out, default=str))
+
+
 async def _decide_each(
     service, plan, decide, *, verdict, reason, covered_by, author, checked_by=None
 ):
@@ -6984,7 +7062,7 @@ async def _decide_each(
         if not places:
             raise ValueError(f"a decision names its place: {item!r}")
         key = (
-            one.get("verdict") or verdict,
+            one.get("verdict") or verdict or "said",
             (one.get("reason") or reason or "").strip(),
             one.get("covered_by") or covered_by,
             one.get("checked_by") or checked_by,
@@ -7463,6 +7541,7 @@ async def _edit_plan(
                     "check."
                 ),
             }
+        verdict = verdict or "said"
         if verdict not in VERDICTS:
             raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
         specs = [decide] if isinstance(decide, str) else list(decide)
@@ -7499,7 +7578,17 @@ async def _edit_plan(
             if str(s).strip().lower() not in walked
             or _resolve(str(s), before, {**_unasked(before, decided), **before_open})
         ]
+        handles = {
+            text.split(":", 1)[0].strip().lower(): qa
+            for text, qa in _questions(before, decided)[0]
+        }
         for spec in specs:
+            # A question is answered by the name it is printed under.
+            if str(spec).strip().lower() in handles:
+                anchors.extend(
+                    a for a in handles[str(spec).strip().lower()] if a not in anchors
+                )
+                continue
             # Places no one is asked about can still be decided, by group
             # or area too (a report lists them as group questions).
             hit = _resolve(
@@ -7529,6 +7618,14 @@ async def _edit_plan(
                 if hit:
                     unknown.remove(route)
                     anchors.extend(a for a in hit if a not in anchors)
+        if verdict == "said":
+            # The agent's own words about what it was shown: recorded next
+            # to the graph's fact, whatever they say. The graph's facts
+            # stay in the replies; they never refuse the agent's call.
+            return await _record_said(
+                record, before, before_open, anchors, boundary, lines,
+                unknown, reason or "", author,
+            )
         # A name a DECIDE line is about (stored data, a served contract, a
         # stored type) is answered by that name: the line asks about it,
         # not about a place the steps reach.
@@ -9792,7 +9889,7 @@ _FIRST_STEP = (
 )
 
 
-async def round_text(service, plan_id, reply):
+async def round_text(service, plan_id, reply, whole=False):
     """A plan's reply as one round (see ``rounds``): the plan id, the goal,
     and either the picture of what the goal is about (on open) or the
     piles of what the steps reach."""
@@ -9832,6 +9929,64 @@ async def round_text(service, plan_id, reply):
             blocking=blocking,
             steps=_steps(record),
             step_nodes=_step_nodes(record),
-            green=_green(record, reached, decided),
+            whole=whole,
         )
     return f"PLAN {plan_id}\n" + "\n".join(rounds.said_once(lines))
+
+
+async def report_text(service, plan_id):
+    """The plan as a hand-off, a screen long: the goal, one line per step,
+    what is still open (no step on it, nothing said about it), and what was
+    decided, in the agent's words. The final answer is one call away."""
+    record = await _load(service, plan_id)
+    await _refresh_siblings(record)
+    reached, decided = _reached(record), _decisions(record)
+    steps = _steps(record)
+    lines = [f"PLAN {plan_id}", f"GOAL  {record.get('title') or ''}", ""]
+    lines.append(f"STEPS  {len(steps)}")
+    for ident, s in steps.items():
+        text = rounds._step_line(s)
+        lines.append(f"  {ident}  " + (text if len(text) <= 120 else text[:119] + "…"))
+    open_ = _open(reached, decided)
+    shown = {}
+    for anchor, row in sorted(
+        open_.items(), key=lambda kv: (kv[1]["place"].file, kv[1]["place"].line or 0)
+    ):
+        place = row["place"]
+        if place.test or row["kind"] == "step":
+            continue
+        name = fmt.short_name(place.name) or place.name
+        key = (place.file, name)
+        if key not in shown:
+            why = rounds._short_why(
+                rounds._plain(row.get("why") or place.mechanism or ""), 90
+            )
+            shown[key] = f"{name} ({place.file}:{place.line or ''}): {why}"
+    lines += ["", f"OPEN  {len(shown)} with no step on them and nothing said"]
+    lines += [f"  {t}" for t in list(shown.values())[:8]]
+    if len(shown) > 8:
+        lines.append(f"  +{len(shown) - 8} more")
+    said = []
+    for anchor, made in decided.items():
+        row = reached.get(anchor)
+        if not row:
+            continue
+        name = fmt.short_name(row["place"].name) or row["place"].name
+        words = (made.get("reason") or "").strip()
+        verdict = _VERDICT_WORDS.get(made.get("verdict"), made.get("verdict") or "")
+        said.append(f"{name}: {verdict}" + (f" ({words[:90]})" if words else ""))
+    said = list(dict.fromkeys(said))
+    if said:
+        lines += ["", f"DECIDED  {len(said)}"]
+        lines += [f"  {t}" for t in said[:8]]
+        if len(said) > 8:
+            lines.append(f"  +{len(said) - 8} more")
+    lines += [
+        "",
+        (
+            f'FINAL ANSWER  checkPlan(plan="{plan_id}", report=true, '
+            'parts=["final_answer"]) writes it from the plan'
+        ),
+    ]
+    return "\n".join(lines)
+
