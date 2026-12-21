@@ -1443,8 +1443,16 @@ def run_indexer(
             try:
                 with (
                     _running_alone() if alone else _running_beside_others(),
-                    heavy_program(),
+                    # A rerun with a larger heap is sized to the memory free
+                    # when no other heavy program (another tool's Node
+                    # helper) runs, and holds them off while it runs.
+                    heavy_program(alone=alone) as declare,
                 ):
+                    if alone:
+                        heap = max(heap, _indexer_heap_mb() or 0)
+                        env = _with_heap(env, heap)
+                        run.dependencies["rerun_with_heap_mb"] = heap
+                        declare(heap * 1048576)
                     result = subprocess.run(
                         [str(executable), *argv],
                         cwd=cwd,
@@ -1489,13 +1497,11 @@ def run_indexer(
                 # are done, with the heap a share of the memory free then.
                 if early_call_graph_running(root):
                     wait_early(root)
-                with _running_alone():
+                with _running_alone(), heavy_program(alone=True):
                     limit = _node_heap_limit_mb(env)
                     heap = _indexer_heap_mb()
                 if heap is not None and limit is not None and heap > limit:
                     alone = True
-                    env = _with_heap(env, heap)
-                    run.dependencies["rerun_with_heap_mb"] = heap
                     continue
                 log += (
                     f"\nNode's heap limit ({limit} MB) was too small for this"

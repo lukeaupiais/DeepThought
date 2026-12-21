@@ -161,18 +161,18 @@ def heavy_program(need=None, *, alone=False):
     twice, so programs that might not fit together run one after another).
     ``alone`` waits until no other heavy program runs: for a program sized
     to the memory free when it starts (Node's heap from the free memory),
-    which would otherwise count on the same free memory as the others. The
-    block gets ``declare(need)`` to state such a program's need once it is
-    sized."""
+    which would otherwise count on the same free memory as the others; no
+    other heavy program starts beside it. The block gets ``declare(need)``
+    to state such a program's need once it is sized."""
     directory = heavy_programs_directory()
     marker = directory / f"{os.getpid()}-{next(_HEAVY_COUNT)}"
     with _ADMITTING:
         while not _room_for(directory, 0 if alone else need, alone):
             _ADMITTING.wait(timeout=HEAVY_WAIT_SECONDS)
-        marker.write_text(str(need or 0))
+        _mark(marker, need, alone)
 
     def declare(bytes_):
-        marker.write_text(str(int(bytes_ or 0)))
+        _mark(marker, bytes_, alone)
 
     try:
         yield declare
@@ -188,23 +188,32 @@ HEAVY_WAIT_SECONDS = 2
 _ADMITTING = threading.Condition()
 
 
+def _mark(marker, need, alone):
+    # A program running alone is marked so: none starts beside it.
+    marker.write_text(str(int(need or 0)) + (_ALONE if alone else ""))
+
+
+_ALONE = " alone"
+
+
 def _room_for(directory, need, alone=False):
     """Whether a heavy program needing ``need`` bytes (None: not known) fits
-    beside those running now; ``alone``: whether none runs."""
+    beside those running now; ``alone``: whether none runs. None fits
+    beside a program running alone."""
     needs = _running_needs(directory)
     if needs is None:
         return True
-    if alone:
+    if alone or any(running_alone for _, running_alone in needs):
         return False
     if need is None:
         return True
     available = available_memory()
-    return available is None or available >= need + sum(needs)
+    return available is None or available >= need + sum(n for n, _ in needs)
 
 
 def _running_needs(directory):
-    """The needs (bytes, 0 when not declared) of the heavy programs running
-    now, None when none runs."""
+    """(need in bytes, 0 when not declared; whether it runs alone) of each
+    heavy program running now, None when none runs."""
     try:
         names = os.listdir(directory)
     except OSError:
@@ -218,7 +227,9 @@ def _running_needs(directory):
             text = (directory / name).read_text().strip()
         except OSError:
             continue
-        needs.append(int(text) if text.isdigit() else 0)
+        alone = text.endswith(_ALONE)
+        text = text.removesuffix(_ALONE)
+        needs.append((int(text) if text.isdigit() else 0, alone))
     return needs or None
 
 
