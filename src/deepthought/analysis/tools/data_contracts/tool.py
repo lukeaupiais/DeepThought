@@ -172,6 +172,7 @@ from .tables import (
     extract_mongodb_collections,
     extract_knex,
     extract_objection_classes,
+    extract_tortoise,
     _knex_mapped,
     extract_knex_schema,
     knex_identifier_mapper,
@@ -2028,6 +2029,52 @@ OBJECTION_QUERY_RULE = register_rule(
         "relation expression read each named relation's tables.",
     )
 )
+TORTOISE_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.tortoise-table",
+        "pattern_matched",
+        "A class extending Tortoise ORM's Model (imported from tortoise or "
+        "tortoise.models, directly or through classes of the project named "
+        "by a unique class name), not abstract, whose Meta sets table to "
+        "this name.",
+    )
+)
+TORTOISE_DEFAULT_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.tortoise-default-table-name",
+        "pattern_matched",
+        "A Tortoise model as data-contracts.tortoise-table without "
+        "Meta.table: Tortoise's own default, the class name in lower case "
+        "(an app's table_name_generator is not read).",
+    )
+)
+TORTOISE_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.tortoise-column",
+        "pattern_matched",
+        "A field of a Tortoise model (or of a class it extends) assigned a "
+        "tortoise field class: its column is source_field, else the field "
+        "name, with _id after it for a ForeignKeyField or OneToOneField; an "
+        "implicit id when no field is the primary key. Many-to-many and "
+        "backward relations hold no column. Declared for a table whose "
+        "migrations give no columns.",
+    )
+)
+TORTOISE_QUERY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.tortoise-query",
+        "pattern_matched",
+        "A queryset method called on a class written by the unique name of "
+        "a Tortoise model (User.filter, models.User.create): filter, get, "
+        "all, first, count and the like read, create, update, delete and "
+        "bulk_* write, get_or_create and update_or_create do both. save() or "
+        "delete() on an instance writes its model's table: self in a model "
+        "method, or a name its function assigns only from the model's "
+        "constructor or queries or types as the model. Keyword arguments of "
+        "filter, exclude, get and the like read the fields they name (the "
+        "part before __), those of create and update write them.",
+    )
+)
 KNEX_CREATE_RULE = register_rule(
     EvidenceRule(
         "data-contracts.knex-create-table",
@@ -3601,6 +3648,106 @@ class DataContractTool(AnalysisTool):
                     labels=("DbColumn", "Contract"),
                 )
 
+        # Tortoise ORM models, their columns and queries.
+        tortoise_counts = {
+            "models": 0,
+            "linked": 0,
+            "not_a_model": 0,
+            "columns_read": 0,
+            "columns": 0,
+            "columns_declared": 0,
+            "not_a_table_column": 0,
+        }
+        tortoise_classes, tortoise_accesses = [], []
+        for file, content, tree in python_trees:
+            found = extract_tortoise(tree, content, file, result.definitions)
+            tortoise_classes.extend(found[0])
+            tortoise_accesses.extend(found[1])
+        tortoise_named = defaultdict(list)
+        for c in tortoise_classes:
+            tortoise_named[c.name].append(c)
+
+        def tortoise_chain(c, seen=()):
+            """The classes from ``c`` up to tortoise's Model, or None when
+            its bases do not lead there through classes of one name each."""
+            if "tortoise" in c.bases:
+                return [c]
+            if len(seen) > 8:
+                return None
+            for base in c.bases:
+                found = tortoise_named.get(base, [])
+                if len(found) == 1 and found[0] not in seen:
+                    rest = tortoise_chain(found[0], (*seen, c))
+                    if rest is not None:
+                        return [c, *rest]
+            return None
+
+        tortoise_models = {}
+        for c in tortoise_classes:
+            lineage = tortoise_chain(c)
+            if lineage is None or c.abstract or len(tortoise_named[c.name]) != 1:
+                continue
+            name = c.table or c.name.lower()
+            target = table(c.file, name)
+            tortoise_counts["models"] += 1
+            link(
+                "MAPS_TO",
+                code(c.file, c.model_id),
+                target,
+                TORTOISE_TABLE_RULE if c.table else TORTOISE_DEFAULT_RULE,
+                {"model": c.name, "line": c.line, "column": c.column},
+            )
+            fields = {}
+            for owner in reversed(lineage):
+                for field, column, _ in owner.fields:
+                    fields[field] = (owner, column)
+            if not any(primary for o in lineage for _, _, primary in o.fields):
+                fields.setdefault("id", (None, "id"))
+            columns = {}
+            for field, (owner, column) in fields.items():
+                found = column_for(
+                    target,
+                    column,
+                    (owner or c).file,
+                    TORTOISE_COLUMN_RULE,
+                    tortoise_counts,
+                    field,
+                    None if owner is None else c.line,
+                )
+                if found is not None:
+                    columns[field] = found
+                    if column != field:
+                        columns[column] = found
+            tortoise_models[c.name] = (target, columns)
+        for access in tortoise_accesses:
+            model = tortoise_models.get(access.model)
+            if model is None:
+                tortoise_counts["not_a_model"] += 1
+                continue
+            tortoise_counts["linked"] += 1
+            target, columns = model
+            source = code(access.file, access.caller_id)
+            extra = {
+                "model": access.model,
+                "line": access.line,
+                "column": access.column,
+            }
+            for kind, used in (("READS", access.reads), ("WRITES", access.writes)):
+                if used:
+                    link(kind, source, target, TORTOISE_QUERY_RULE, extra)
+            for field, sets in access.keys:
+                column = columns.get(field)
+                if column is None:
+                    continue
+                tortoise_counts["columns_read"] += 1
+                link(
+                    "WRITES_COLUMN" if sets else "READS_COLUMN",
+                    source,
+                    column,
+                    TORTOISE_QUERY_RULE,
+                    {**extra, "field": field},
+                    labels=("DbColumn", "Contract"),
+                )
         django_counts = {
             "linked_scip": 0,
             "historical": 0,
@@ -8445,6 +8592,7 @@ class DataContractTool(AnalysisTool):
                     "mongodb_collections": mongodb_counts,
                     "document_collections": dict(document_counts),
                     "knex": knex_counts,
+                    "tortoise": tortoise_counts,
                     "kysely": kysely_counts,
                     "orm_access_resolution": orm_counts,
                     "typeorm_scip": typeorm_scip_counts,

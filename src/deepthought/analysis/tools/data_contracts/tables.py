@@ -5391,6 +5391,343 @@ def python_class_fields(tree, line, column):
     return fields
 
 
+# Tortoise ORM: a class extending tortoise's Model (directly or through
+# models of the project) maps to Meta.table, else its class name in lower
+# case (Tortoise's own default, apps.py); queries are its class methods
+# (User.filter(...), User.create(...)) and instance save()/delete().
+TORTOISE_MODULE = "tortoise"
+TORTOISE_READS = frozenset(DJANGO_READS) | {
+    "get_or_none",
+    "limit",
+    "offset",
+    "group_by",
+}
+TORTOISE_WRITES = frozenset(DJANGO_WRITES)
+TORTOISE_READ_WRITES = frozenset(DJANGO_READ_WRITES)
+# Methods whose keyword arguments name the fields rows are picked by, and
+# those whose keyword arguments set fields.
+TORTOISE_KEY_READS = frozenset(
+    {"filter", "exclude", "get", "get_or_none", "get_or_create", "update_or_create"}
+)
+TORTOISE_KEY_WRITES = frozenset({"create", "update"})
+# Relation fields holding a column (<name>_id unless source_field), and
+# relation fields with no column on the model's table.
+TORTOISE_KEYS = frozenset({"ForeignKeyField", "OneToOneField"})
+TORTOISE_NO_COLUMN = frozenset(
+    {"ManyToManyField", "BackwardFKRelation", "BackwardOneToOneRelation"}
+)
+
+
+@dataclass(frozen=True)
+class TortoiseModel:
+    file: str
+    model_id: str | None
+    name: str
+    # Written bases: "tortoise" for tortoise's Model, else the class name.
+    bases: tuple
+    abstract: bool
+    table: str | None  # Meta.table
+    # (field name, column, primary key) of each column field, in order.
+    fields: tuple
+    line: int
+    column: int
+
+
+@dataclass(frozen=True)
+class TortoiseAccess:
+    file: str
+    caller_id: str | None
+    model: str  # the class name written (last dotted part)
+    reads: bool
+    writes: bool
+    line: int
+    column: int
+    # (field name, sets) of the keyword arguments naming fields.
+    keys: tuple = ()
+
+
+def _tortoise_names(root, content):
+    """(models, fields): the names a module binds to tortoise's Model class
+    and to its fields module (or field classes, by name)."""
+    model_names, field_modules, field_classes = set(), set(), {}
+    for node in root.named_children:
+        if node.type != "import_from_statement":
+            continue
+        module = node.child_by_field_name("module_name")
+        origin = _text(module, content) if module is not None else ""
+        if origin != TORTOISE_MODULE and not origin.startswith(TORTOISE_MODULE + "."):
+            continue
+        for child in node.children_by_field_name("name"):
+            if child.type == "aliased_import":
+                name = _text(child.child_by_field_name("name"), content)
+                local = _text(child.child_by_field_name("alias"), content)
+            else:
+                name = local = _text(child, content)
+            if name == "Model":
+                model_names.add(local)
+            elif name == "fields" and origin == TORTOISE_MODULE:
+                field_modules.add(local)
+            elif name == "models" and origin == TORTOISE_MODULE:
+                model_names.add(local + ".Model")
+            elif origin == TORTOISE_MODULE + ".fields" or name.endswith("Field"):
+                field_classes[local] = name
+    return model_names, field_modules, field_classes
+
+
+def extract_tortoise(tree, content, file, definitions):
+    """(models, accesses) of one Python file using Tortoise ORM: model
+    classes with their table and column fields, and the queries the file
+    makes through a model class or an instance of one. Model names are
+    resolved by the caller."""
+    root = tree.root_node
+    model_names, field_modules, field_classes = _tortoise_names(root, content)
+    models = []
+    for node in _descendants(root, "class_definition"):
+        name_node = node.child_by_field_name("name")
+        supers = node.child_by_field_name("superclasses")
+        if name_node is None or supers is None:
+            continue
+        bases = []
+        for base in supers.named_children:
+            written = _text(base, content)
+            if written in model_names:
+                bases.append("tortoise")
+            elif base.type in ("identifier", "attribute"):
+                bases.append(written.rpartition(".")[2])
+        if not bases:
+            continue
+        body = node.child_by_field_name("body")
+        table, abstract, fields = None, False, []
+        for statement in body.named_children if body is not None else ():
+            if statement.type == "class_definition":
+                if _text(statement.child_by_field_name("name"), content) != "Meta":
+                    continue
+                for key, value in _assignments(
+                    statement.child_by_field_name("body"), content
+                ):
+                    if key == "table":
+                        table = _string(value, content)
+                    elif key == "abstract":
+                        abstract = _text(value, content) == "True"
+                continue
+            if statement.type != "expression_statement" or not statement.named_children:
+                continue
+            assignment = statement.named_children[0]
+            if assignment.type != "assignment":
+                continue
+            left = assignment.child_by_field_name("left")
+            right = assignment.child_by_field_name("right")
+            if left is None or left.type != "identifier" or right is None:
+                continue
+            if right.type != "call":
+                continue
+            function = right.child_by_field_name("function")
+            written = _text(function, content) if function is not None else ""
+            head, _, kind = written.rpartition(".")
+            if head:
+                if head not in field_modules:
+                    continue
+            elif written in field_classes:
+                kind = field_classes[written]
+            else:
+                continue
+            if kind in TORTOISE_NO_COLUMN or not kind.endswith(("Field", "Relation")):
+                continue
+            keywords = _keyword_arguments(right, content)
+            field_name = _text(left, content)
+            source = _string(keywords.get("source_field"), content)
+            column = source or (
+                f"{field_name}_id" if kind in TORTOISE_KEYS else field_name
+            )
+            primary = any(
+                _text(keywords.get(k), content) == "True"
+                for k in ("pk", "primary_key")
+                if keywords.get(k) is not None
+            )
+            fields.append((field_name, column, primary))
+        models.append(
+            TortoiseModel(
+                file,
+                _innermost(definitions, file, name_node),
+                _text(name_node, content),
+                tuple(bases),
+                abstract,
+                table,
+                tuple(fields),
+                name_node.start_point.row + 1,
+                name_node.start_point.column,
+            )
+        )
+
+    def chain(call):
+        """(methods called on the chain from this call up, keys) and the
+        chain's top."""
+        methods, keys, top = [], [], call
+        node = call
+        while True:
+            function = node.child_by_field_name("function")
+            method = _text(function.child_by_field_name("attribute"), content)
+            methods.append(method)
+            for key in _keyword_arguments(node, content):
+                if method in TORTOISE_KEY_READS:
+                    keys.append((key.split("__")[0], False))
+                elif method in TORTOISE_KEY_WRITES:
+                    keys.append((key.split("__")[0], True))
+            top = node
+            parent = node.parent
+            if (
+                parent is not None
+                and parent.type == "attribute"
+                and parent.parent is not None
+                and parent.parent.type == "call"
+                and parent.parent.child_by_field_name("function") == parent
+            ):
+                node = parent.parent
+                continue
+            return methods, keys, top
+
+    def model_of(node):
+        """The class name a receiver writes: User, models.User."""
+        if node is None or node.type not in ("identifier", "attribute"):
+            return None
+        written = _text(node, content).rpartition(".")[2]
+        return written if written[:1].isupper() else None
+
+    def scope_of(node):
+        scope = node.parent
+        while scope is not None and scope.type not in (
+            "function_definition",
+            "module",
+        ):
+            scope = scope.parent
+        return scope
+
+    def annotated(annotation):
+        """The class an annotation names (User, models.User, Optional[User],
+        User | None), or None."""
+        text = re.sub(r"\s+", "", _text(annotation, content))
+        match = re.fullmatch(r"(?:Optional\[)?([\w.]+)\]?(?:\|None)?", text)
+        if match is None or text.count("[") != text.count("]"):
+            return None
+        written = match.group(1).rpartition(".")[2]
+        return written if written[:1].isupper() else None
+
+    # Names holding a model instance, by the function declaring them:
+    # assigned X(...) or a query of X, or a parameter typed X.
+    instances = defaultdict(set)
+    for node in _descendants(root, "assignment"):
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if left is None or left.type != "identifier" or right is None:
+            continue
+        value = right
+        if value.type == "await" and value.named_children:
+            value = value.named_children[0]
+        model = None
+        if value.type == "call":
+            function = value.child_by_field_name("function")
+            if function is not None and function.type == "identifier":
+                model = model_of(function)
+            else:
+                inner = value
+                while inner is not None and inner.type == "call":
+                    function = inner.child_by_field_name("function")
+                    if function is None or function.type != "attribute":
+                        break
+                    receiver = function.child_by_field_name("object")
+                    if receiver is not None and receiver.type == "call":
+                        inner = receiver
+                        continue
+                    model = model_of(receiver)
+                    break
+        annotation = node.child_by_field_name("type")
+        if annotation is not None:
+            model = annotated(annotation)
+        instances[scope_of(node).id, _text(left, content)].add(model)
+    for node in _descendants(root, "typed_parameter"):
+        name = next((c for c in node.named_children if c.type == "identifier"), None)
+        annotation = node.child_by_field_name("type")
+        if name is None or annotation is None:
+            continue
+        instances[scope_of(node).id, _text(name, content)].add(annotated(annotation))
+    owners = {
+        key: next(iter(found))
+        for key, found in instances.items()
+        if len(found) == 1 and None not in found
+    }
+
+    def instance_model(receiver):
+        if receiver is None:
+            return None
+        if receiver.type == "identifier" and _text(receiver, content) == "self":
+            scope = receiver.parent
+            while scope is not None and scope.type != "class_definition":
+                scope = scope.parent
+            if scope is None:
+                return None
+            return _text(scope.child_by_field_name("name"), content)
+        if receiver.type != "identifier":
+            return None
+        scope = receiver.parent
+        written = _text(receiver, content)
+        while scope is not None:
+            if scope.type in ("function_definition", "module"):
+                if (scope.id, written) in owners:
+                    return owners[scope.id, written]
+                if (scope.id, written) in instances:
+                    return None
+            scope = scope.parent
+        return None
+
+    accesses = []
+    for call in _descendants(root, "call"):
+        function = call.child_by_field_name("function")
+        if function is None or function.type != "attribute":
+            continue
+        receiver = function.child_by_field_name("object")
+        method = _text(function.child_by_field_name("attribute"), content)
+        if method in ("save", "delete", "refresh_from_db", "fetch_related"):
+            model = instance_model(receiver)
+            if model is not None:
+                where = function.child_by_field_name("attribute")
+                writes = method in ("save", "delete")
+                accesses.append(
+                    TortoiseAccess(
+                        file,
+                        _innermost(definitions, file, call),
+                        model,
+                        not writes,
+                        writes,
+                        where.start_point.row + 1,
+                        where.start_point.column,
+                    )
+                )
+                continue
+        model = model_of(receiver)
+        if model is None or receiver.type == "call":
+            continue
+        if method not in TORTOISE_READS | TORTOISE_WRITES | TORTOISE_READ_WRITES:
+            continue
+        methods, keys, _ = chain(call)
+        names = set(methods)
+        writes = bool(names & (TORTOISE_WRITES | TORTOISE_READ_WRITES))
+        reads = not writes or bool(names & (TORTOISE_READS | TORTOISE_READ_WRITES))
+        where = function.child_by_field_name("attribute")
+        accesses.append(
+            TortoiseAccess(
+                file,
+                _innermost(definitions, file, call),
+                model,
+                reads,
+                writes,
+                where.start_point.row + 1,
+                where.start_point.column,
+                tuple(dict.fromkeys(keys)),
+            )
+        )
+    return models, accesses
+
+
 def extract_python_sql(tree, content, file, definitions):
     """SQL that one Python module passes to an execute-style call, in a
     module that imports a database driver, SQLAlchemy or ``django.db``."""
