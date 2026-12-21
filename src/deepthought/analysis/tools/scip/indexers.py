@@ -3490,18 +3490,26 @@ def _index_workspace(
             for path, project in _project_directories(root, wanted).items():
                 groups.setdefault(project, []).append(path)
         extras = []
-        for project, chosen in sorted(groups.items()):
-            extras += _index_in_parts(
-                spec,
-                root,
-                directory,
-                chosen,
-                project=project,
-                project_name=project_name,
-                timeout=timeout,
-                environ=environ,
-                dependencies_dir=packages,
-            )
+        with ExitStack() as stack:
+            # The passes sharing one run over the files of their parts
+            # (``IndexPass.share``) share it across the projects too: each
+            # project's run would build nearly the whole program again.
+            for index_pass in index_passes(spec.name):
+                if index_pass.share is not None:
+                    stack.enter_context(index_pass.share(wanted))
+            for project, chosen in sorted(groups.items()):
+                extras += _index_in_parts(
+                    spec,
+                    root,
+                    directory,
+                    chosen,
+                    project=project,
+                    project_name=project_name,
+                    timeout=timeout,
+                    environ=environ,
+                    dependencies_dir=packages,
+                    shared_passes=True,
+                )
         return extras
 
     def index_all(jobs):

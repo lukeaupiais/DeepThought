@@ -507,6 +507,50 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(entered, [files])
         self.assertEqual(inside, [])
 
+    def test_the_projects_of_a_workspace_in_parts_share_one_pass_context(self):
+        # Each project's parts would otherwise run the shared pass over
+        # nearly the whole program again.
+        from contextlib import contextmanager
+
+        from deepthought.analysis.tools.scip.contributions import IndexPass
+
+        entered = []
+
+        @contextmanager
+        def share(files):
+            entered.append(sorted(files))
+            yield
+
+        files = ["a/src/x.ts", "a/src/y.ts", "b/src/z.ts"]
+        (self.root / "pnpm-workspace.yaml").write_text("packages: ['*']\n")
+        for path in files + ["a/tsconfig.json", "b/tsconfig.json"]:
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text("{}" if path.endswith(".json") else "")
+        self.fake("scip-typescript")
+        with (
+            mock.patch.object(
+                indexers,
+                "index_passes",
+                return_value=[IndexPass("p", "scip-typescript", None, 1, share=share)],
+            ),
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=8192),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=6000),
+            mock.patch.object(indexers, "PART_FLOOR", 1),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("typescript",),
+                environ=self.environ(
+                    FAKE_NAME="scip-typescript",
+                    FAKE_VERSION="0.6.2",
+                    FAKE_HEAP_WHOLE="1",
+                    FAKE_DOCUMENTS=",".join(files),
+                ),
+            )
+        self.assertGreater(len(report["runs"]), 2)
+        self.assertEqual(entered, [files])
+
     def test_a_file_one_part_crashes_on_is_left_out_of_every_later_part(self):
         self.fake("scip-python")
         (self.root / "top.py").write_text("x = 1\n")
