@@ -583,6 +583,27 @@ def _postgres_column_changes(text):
     return found
 
 
+def _column_rename(tree):
+    """(old, new) column names of PostgreSQL's ``ALTER TABLE t RENAME a TO
+    b`` (COLUMN left out), which sqlglot reads as a table rename to ``a``
+    followed by a stray ``TO b`` option; None for any other statement."""
+    from sqlglot import exp
+
+    actions = tree.args.get("actions") or ()
+    options = [
+        o for o in tree.args.get("options") or () if isinstance(o, exp.ToTableProperty)
+    ]
+    if (
+        len(actions) == 1
+        and isinstance(actions[0], exp.AlterRename)
+        and isinstance(actions[0].this, exp.Table)
+        and len(options) == 1
+        and isinstance(options[0].this, exp.Table)
+    ):
+        return actions[0].this.this, options[0].this.this
+    return None
+
+
 def extract_column_changes(file, content: bytes):
     """(changes, statements not parsed) of a SQL file's ALTER TABLE
     statements that add, drop or rename columns, read by sqlglot in the
@@ -670,6 +691,19 @@ def extract_column_changes(file, content: bytes):
             if not isinstance(owner, exp.Table) or not owner.name:
                 continue
             table = owner.name.lower()
+            renamed = _column_rename(tree)
+            if renamed is not None:
+                found.append(
+                    ColumnChange(
+                        file,
+                        line,
+                        table,
+                        "rename",
+                        column_key(renamed[0]),
+                        column_key(renamed[1]),
+                    )
+                )
+                continue
             for action in tree.args.get("actions") or ():
                 if isinstance(action, exp.ColumnDef) and action.name:
                     found.append(
@@ -937,6 +971,8 @@ def extract_schema_changes(file, content: bytes):
                     isinstance(owner, exp.Table)
                 ):
                     continue
+                if _column_rename(tree) is not None:
+                    continue  # a column rename (extract_column_changes)
                 for action in tree.args.get("actions") or ():
                     if isinstance(action, exp.AlterRename) and isinstance(
                         action.this, exp.Table
@@ -1368,6 +1404,10 @@ class Statement:
     # the statement's first): code that makes its own tables declares them,
     # a name after a prefix the code does not fix by the name.
     created: tuple = _field(default=(), compare=False, repr=False)
+    # The foreign keys those CREATE TABLE statements (and ALTER TABLE ...
+    # ADD FOREIGN KEY beside them) declare (``ForeignKey``, lines counted
+    # from the statement's first).
+    keys: tuple = _field(default=(), compare=False, repr=False)
     # The text as written, when a table name in it follows a prefix the
     # code does not fix: with the names resolved, sqlglot reads its columns.
     prefixed_text: str = _field(default="", compare=False, repr=False)
@@ -1510,6 +1550,11 @@ def statement_tables(text, jpql=False):
                 if n not in names and n.lstrip("\x00") not in names
             ),
             created=created,
+            keys=tuple(
+                (extract_foreign_keys("", text.encode()) or ((),))[0]
+                if PLACEHOLDER not in text
+                else ()
+            ),
         )
     if jpql or PLACEHOLDER in text:
         found = replace(_token_statement_tables(text, jpql), reader="tokens")
@@ -8679,7 +8724,8 @@ _DDL_WORD = re.compile(r"\b(?:CREATE|ALTER|DROP)\b", re.IGNORECASE)
 
 
 def go_code_migrations(calls):
-    """{directory: [(file, tables, changes)]} of the schema statements Go
+    """{directory: [(file, tables, changes, keys, key changes)]} of the
+    schema statements Go
     code runs: SQL text gofacts computes for a call of GO_SQL_METHODS (as
     go_sql_from_facts reads it) holding CREATE TABLE, ALTER TABLE or DROP,
     read as a SQL file's (extract_ddl, extract_schema_changes,
@@ -8688,7 +8734,7 @@ def go_code_migrations(calls):
     replayed in file order and, in a file, in the order the calls are
     written: a migration list written in code. Text the code does not fix,
     and a call that may run several texts, are left out."""
-    found = defaultdict(lambda: defaultdict(lambda: ([], [])))
+    found = defaultdict(lambda: defaultdict(lambda: ([], [], [], [])))
     for call in calls:
         if call.method not in GO_SQL_METHODS or not (
             _sql_package(call.declared)
@@ -8722,13 +8768,20 @@ def go_code_migrations(calls):
             for t in extract_ddl(call.file, content) or ()
         ]
         dropped = extract_schema_changes(call.file, content) or ((), ())
-        changes = [placed(c) for c in dropped[0]]
-        changes += [placed(c) for c in extract_column_changes(call.file, content)[0]]
-        if not tables and not changes:
+        drops = [placed(c) for c in dropped[0]]
+        changes = drops + [
+            placed(c) for c in extract_column_changes(call.file, content)[0]
+        ]
+        keys = [
+            placed(k) for k in (extract_foreign_keys(call.file, content) or ((),))[0]
+        ]
+        if not tables and not changes and not keys:
             continue
         held = found[posixpath.dirname(call.file)][call.file]
         held[0].extend(tables)
         held[1].extend(changes)
+        held[2].extend(keys)
+        held[3].extend(drops)
     return {
         directory: [(file, *held) for file, held in files.items()]
         for directory, files in found.items()
@@ -20571,6 +20624,7 @@ class AlembicRevision:
     down_revisions: tuple
     tables: tuple
     changes: tuple
+    keys: tuple = ()
 
 
 def _alembic_ids(node, content):
@@ -20593,7 +20647,10 @@ def extract_alembic(tree, content, file):
     upgrade() runs are read (directly, or through functions of the module
     it calls): create_table (with its Column arguments), drop_table,
     rename_table, add_column, drop_column and alter_column's
-    new_column_name. downgrade() undoes the revision and is not read."""
+    new_column_name; foreign keys (``keys``) from create_table's
+    ``Column(..., ForeignKey("t.c"))`` and ``ForeignKeyConstraint`` arguments
+    and create_foreign_key, and drop_constraint as a key drop. downgrade()
+    undoes the revision and is not read."""
     root = tree.root_node
     imports = _python_imports(root, content)
     op_names = {local for local, origin in imports.items() if origin == "alembic.op"}
@@ -20632,7 +20689,7 @@ def extract_alembic(tree, content, file):
             callee = call.child_by_field_name("function")
             if callee is not None and callee.type == "identifier":
                 queue.append(_text(callee, content))
-    tables, changes = [], []
+    tables, changes, keys = [], [], []
 
     def arguments(call):
         node = call.child_by_field_name("arguments")
@@ -20662,6 +20719,80 @@ def extract_alembic(tree, content, file):
         first = positional[0] if positional else keywords.get("name")
         return _string(first, content)
 
+    def called(node):
+        """The last name of a call's callee (``sa.ForeignKey`` -> ForeignKey)."""
+        if node is None or node.type != "call":
+            return None
+        callee = node.child_by_field_name("function")
+        last = (
+            callee.child_by_field_name("attribute")
+            if callee.type == "attribute"
+            else callee
+        )
+        return _text(last, content) if last is not None else None
+
+    def strings(node):
+        """The texts of a list or tuple of string literals, or None."""
+        if node is None or node.type not in ("list", "tuple"):
+            return None
+        found = [_string(c, content) for c in node.named_children]
+        return None if not found or None in found else tuple(found)
+
+    def target(texts):
+        """(table, columns) of ``"table.column"`` targets of one table."""
+        parts = [t.rsplit(".", 1) for t in texts]
+        if any(len(p) != 2 for p in parts) or len({p[0] for p in parts}) != 1:
+            return None
+        return parts[0][0].rsplit(".", 1)[-1].lower(), tuple(p[1] for p in parts)
+
+    def on_delete(keywords):
+        value = _string(keywords.get("ondelete"), content)
+        return value.upper() if value else None
+
+    def table_keys(table, line, items):
+        """Keys of a create_table's Column(..., ForeignKey("t.c")) and
+        ForeignKeyConstraint(["c"], ["t.c"]) arguments."""
+        for item in items:
+            kind = called(item)
+            positional, keywords = arguments(item) if kind else ((), {})
+            if kind in _ALEMBIC_COLUMN_TYPES:
+                named = column_name(item)
+                for given in (*positional, *keywords.values()):
+                    if called(given) != "ForeignKey":
+                        continue
+                    inner, options = arguments(given)
+                    text = _string(inner[0], content) if inner else None
+                    found = target((text,)) if text else None
+                    if named and found:
+                        keys.append(
+                            ForeignKey(
+                                file,
+                                item.start_point.row + 1,
+                                table,
+                                found[0],
+                                (named,),
+                                found[1],
+                                on_delete(options),
+                                _string(options.get("name"), content),
+                            )
+                        )
+            elif kind == "ForeignKeyConstraint" and len(positional) > 1:
+                local, remote = strings(positional[0]), strings(positional[1])
+                found = target(remote) if remote else None
+                if local and found and len(local) == len(found[1]):
+                    keys.append(
+                        ForeignKey(
+                            file,
+                            item.start_point.row + 1,
+                            table,
+                            found[0],
+                            local,
+                            found[1],
+                            on_delete(keywords),
+                            _string(keywords.get("name"), content),
+                        )
+                    )
+
     for name in reached:
         for call in _descendants(functions[name], "call"):
             callee = call.child_by_field_name("function")
@@ -20675,6 +20806,32 @@ def extract_alembic(tree, content, file):
             method = _text(callee.child_by_field_name("attribute"), content)
             positional, keywords = arguments(call)
             line = call.start_point.row + 1
+            if method == "create_foreign_key" and len(positional) > 4:
+                # (name, source table, referent table, local, remote)
+                source = _string(positional[1], content)
+                referent = _string(positional[2], content)
+                local, remote = strings(positional[3]), strings(positional[4])
+                if source and referent and local and remote:
+                    keys.append(
+                        ForeignKey(
+                            file,
+                            line,
+                            source.lower(),
+                            referent.lower(),
+                            local,
+                            remote,
+                            on_delete(keywords),
+                            _string(positional[0], content),
+                        )
+                    )
+                continue
+            if method == "drop_constraint" and len(positional) > 1:
+                kind = _string(keywords.get("type_"), content)
+                named = _string(positional[0], content)
+                source = _string(positional[1], content)
+                if named and source and kind in (None, "foreignkey"):
+                    changes.append(ForeignKeyDrop(file, line, source.lower(), named))
+                continue
             first = _string(positional[0], content) if positional else None
             if first is None:
                 first = _string(keywords.get("table_name"), content)
@@ -20712,6 +20869,7 @@ def extract_alembic(tree, content, file):
                         complete,
                     )
                 )
+                table_keys(table, line, positional[1:])
             elif method == "drop_table":
                 changes.append(ForeignKeyDrop(file, line, table))
             elif method == "rename_table" and len(positional) > 1:
@@ -20733,7 +20891,9 @@ def extract_alembic(tree, content, file):
                     changes.append(
                         ColumnChange(file, line, table, "rename", named, new)
                     )
-    return AlembicRevision(file, revision, down, tuple(tables), tuple(changes))
+    return AlembicRevision(
+        file, revision, down, tuple(tables), tuple(changes), tuple(keys)
+    )
 
 
 def alembic_order(revisions):
