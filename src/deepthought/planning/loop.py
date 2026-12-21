@@ -5916,10 +5916,14 @@ def _not_found(spec, reached):
             f"{spec}: {path} ends more than one file the plan reaches "
             f"({', '.join(files[:5])}): name the file with its folder"
         )
-    return (
-        f"{spec}: not a place the plan reaches (use file:line, a file or a "
-        "component from checkPlan)"
-    )
+    return f"{spec}: {_NOT_REACHED}"
+
+
+# Why a name decides nothing: say what to send instead, or the words with it.
+_NOT_REACHED = (
+    "not a place the plan reaches (use file:line, a file or a component "
+    "from checkPlan, or give your reason to keep it as a note)"
+)
 
 
 def _same_file(a, b):
@@ -6959,7 +6963,29 @@ async def _record_said(
     verdict="said",
 ):
     """Record what the agent said about places and lines it was shown, in
-    its words, and answer with what the plan reaches now."""
+    its words, and answer with what the plan reaches now. Words about a
+    name the plan reaches nothing by (code it chose to leave alone) are
+    kept too, as a note under that name."""
+    outside = [
+        str(u).strip()
+        for u in unknown
+        if words and _not_found(str(u), before).endswith(_NOT_REACHED)
+    ]
+    unknown = [u for u in unknown if str(u).strip() not in outside]
+    if outside:
+        await _commit(
+            record,
+            {
+                "kind": "decide_boundary",
+                "names": outside,
+                "outside": True,
+                "verdict": verdict,
+                "reason": words,
+                "step": None,
+            },
+            f"said: {', '.join(outside)}" + (f" ({words})" if words else ""),
+            author,
+        )
     if boundary:
         await _commit(
             record,
@@ -7001,14 +7027,20 @@ async def _record_said(
         _decisions(record),
         before_open,
         (
-            f"Recorded what you said about {len(anchors) + len(boundary)} item(s)."
-            if anchors or boundary
+            f"Recorded what you said about {len(anchors) + len(boundary) + len(outside)} item(s)."
+            + (
+                f" The plan reaches nothing by {', '.join(outside)}: kept as a note."
+                if outside
+                else ""
+            )
+            if anchors or boundary or outside
             else "Nothing recorded."
         ),
     )
     names = sorted(
         {fmt.short_name(before[a]["place"].name) or before[a]["place"].name for a in anchors}
         | set(boundary)
+        | set(outside)
     )
     if names:
         out["recorded"] = [
@@ -7528,10 +7560,8 @@ async def _edit_plan(
             if str(s).strip().lower() not in walked
             or _resolve(str(s), before, {**_unasked(before, decided), **before_open})
         ]
-        handles = {
-            text.split(":", 1)[0].strip().lower(): qa
-            for text, qa in _questions(before, decided)[0]
-        }
+        asked = _questions(before, decided)[0]
+        handles = {text.split(":", 1)[0].strip().lower(): qa for text, qa in asked}
         for spec in specs:
             # A question is answered by the name it is printed under.
             if str(spec).strip().lower() in handles:
@@ -7539,11 +7569,26 @@ async def _edit_plan(
                     a for a in handles[str(spec).strip().lower()] if a not in anchors
                 )
                 continue
+            # Or by a name its opening clause is about (the check a step
+            # changes): the answer settles the question and that place.
+            about = [
+                qa
+                for text, qa in asked
+                if re.fullmatch(r"[\w.]+", str(spec).strip())
+                and re.search(
+                    rf"(?<![\w.]){re.escape(str(spec).strip())}(?![\w])",
+                    text.split(":", 1)[1].split(";", 1)[0] if ":" in text else "",
+                )
+            ]
+            for qa in about:
+                anchors.extend(a for a in qa if a not in anchors)
             # Places no one is asked about can still be decided, by group
             # or area too (a report lists them as group questions).
             hit = _resolve(
                 str(spec), before, {**_unasked(before, decided), **before_open}
             )
+            if about and not hit:
+                continue
             if hit:
                 # A name that is a same-job place and also reached at lines
                 # inside it means the same-job place.
@@ -9644,6 +9689,16 @@ async def report_text(service, plan_id, *, everything=False):
         if not everything and len(words) > 120:
             words = words[:119] + "…"
         said.setdefault((verdict, words), []).append(name)
+    notes = OrderedDict()
+    for name, made in rounds.boundary_decisions(record).items():
+        if made.get("outside"):
+            notes.setdefault(id(made), (made, []))[1].append(name)
+    for made, names in notes.values():
+        words = (made.get("reason") or "").strip()
+        if not everything and len(words) > 120:
+            words = words[:119] + "…"
+        verdict = _VERDICT_WORDS.get(made.get("verdict"), made.get("verdict") or "")
+        said.setdefault((verdict, words), []).extend(names)
     if said:
         count = sum(len(set(v)) for v in said.values())
         lines += ["", f"DECIDED  {count} place(s)"]
