@@ -203,6 +203,7 @@ from deepthought.analysis.adapters.frameworks.spring.web import (
 from .values.indexed_calls import IndexedCalls
 from .rpc.python_graphql import PythonGraphql
 from .values.script_constants import ScriptCalls, ScriptConstants, angular_defines
+from .installed import InstalledPackages
 from .routes.web import (
     ROUTE_OBJECT,
     compose_express_prefixes,
@@ -9003,7 +9004,9 @@ class ServiceContractTool(AnalysisTool):
             routes.extend(
                 trpc_contracts.trpc_routes(trpc, repo_url, result.definitions)
             )
-        # Routes that framework plugins read through the SCIP index.
+        # Routes that framework plugins read through the SCIP index, and
+        # those of installed packages the repository mounts.
+        installed = InstalledPackages(getattr(self, "_packages_directory", None))
         for languages, read in indexed_route_readers():
             found, not_read = read(
                 [source for source in sources if source[0].language in languages],
@@ -9011,6 +9014,7 @@ class ServiceContractTool(AnalysisTool):
                 result.definitions,
                 repo_url,
                 router_of=python_router_of,
+                packages=installed,
             )
             routes.extend(found)
             unread.extend(not_read)
@@ -9916,6 +9920,15 @@ class ServiceContractTool(AnalysisTool):
                         "line": route.line,
                         **({"service": route.service} if route.service else {}),
                         **({"base_unknown": True} if route.base_unknown else {}),
+                        **(
+                            {
+                                "plugin_mount": True,
+                                "package": route.package,
+                                "package_file": route.package_file,
+                            }
+                            if route.package
+                            else {}
+                        ),
                         **(
                             {"declared_in": route.declared_in}
                             if route.declared_in

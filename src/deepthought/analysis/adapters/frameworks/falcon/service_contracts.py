@@ -107,7 +107,12 @@ def _bound_call(name_node, content):
 
 
 def falcon_routes(
-    python_sources, references, definitions, repository_id, router_of=None
+    python_sources,
+    references,
+    definitions,
+    repository_id,
+    router_of=None,
+    packages=None,
 ):
     """(routes, unread) of Falcon's add_route calls among ``python_sources``
     ((coverage, content, tree) of each file)."""

@@ -208,7 +208,12 @@ class _Classes:
 
 
 def tornado_routes(
-    python_sources, references, definitions, repository_id, router_of=None
+    python_sources,
+    references,
+    definitions,
+    repository_id,
+    router_of=None,
+    packages=None,
 ):
     """(routes, unread) of the Tornado rules among ``python_sources``
     ((coverage, content, tree) of each file), through the ``references`` of

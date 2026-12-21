@@ -256,7 +256,12 @@ def _url_methods(reader, file, call):
 
 
 def appbuilder_routes(
-    python_sources, references, definitions, repository_id, router_of=None
+    python_sources,
+    references,
+    definitions,
+    repository_id,
+    router_of=None,
+    packages=None,
 ):
     """(routes, unread) of the Flask-AppBuilder views and APIs among
     ``python_sources`` ((coverage, content, tree) of each file)."""
