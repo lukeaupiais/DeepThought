@@ -144,23 +144,60 @@ _SAME_DATA = (
     "p.start_line AS line, s.name AS like, coalesce(d.name, d.qualified_name) AS data, "
     "type(r) AS rel"
 )
+# The tables code reads: itself or code it calls a call or two down, or
+# through query text it uses (a constant whose file reads the table at a
+# line inside the constant).
+_TABLES_READ = (
+    "CALL (s) { MATCH (s)-[:CALLS*0..2]->()-[:READS]->(d:DbTable) RETURN d "
+    "UNION MATCH (s)-[:CALLS*0..2]->()-[:READS_VALUE]->(v:Value)"
+    "<-[:DEFINES]-(:File)-[r:READS]->(d:DbTable) "
+    "WHERE r.line >= v.start_line AND r.line <= coalesce(v.end_line, v.start_line) "
+    "RETURN d } "
+)
 # Same read, same result: code that, like a step's code, reads stored data
 # and hands back the same type, writing nothing. It answers the same kind
 # of request over the same tables, so a change to how one of them reads
 # (what it loads, how fast) is a question for the others.
 _SAME_READ = (
     "UNWIND $seeds AS sid MATCH (s) WHERE elementId(s) = sid "
-    "MATCH (s)-[:CALLS*0..2]->()-[:READS]->(d:DbTable) "
-    "WITH s, collect(DISTINCT d) AS data "
+    + _TABLES_READ
+    + "WITH s, collect(DISTINCT d) AS data WHERE size(data) > 0 "
     "MATCH (s)-[rs:SIGNATURE_USES]->(t) WHERE 'returns' IN rs.roles "
     "MATCH (p)-[rp:SIGNATURE_USES]->(t) WHERE 'returns' IN rp.roles AND p <> s "
     "AND p.kind IN $kinds AND p.file_path IS NOT NULL "
     "AND NOT EXISTS { MATCH (p)-[:CALLS*0..2]->()-[:WRITES]->() } "
     "AND NOT EXISTS { MATCH (p)-[:CALLS*1..3]->(s) } "
-    "MATCH (p)-[:READS]->(e) WHERE e IN data "
+    "CALL (p) { MATCH (p)-[:READS]->(e:DbTable) RETURN e "
+    "UNION MATCH (p)-[:READS_VALUE]->(v:Value)<-[:DEFINES]-(:File)-[r:READS]->(e:DbTable) "
+    "WHERE r.line >= v.start_line AND r.line <= coalesce(v.end_line, v.start_line) "
+    "RETURN e } "
+    "WITH s, p, t, data, e WHERE e IN data "
     "RETURN elementId(p) AS id, p.name AS name, p.file_path AS file, "
     "p.start_line AS line, s.name AS like, t.name AS type, "
+    "p.signature AS sig, s.signature AS like_sig, "
+    "substring(p.source_code, 0, 600) AS src, substring(s.source_code, 0, 600) AS like_src, "
     "collect(DISTINCT e.name) AS data"
+)
+# Query text doing the same read: a constant (or a query file) reading
+# every table a step's code reads, that the step's code does not use. Only
+# for code that reads and writes nothing, over more than one table: one
+# table alone is read by too much to be the same job.
+_SAME_TEXT = (
+    "UNWIND $seeds AS sid MATCH (s) WHERE elementId(s) = sid "
+    + _TABLES_READ
+    + "WITH s, collect(DISTINCT d) AS data WHERE size(data) > 1 "
+    "AND NOT EXISTS { MATCH (s)-[:CALLS*0..2]->()-[:WRITES]->() } "
+    "MATCH (f:File)-[r:READS]->(e:DbTable) WHERE e IN data "
+    "OPTIONAL MATCH (f)-[:DEFINES]->(v:Value) "
+    "WHERE r.line >= v.start_line AND r.line <= coalesce(v.end_line, v.start_line) "
+    "WITH s, data, f, coalesce(v, f) AS h, collect(DISTINCT e) AS read "
+    "WHERE size(read) = size(data) AND f.file_path <> s.file_path "
+    "AND NOT EXISTS { MATCH (s)-[:CALLS*0..2]->()-[:READS_VALUE]->(h) } "
+    "AND NOT EXISTS { MATCH (f)-[:DECLARES]->() } "
+    "RETURN elementId(h) AS id, coalesce(h.name, f.file_path) AS name, "
+    "f.file_path AS file, coalesce(h.start_line, 1) AS line, s.name AS like, "
+    "[x IN read | x.name] AS data, h:Value AS constant, "
+    "[(c)-[:READS_VALUE]->(h) | elementId(c)] AS users"
 )
 # Peers a step's code calls a few calls down: its own helpers, which the
 # step already covers.
@@ -1198,6 +1235,60 @@ async def peer_facts(service, about, ids):
     return out
 
 
+def _few(names, most=3):
+    return ", ".join(names[:most]) + (f" +{len(names) - most}" if len(names) > most else "")
+
+
+# A return type that is a collection: an array or slice, or a generic
+# list, sequence, set or iterable of something.
+_MANY = re.compile(
+    r"\[\]|\w\[\]|\b(?:list|List|Sequence|Iterable|Iterator|AsyncIterator|"
+    r"set|Set|frozenset|tuple|Array|ReadonlyArray|Collection)\s*[\[<]"
+)
+
+
+def _header(signature, source):
+    """A declaration's whole header: its signature, or where that was cut
+    short, the source up to where the body starts."""
+    signature = str(signature or "")
+    if not signature.endswith("…") or not source:
+        return signature
+    found = re.search(r"\)\s*(?:->[^\n]*?)?:\s*\n|\{", source)
+    return source[: found.end()] if found else signature
+
+
+def _returns_many(signature):
+    """Whether a declaration's header returns a collection: True, False,
+    or None when the header shows no return type."""
+    text = re.sub(r"\s+", " ", str(signature or "")).rstrip("…").strip()
+    if not text:
+        return None
+    if "->" in text:
+        ret = text.rsplit("->", 1)[1]
+    else:
+        # The text after the parameter list closes.
+        depth, end = 0, None
+        for i, ch in enumerate(text):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    # A Go receiver comes before the name: keep looking.
+                    rest = text[i + 1 :].lstrip()
+                    if rest[:1].isalpha() and "(" in rest.split(" ", 1)[0]:
+                        continue
+                    break
+        if end is None:
+            return None
+        ret = text[end + 1 :].lstrip(" :")
+    ret = ret.strip().rstrip("{:").strip()
+    if not ret:
+        return None
+    return bool(_MANY.search(ret))
+
+
 async def peers(service, repo_url, snapshot_id, about, seeds, listed):
     """Places doing the same job as a step's code with no step of their
     own: code reading or writing, the same way, the data the goal is about
@@ -1243,16 +1334,45 @@ async def peers(service, repo_url, snapshot_id, about, seeds, listed):
     if seeds:
         for r in await _read(service, _SAME_READ, seeds=seeds, kinds=FUNCTION_KINDS):
             data = sorted(r["data"])
+            like = fmt.short_name(r["like"]) or r["like"]
+            many = _returns_many(_header(r["sig"], r["src"]))
+            like_many = _returns_many(_header(r["like_sig"], r["like_src"]))
+            what = (
+                f"returns {'a list of' if many else 'one'} {r['type']}"
+                if many is not None
+                else f"returns {r['type']}"
+            )
+            also = (
+                f", like {like}"
+                if many is None or like_many is None or many == like_many
+                else f"; {like} returns {'a list' if like_many else 'one'}"
+            )
             out.setdefault(
                 r["id"],
                 {
                     **r,
                     "data": ", ".join(data),
-                    "why": "also reads "
-                    + ", ".join(data[:3])
-                    + (f" +{len(data) - 3}" if len(data) > 3 else "")
-                    + f" and returns {r['type']}, "
-                    f"like {fmt.short_name(r['like']) or r['like']}",
+                    "why": "also reads " + _few(data) + f" and {what}{also}",
+                },
+            )
+        for r in await _read(service, _SAME_TEXT, seeds=seeds):
+            # Query text a peer already listed uses is that peer's.
+            if r["id"] in out or set(r["users"]) & set(out):
+                continue
+            like = fmt.short_name(r["like"]) or r["like"]
+            out.setdefault(
+                r["id"],
+                {
+                    **r,
+                    "data": ", ".join(sorted(r["data"])),
+                    "why": ("query text that also reads " if r["constant"] else "also reads ")
+                    + _few(sorted(r["data"]))
+                    + f", like {like}"
+                    + (
+                        f" (used by {len(r['users'])} place(s))"
+                        if r["constant"] and r["users"]
+                        else ""
+                    ),
                 },
             )
     out = {
@@ -1713,13 +1833,15 @@ _CODE_OPS = ("change_behaviour", "change_signature", "remove", "replace", "move"
 
 
 # Subjects a step is on: a step's code is the subject, inside it, holds
-# it, or reads, writes or calls it directly.
+# it, or reads, writes or calls it directly; or the subject calls or takes
+# the step's code directly, so it gets what the step changes.
 _TOUCHED = (
     "UNWIND $subjects AS a MATCH (x) WHERE elementId(x) = a "
     "MATCH (s) WHERE elementId(s) IN $steps "
     "AND (s = x OR (x)-[:CONTAINS]->(s) OR (s)-[:CONTAINS]->(x) "
     "OR (s)-[:READS|WRITES|CALLS|READS_FIELD|WRITES_FIELD|USES_TYPE]->(x) "
-    "OR (s)-[:READS|WRITES|CALLS|READS_FIELD|WRITES_FIELD]->()<-[:CONTAINS]-(x)) "
+    "OR (s)-[:READS|WRITES|CALLS|READS_FIELD|WRITES_FIELD]->()<-[:CONTAINS]-(x) "
+    "OR (x)-[:CALLS|REFERENCES_FUNCTION]->(s)) "
     "RETURN DISTINCT a"
 )
 

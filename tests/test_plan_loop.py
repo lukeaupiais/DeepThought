@@ -5547,9 +5547,72 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         text = await plan_loop.round_text(self.service, plan, first)
         same = text.split("SAME JOB ELSEWHERE?", 1)[1].split("\n\n", 1)[0]
         self.assertIn("recent_notes", same)
-        self.assertIn("also reads notes and returns Note", same)
+        self.assertIn("also reads notes and returns a list of Note, like list_notes", same)
         self.assertNotIn("add_note", same)
         self.assertNotIn("count_notes", same)
+
+    async def test_query_text_reading_the_same_tables_is_the_same_job(self):
+        # A step changes how one reader runs a query kept in a constant.
+        # Another constant elsewhere reads the same tables, and a reader
+        # returning one item uses a third: both are asked about, the
+        # reader said to return one where the step's returns a list.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "qc"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text, owner int);\n"
+                "CREATE TABLE users (id int, name text);\n",
+                "app/queries.py": 'LIST_NOTES = "SELECT n.id, n.body, u.name FROM notes n '
+                'JOIN users u ON u.id = n.owner"\n'
+                'ONE_NOTE = "SELECT n.id, n.body, u.name FROM notes n '
+                'JOIN users u ON u.id = n.owner WHERE n.id = ?"\n',
+                "app/report.py": 'RECENT = "SELECT n.id, n.body, u.name FROM notes n '
+                'JOIN users u ON u.id = n.owner ORDER BY n.id DESC"\n',
+                "app/store.py": "import sqlite3\n"
+                "from dataclasses import dataclass\n"
+                "from app.queries import LIST_NOTES, ONE_NOTE\n"
+                "\n"
+                "@dataclass\n"
+                "class Note:\n"
+                "    id: int\n"
+                "    body: str\n"
+                "    owner: str\n"
+                "\n"
+                "def conn():\n"
+                '    return sqlite3.connect("qc.db")\n'
+                "\n"
+                "def list_notes() -> list[Note]:\n"
+                "    return [Note(*r) for r in conn().execute(LIST_NOTES).fetchall()]\n"
+                "\n"
+                "def get_note(note_id: int) -> Note:\n"
+                "    return Note(*conn().execute(ONE_NOTE, (note_id,)).fetchone())\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Make listing notes faster",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        first = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["list_notes"]}],
+        )
+        text = await plan_loop.round_text(self.service, plan, first)
+        same = text.split("SAME JOB ELSEWHERE?", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("RECENT", same)
+        self.assertIn("query text that also reads notes, users", same)
+        self.assertIn("returns one Note; list_notes returns a list", same)
+        self.assertNotIn("LIST_NOTES", same)
+        self.assertNotIn("ONE_NOTE", same)
 
     async def test_code_doing_the_same_work_is_a_place_to_decide(self):
         repo, snapshot, names = await self.write(
