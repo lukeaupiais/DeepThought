@@ -5671,6 +5671,22 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("also decides with User.password", same)
         self.assertIn("like the rule e1 adds", same)
         self.assertNotIn("save", same)
+        # A test using the same code adds no rule of its own.
+        tested = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "add",
+                    "kind": "test",
+                    "name": "test_expired",
+                    "target": "tests/test_users.py",
+                    "uses": ["User.password"],
+                }
+            ],
+        )
+        text = await plan_loop.round_text(self.service, plan, tested)
+        self.assertNotIn("like the rule e2 adds", text)
 
     async def test_code_doing_the_same_work_is_a_place_to_decide(self):
         repo, snapshot, names = await self.write(

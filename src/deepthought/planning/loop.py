@@ -824,6 +824,11 @@ async def _rule_uses(plan):
     for c in _changes(plan):
         if c["op"] != "add" or not c.get("uses"):
             continue
+        # A test exercises code; it adds no rule about data.
+        if c.get("kind") == "test" or br._is_test(
+            str(c.get("target") or c.get("name") or "")
+        ):
+            continue
         ids = set()
         for name in c["uses"][:8]:
             _, found = await ov.lookup(
@@ -5833,21 +5838,23 @@ def _decided_section(record):
     """The final answer's decisions on what the change crosses (stored
     data, served contracts): each answer that changes something, with its
     reason, once."""
-    seen, lines = [], []
-    for name, made in rounds.boundary_decisions(record).items():
-        if made.get("verdict") not in ("change", "said") or any(
-            m is made for m in seen
-        ):
+    lines, given = [], set()
+    for made in rounds.boundary_commits(record):
+        if made.get("verdict") not in ("change", "said"):
             continue
-        seen.append(made)
-        what = ", ".join(made.get("lines") or made.get("names") or [name])
-        lines.append(f"- {what}: {made.get('reason') or 'changes'}")
+        what = ", ".join(made.get("lines") or made.get("names") or ())
+        line = f"- {what}: {made.get('reason') or 'changes'}"
+        if line not in lines:
+            lines.append(line)
+        given.add(made.get("reason"))
     # What the agent said about places the plan reaches, in its words.
     reached = _reached(record) if "session_id" in record else {}
     words = {}
     for anchor, made in _decisions(record).items():
         row = reached.get(anchor)
         if made.get("verdict") != "said" or not row or not made.get("reason"):
+            continue
+        if made["reason"] in given:
             continue
         name = fmt.short_name(row["place"].name) or row["place"].name
         words.setdefault(made["reason"], []).append(f"`{name}`")
@@ -5901,7 +5908,11 @@ async def _boundary_names(record, walked=None):
     ):
         names = rounds.line_names(line)
         for name in names:
-            out.setdefault(name.lower(), [name])
+            # Names differing only in case (a class and its table) are kept
+            # apart: the one given exactly is the one answered.
+            same = out.setdefault(name.lower(), [])
+            if name not in same:
+                same.append(name)
         # The whole head as printed (``Bookmark, BookmarkDTO``) names them all.
         head = line.split(":", 1)[0].strip()
         if len(names) > 1:
@@ -7565,6 +7576,8 @@ async def _edit_plan(
         for spec in list(specs):
             key = str(spec).strip().lower()
             names = heads.get(key)
+            if names and str(spec).strip() in names:
+                names = [str(spec).strip()]
             if not names and ":" in key and not re.match(r"[^:]*:\d+$", key):
                 # The DECIDE line copied whole (``X: stored in t``) is
                 # answered by what it is about: the names before its colon.
@@ -9717,11 +9730,13 @@ async def report_text(service, plan_id, *, everything=False):
         if not everything and len(words) > 120:
             words = words[:119] + "…"
         said.setdefault((verdict, words), []).append(name)
-    notes = OrderedDict()
-    for name, made in rounds.boundary_decisions(record).items():
-        if made.get("outside"):
-            notes.setdefault(id(made), (made, []))[1].append(name)
-    for made, names in notes.values():
+    # Decisions given by name (DECIDE lines, places outside the plan's
+    # reach), each as given: a later one on the same name adds to it.
+    notes = [
+        (made, list(made.get("names") or ()) or list(made.get("lines") or ()))
+        for made in rounds.boundary_commits(record)
+    ]
+    for made, names in notes:
         words = (made.get("reason") or "").strip()
         if not everything and len(words) > 120:
             words = words[:119] + "…"

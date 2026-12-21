@@ -198,3 +198,22 @@ class ReturnsManyTest(unittest.TestCase):
         source = "async def get(\n    self,\n    *,\n    slug: str,\n) -> List[Article]:\n    pass\n"
         header = rounds._header("async def get(\n    self,…", source)
         self.assertTrue(rounds._returns_many(header))
+
+
+class BoundaryCommitsTest(unittest.TestCase):
+    def test_two_decisions_on_one_name_both_stand(self):
+        def made(i, reason):
+            return {
+                "commit_id": i,
+                "change": {"kind": "decide_boundary", "names": ["Note"], "reason": reason},
+            }
+
+        plan = {"commits": [made("c1", "no migration"), made("c2", "contract is additive")]}
+        self.assertEqual(
+            [c["reason"] for c in rounds.boundary_commits(plan)],
+            ["no migration", "contract is additive"],
+        )
+        # The latest answers the line by name.
+        self.assertEqual(rounds.boundary_decisions(plan)["Note"]["reason"], "contract is additive")
+        plan["reverted"] = ["c2"]
+        self.assertEqual(len(rounds.boundary_commits(plan)), 1)
