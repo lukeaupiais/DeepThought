@@ -252,6 +252,36 @@ class IndexersTest(unittest.TestCase):
             output(other), ["dirty", "Analyze project and dependencies", "indexed"]
         )
 
+    def test_a_rerun_with_more_heap_waits_for_other_heavy_programs(self):
+        # Another tool's Node helper, sized to the memory free, runs in a
+        # process sharing the heavy programs' directory: the rerun, sized to
+        # the memory free too, starts once it has ended.
+        from deepthought.common import memory
+
+        self.fake("scip-python")
+        heavy = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, heavy, True)
+        helper = subprocess.Popen(["sleep", "10"])
+        self.addCleanup(helper.kill)
+        threading.Thread(target=helper.wait, daemon=True).start()
+        (heavy / f"{helper.pid}-0").write_text("0")
+        with (
+            mock.patch.dict(os.environ, {memory.HEAVY_PROGRAMS_VARIABLE: str(heavy)}),
+            mock.patch.object(indexers, "_node_heap_limit_mb", return_value=4096),
+            mock.patch.object(indexers, "_indexer_heap_mb", return_value=9000),
+        ):
+            report = indexers.index_workspace(
+                self.root,
+                self.out,
+                languages=("python",),
+                environ=self.environ(FAKE_HEAP_MB="1"),
+            )
+            ended = helper.returncode
+        run = report["runs"][0]
+        self.assertEqual(run["status"], "indexed", run)
+        self.assertEqual(run["dependencies"]["rerun_with_heap_mb"], 9000)
+        self.assertIsNotNone(ended)
+
     def test_an_indexer_out_of_node_heap_runs_again_alone_with_more(self):
         self.fake("scip-python")
         log = Path(self.out) / "heap"

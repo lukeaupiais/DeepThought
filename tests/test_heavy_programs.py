@@ -94,6 +94,15 @@ class HeavyProgramTests(unittest.TestCase):
             declare(2**30)
         self.assertTrue(started.wait(5))
 
+    def test_none_starts_beside_a_program_running_alone(self):
+        # A program sized to the free memory counted on all of it: one whose
+        # need is not known waits too.
+        with heavy_program(alone=True) as declare:
+            declare(2**30)
+            started = self._started_in_thread()
+            self.assertFalse(started.wait(0.5))
+        self.assertTrue(started.wait(5))
+
     def test_without_a_directory_none_runs(self):
         with mock.patch.dict(os.environ, {memory.HEAVY_PROGRAMS_VARIABLE: ""}):
             self.assertEqual(heavy_programs_running(), 0)
