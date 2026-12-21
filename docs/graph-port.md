@@ -6631,7 +6631,13 @@ which only client requests are read:
   app built as one chain of calls (`new Hono().get(...).post(...)`) is the
   app the chain is bound to, and one mounted in place is at the root. A
   parameter with a regular expression (`:id{[0-9]+}`) is a path variable
-  like `:id`. Fastify routes
+  like `:id`. `@hono/zod-openapi`'s `app.openapi(route, handler)` takes
+  the method and path of the route object `createRoute({method, path})`
+  makes, in place or followed through names, imports and namespace
+  members to its declaration (as ts-rest contract routes are); one that
+  is not followed is `route_object` unread. A router mounted under a
+  prefix with unknown text (`` route(`/v${version}`, api) ``) keeps the
+  paths after that text, with an unknown base. Fastify routes
   (`service_contracts/fastify.py`, rule `fastify-route`) are
   `get`/`post`/.../`all` and `route({method, url, handler})` calls on an
   instance the index resolves the method to Fastify's `FastifyInstance`

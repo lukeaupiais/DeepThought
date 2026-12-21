@@ -199,6 +199,7 @@ class _Context:
         # ``ts_rest.TsRest.routes(file, call)``: the routes a ts-rest
         # server's router(contract, implementation) call implements.
         self.ts_rest_routes = None
+        self.route_object = None
         self.client_of = None
         self.script_base_of = None
         # Python and Express: {router name: full prefixes} of the file's
@@ -3224,6 +3225,11 @@ def _fastify_route(context, node, positional, verb, prefixes):
             )
 
 
+# The method ``_script_route_resolver`` gives a registration method taking a
+# route object ({method, path}) in place of a path.
+ROUTE_OBJECT = "ROUTE-OBJECT"
+
+
 def _typed_script_route(
     context,
     node,
@@ -3250,6 +3256,22 @@ def _typed_script_route(
         return
     owner = function.child_by_field_name("object")
     path_node = positional[0]
+    if method == ROUTE_OBJECT:
+        # The route is an object holding its method and path, declared
+        # here or in another module (@hono/zod-openapi's
+        # ``app.openapi(createRoute({method, path, ...}), handler)``).
+        declared = (
+            context.route_object(context.file, path_node)
+            if context.route_object is not None
+            else None
+        )
+        if declared is None:
+            context.unread.append(
+                Unread(context.file, node.start_point.row + 1, "route", "route_object")
+            )
+            return
+        method, written = declared
+        paths = [written]
     # The arguments between the path and the handler: middleware.
     own = positional[1:-1]
     if framework == "express-route":
@@ -3329,6 +3351,11 @@ def _typed_script_route(
             written = "/" + written
         declared = _own_prefix(context, owner) + written
         for prefix in context.mounts.get(mounted, [""]):
+            if PLACEHOLDER in prefix:
+                # A router mounted under a prefix with unknown text in it
+                # (``app.route(`/v${version}`, api)``): what follows the
+                # unknown text starts the path, as for an unknown base.
+                prefix = PLACEHOLDER + prefix.rpartition(PLACEHOLDER)[2]
             path, base_unknown = _express_path(prefix + declared), False
             if prefix.startswith(PLACEHOLDER) or path.startswith(PLACEHOLDER):
                 path, base_unknown = _unknown_base(path)
@@ -5003,6 +5030,7 @@ def extract_web(
     spec_operations=None,
     typed_routers=None,
     ts_rest_routes=None,
+    route_object=None,
 ):
     """Routes, requests and unread facts of one non-Java source file.
 
@@ -5033,6 +5061,8 @@ def extract_web(
     Fastify route call (``fastify.FastifyPlugins.route_of``), or None;
     ``ts_rest_routes(file, call)`` the routes a ts-rest server's router call
     implements (``ts_rest.TsRest.routes``), or None;
+    ``route_object(file, node)`` the (method, path) of the route object a
+    node gives (``ts_rest.TsRest.route_object``), or None;
     ``client_of(file, name node)`` the HTTP client library (``requests``,
     ``httpx``, ``aiohttp``, ``axios``) whose request method the index
     resolves a called name to (``_client_resolver``), or None;
@@ -5057,6 +5087,7 @@ def extract_web(
     context.script_mount = script_mount
     context.fastify_route_of = fastify_route_of
     context.ts_rest_routes = ts_rest_routes
+    context.route_object = route_object
     context.client_of = client_of
     context.script_base_of = script_base_of
     if language == "python":
