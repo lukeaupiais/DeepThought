@@ -51,6 +51,9 @@ from deepthought.analysis.tools.service_contracts.routes.http import (
     regex_path,
 )
 from deepthought.analysis.tools.service_contracts.model import HttpRoute, Unread
+from deepthought.analysis.tools.service_contracts.installed import NO_PACKAGES
+
+from .package_urls import package_routes
 
 _DJANGO = re.compile(
     r"^scip-python python [Dd]jango \S+ `django\.(?:urls\.conf|conf\.urls)`/"
@@ -88,12 +91,19 @@ def _call_name(call, content):
 
 
 def django_routes(
-    python_sources, references, definitions, repository_id, router_of=None
+    python_sources,
+    references,
+    definitions,
+    repository_id,
+    router_of=None,
+    packages=NO_PACKAGES,
 ):
     """(routes, unread) of the Django URLconfs among ``python_sources``
     ((coverage, content, tree) of each file), through the ``references``
     of the SCIP indexes. ``definitions`` are the parsed declarations, for
-    linking a route to its view."""
+    linking a route to its view; ``packages`` the installed packages, whose
+    URLconfs an ``include`` of a module the repository does not hold
+    mounts (``package_urls``)."""
     by_site = {}
     for d in definitions:
         by_site.setdefault((d.file, d.line, d.symbol), []).append(d)
@@ -341,8 +351,24 @@ def django_routes(
                     # included entries keep an unknown base.
                     path = PLACEHOLDER
                 if first and first[0].type == "string":
-                    child = _module_file(folder.evaluate(first[0]), files)
-                    if child is None:
+                    module = folder.evaluate(first[0])
+                    child = _module_file(module, files)
+                    installed = (
+                        package_routes(module, packages) if child is None else None
+                    )
+                    if installed is not None:
+                        # A URLconf an installed package ships: its routes
+                        # are served through this include.
+                        yield (
+                            "package",
+                            prefix + path,
+                            (module.partition(".")[0], installed),
+                            node,
+                            None,
+                            file,
+                            "django",
+                        )
+                    elif child is None:
                         unread.append(
                             Unread(file, line, "route", "include_not_resolved")
                         )
@@ -423,6 +449,47 @@ def django_routes(
     for file in sorted(entries):
         outer = sorted(mounts(file, frozenset({file})))
         for kind, path, view, node, methods, site, framework in entries[file]:
+            if kind == "package":
+                package, installed = view
+                namespace = _keyword_string(
+                    _include_call(node), "namespace", content_of[site]
+                )
+                for segments, name, declared, declared_line in installed:
+                    below = [_route_path(style, p) for style, p in segments]
+                    if None in below:
+                        continue
+                    for prefix, spaces in outer:
+                        written = prefix + path + "".join(below)
+                        base_unknown = PLACEHOLDER in written
+                        if base_unknown:
+                            written = written.rpartition(PLACEHOLDER)[2]
+                        full = join_paths("/" + written)
+                        key = f"{ANY_METHOD} {full} {package}"
+                        ordinal = ordinals.get((site, key), 0)
+                        ordinals[(site, key)] = ordinal + 1
+                        named = spaces + (f"{namespace}:" if namespace else "")
+                        routes.append(
+                            HttpRoute(
+                                id=identifier(
+                                    repository_id, site, key, "HttpRoute", ordinal
+                                ),
+                                file=site,
+                                line=node.start_point.row + 1,
+                                column=node.start_point.column,
+                                handler_id=None,
+                                methods=(ANY_METHOD,),
+                                path=full,
+                                framework=framework,
+                                base_unknown=base_unknown,
+                                base_written=base_unknown,
+                                registered_name=(
+                                    None if name is None else named + name
+                                ),
+                                package=package,
+                                package_file=f"{declared}:{declared_line}",
+                            )
+                        )
+                continue
             if kind != "view":
                 continue
             methods = methods or (ANY_METHOD,)

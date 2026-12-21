@@ -82,6 +82,12 @@ class HttpRoute:
     # ``path(..., name=)`` with its ``app_name`` namespace), which a URL
     # builder (``reverse``, ``url_path_for``) turns back into its path.
     registered_name: str | None = None
+    # A route an installed framework plugin declares, served through the
+    # repository's mount of it (``include("package.urls")``): the package's
+    # top-level name and "file:line" of the declaration in its source. The
+    # route is anchored at the mount, not at a handler of the repository.
+    package: str | None = None
+    package_file: str | None = None
     middleware_written: tuple = ()
     # The last line of the registration call, when the route is registered
     # by a call whose arguments may hold the handler as a function literal

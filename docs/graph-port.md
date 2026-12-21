@@ -6710,7 +6710,19 @@ which only client requests are read:
   optional parts dropped), and any other construct is `path_not_literal`.
   A URLconf no other includes is at `/`; one included at a pattern the code
   does not fix keeps an unknown base. A view the index does not resolve to
-  the repository (`admin.site.urls`) is `view_not_resolved`. Django REST
+  the repository (`admin.site.urls`) is `view_not_resolved`. An
+  `include("package.urls")` of a module the repository does not hold reads
+  the URLconf the installed package ships (`django/package_urls.py`, from
+  the run's installed site-packages, `service_contracts/installed.py`):
+  `path`/`re_path`/`url`/`include` are known by the module's own imports,
+  `urlpatterns` additions at the top level and inside module-level `if`
+  blocks count (settings decide them at run time), and string includes of
+  other installed modules are followed. Each entry is a route of any method
+  under the include's prefix, anchored by HANDLES at the repository file
+  that includes it (no handler of the repository serves it), with
+  `plugin_mount`, `package` and `package_file` ("file:line" in the
+  package) on the route and its `name` registered for `reverse`. Django
+  REST
   framework routers (`service_contracts/drf_routers.py`, rule
   `drf-router-route`) are read where a URLconf includes `router.urls` of a
   value whose `register` the index resolves to DRF's: each registered
