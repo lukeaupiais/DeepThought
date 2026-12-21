@@ -27,6 +27,7 @@ usual configuration (``PIP_INDEX_URL``,
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import codecs
 import configparser
 import json
 import os
@@ -281,13 +282,33 @@ def _pipfile(path):
     return [r for r in found if _REQUIREMENT.match(r)]
 
 
+_BOMS = (
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF8, "utf-8"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
+
+
+def _requirements_text(path):
+    """The text of a requirements file, decoded as pip decodes it: by its
+    byte order mark when it has one (``pip freeze > requirements.txt`` in
+    Windows PowerShell writes UTF-16), else as UTF-8."""
+    data = path.read_bytes()
+    for bom, encoding in _BOMS:
+        if data.startswith(bom):
+            return data[len(bom) :].decode(encoding, errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
 def _requirement_lines(path, root, seen=None):
     seen = set() if seen is None else seen
     if path in seen or not path.is_file():
         return []
     seen.add(path)
     lines = []
-    for raw in path.read_text(errors="replace").splitlines():
+    for raw in _requirements_text(path).splitlines():
         line = raw.split(" #")[0].strip()
         if line.startswith(("-r ", "--requirement ")):
             included = (path.parent / line.split(None, 1)[1]).resolve()

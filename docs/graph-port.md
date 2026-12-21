@@ -5860,7 +5860,8 @@ scip-python types a call into a library only when the library is importable,
 so before it runs the project's declared dependencies are installed
 (`deepthought.analysis.adapters.languages.python.dependencies`), read from the workspace root and every
 directory below it (hidden directories, `node_modules` and virtual
-environments aside): `requirements*.txt`,
+environments aside): `requirements*.txt` (decoded by its byte order mark
+as pip does, so a UTF-16 `pip freeze` from Windows PowerShell reads),
 `pyproject.toml` `[project]` dependencies and optional dependencies,
 `[dependency-groups]` and Poetry's dependencies, dev-dependencies and groups
 (`^` and `~` constraints converted to PEP 440; path, git and URL entries

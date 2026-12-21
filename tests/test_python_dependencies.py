@@ -79,6 +79,23 @@ class DeclaredTest(unittest.TestCase):
         self.assertEqual(found, sorted(expected))
 
 
+    def test_requirements_written_with_a_byte_order_mark_are_decoded(self):
+        # pip freeze redirected in Windows PowerShell writes UTF-16 with a BOM
+        # and CRLF line ends; pip reads it by the BOM.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "requirements.txt").write_bytes(
+                "Django==3.1.7\r\ndjango-allauth==0.44.0\r\n".encode("utf-16")
+            )
+            (root / "requirements-dev.txt").write_bytes(
+                "\ufeffpytest==8.0\n".encode("utf-8")
+            )
+            found = declared(root)
+        self.assertEqual(
+            found, ["Django==3.1.7", "django-allauth==0.44.0", "pytest==8.0"]
+        )
+
+
 class StandardModulesTest(unittest.TestCase):
     def test_backports_of_standard_modules_are_not_left_on_the_path(self):
         with tempfile.TemporaryDirectory() as directory:
