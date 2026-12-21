@@ -787,6 +787,18 @@ REFERENCES_FUNCTION at the literal's line under
 reaches the literal goes on to that declaration and its callers as before,
 and names the literal as the place where the change acts.
 
+A JavaScript or TypeScript value declared at the top of a file and made by a
+call from a function literal, `const sel = createSelector(getCards, (cards)
+=> ...)`, `const handler = wrap(async (req, res) => ...)`, `const store =
+create((set) => ...)` (an argument of the call, or of a call it is made from:
+`connect(a)(fn)`), is declared as a `Function` named by the variable, as an
+arrow function assigned there is. The calls, reads and writes in the literal
+are the value's, so a memoized selector reads the state fields its literal
+reads and a wrapped handler calls what its body calls; the input functions
+handed to the call stay REFERENCES_FUNCTION from the value. No library is
+singled out: any call given a function literal makes the value. Inside a
+function body such a value stays part of the function.
+
 ## Declaration nesting
 
 Each declaration is linked from the innermost other declaration whose span

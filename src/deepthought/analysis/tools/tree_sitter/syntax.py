@@ -183,6 +183,38 @@ def _js_function_value(value):
     )
 
 
+_JS_VALUE_WRAPPERS = frozenset(
+    {
+        "parenthesized_expression",
+        "as_expression",
+        "satisfies_expression",
+        "non_null_expression",
+        "await_expression",
+    }
+)
+
+
+def _js_made_with_function(value):
+    """Whether a declared value is what a call makes from a function literal
+    it is given: ``wrap(async (req, res) => ...)``, ``createSelector(a, (x)
+    => ...)``, ``create<S>()((set) => ...)``. Every call of the chain the
+    value is the result of counts (a curried call's arguments too); a
+    function literal among the arguments of any of them makes the value."""
+    while value is not None and value.type in _JS_VALUE_WRAPPERS:
+        value = next(iter(value.named_children), None)
+    while value is not None and value.type == "call_expression":
+        arguments = value.child_by_field_name("arguments")
+        for argument in arguments.named_children if arguments is not None else ():
+            while argument.type in _JS_VALUE_WRAPPERS and argument.named_children:
+                argument = argument.named_children[0]
+            if _js_function_value(argument) or argument.type == "function_expression":
+                return True
+        value = value.child_by_field_name("function")
+        while value is not None and value.type in _JS_VALUE_WRAPPERS:
+            value = next(iter(value.named_children), None)
+    return False
+
+
 def _function_typed(node):
     """Whether a TypeScript property signature's type is a function type."""
     annotation = node.child_by_field_name("type")
@@ -393,6 +425,17 @@ def extract(
                 and name is not None
                 and name.type == "identifier"
             ):
+                kind = "Function"
+            elif (
+                script
+                and not scope
+                and name is not None
+                and name.type == "identifier"
+                and _js_made_with_function(value)
+            ):
+                # A module-level value a call makes from a function literal
+                # (a wrapped handler, a memoized selector, a store): the
+                # literal's code is the value's, as a function.
                 kind = "Function"
         name_node = node.child_by_field_name("name") if kind else None
         if node.type in _JS_FIELDS and _js_function_value(
