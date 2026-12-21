@@ -16584,6 +16584,182 @@ def bun_model(model):
     return table, columns
 
 
+# beego's ORM (github.com/beego/beego/v2/client/orm, and astaxie/beego/orm
+# before it).
+BEEGO_ORM_MODULES = (
+    "github.com/astaxie/beego/orm",
+    "github.com/astaxie/beego/client/orm",
+    "github.com/beego/beego/client/orm",
+    "github.com/beego/beego/v2/client/orm",
+)
+# Ormer methods passed a model (or, QueryTable, a table name) and whether
+# they read, write or both.
+BEEGO_MODEL_CALLS = {
+    "QueryTable": (True, False),
+    "Read": (True, False),
+    "ReadForUpdate": (True, False),
+    "LoadRelated": (True, False),
+    "QueryM2M": (True, False),
+    "ReadOrCreate": (True, True),
+    "Insert": (False, True),
+    "InsertOrUpdate": (False, True),
+    "InsertMulti": (False, True),
+    "Update": (False, True),
+    "Delete": (False, True),
+}
+# QuerySeter methods taking column expressions, and those that write the
+# chain's table.
+BEEGO_COLUMN_READS = {
+    "Filter",
+    "Exclude",
+    "OrderBy",
+    "GroupBy",
+    "Distinct",
+    "Values",
+    "ValuesList",
+    "ValuesFlat",
+}
+BEEGO_SET_WRITES = {"Update", "Delete"}
+
+
+def beego_snake(name):
+    """beego's snakeString: an underscore before each capital letter after
+    the first character that is not an underscore, then lower case
+    (UserID is user_i_d)."""
+    out, seen = [], False
+    for i, ch in enumerate(name):
+        if i > 0 and "A" <= ch <= "Z" and seen:
+            out.append("_")
+        if ch != "_":
+            seen = True
+        out.append(ch)
+    return "".join(out).lower()
+
+
+def beego_tag(tag):
+    """{option: value} of a struct tag's orm key (``column(name);size(50)``
+    gives {"column": "name", "size": "50"}), or None without one."""
+    match = re.search(r'(?:^|\s)orm:"([^"]*)"', tag or "")
+    if match is None:
+        return None
+    options = {}
+    for part in match.group(1).split(";"):
+        part = part.strip()
+        name, _, value = part.partition("(")
+        options[name.strip()] = value.rstrip(")").strip() if value else ""
+    return options
+
+
+def beego_columns(model, defaults=True):
+    """[(field, column, line)] of a gofacts model as beego's getColumnName
+    names them: the tag's column option, else snakeString of the field name
+    (``_id`` added for rel(fk) and rel(one)); ignored fields, unexported and
+    embedded ones and many-sided relations have none. ``defaults`` False
+    (a configured name strategy) keeps only tagged names."""
+    columns = []
+    for f in model.fields:
+        if f.embedded or not f.name[:1].isupper():
+            continue
+        options = beego_tag(f.tag) or {}
+        if "-" in options or "reverse" in options:
+            continue
+        relation = options.get("rel")
+        if relation == "m2m":
+            continue
+        column = options.get("column")
+        if not column:
+            if not defaults:
+                continue
+            column = beego_snake(f.name)
+            if relation in ("fk", "one"):
+                column += "_id"
+        columns.append((f.name, column, f.line))
+    return columns
+
+
+def beego_column_expression(text):
+    """The column a QuerySeter expression starts with (``user_id__in``,
+    ``-created`` give user_id and created), or None."""
+    text = (text or "").strip().lstrip("-")
+    name = text.split("__", 1)[0]
+    return name if re.fullmatch(r"[A-Za-z_]\w*", name or "") else None
+
+
+def extract_beego_registrations(tree, content, file):
+    """(prefix, suffix, argument line, 0-based column, [(import path, or
+    None for the file's own package, type name)]) of each RegisterModel,
+    RegisterModelWithPrefix or RegisterModelWithSuffix call of a beego ORM
+    package a file imports; the prefix or suffix is the literal written, else
+    None (a constant: read where it is passed)."""
+    root = tree.root_node
+    imports = _go_import_names(root, content)
+    names = {name for name, path in imports.items() if path in BEEGO_ORM_MODULES}
+    if not names:
+        return []
+    found = []
+    for call in _descendants(root, "call_expression"):
+        function = call.child_by_field_name("function")
+        if function is None or function.type != "selector_expression":
+            continue
+        operand = function.child_by_field_name("operand")
+        method = _text(function.child_by_field_name("field"), content)
+        if (
+            operand is None
+            or _text(operand, content) not in names
+            or method
+            not in (
+                "RegisterModel",
+                "RegisterModelWithPrefix",
+                "RegisterModelWithSuffix",
+            )
+        ):
+            continue
+        arguments = call.child_by_field_name("arguments")
+        values = list(arguments.named_children) if arguments else []
+        plain = method == "RegisterModel"
+        if len(values) < (1 if plain else 2):
+            continue
+        text = "" if plain else _go_string(values[0], content)
+        models = []
+        for value in values[0 if plain else 1 :]:
+            if value.type == "unary_expression":
+                value = value.named_children[-1] if value.named_children else value
+            if value.type == "composite_literal":
+                written = value.child_by_field_name("type")
+            elif (
+                value.type == "call_expression"
+                and _text(value.child_by_field_name("function"), content) == "new"
+            ):
+                inner = value.child_by_field_name("arguments")
+                written = (
+                    inner.named_children[0] if inner and inner.named_children else None
+                )
+            else:
+                continue
+            if written is None:
+                continue
+            if written.type == "qualified_type":
+                package = imports.get(
+                    _text(written.child_by_field_name("package"), content)
+                )
+                name = _text(written.child_by_field_name("name"), content)
+                if package:
+                    models.append((package, name))
+            elif written.type == "type_identifier":
+                models.append((None, _text(written, content)))
+        prefix = method == "RegisterModelWithPrefix"
+        found.append(
+            (
+                text if prefix else "",
+                "" if prefix else text,
+                values[0].start_point.row + 1,
+                values[0].start_point.column,
+                models,
+            )
+        )
+    return found
+
+
 @dataclass(frozen=True)
 class KnexUse:
     """A table a Knex query names, or a ``createTable`` that declares one."""

@@ -176,6 +176,14 @@ from .tables import (
     bun_model,
     BUN_MODULE,
     BUN_QUERIES,
+    beego_column_expression,
+    beego_columns,
+    beego_snake,
+    BEEGO_COLUMN_READS,
+    BEEGO_MODEL_CALLS,
+    BEEGO_ORM_MODULES,
+    BEEGO_SET_WRITES,
+    extract_beego_registrations,
     extract_ent_type,
     extract_ent_predicates,
     ENT_GENERATED,
@@ -2123,6 +2131,42 @@ BUN_QUERY_RULE = register_rule(
         'type, or Table("t") with a name the code fixes, reads the table on '
         "a SelectQuery and writes it on an InsertQuery, UpdateQuery, "
         "DeleteQuery or MergeQuery.",
+    )
+)
+BEEGO_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.beego-table",
+        "resolved",
+        "The Go type checker types a value passed to a beego ORM method "
+        "(QueryTable, Read, Insert, Update, Delete and the like, of "
+        "github.com/beego/beego/v2/client/orm or astaxie/beego/orm) as this "
+        "struct: its table is its TableName() constant, else beego's "
+        "snakeString of the type name, with the prefix or suffix a "
+        "RegisterModelWithPrefix or RegisterModelWithSuffix call gives it.",
+    )
+)
+BEEGO_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.beego-column",
+        "resolved",
+        "An exported field of such a model, named as beego's getColumnName "
+        "does: its orm tag's column(...), else snakeString of the field name "
+        '(with _id for rel(fk) and rel(one)); orm:"-", reverse and m2m '
+        "fields are not columns. A repository that sets a name strategy "
+        "keeps only tagged names.",
+    )
+)
+BEEGO_QUERY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.beego-query",
+        "resolved",
+        "The Go type checker resolves a call to a beego ORM method given such "
+        "a model, or QueryTable given a table name the code fixes: Read, "
+        "QueryTable and LoadRelated read the table, Insert, Update and Delete "
+        "write it (a QuerySeter's Update or Delete writes the table of the "
+        "QueryTable its chain starts at). Column names in Filter, Exclude, "
+        "OrderBy and Values expressions are read, and those Read and Update "
+        "are given are read or written.",
     )
 )
 ENT_TABLE_RULE = register_rule(
@@ -5884,6 +5928,187 @@ class DataContractTool(AnalysisTool):
                         "column": call.column,
                     },
                 )
+        # beego's ORM: the models its methods are given, their tables and
+        # columns, and the columns a query's expressions name.
+        beego_counts = {
+            "models": 0,
+            "calls": 0,
+            "columns_read": 0,
+            "not_a_model": 0,
+            "columns": 0,
+            "columns_declared": 0,
+            "not_a_table_column": 0,
+        }
+        beego_calls = [
+            c
+            for c in facts.calls
+            if re.sub(r"/v\d+(?=/|$)", "", c.declared)
+            in {re.sub(r"/v\d+(?=/|$)", "", m) for m in BEEGO_ORM_MODULES}
+        ]
+        beego_affixes, beego_registered = {}, set()
+        if beego_calls:
+            constants = {(f, ln, col): v for f, ln, col, v in facts.constant_values}
+            for file, content, tree in go_trees:
+                for prefix, suffix, line, column, models in extract_beego_registrations(
+                    tree, content, file
+                ):
+                    if prefix is None or suffix is None:
+                        # A prefix the code does not fix (configuration)
+                        # leaves the table its own name.
+                        value = constants.get((file, line, column), "")
+                        prefix, suffix = (value, "") if prefix is None else ("", value)
+                    for package, name in models:
+                        directory = (
+                            file.rpartition("/")[0]
+                            if package is None
+                            else package_directory(package)
+                        )
+                        if directory is not None:
+                            beego_affixes[directory, name] = (prefix, suffix)
+                            beego_registered.add((directory, name))
+        beego_named = {
+            (item.file.rpartition("/")[0], item.type_name): item.table
+            for item in facts.table_names
+        }
+        beego_defaults = not any(
+            b"SetNameStrategy(" in content for _, content, _ in go_trees
+        )
+        go_model_types = {m.type: m for m in facts.models}
+        beego_targets, beego_names = {}, {}
+
+        def beego_model(kind):
+            """(table target, {column: node}) of a model type, or None."""
+            if kind is None:
+                return None
+            kind = tuple(kind)
+            if kind in beego_targets:
+                return beego_targets[kind]
+            model = go_model_types.get(kind)
+            directory = package_directory(kind[0])
+            if model is None or directory is None:
+                beego_targets[kind] = None
+                return None
+            prefix, suffix = beego_affixes.get((directory, kind[1]), ("", ""))
+            name = beego_named.get((directory, kind[1])) or beego_snake(kind[1])
+            name = table_key(prefix + name + suffix)
+            target = table(model.file, name)
+            beego_names[target] = name
+            beego_counts["models"] += 1
+            link(
+                "MAPS_TO",
+                code(model.file, owner_of(model.file, model.line, model.column)),
+                target,
+                BEEGO_TABLE_RULE,
+                {"model": kind[1], "line": model.line},
+            )
+            columns = {}
+            for field_name, column, line in beego_columns(model, beego_defaults):
+                node = column_for(
+                    target,
+                    column,
+                    model.file,
+                    BEEGO_COLUMN_RULE,
+                    beego_counts,
+                    field_name,
+                    line,
+                )
+                if node is not None:
+                    columns[column] = node
+            beego_targets[kind] = (target, columns)
+            return beego_targets[kind]
+
+        def beego_link(call, kind, target, columns=None, extra=None):
+            line = call.name_line or call.line
+            column = call.name_column if call.name_column is not None else call.column
+            source = code(call.file, owner_of(call.file, line, column))
+            properties = {"line": line, "column": column, "method": call.method}
+            if columns is None:
+                beego_counts["calls"] += 1
+                link(kind, source, target, BEEGO_QUERY_RULE, properties)
+                return
+            for name in extra:
+                node = columns.get(name)
+                if node is None:
+                    continue
+                beego_counts["columns_read"] += 1
+                link(
+                    kind,
+                    source,
+                    node,
+                    BEEGO_QUERY_RULE,
+                    {**properties, "field": name},
+                    labels=("DbColumn", "Contract"),
+                )
+
+        def texts_of(call, start):
+            return [
+                text for texts in call.texts[start:] for text in texts or () if text
+            ]
+
+        # Tables by name, for QueryTable given a name: a name after a prefix
+        # the code does not fix is the model's table of that name.
+        beego_tables = {}
+        for model in facts.models:
+            if (model.file.rpartition("/")[0], model.type[1]) in beego_registered:
+                found = beego_model(model.type)
+                if found is not None:
+                    beego_tables.setdefault(beego_names[found[0]], found)
+        for call in beego_calls:
+            if call.method in BEEGO_MODEL_CALLS and call.types:
+                found = beego_model(call.types[0])
+                if found is not None:
+                    beego_tables.setdefault(beego_names[found[0]], found)
+        beego_chains = {}
+        for call in beego_calls:
+            receiver = call.receiver[1].lstrip("*") if call.receiver else ""
+            if receiver not in ("Ormer", "TxOrmer", "DQL", "DML", "QueryM2Mer"):
+                continue
+            access = BEEGO_MODEL_CALLS.get(call.method)
+            if access is None:
+                continue
+            found = beego_model(call.types[0] if call.types else None)
+            if found is None and call.method == "QueryTable":
+                names = texts_of(call, 0)[:1]
+                match = names and re.fullmatch(r"(\x00?)([A-Za-z_]\w*)", names[0])
+                if match:
+                    name = table_key(beego_snake(match.group(2)))
+                    found = beego_tables.get(name) or (
+                        table(call.file, match.group(1) + name),
+                        {},
+                    )
+            if found is None:
+                beego_counts["not_a_model"] += 1
+                continue
+            target, columns = found
+            reads, writes = access
+            if call.method == "QueryTable":
+                beego_chains[call.file, call.line, call.column] = found
+            for kind, on in (("READS", reads), ("WRITES", writes)):
+                if on:
+                    beego_link(call, kind, target)
+            if call.method in ("Read", "ReadForUpdate", "Update"):
+                beego_link(
+                    call,
+                    "WRITES_COLUMN" if call.method == "Update" else "READS_COLUMN",
+                    target,
+                    columns,
+                    texts_of(call, 1),
+                )
+        for call in beego_calls:
+            found = beego_chains.get((call.file, call.line, call.column))
+            receiver = call.receiver[1].lstrip("*") if call.receiver else ""
+            if found is None or receiver != "QuerySeter":
+                continue
+            target, columns = found
+            if call.method in BEEGO_SET_WRITES:
+                beego_link(call, "WRITES", target)
+            elif call.method in BEEGO_COLUMN_READS:
+                names = [beego_column_expression(t) for t in texts_of(call, 0)]
+                if call.method == "Filter" or call.method == "Exclude":
+                    names = names[:1]
+                beego_link(
+                    call, "READS_COLUMN", target, columns, [n for n in names if n]
+                )
         # Bind each generic lookup's parameter where the declaration is
         # instantiated, following parameters passed on to other generics.
         if gorm_generic:
@@ -9043,6 +9268,7 @@ class DataContractTool(AnalysisTool):
                     "knex": knex_counts,
                     "tortoise": tortoise_counts,
                     "bun": bun_counts,
+                    "beego": beego_counts,
                     "ent": ent_counts,
                     "mikro_orm": mikro_counts,
                     "kysely": kysely_counts,
