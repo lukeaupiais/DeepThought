@@ -19580,10 +19580,152 @@ KYSELY_STATEMENTS = {
 }
 
 
+_SCRIPT_WRAPPERS = (
+    "await_expression",
+    "parenthesized_expression",
+    "non_null_expression",
+    "as_expression",
+)
+_SCRIPT_FUNCTIONS = (
+    "function_declaration",
+    "function_expression",
+    "arrow_function",
+    "method_definition",
+    "generator_function_declaration",
+)
+
+
+def _script_scope(node, kinds=(*_SCRIPT_FUNCTIONS, "program")):
+    scope = node.parent
+    while scope is not None and scope.type not in kinds:
+        scope = scope.parent
+    return scope
+
+
+def _script_holders(expression, content):
+    """The expressions past ``expression`` that hold the value it computes
+    (JavaScript or TypeScript): each later use of the variable it is
+    declared or assigned to (``const q = <expression>``, ``q = ...``) in
+    the same function, as the object of a call (``q.where(...)``); and, when
+    a function returns it, each call of that function in the file (``f()``,
+    or ``this.f()`` in its class)."""
+    node = expression
+    while node.parent is not None and node.parent.type in _SCRIPT_WRAPPERS:
+        node = node.parent
+    parent = node.parent
+    if parent is None:
+        return []
+    name = None
+    declared = (
+        parent.type == "variable_declarator"
+        and parent.child_by_field_name("value") == node
+    )
+    assigned = (
+        parent.type == "assignment_expression"
+        and parent.child_by_field_name("right") == node
+    )
+    if declared or assigned:
+        name = parent.child_by_field_name("name" if declared else "left")
+    if name is not None:
+        scope = _script_scope(parent)
+        if name.type != "identifier" or scope is None:
+            return []
+        written = _text(name, content)
+        return [
+            use
+            for use in _descendants(scope, "identifier")
+            if use.start_byte >= parent.end_byte
+            and _text(use, content) == written
+            and use.parent is not None
+            and use.parent.type == "member_expression"
+            and use.parent.child_by_field_name("object") == use
+            and use.parent.parent is not None
+            and use.parent.parent.type == "call_expression"
+        ]
+    function = None
+    if parent.type == "return_statement":
+        function = _script_scope(parent, _SCRIPT_FUNCTIONS)
+    elif parent.type == "arrow_function" and parent.child_by_field_name("body") == node:
+        function = parent
+    if function is None:
+        return []
+    label = function.child_by_field_name("name")
+    if (
+        label is None
+        and function.parent is not None
+        and function.parent.type == "variable_declarator"
+    ):
+        label = function.parent.child_by_field_name("name")
+    if label is None:
+        return []
+    called = _text(label, content)
+    method = function.type == "method_definition"
+    owner = function
+    while method and owner is not None and owner.type not in ("class_body", "class"):
+        owner = owner.parent
+    module = function
+    while module.parent is not None:
+        module = module.parent
+    found = []
+    within = owner if method and owner is not None else module
+    for call in _descendants(within, "call_expression"):
+        callee = call.child_by_field_name("function")
+        if callee is None:
+            continue
+        by_name = (
+            not method
+            and callee.type == "identifier"
+            and _text(callee, content) == called
+        )
+        on_this = (
+            method
+            and callee.type == "member_expression"
+            and _text(callee.child_by_field_name("object"), content) == "this"
+            and _text(callee.child_by_field_name("property"), content) == called
+        )
+        if by_name or on_this:
+            found.append(call)
+    return found
+
+
+def script_method_chain(node, content):
+    """(method, call node, held) of the methods called on the value
+    ``node`` computes (JavaScript or TypeScript): chained on it (held
+    False), and on each expression that holds it after (``_script_holders``;
+    held True)."""
+    chain, stack, seen = [], [node], set()
+    while stack:
+        top = stack.pop()
+        if top.id in seen or len(seen) > 64:
+            continue
+        held = top.id != node.id
+        seen.add(top.id)
+        while True:
+            parent = top.parent
+            while parent is not None and parent.type in _SCRIPT_WRAPPERS:
+                top, parent = parent, parent.parent
+            if (
+                parent is None
+                or parent.type != "member_expression"
+                or parent.child_by_field_name("object") != top
+                or parent.parent is None
+                or parent.parent.type != "call_expression"
+                or parent.parent.child_by_field_name("function") != parent
+            ):
+                break
+            top = parent.parent
+            chain.append(
+                (_text(parent.child_by_field_name("property"), content), top, held)
+            )
+        stack.extend(reversed(_script_holders(top, content)))
+    return chain
+
+
 def _kysely_statement(node, method, content, mapper=None):
     """The statement a Kysely query chain builds, from the call of its
     statement method (``selectFrom('t')``, ``insertInto``, ``updateTable``,
-    ``deleteFrom``) up the chain written on it, as SQL for its columns:
+    ``deleteFrom``) up the chain written on it (and on a variable or a
+    function's return holding it), as SQL for its columns:
     its clauses read as the Knex clauses that take the same arguments
     (``KYSELY_CLAUSES``). A clause given a callback or an expression the
     code does not fix (a sub-query, ``eb``) leaves it unwritten ("")."""
@@ -19592,43 +19734,41 @@ def _kysely_statement(node, method, content, mapper=None):
     table = _knex_table_sql(_script_string(first, content) or "")
     if table is None:
         return ""
-    calls, top = [], node
-    while True:
-        parent = top.parent
-        while parent is not None and parent.type in (
-            "await_expression",
-            "parenthesized_expression",
-            "non_null_expression",
-        ):
-            top, parent = parent, parent.parent
-        if (
-            parent is None
-            or parent.type != "member_expression"
-            or parent.parent is None
-            or parent.parent.type != "call_expression"
-            or parent.parent.child_by_field_name("function") != parent
-        ):
-            break
-        name = _text(parent.child_by_field_name("property"), content)
-        args_node = parent.parent.child_by_field_name("arguments")
+    calls, later = [], []
+    # The chain, and where a variable or a function's return holds it: a
+    # clause there that the statement cannot take (one that may not run)
+    # is left out rather than the statement.
+    for name, call, held in script_method_chain(node, content):
+        args_node = call.child_by_field_name("arguments")
         args = [
             c
             for c in (args_node.named_children if args_node is not None else [])
             if c.type != "comment"
         ]
         if name in KYSELY_CLAUSES:
-            calls.append((KYSELY_CLAUSES[name], args))
-        elif name in KYSELY_STATEMENTS or name.startswith(("with", "union")):
+            (later if held else calls).append((KYSELY_CLAUSES[name], args))
+        elif not held and (
+            name in KYSELY_STATEMENTS or name.startswith(("with", "union"))
+        ):
             return ""
-        top = parent.parent
     kind = KYSELY_STATEMENTS[method]
     if kind == "del":
         calls.append(("del", []))
-    if kind == "update" and not any(m == "update" for m, _ in calls):
-        return ""
-    if kind == "insert" and not any(m == "insert" for m, _ in calls):
-        return ""
-    return _knex_statement(table, calls, content, kind is not None, mapper)
+
+    def written(clauses):
+        if kind == "update" and not any(m == "update" for m, _ in clauses):
+            return ""
+        if kind == "insert" and not any(m == "insert" for m, _ in clauses):
+            return ""
+        return _knex_statement(table, clauses, content, kind is not None, mapper)
+
+    statement = written(calls)
+    for clause in later:
+        tried = written([*calls, clause])
+        if tried:
+            calls.append(clause)
+            statement = tried
+    return statement
 
 
 def _kysely_names(argument, content):
