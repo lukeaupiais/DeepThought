@@ -9436,7 +9436,9 @@ async def report_text(service, plan_id, *, everything=False):
             text = text[:119] + "…"
         lines.append(f"  {ident}  {text}")
     open_ = _open(reached, decided)
-    shown = {}
+    # Open places grouped by what reaches them: one line per reason (the
+    # callers of one changed function are one line), its places named.
+    groups, seen = OrderedDict(), set()
     for anchor, row in sorted(
         open_.items(), key=lambda kv: (kv[1]["place"].file, kv[1]["place"].line or 0)
     ):
@@ -9444,16 +9446,33 @@ async def report_text(service, plan_id, *, everything=False):
         if place.test or row["kind"] == "step":
             continue
         name = fmt.short_name(place.name) or place.name
-        key = (place.file, name)
-        if key not in shown:
-            why = rounds._short_why(
-                rounds._plain(row.get("why") or place.mechanism or ""), 90
-            )
-            shown[key] = f"{name} ({place.file}:{place.line or ''}): {why}"
-    lines += ["", f"OPEN  {len(shown)} with no step on them and nothing said"]
-    lines += [f"  {t}" for t in list(shown.values())[:most]]
-    if most and len(shown) > most:
-        lines.append(f"  +{len(shown) - most} more")
+        if (place.file, name) in seen:
+            continue
+        seen.add((place.file, name))
+        why = rounds._plain(row.get("why") or place.mechanism or "")
+        why = re.sub(
+            r"shares data, a contract or an interface with \(via ([^)]*)\)",
+            r"shares \1 with it",
+            why,
+        )
+        why = re.sub(r",? *(?:\(via [^)]*\)|through \S+|via \S+)\s*$", "", why).strip()
+        groups.setdefault(rounds._short_why(why, 90), []).append((name, place))
+    ordered = sorted(
+        groups.items(),
+        key=lambda kv: (all(ps._is_test(p.file) for _, p in kv[1]), -len(kv[1])),
+    )
+    count = sum(len(v) for v in groups.values())
+    lines += ["", f"OPEN  {count} with no step on them and nothing said"]
+    for why, held in ordered[:most]:
+        names = [n for n, _ in held]
+        if len(held) == 1:
+            n, p = held[0]
+            head = f"{n} ({p.file}:{p.line or ''})"
+        else:
+            head = ", ".join(names[:4]) + (f" +{len(names) - 4}" if len(names) > 4 else "")
+        lines.append(f"  {head}: {why}")
+    if most and len(ordered) > most:
+        lines.append(f"  +{len(ordered) - most} more reason(s)")
     # One line per thing said: the places it was said about, then the words.
     said = OrderedDict()
     for anchor, made in decided.items():
