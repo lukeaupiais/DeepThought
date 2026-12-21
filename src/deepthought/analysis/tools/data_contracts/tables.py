@@ -15985,6 +15985,398 @@ def extract_objection_classes(tree, content, file, definitions):
     return found
 
 
+# MikroORM: classes decorated @Entity (from a @mikro-orm package) map to
+# tableName (or collection), else the naming strategy's classToTableName:
+# UnderscoreNamingStrategy for SQL drivers, MongoNamingStrategy for
+# @mikro-orm/mongodb (naming-strategy/*.js of @mikro-orm/core 6).
+MIKRO_ORM_SCOPE = "@mikro-orm/"
+MIKRO_ORM_MONGO = "@mikro-orm/mongodb"
+# The packages an app using MikroORM depends on: the core and its drivers.
+MIKRO_ORM_PACKAGES = (
+    "@mikro-orm/core",
+    MIKRO_ORM_MONGO,
+    "@mikro-orm/postgresql",
+    "@mikro-orm/mysql",
+    "@mikro-orm/mariadb",
+    "@mikro-orm/sqlite",
+    "@mikro-orm/better-sqlite",
+    "@mikro-orm/libsql",
+    "@mikro-orm/mssql",
+    "@mikro-orm/nestjs",
+)
+# EntityManager and EntityRepository methods that read, and that write.
+MIKRO_ORM_READS = frozenset(
+    "find findOne findOneOrFail findAll findAndCount findByCursor count "
+    "populate stream".split()
+)
+MIKRO_ORM_WRITES = frozenset(
+    "create insert insertMany nativeInsert nativeUpdate nativeDelete upsert "
+    "upsertMany".split()
+)
+# Methods that persist or remove an entity instance passed to them.
+MIKRO_ORM_PERSISTS = frozenset("persist persistAndFlush remove removeAndFlush".split())
+# Property decorators that hold a column, and relation decorators that
+# hold a join column (ManyToOne, an owning OneToOne).
+MIKRO_ORM_COLUMNS = frozenset(
+    {"Property", "PrimaryKey", "SerializedPrimaryKey", "Enum"}
+)
+MIKRO_ORM_JOINS = frozenset({"ManyToOne", "OneToOne"})
+MIKRO_ORM_REPOSITORIES = frozenset({"EntityRepository", "SqlEntityRepository"})
+
+
+def mikro_orm_table_name(name, mongo):
+    """classToTableName of MikroORM's default naming strategy."""
+    if mongo:
+        return re.sub(r"([a-z])([A-Z])", r"\1-\2", name).lower()
+    return re.sub(r"([a-z])([A-Z])", r"\1_\2", name).lower()
+
+
+def mikro_orm_column_name(name, mongo, join=False):
+    """propertyToColumnName (joinColumnName for a join) of MikroORM's
+    default naming strategy."""
+    if mongo:
+        return name
+    column = re.sub(r"([a-z])([A-Z])", r"\1_\2", name).lower()
+    return column + "_id" if join else column
+
+
+@dataclass(frozen=True)
+class MikroEntity:
+    file: str
+    class_id: str | None
+    name: str
+    entity: bool  # decorated @Entity (not abstract)
+    base: str | None  # the class it extends, as written
+    table: str | None  # tableName or collection
+    # (property, column or None for the default, join) of each column.
+    columns: tuple
+    # A repository class for EntityRepository<X>: X.
+    repository_of: str | None
+    line: int
+    column: int
+
+
+@dataclass(frozen=True)
+class MikroAccess:
+    file: str
+    caller_id: str | None
+    entity: str  # entity class name as written
+    reads: bool
+    writes: bool
+    line: int
+    column: int
+    keys: tuple = ()  # (property, sets)
+
+
+def _decorators(node):
+    """The decorators of a class (also on its export statement) or member."""
+    found = [c for c in node.children if c.type == "decorator"]
+    if node.parent is not None and node.parent.type == "export_statement":
+        found += [c for c in node.parent.children if c.type == "decorator"]
+    return found
+
+
+def _decorator_call(decorator, content):
+    """(name, argument nodes) of ``@Name(...)`` or ``@Name``."""
+    call = decorator.named_children[0] if decorator.named_children else None
+    if call is not None and call.type == "identifier":
+        return _text(call, content), []
+    if call is None or call.type != "call_expression":
+        return None, []
+    function = call.child_by_field_name("function")
+    arguments = call.child_by_field_name("arguments")
+    return (
+        _text(function, content) if function is not None else None,
+        [
+            c
+            for c in (arguments.named_children if arguments else [])
+            if c.type != "comment"
+        ],
+    )
+
+
+def extract_mikro_orm(tree, content, file, definitions, project=False):
+    """(classes, accesses) of one TypeScript or JavaScript file: entity
+    classes (and classes they extend, and repository classes) with their
+    columns, and the EntityManager and repository calls made on entities.
+    Names are resolved by the caller. Calls are read in a file importing
+    a @mikro-orm package or below a package.json depending on one
+    (``project``)."""
+    root = tree.root_node
+    bindings = script_bindings(root, content)
+    mikro = {
+        local: name
+        for local, (source, name) in bindings.items()
+        if source.startswith(MIKRO_ORM_SCOPE)
+    }
+    classes = []
+    for node in [
+        *_descendants(root, "class_declaration"),
+        *_descendants(root, "abstract_class_declaration"),
+    ]:
+        name_node = node.child_by_field_name("name")
+        if name_node is None:
+            continue
+        entity, table = False, None
+        for decorator in _decorators(node):
+            called, args = _decorator_call(decorator, content)
+            if called is None or mikro.get(called) != "Entity":
+                continue
+            options = _object_pairs(args[0], content) if args else {}
+            abstract = options.get("abstract")
+            entity = not (abstract is not None and _text(abstract, content) == "true")
+            table = _script_string(options.get("tableName"), content) or _script_string(
+                options.get("collection"), content
+            )
+        base = _heritage(node)
+        base_name = repository_of = None
+        if base is not None:
+            written = _text(base, content)
+            if base.parent is not None and base.parent.type == "extends_clause":
+                # With its type arguments: EntityRepository<User>.
+                written = re.sub(
+                    r"^extends\s+", "", _text(base.parent, content)
+                ).strip()
+            if base.type == "identifier" and "<" not in written:
+                base_name = written
+            else:
+                match = re.fullmatch(r"([\w$]+)\s*<\s*([\w$]+)\s*(?:,[^>]*)?>", written)
+                if match and mikro.get(match.group(1)) in MIKRO_ORM_REPOSITORIES:
+                    repository_of = match.group(2)
+                elif match:
+                    base_name = match.group(1)
+        columns = []
+        body = node.child_by_field_name("body")
+        for member in body.named_children if body is not None else ():
+            if member.type != "public_field_definition":
+                continue
+            key = member.child_by_field_name("name")
+            if key is None or key.type != "property_identifier":
+                continue
+            for decorator in _decorators(member):
+                called, args = _decorator_call(decorator, content)
+                kind = mikro.get(called)
+                if kind not in MIKRO_ORM_COLUMNS | MIKRO_ORM_JOINS:
+                    continue
+                options = next(
+                    (_object_pairs(a, content) for a in args if a.type == "object"),
+                    {},
+                )
+                owner = options.get("owner")
+                if (
+                    kind == "OneToOne"
+                    and (owner is None or _text(owner, content) != "true")
+                    and not any(_text(a, content) == "true" for a in args)
+                ):
+                    # Not the owning side: its column is on the other table.
+                    continue
+                field_name = _script_string(options.get("fieldName"), content)
+                columns.append(
+                    (_text(key, content), field_name, kind in MIKRO_ORM_JOINS)
+                )
+                break
+        if not (entity or columns or repository_of or table):
+            continue
+        classes.append(
+            MikroEntity(
+                file,
+                _innermost(definitions, file, name_node),
+                _text(name_node, content),
+                entity,
+                base_name,
+                table,
+                tuple(columns),
+                repository_of,
+                name_node.start_point.row + 1,
+                name_node.start_point.column,
+            )
+        )
+
+    # Names that hold a repository of an entity (typed EntityRepository<X>
+    # or a repository class, decorated @InjectRepository(X), or assigned
+    # em.getRepository(X)), and names holding an entity instance.
+    repositories, instances = {}, defaultdict(set)
+
+    def scope_of(node):
+        scope = node.parent
+        while scope is not None and scope.type not in SCRIPT_SCOPES:
+            scope = scope.parent
+        return scope
+
+    for kind, name_field in (
+        ("required_parameter", "pattern"),
+        ("optional_parameter", "pattern"),
+        ("public_field_definition", "name"),
+        ("variable_declarator", "name"),
+    ):
+        for node in _descendants(root, kind):
+            target = node.child_by_field_name(name_field)
+            if target is None or target.type not in (
+                "identifier",
+                "property_identifier",
+            ):
+                continue
+            name = _text(target, content)
+            annotation = node.child_by_field_name("type")
+            written = (
+                _text(annotation, content).lstrip(": ").strip() if annotation else ""
+            )
+            match = re.fullmatch(r"([\w$]+)\s*<\s*([\w$]+)\s*>", written)
+            for decorator in _decorators(node):
+                called, args = _decorator_call(decorator, content)
+                if mikro.get(called) == "InjectRepository" and args:
+                    repositories[name] = ("entity", _text(args[0], content))
+            if match and mikro.get(match.group(1)) in MIKRO_ORM_REPOSITORIES:
+                repositories.setdefault(name, ("entity", match.group(2)))
+            elif re.fullmatch(r"[\w$]+", written):
+                # A repository class of the project, or an entity.
+                repositories.setdefault(name, ("class", written))
+                if kind != "public_field_definition":
+                    instances[scope_of(node).id, name].add(written)
+            value = _unwrap(node.child_by_field_name("value"))
+            if kind == "variable_declarator" and value is not None:
+                if value.type == "new_expression":
+                    constructor = value.child_by_field_name("constructor")
+                    instances[scope_of(node).id, name].add(_text(constructor, content))
+                elif value.type == "call_expression":
+                    function = value.child_by_field_name("function")
+                    method = (
+                        _text(function.child_by_field_name("property"), content)
+                        if function is not None and function.type == "member_expression"
+                        else None
+                    )
+                    arguments = value.child_by_field_name("arguments")
+                    first = (
+                        next(iter(arguments.named_children), None)
+                        if arguments
+                        else None
+                    )
+                    if method == "getRepository" and first is not None:
+                        repositories[name] = ("entity", _text(first, content))
+                    elif method in ("create", "findOne", "findOneOrFail"):
+                        # Through a repository, its entity; else the entity
+                        # an EntityManager call names first.
+                        instances[scope_of(node).id, name].add(
+                            (
+                                "call",
+                                function.child_by_field_name("object"),
+                                (
+                                    _text(first, content)
+                                    if first is not None and first.type == "identifier"
+                                    else None
+                                ),
+                            )
+                        )
+
+    def instance_entity(node):
+        """The class an identifier's declaration gives it, or None."""
+        if node is None or node.type != "identifier":
+            return None
+        written = _text(node, content)
+        scope = node.parent
+        while scope is not None:
+            if scope.type in SCRIPT_SCOPES and (scope.id, written) in instances:
+                found = set()
+                for entry in instances[scope.id, written]:
+                    if isinstance(entry, tuple):
+                        held = repository(_unwrap(entry[1]))
+                        if held is not None:
+                            entry = (
+                                held[1]
+                                if held[0] == "entity"
+                                else ("repository", held[1])
+                            )
+                        else:
+                            entry = entry[2]
+                    found.add(entry)
+                return next(iter(found)) if len(found) == 1 else None
+            scope = scope.parent
+        return None
+
+    def repository(receiver):
+        """("entity" | "class", name) of a receiver holding a repository."""
+        if receiver is None:
+            return None
+        if receiver.type == "member_expression":
+            return repositories.get(
+                _text(receiver.child_by_field_name("property"), content)
+            )
+        if receiver.type == "identifier":
+            return repositories.get(_text(receiver, content))
+        return None
+
+    def keys_of(node, sets):
+        if node is None or node.type != "object":
+            return []
+        return [(key, sets) for key in _object_pairs(node, content)] + [
+            (_text(c, content), sets)
+            for c in node.named_children
+            if c.type == "shorthand_property_identifier"
+        ]
+
+    accesses = []
+    if not mikro and not project:
+        return classes, accesses
+    for call in _descendants(root, "call_expression"):
+        function = _unwrap(call.child_by_field_name("function"))
+        if function is None or function.type != "member_expression":
+            continue
+        method = _text(function.child_by_field_name("property"), content)
+        known = MIKRO_ORM_READS | MIKRO_ORM_WRITES | MIKRO_ORM_PERSISTS
+        if method not in known:
+            continue
+        receiver = _unwrap(function.child_by_field_name("object"))
+        arguments = call.child_by_field_name("arguments")
+        args = [
+            c
+            for c in (arguments.named_children if arguments else [])
+            if c.type != "comment"
+        ]
+        held = repository(receiver)
+        if held is not None and held[0] == "class" and held[1] in mikro:
+            # Typed as one of MikroORM's own classes (an EntityManager).
+            held = None
+        entity, rest = None, args
+        if method in MIKRO_ORM_PERSISTS:
+            first = args[0] if args else None
+            entity, rest = instance_entity(first), []
+            if entity is None:
+                continue
+        elif held is not None and held[0] == "entity":
+            entity = held[1]
+        elif held is not None:
+            entity = ("repository", held[1])
+        elif args and args[0].type in ("identifier", "member_expression"):
+            # EntityManager calls name the entity first.
+            entity, rest = _text(args[0], content), args[1:]
+        if entity is None:
+            continue
+        writes = method in MIKRO_ORM_WRITES or method in MIKRO_ORM_PERSISTS
+        keys = []
+        if method in ("nativeUpdate",):
+            keys = keys_of(rest[0] if rest else None, False) + keys_of(
+                rest[1] if len(rest) > 1 else None, True
+            )
+        elif method in MIKRO_ORM_WRITES:
+            keys = keys_of(rest[0] if rest else None, True)
+        elif method in MIKRO_ORM_READS and method != "count":
+            keys = keys_of(rest[0] if rest else None, False)
+        where = function.child_by_field_name("property")
+        accesses.append(
+            MikroAccess(
+                file,
+                _innermost(definitions, file, call),
+                entity,
+                not writes,
+                writes,
+                where.start_point.row + 1,
+                where.start_point.column,
+                tuple(dict.fromkeys(keys)),
+            )
+        )
+    return classes, accesses
+
+
 @dataclass(frozen=True)
 class KnexUse:
     """A table a Knex query names, or a ``createTable`` that declares one."""

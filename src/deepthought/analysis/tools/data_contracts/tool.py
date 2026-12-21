@@ -173,6 +173,11 @@ from .tables import (
     extract_knex,
     extract_objection_classes,
     extract_tortoise,
+    extract_mikro_orm,
+    mikro_orm_table_name,
+    mikro_orm_column_name,
+    MIKRO_ORM_MONGO,
+    MIKRO_ORM_PACKAGES,
     _knex_mapped,
     extract_knex_schema,
     knex_identifier_mapper,
@@ -2027,6 +2032,56 @@ OBJECTION_QUERY_RULE = register_rule(
         "one model declaring the relation). Eager loads (withGraphFetched, "
         "withGraphJoined, eager, joinEager, fetchGraph) with a literal "
         "relation expression read each named relation's tables.",
+    )
+)
+MIKRO_ORM_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.mikro-orm-table",
+        "pattern_matched",
+        "A class decorated @Entity from a @mikro-orm package, not abstract, "
+        "whose options set tableName (or collection) to this name.",
+    )
+)
+MIKRO_ORM_DEFAULT_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.mikro-orm-default-table-name",
+        "pattern_matched",
+        "A MikroORM entity as data-contracts.mikro-orm-table without "
+        "tableName: classToTableName of MikroORM's default naming strategy, "
+        "the class name in snake_case (UnderscoreNamingStrategy), or in "
+        "kebab-case below a package depending on @mikro-orm/mongodb "
+        "(MongoNamingStrategy). A configured namingStrategy is not read.",
+    )
+)
+MIKRO_ORM_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.mikro-orm-column",
+        "pattern_matched",
+        "A property of a MikroORM entity (or of a class it extends) "
+        "decorated Property, PrimaryKey, SerializedPrimaryKey or Enum, or "
+        "ManyToOne or an owning OneToOne: fieldName, else the default naming "
+        "strategy's propertyToColumnName (snake_case; as written for "
+        "MongoDB), with _id for a join column in SQL. Declared where "
+        "migrations give the table no columns.",
+    )
+)
+MIKRO_ORM_CALL_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.mikro-orm-call",
+        "pattern_matched",
+        "In a file importing a @mikro-orm package or below a package.json "
+        "depending on one, an EntityManager or EntityRepository method that "
+        "reads (find, findOne, findAll, findAndCount, count, ...) or writes "
+        "(create, insert, nativeUpdate, nativeDelete, upsert, ...) on a "
+        "MikroORM entity named by its unique class name: the first argument "
+        "of an EntityManager call, or the entity of the repository the "
+        "receiver holds (typed EntityRepository<X> or a repository class "
+        "extending it, @InjectRepository(X), or assigned "
+        "em.getRepository(X)). persist, persistAndFlush, remove and "
+        "removeAndFlush write the entity of the instance they take (a name "
+        "its function assigns from new X(), create or findOne, or types as "
+        "X). Keys of the where object read the properties' columns, keys of "
+        "the data object write them.",
     )
 )
 TORTOISE_TABLE_RULE = register_rule(
@@ -7616,6 +7671,98 @@ class DataContractTool(AnalysisTool):
                         extra,
                     ):
                         knex_counts["columns_read"] += 1
+        # MikroORM entities, their columns, and EntityManager and
+        # repository calls on them.
+        mikro_counts = {
+            "entities": 0,
+            "linked": 0,
+            "not_an_entity": 0,
+            "columns_read": 0,
+            "columns": 0,
+            "columns_declared": 0,
+            "not_a_table_column": 0,
+        }
+        mikro_packages = dependents(MIKRO_ORM_PACKAGES)
+        mongo_packages = dependents((MIKRO_ORM_MONGO,))
+        mikro_classes, mikro_accesses = [], []
+        for file, content, tree in script_trees:
+            found = extract_mikro_orm(
+                tree,
+                content,
+                file,
+                result.definitions,
+                project=enclosing(mikro_packages, file) is not None,
+            )
+            mikro_classes.extend(found[0])
+            mikro_accesses.extend(found[1])
+        mikro_named = defaultdict(list)
+        for c in mikro_classes:
+            mikro_named[c.name].append(c)
+        mikro_entities = {}
+        for c in mikro_classes:
+            if not c.entity or len(mikro_named[c.name]) != 1:
+                continue
+            mongo = enclosing(mongo_packages, c.file) is not None
+            name = c.table or mikro_orm_table_name(c.name, mongo)
+            target = table(c.file, name)
+            mikro_counts["entities"] += 1
+            link(
+                "MAPS_TO",
+                code(c.file, c.class_id),
+                target,
+                MIKRO_ORM_TABLE_RULE if c.table else MIKRO_ORM_DEFAULT_RULE,
+                {"entity": c.name, "line": c.line, "column": c.column},
+            )
+            lineage, current = [], c
+            while current is not None and len(lineage) < 8 and current not in lineage:
+                lineage.append(current)
+                bases = mikro_named.get(current.base or "", [])
+                current = bases[0] if len(bases) == 1 else None
+            columns = {}
+            for owner in reversed(lineage):
+                for prop, field_name, join in owner.columns:
+                    column = field_name or mikro_orm_column_name(prop, mongo, join)
+                    found = column_for(
+                        target,
+                        column,
+                        owner.file,
+                        MIKRO_ORM_COLUMN_RULE,
+                        mikro_counts,
+                        prop,
+                        owner.line,
+                    )
+                    if found is not None:
+                        columns[prop] = found
+            mikro_entities[c.name] = (target, columns)
+        for access in mikro_accesses:
+            name = access.entity
+            if isinstance(name, tuple):
+                held = mikro_named.get(name[1], [])
+                name = held[0].repository_of if len(held) == 1 else None
+            model = mikro_entities.get(name) if name else None
+            if model is None:
+                mikro_counts["not_an_entity"] += 1
+                continue
+            mikro_counts["linked"] += 1
+            target, columns = model
+            source = code(access.file, access.caller_id)
+            extra = {"entity": name, "line": access.line, "column": access.column}
+            for kind, used in (("READS", access.reads), ("WRITES", access.writes)):
+                if used:
+                    link(kind, source, target, MIKRO_ORM_CALL_RULE, extra)
+            for prop, sets in access.keys:
+                column = columns.get(prop)
+                if column is None:
+                    continue
+                mikro_counts["columns_read"] += 1
+                link(
+                    "WRITES_COLUMN" if sets else "READS_COLUMN",
+                    source,
+                    column,
+                    MIKRO_ORM_CALL_RULE,
+                    {**extra, "property": prop},
+                    labels=("DbColumn", "Contract"),
+                )
         # Kysely: table methods whose receiver a SCIP index resolves to
         # Kysely's own, or, in files no index covers, files importing kysely.
         kysely_counts = {
@@ -8593,6 +8740,7 @@ class DataContractTool(AnalysisTool):
                     "document_collections": dict(document_counts),
                     "knex": knex_counts,
                     "tortoise": tortoise_counts,
+                    "mikro_orm": mikro_counts,
                     "kysely": kysely_counts,
                     "orm_access_resolution": orm_counts,
                     "typeorm_scip": typeorm_scip_counts,
