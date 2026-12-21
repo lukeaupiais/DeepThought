@@ -15364,6 +15364,71 @@ OBJECTION_GRAPH_WRITES = frozenset(
     }
 )
 OBJECTION_WRITES = frozenset(OBJECTION_SETS) | OBJECTION_GRAPH_WRITES
+# Nodes that hold the names declared in them.
+SCRIPT_SCOPES = frozenset(
+    {
+        "program",
+        "function_declaration",
+        "function_expression",
+        "arrow_function",
+        "method_definition",
+        "class_body",
+    }
+)
+# Builder methods that load relations named by a relation expression.
+OBJECTION_EAGER = frozenset(
+    {"withGraphFetched", "withGraphJoined", "eager", "joinEager", "fetchGraph"}
+)
+
+
+def objection_relation_paths(expression):
+    """The relation paths an objection relation expression names:
+    ``'[pets, children.[pets, movies]]'`` gives (pets), (children),
+    (children, pets), (children, movies). Modifiers (``pets(onlyDogs)``)
+    and aliases (``pets as dogs``) are dropped; recursion markers end a
+    path."""
+    tokens = re.findall(r"[A-Za-z_$][\w$]*|\(|\)|\[|\]|\.|,|\*|\^", expression)
+    paths, position = [], 0
+
+    def parse(prefix):
+        nonlocal position
+        if position < len(tokens) and tokens[position] == "[":
+            position += 1
+            while position < len(tokens) and tokens[position] != "]":
+                if tokens[position] == ",":
+                    position += 1
+                    continue
+                before = position
+                parse(prefix)
+                if position == before:
+                    position += 1
+            position += 1
+            return
+        if position >= len(tokens) or not re.match(r"[A-Za-z_$]", tokens[position]):
+            position += 1
+            return
+        path = (*prefix, tokens[position])
+        paths.append(path)
+        position += 1
+        if position < len(tokens) and tokens[position] == "(":
+            depth = 0
+            while position < len(tokens):
+                depth += {"(": 1, ")": -1}.get(tokens[position], 0)
+                position += 1
+                if depth == 0:
+                    break
+        if position + 1 < len(tokens) and tokens[position] == "as":
+            position += 2
+        if position < len(tokens) and tokens[position] == ".":
+            position += 1
+            parse(path)
+
+    while position < len(tokens):
+        before = position
+        parse(())
+        if position == before:
+            position += 1
+    return list(dict.fromkeys(paths))
 
 
 @dataclass(frozen=True)
@@ -15384,6 +15449,93 @@ class ObjectionClass:
     exported_default: bool
     line: int
     column: int
+    # (name, modelClass as written or None, table of join.to or None,
+    # table of join.through.from or None) of each relationMappings entry.
+    relations: tuple = ()
+
+
+def _static_object(body, name, content):
+    """The object literal a class body's static member ``name`` holds
+    (``static name = {...}`` or a getter whose last statement returns
+    one), or None."""
+    for member in body.named_children if body is not None else []:
+        if not any(_text(c, content) == "static" for c in member.children):
+            continue
+        key = member.child_by_field_name("name") or member.child_by_field_name(
+            "property"
+        )
+        if key is None or _text(key, content) != name:
+            continue
+        if member.type == "method_definition":
+            block = member.child_by_field_name("body")
+            returns = [
+                c
+                for c in (block.named_children if block else [])
+                if c.type == "return_statement"
+            ]
+            value = next(iter(returns[-1].named_children), None) if returns else None
+        else:
+            value = _unwrap(member.child_by_field_name("value"))
+            if value is not None and value.type in (
+                "arrow_function",
+                "function_expression",
+            ):
+                # static name = () => ({...}), as objection accepts.
+                body = value.child_by_field_name("body")
+                if body is not None and body.type == "statement_block":
+                    returns = [
+                        c for c in body.named_children if c.type == "return_statement"
+                    ]
+                    body = (
+                        next(iter(returns[-1].named_children), None)
+                        if returns
+                        else None
+                    )
+                value = body
+        value = _unwrap(value)
+        return value if value is not None and value.type == "object" else None
+    return None
+
+
+def _object_pairs(node, content):
+    """{key: value node} of an object literal's plain pairs."""
+    found = {}
+    for pair in node.named_children if node is not None else []:
+        if pair.type == "pair":
+            key = _script_key(pair.child_by_field_name("key"), content)
+            if key is not None:
+                found[key] = _unwrap(pair.child_by_field_name("value"))
+    return found
+
+
+def _objection_relations(body, content):
+    """The relationMappings entries of a model class body: (name, modelClass
+    as written, table of join.to, table of join.through.from)."""
+    found = []
+    mappings = _static_object(body, "relationMappings", content)
+    for name, value in _object_pairs(mappings, content).items():
+        if value is None or value.type != "object":
+            continue
+        entry = _object_pairs(value, content)
+        model = entry.get("modelClass")
+        if model is not None and model.type == "arrow_function":
+            model = _unwrap(model.child_by_field_name("body"))
+        written = _text(model, content) if model is not None else None
+        if model is not None and model.type not in ("identifier", "member_expression"):
+            written = None
+        join = _object_pairs(entry.get("join"), content)
+
+        def table_of(node):
+            text = _script_string(node, content)
+            if not text or "." not in text:
+                return None
+            return text.rpartition(".")[0].rpartition(".")[2] or None
+
+        through = _object_pairs(join.get("through"), content)
+        found.append(
+            (name, written, table_of(join.get("to")), table_of(through.get("from")))
+        )
+    return tuple(found)
 
 
 def _static_string(body, name, content):
@@ -15490,6 +15642,7 @@ def extract_objection_classes(tree, content, file, definitions):
                 name in exported,
                 name_node.start_point.row + 1,
                 name_node.start_point.column,
+                _objection_relations(body, content),
             )
         )
     return found
@@ -16082,6 +16235,7 @@ def extract_knex(
     constants=None,
     mapper=None,
     models=None,
+    relations=None,
 ):
     """Tables of Knex queries in a file that imports knex or lies below a
     package.json depending on it (``project``). A Knex instance is a name
@@ -16103,11 +16257,24 @@ def extract_knex(
     which no function around it declares again. A use's position is its
     table argument's.
 
-    ``models`` ({name: (table, id column)}) are the objection models a
-    name of the file stands for: ``X.query()`` (``this.query()`` in a
-    static method of one) starts a query on the model's table, and its
-    own writing methods (patch, deleteById, insertGraph, ...) write it."""
+    ``models`` ({name: (table, id column, model key)}) are the objection
+    models a name of the file stands for: ``X.query()`` (``this.query()``
+    in a static method of one) starts a query on the model's table, and
+    its own writing methods (patch, deleteById, insertGraph, ...) write it.
+    ``relations`` ({model key: {relation: (model key or None, table, join
+    table or None)}}) are the models' relationMappings: ``relatedQuery``
+    and ``$relatedQuery`` start a query on the related table (and its join
+    table), and the relations an eager load names
+    (``withGraphFetched('[a, b.c]')``) are read. ``$query()`` on an
+    instance of a model queries the model's table: ``this`` in a method of
+    a model, a name typed as the model, or one assigned from a query of
+    it."""
     models = models or {}
+    relations = relations or {}
+    owners = defaultdict(set)
+    for key, named in relations.items():
+        for name in named:
+            owners[name].add(key)
     if (
         not (models and b".query(" in content)
         and b"knex" not in content
@@ -16160,19 +16327,28 @@ def extract_knex(
             if model:
                 typed_models[_text(target, content)] = model
 
-    def model_query(node):
-        """(table, id column) when ``node`` is ``X.query(...)`` on a model
-        (or ``this.query(...)`` in a static method of one), else None."""
-        if node is None or node.type != "call_expression":
-            return None
-        function = _unwrap(node.child_by_field_name("function"))
-        if (
-            function is None
-            or function.type != "member_expression"
-            or _text(function.child_by_field_name("property"), content) != "query"
+    def enclosing_method(node):
+        """The method a node is in (not through a nested function), and its
+        class's model, or (None, None)."""
+        scope = node.parent
+        while scope is not None and scope.type not in (
+            "method_definition",
+            "function_declaration",
+            "function_expression",
         ):
-            return None
-        receiver = _unwrap(function.child_by_field_name("object"))
+            scope = scope.parent
+        if scope is None or scope.type != "method_definition":
+            return None, None
+        owner = scope.parent.parent if scope.parent is not None else None
+        name = owner.child_by_field_name("name") if owner is not None else None
+        return scope, models.get(_text(name, content)) if name is not None else None
+
+    def static(method):
+        return any(_text(c, content) == "static" for c in method.children)
+
+    def model_class(receiver):
+        """The model a receiver names as a class: X, a field or parameter
+        typed as its class, or ``this`` in a static method of it."""
         if receiver is None:
             return None
         if receiver.type == "identifier":
@@ -16183,22 +16359,133 @@ def extract_knex(
             return typed_models.get(
                 _text(receiver.child_by_field_name("property"), content)
             )
-        if receiver.type != "this":
+        if receiver.type == "this":
+            method, model = enclosing_method(receiver)
+            return model if method is not None and static(method) else None
+        return None
+
+    def model_instance(receiver):
+        """The model a receiver is an instance of: ``this`` in a method of
+        it, a name typed as it, or a name the file assigns only from
+        queries of it."""
+        if receiver is None:
             return None
+        if receiver.type == "this":
+            method, model = enclosing_method(receiver)
+            return model if method is not None and not static(method) else None
+        if receiver.type != "identifier":
+            return None
+        written = _text(receiver, content)
         scope = receiver.parent
-        while scope is not None and scope.type not in (
-            "method_definition",
-            "function_declaration",
-            "function_expression",
-        ):
+        while scope is not None:
+            if scope.type in SCRIPT_SCOPES:
+                found = instance_models.get((scope.id, written))
+                if found is not None:
+                    return found or None
             scope = scope.parent
-        if scope is None or scope.type != "method_definition":
+        return None
+
+    def related(model, name):
+        """(table, id column, key, join tables) of a model's relation;
+        None when unknown."""
+        key = model[2] if model else None
+        if key is None:
+            # An instance of no known model: the one model declaring it.
+            keys = owners.get(name, set())
+            if len(keys) != 1:
+                return None
+            key = next(iter(keys))
+        found = relations.get(key, {}).get(name)
+        if found is None:
             return None
-        if not any(_text(c, content) == "static" for c in scope.children):
+        target, table, through = found
+        return (table, None, target, (through,) if through else ())
+
+    def model_root(node):
+        """(table, id column, model key, join tables) when ``node`` starts
+        an objection query: ``X.query()``, ``X.relatedQuery('r')``,
+        ``inst.$query()`` or ``inst.$relatedQuery('r')``; else None."""
+        if node is None or node.type != "call_expression":
             return None
-        owner = scope.parent.parent if scope.parent is not None else None
-        name = owner.child_by_field_name("name") if owner is not None else None
-        return models.get(_text(name, content)) if name is not None else None
+        function = _unwrap(node.child_by_field_name("function"))
+        if function is None or function.type != "member_expression":
+            return None
+        method = _text(function.child_by_field_name("property"), content)
+        if method not in ("query", "relatedQuery", "$query", "$relatedQuery"):
+            return None
+        receiver = _unwrap(function.child_by_field_name("object"))
+        if method == "query":
+            model = model_class(receiver)
+            return (*model, ()) if model else None
+        if method == "$query":
+            model = model_instance(receiver)
+            return (*model, ()) if model else None
+        arguments = node.child_by_field_name("arguments")
+        first = next(iter(arguments.named_children), None) if arguments else None
+        name = _script_string(first, content)
+        if not name:
+            return None
+        if method == "relatedQuery":
+            model = model_class(receiver)
+            return related(model, name) if model else None
+        return related(model_instance(receiver), name)
+
+    def model_query(node):
+        return model_root(node)
+
+    def chain_start(node):
+        """The innermost call of a member-call chain (``X.query()`` of
+        ``X.query().where(...).first()``)."""
+        node = _unwrap(node)
+        while node is not None and node.type == "call_expression":
+            function = _unwrap(node.child_by_field_name("function"))
+            if function is None or function.type != "member_expression":
+                return node
+            inner = _unwrap(function.child_by_field_name("object"))
+            if inner is None or inner.type != "call_expression":
+                return node
+            node = inner
+        return node
+
+    # Names holding a model's instances, by the function (or file) that
+    # declares them: typed as the model, or assigned from a query of it
+    # (every declaration of the name there agreeing).
+    instance_models = {}
+    if models:
+        seen = defaultdict(set)
+        for kind, name_field in (
+            ("required_parameter", "pattern"),
+            ("optional_parameter", "pattern"),
+            ("public_field_definition", "name"),
+            ("variable_declarator", "name"),
+        ):
+            for node in _descendants(root, kind):
+                target = node.child_by_field_name(name_field)
+                if target is None or target.type != "identifier":
+                    continue
+                annotation = node.child_by_field_name("type")
+                model = None
+                if annotation is not None:
+                    parts = {
+                        p.strip()
+                        for p in _text(annotation, content).lstrip(": ").split("|")
+                    } - {"undefined", "null"}
+                    if len(parts) == 1:
+                        model = models.get(next(iter(parts)))
+                elif kind == "variable_declarator":
+                    value = node.child_by_field_name("value")
+                    model = model_root(chain_start(value))
+                    model = model[:3] if model and model[2] else None
+                scope = node.parent
+                while scope is not None and scope.type not in SCRIPT_SCOPES:
+                    scope = scope.parent
+                if scope is not None:
+                    seen[scope.id, _text(target, content)].add(model)
+        # False: declared there, not as one model.
+        instance_models = {
+            key: (next(iter(found)) if len(found) == 1 else False) or False
+            for key, found in seen.items()
+        }
 
     instances = {"knex"}
     for declarator in _descendants(root, "variable_declarator"):
@@ -16505,9 +16792,11 @@ def extract_knex(
             if name:
                 ctes.add(name.strip().lower())
 
-    def model_use(call, table, id_column):
-        """The use of an objection model's query: its table, with the
-        builder's own methods read as the Knex ones they run."""
+    def model_use(call, table, id_column, key=None, joined_tables=()):
+        """The uses of an objection model's query: its table, with the
+        builder's own methods read as the Knex ones they run, the join
+        tables of a related query, and the tables of the relations its
+        eager loads name."""
         above, top = chain_above(call)
         methods = set(above)
         held = held_methods(top)
@@ -16538,18 +16827,41 @@ def extract_knex(
                 )
                 texts = (text,) if text else ()
         where = call.child_by_field_name("function").child_by_field_name("property")
-        return KnexUse(
-            file,
-            _innermost(definitions, file, call),
-            _knex_mapped(table, mapper),
-            reads,
-            writes,
-            False,
-            where.start_point.row + 1,
-            where.start_point.column,
-            texts,
-            True,
-        )
+        caller = _innermost(definitions, file, call)
+        line, column = where.start_point.row + 1, where.start_point.column
+
+        def use(name, reads, writes, texts=()):
+            return KnexUse(
+                file,
+                caller,
+                _knex_mapped(name, mapper),
+                reads,
+                writes,
+                False,
+                line,
+                column,
+                texts,
+                True,
+            )
+
+        uses = [use(table, reads, writes, texts)]
+        uses.extend(use(t, reads, writes) for t in joined_tables)
+        # Eager loads read the tables of the relations they name.
+        for method, args in chain_calls(call, top):
+            if method not in OBJECTION_EAGER or not args:
+                continue
+            expression = _script_string(args[0], content)
+            if expression is None:
+                continue
+            for path in objection_relation_paths(expression):
+                owner = key
+                for name in path:
+                    found = relations.get(owner, {}).get(name) if owner else None
+                    if found is None:
+                        break
+                    owner, name_table, through = found
+                    uses.extend(use(t, True, False) for t in (name_table, through) if t)
+        return uses
 
     found = []
     for call in _descendants(root, "call_expression"):
@@ -16558,7 +16870,7 @@ def extract_knex(
         args = arguments.named_children if arguments is not None else []
         model = model_query(call)
         if model is not None:
-            found.append(model_use(call, *model))
+            found.extend(model_use(call, *model))
             continue
         if not args or function is None:
             continue

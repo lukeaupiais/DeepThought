@@ -2018,7 +2018,14 @@ OBJECTION_QUERY_RULE = register_rule(
         "patchAndFetchById, updateAndFetchById, deleteById, insertGraph, "
         "upsertGraph, relate, unrelate) write it; findById and the *ById "
         "methods pick rows by the model's idColumn (id unless the class sets "
-        "one as a string).",
+        "one as a string). relatedQuery('r') and $relatedQuery('r') run on the "
+        "relation's table (its modelClass model's, else join.to's) and a "
+        "many-to-many relation's join table; $query() on an instance runs on "
+        "its model's table (this in a model method, a name typed as the "
+        "model or assigned only from its queries; for $relatedQuery else the "
+        "one model declaring the relation). Eager loads (withGraphFetched, "
+        "withGraphJoined, eager, joinEager, fetchGraph) with a literal "
+        "relation expression read each named relation's tables.",
     )
 )
 KNEX_CREATE_RULE = register_rule(
@@ -7380,7 +7387,7 @@ class DataContractTool(AnalysisTool):
                         )
         # Objection models: classes mapping to a table, whose query()
         # starts a Knex query on it.
-        objection_models, objection_visible = _objection_models(
+        objection_models, objection_visible, objection_relations = _objection_models(
             result,
             [
                 c
@@ -7424,6 +7431,7 @@ class DataContractTool(AnalysisTool):
                 constants=knex_constants.get(file),
                 mapper=knex_mappers.get(package_of(file)),
                 models=objection_visible.get(file),
+                relations=objection_relations,
             ):
                 target = table(use.file, table_key(use.table))
                 extra = {"line": use.line, "column": use.column}
@@ -8597,12 +8605,34 @@ def _objection_models(result, classes):
     models = {(c.file, c.name): c for c in classes if c.table and is_model(c)}
     visible = defaultdict(dict)
     for c in models.values():
-        visible[c.file][c.name] = (c.table, c.id_column)
+        visible[c.file][c.name] = (c.table, c.id_column, (c.file, c.name))
     for file, local in bindings:
         c = imported(file, local)
         if c is not None and (c.file, c.name) in models:
-            visible[file].setdefault(local, (c.table, c.id_column))
-    return models, dict(visible)
+            visible[file].setdefault(local, (c.table, c.id_column, (c.file, c.name)))
+    # Each model's relations: the related model (its modelClass, a name
+    # the model's file binds) and table (that model's, else join.to's),
+    # and the join table of a many-to-many relation.
+    tables = defaultdict(set)
+    for key, c in models.items():
+        tables[c.table].add(key)
+    relations = {}
+    for key, c in models.items():
+        found = {}
+        for name, written, to_table, through in c.relations:
+            target = visible.get(c.file, {}).get(written) if written else None
+            if target is not None:
+                found[name] = (target[2], target[0], through)
+            elif to_table:
+                # The model whose table join.to names, when one does.
+                owners = tables.get(to_table, set())
+                found[name] = (
+                    next(iter(owners)) if len(owners) == 1 else None,
+                    to_table,
+                    through,
+                )
+        relations[key] = found
+    return models, dict(visible), relations
 
 
 def _script_star_exports(script_trees):
