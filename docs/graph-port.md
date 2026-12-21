@@ -9055,6 +9055,12 @@ An AMQP destination is `exchange/routing-key`. A consumed queue `q` receives
 `x/k` for each `queue_bind`/`QueueBind(q, k, x)`/`bindQueue(q, x, k)` in
 the same file; a Go
 queue may be named by `q.Name` of a `q, err := ch.QueueDeclare("q", ...)`.
+A Go queue an app's own helper takes as a parameter (`Consume(queueName,
+...)`, or `q.Name` of a `QueueDeclare(queueName, ...)` there, with the
+`QueueBind(q.Name, key, exchange)` it makes) takes each value the helper's
+callers pass, as a wrapper's publish destination does. Untuned:
+Go-booking-microservices-example 0 to 4 consumes (two cross-service links),
+feedsystem_video_go 0 to 8, ByteRhythm 0 to 4.
 Binding keys with `*` or `#` (topic exchange patterns) are counted as unread,
 not matched. A Spring template given only a routing key sends to
 `spring.rabbitmq.template.exchange` from the module's configuration, or to

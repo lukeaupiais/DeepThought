@@ -1795,6 +1795,33 @@ def extract_go(sites, facts):
         parts.append(value(argument(target_call, index)))
         sites.add(node, "consume", nats.BROKER, ".".join(parts), "nats.go")
 
+    declare_nodes = {
+        (call.line, call.column): node
+        for node, call in sited
+        if call.declared in _GO_AMQP and call.method == "QueueDeclare"
+    }
+
+    def declared_name(item):
+        """The name argument node of the QueueDeclare call whose result a
+        queue argument reads, or None."""
+        if item is None or item.text is not None or item.result is None:
+            return None
+        line, column, index, field = item.result
+        node = declare_nodes.get((line, column))
+        call = at.get((line, column))
+        if node is None or (index, field) != (0, "Name"):
+            return None
+        if call is None or (call.values and call.values[0].text is not None):
+            # A name the type checker fixes ("" too: the broker names it).
+            return None
+        arguments = node.child_by_field_name("arguments")
+        named = (
+            [c for c in arguments.named_children if c.type != "comment"]
+            if arguments is not None
+            else []
+        )
+        return named[0] if named else None
+
     def bound(node, call):
         """The bindings a QueueBind call makes: (queue, key, exchange,
         declaration, calls). A key or exchange the type checker does not
@@ -1816,6 +1843,13 @@ def extract_go(sites, facts):
             and index < len(written)
             for index, (item, text) in enumerate(zip(items, texts))
         ]
+        # q.Name after q, err := ch.QueueDeclare(name, ...) in the same
+        # function, where name is not fixed (a wrapper's parameter): the
+        # queue folds through the callers with the key and the exchange.
+        declared = declared_name(items[0]) if PLACEHOLDER in texts[0] else None
+        if declared is not None:
+            folded[0] = True
+            written = [declared, *written[1:]]
         if sites.calls_of is None or not any(folded):
             return [(*texts, identity, ())]
 
@@ -1972,6 +2006,33 @@ def extract_go(sites, facts):
             elif method in ("Consume", "ConsumeWithContext"):
                 offset = 1 if method == "ConsumeWithContext" else 0
                 queue = argument(call, offset)
+                arguments = node.child_by_field_name("arguments")
+                given = (
+                    [c for c in arguments.named_children if c.type != "comment"]
+                    if arguments is not None
+                    else []
+                )
+                # A queue a wrapper takes as a parameter, directly or as the
+                # name of the queue it declares (q.Name): each value its
+                # callers pass, as a publish's destination is folded.
+                written = None
+                if queue is not None and queue.result is not None:
+                    written = declared_name(queue)
+                elif (queue is None or queue.env is None) and offset < len(given):
+                    written = given[offset]
+                if (
+                    sites.calls_of is not None
+                    and PLACEHOLDER in value(queue)
+                    and written is not None
+                ):
+                    sites.consume_queue_folded(
+                        node,
+                        lambda f, n=written: f.evaluate(n),
+                        lambda f: tuple(bindings),
+                        "go-amqp",
+                        Folder("go", sites.root, sites.content),
+                    )
+                    continue
                 sites.consume_queue(
                     node,
                     value(queue),
