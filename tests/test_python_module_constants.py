@@ -170,6 +170,7 @@ def send(producer):
     producer.send(Queues.ORDERS)
     producer.send(Kinds.PAID)
     producer.send(Levels.HIGH)
+    producer.send(Levels.HIGH.value)
 """
 
 STDLIB = "scip-python python python-stdlib 3.11 "
@@ -269,6 +270,7 @@ class StringEnumTests(unittest.TestCase):
             ("app/main.py", *_at(USES, 5, "ORDERS")): ("app/names.py", 6, 4),
             ("app/main.py", *_at(USES, 6, "PAID")): ("app/names.py", 10, 4),
             ("app/main.py", *_at(USES, 7, "HIGH")): ("app/names.py", 14, 4),
+            ("app/main.py", *_at(USES, 8, "HIGH")): ("app/names.py", 14, 4),
         }
         bases = {
             ("app/names.py", *_at(ENUMS, 5, "StrEnum")): (STDLIB + "enum/StrEnum#",),
@@ -290,8 +292,9 @@ class StringEnumTests(unittest.TestCase):
                     argument = node.child_by_field_name("arguments").named_children[0]
                     sent.append(folder.evaluate(argument))
                 stack.extend(reversed(node.named_children))
-        # A plain Enum member is the member, not its value.
-        self.assertEqual(sent, ["orders", "paid", PLACEHOLDER])
+        # A plain Enum member is the member, not its value; its ``value``
+        # is the value its class gives it.
+        self.assertEqual(sent, ["orders", "paid", PLACEHOLDER, "high"])
 
 
 SETTINGS = b"""from pydantic import Field

@@ -44,6 +44,10 @@ class ModuleConstants:
         module's top-level constant, else None."""
         if node.type == "call":
             return self._returned(node, folder, depth)
+        if node.type == "attribute":
+            found = self._enum_value(node, folder, depth)
+            if found is not None:
+                return found
         if node.type == "identifier":
             if folder.binding(node) is not None:
                 return None
@@ -125,9 +129,7 @@ class ModuleConstants:
         target = (
             callee.child_by_field_name("attribute")
             if callee.type == "attribute"
-            else callee
-            if callee.type == "identifier"
-            else None
+            else callee if callee.type == "identifier" else None
         )
         file = self.file_of.get(id(folder.content))
         if file is None or target is None:
@@ -250,6 +252,72 @@ class ModuleConstants:
         return value
 
     # -- pydantic settings ----------------------------------------------------
+
+    def _enum_value(self, node, folder, depth):
+        """``Kind.MEMBER.value``: the value the enum class's body gives the
+        member, when the index resolves ``MEMBER`` to a name a top-level
+        class deriving from the standard library's ``enum`` classes binds
+        once in its body (members cannot be rebound). None otherwise."""
+        member = node.child_by_field_name("object")
+        if (
+            text(node.child_by_field_name("attribute"), folder.content) != "value"
+            or member is None
+            or member.type != "attribute"
+        ):
+            return None
+        file = self.file_of.get(id(folder.content))
+        at = member.child_by_field_name("attribute")
+        if file is None or at is None:
+            return None
+        sites = self.indexed.definition_sites(
+            file, at.start_point.row + 1, at.start_point.column
+        )
+        if not sites or len(sites) != 1 or sites[0][0] not in self.sources:
+            return None
+        defined, line, column = sites[0]
+        if depth >= _MAX_DEPTH:
+            return PLACEHOLDER
+        tree, content = self.sources[defined]
+        name = tree.root_node.descendant_for_point_range(
+            (line - 1, column), (line - 1, column)
+        )
+        assignment = name.parent if name is not None else None
+        if (
+            assignment is None
+            or assignment.type != "assignment"
+            or assignment.child_by_field_name("left") != name
+            or assignment.child_by_field_name("right") is None
+        ):
+            return None
+        cls = self._class_of(defined, assignment)
+        if cls is None or not self._enum(defined, cls):
+            return None
+        module = Folder("python", tree.root_node, content)
+        module.modules = self
+        value = module.evaluate(assignment.child_by_field_name("right"), depth + 1)
+        return value if isinstance(value, str) else None
+
+    def _enum(self, file, cls):
+        """Whether ``cls`` derives from one of the standard library's
+        ``enum`` classes, as the index names its bases."""
+        bases = cls.child_by_field_name("superclasses")
+        for base in bases.named_children if bases is not None else ():
+            if base.type not in ("identifier", "attribute"):
+                continue
+            at = (
+                base.child_by_field_name("attribute")
+                if base.type == "attribute"
+                else base
+            )
+            for symbol in (
+                self.indexed.symbols(
+                    file, at.start_point.row + 1, at.start_point.column
+                )
+                or ()
+            ):
+                if _ANY_ENUM.search(symbol):
+                    return True
+        return False
 
     def _class_of(self, file, assignment):
         """The top-level class whose body holds ``assignment``, or None."""
@@ -444,6 +512,9 @@ _BASE_SETTINGS = re.compile(r"`pydantic(?:_settings)?(?:\.[\w.]+)?`/BaseSettings
 _DEFAULT_CONFIG = {"env_prefix": "", "case_sensitive": False}
 _STR_ENUM = re.compile(r" python-stdlib \S+ enum/StrEnum#$")
 _ENUM = re.compile(r" python-stdlib \S+ enum/(?:Enum|ReprEnum)#$")
+_ANY_ENUM = re.compile(
+    r" python-stdlib \S+ enum/(?:Enum|ReprEnum|StrEnum|IntEnum|Flag|IntFlag)#$"
+)
 _STR = re.compile(r" python-stdlib \S+ builtins/str#$")
 _OBJECT = re.compile(r" python-stdlib \S+ builtins/object#$")
 

@@ -9134,7 +9134,9 @@ of a string enum (a class whose bases, as the index names them, are the
 standard library's `enum.StrEnum`, or `str` and an `enum` class) folds to
 its string: enum members cannot be rebound, and the `str` mix-in makes the
 member that text wherever it is passed. A plain `Enum` member is not its
-value and is not folded. On 1nsidell/RMQ-notifications, whose FastStream
+value and is not folded, but its `value` (`Topic.SAVE_USER.value`) is the
+value the class body gives it, for any class deriving from the standard
+library's `enum` classes, in the same module or another. On 1nsidell/RMQ-notifications, whose FastStream
 queues are named `RabbitQueue(name=RabbitQueues.ADD_RECIPIENT)` from a
 `StrEnum` in another module, all six subscribers now name their queue.
 
