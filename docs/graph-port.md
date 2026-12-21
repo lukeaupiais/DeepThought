@@ -8060,6 +8060,18 @@ service as `/...`. The tool reads four kinds of gateway route
   directive) is unread. The target is the upstream's first host label when
   the other labels are placeholders (`server.{$KUBE_NAMESPACE}:3000` is
   `server`), else its host.
+- **Gateways written in code.** JavaScript/TypeScript proxy middleware
+  (`http-proxy-middleware`, `express-http-proxy`) mounted with Express
+  `use` or NestJS `INestApplication.use`, both found by the compiler's
+  symbol. A mount inside `forEach`/`map` over a route table written in the
+  code (an array literal, or `Object.entries`/`keys`/`values` of an object
+  literal, imported or not) is read once per element, with the callback's
+  parameter (destructured too) set to that element; a `pathRewrite` key
+  computed from it (`` [`^${route}`]: '' ``) is read for that element. The
+  same reading serves both libraries, since only the mount and the loop are
+  shared. A table known only at run time, a spread or an unfoldable
+  computed key leaves the proxy unread (`proxy_mount_unknown`,
+  `proxy_not_read`), recorded as a gateway gap rather than left out.
 
 A request with no literal host that names no known service, whose path
 starts with the literal prefix of a gateway route, is forwarded: the longest

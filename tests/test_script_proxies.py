@@ -47,6 +47,32 @@ LEGACY = """import { createProxyMiddleware } from "http-proxy-middleware";
 app.use(createProxyMiddleware(["/api/v1", "/health"], { target: "http://legacy:9000", pathRewrite: { "^/api/v1": "/v1" } }));
 """
 
+NEST_USE = (
+    "scip-typescript npm @nestjs/common 11.1.6 "
+    "interfaces/`nest-application.interface.d.ts`/INestApplication#use()."
+)
+# Route tables a loop mounts from: entries of an object (imported), an array
+# of objects (its rewrite keyed per element), and a table built at run time.
+TABLES = """import { createProxyMiddleware } from "http-proxy-middleware";
+import { SERVICES } from "./services";
+const ROUTES = [
+  { path: "/api/orders", target: "http://orders:3006" },
+  { path: "/api/carts", target: "http://carts:3005" },
+];
+async function bootstrap(app, names) {
+  Object.entries(SERVICES).forEach(([path, target]) => {
+    app.use(path, createProxyMiddleware({ target, pathRewrite: (rest) => rest }));
+  });
+  ROUTES.forEach((route) => app.use(route.path, createProxyMiddleware({ target: route.target, pathRewrite: { [`^${route.path}`]: "/v1" /* per element */ } })));
+  names.forEach((name) => app.use(name, createProxyMiddleware({ target: "http://x:1" })));
+}
+"""
+SERVICES = """export const SERVICES = {
+  "/api/users": "http://users:3002",
+  "/api/menus": process.env.MENU_URL || "http://menus:3004",
+} as const;
+"""
+
 
 class _Index:
     """``symbols(file, line, column)`` from the names written on a line:
@@ -150,6 +176,29 @@ class ProxyRouteTests(unittest.TestCase):
                 ("gateway.ts", 13, "proxy_not_mounted"),
             ],
         )
+
+    def test_proxies_mounted_in_a_loop_over_a_route_table(self):
+        routes, unread = self.read(
+            {"gateway.ts": TABLES, "services.ts": SERVICES},
+            {"gateway.ts": [("createProxyMiddleware", V3), ("app.use", NEST_USE)]},
+        )
+        self.assertEqual(
+            routes,
+            [
+                # One per element of the table, each with its own target (a
+                # variable's names no host).
+                ("gateway.ts", 9, "/api/menus", None, "/"),
+                ("gateway.ts", 9, "/api/users", "users", "/"),
+                # From version 3 the rewrite is given the path under the
+                # mount, so the key folded per element matches only below it.
+                ("gateway.ts", 11, "/api/carts", "carts", "/"),
+                ("gateway.ts", 11, "/api/carts/api/carts", "carts", "/v1"),
+                ("gateway.ts", 11, "/api/orders", "orders", "/"),
+                ("gateway.ts", 11, "/api/orders/api/orders", "orders", "/v1"),
+            ],
+        )
+        # A table only known at run time: the mount is not known.
+        self.assertEqual(unread, [("gateway.ts", 12, "proxy_mount_unknown")])
 
     def test_before_version_3_the_whole_path_is_filtered_and_rewritten(self):
         routes, unread = self.read(

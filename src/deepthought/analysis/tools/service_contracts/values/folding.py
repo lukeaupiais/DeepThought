@@ -874,6 +874,18 @@ class Folder:
                 rest = _pattern_rest(target, name, self.content)
                 if rest is not None:
                     return scope, index, rest
+            if target is not None and target.type == "array_pattern":
+                # ``([path, target]) => ...``: the element at that position,
+                # a key of ``Fields`` written by position ("0", "1", ...).
+                # Positions count the commas before an element, holes too.
+                position = 0
+                for element in target.children:
+                    if element.type == ",":
+                        position += 1
+                    elif element.type == "identifier" and (
+                        text(element, self.content) == name
+                    ):
+                        return scope, index, str(position)
         return None
 
     def _self_default(self, scope, name):

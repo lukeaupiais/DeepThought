@@ -41,7 +41,7 @@ picked per request (``replyOptions.getUpstream``) is left unread.
 
 import re
 
-from ..values.folding import PLACEHOLDER, Folder, text
+from ..values.folding import PLACEHOLDER, Fields, Folder, text
 from .gateways import GatewayRoute, GatewayUnread, _segments
 from .http import request_target
 from ..environment.listeners import LOOPBACK
@@ -51,7 +51,9 @@ _LIBRARY = "scip-typescript npm http-proxy-middleware "
 _FACTORIES = ("createProxyMiddleware().", "legacyCreateProxyMiddleware().")
 # The application objects whose ``use`` mounts a middleware at a path of
 # the server itself: Express's Application and Nest's application.
-_MOUNTS = ("/Application#use.", "/INestApplication#use.")
+# Express declares ``use`` as a property (``#use.``), Nest as a method
+# (``#use().``).
+_MOUNTS = ("/Application#use.", "/INestApplication#use.", "/INestApplication#use().")
 _ROUTER_USE = ("/Router#use.", "/IRouter#use.")
 _WRAPPERS = (
     "parenthesized_expression",
@@ -69,6 +71,46 @@ def _unwrap(node):
     return node
 
 
+_LOOP_METHODS = ("forEach", "map")
+_CALLBACKS = ("arrow_function", "function_expression", "function")
+
+
+def _loop_callback(node):
+    """(callback, iterated value) when the innermost function around
+    ``node`` is the callback given first to a ``.forEach`` or ``.map``
+    call, else None."""
+    current = node.parent
+    while current is not None and current.type not in _CALLBACKS + (
+        "function_declaration",
+        "method_definition",
+        "generator_function_declaration",
+    ):
+        current = current.parent
+    if current is None or current.type not in _CALLBACKS:
+        return None
+    holder = current.parent
+    call = holder.parent if holder is not None and holder.type == "arguments" else None
+    if (
+        call is None
+        or call.type != "call_expression"
+        or _arguments(call)[:1] != [current]
+    ):
+        return None
+    function = _unwrap(call.child_by_field_name("function"))
+    if function is None or function.type != "member_expression":
+        return None
+    method = function.child_by_field_name("property")
+    if method is None or method.text.decode() not in _LOOP_METHODS:
+        return None
+    return current, function.child_by_field_name("object")
+
+
+# A ``use`` call's first argument that is text, or may name text (a
+# constant, a loop's element): the mount path, when it folds to text.
+_TEXT_NODES = ("string", "template_string", "binary_expression")
+_PATH_NODES = _TEXT_NODES + ("identifier", "member_expression", "subscript_expression")
+
+
 def _arguments(call):
     arguments = call.child_by_field_name("arguments")
     if arguments is None or arguments.type != "arguments":
@@ -83,7 +125,10 @@ def _version(symbol):
     return int(major) if major.isdigit() else None
 
 
-def _members(obj, content):
+def _members(obj, content, folder=None):
+    """An object literal's members by key. A computed key (``[expr]``) is
+    the text ``folder`` folds it to, when it folds to one; otherwise, like
+    a spread, it is the None key: the options are not all written."""
     found = {}
     for pair in obj.named_children:
         if pair.type == "pair":
@@ -93,6 +138,11 @@ def _members(obj, content):
             name = text(key, content)
             if key.type == "string":
                 name = name[1:-1]
+            elif key.type == "computed_property_name":
+                inner = key.named_children[0] if key.named_children else None
+                name = folder.evaluate(inner) if folder and inner else None
+                if not isinstance(name, str) or PLACEHOLDER in name:
+                    name = None
             found[name] = pair.child_by_field_name("value")
         elif pair.type == "method_definition":
             key = pair.child_by_field_name("name")
@@ -100,7 +150,7 @@ def _members(obj, content):
                 found[text(key, content)] = pair
         elif pair.type == "shorthand_property_identifier":
             found[text(pair, content)] = pair
-        else:
+        elif pair.type != "comment":
             # A spread or computed key: the options are not all written.
             found[None] = pair
     return found
@@ -152,7 +202,7 @@ def _rewrite(node, content, folder, request_path=False):
         return []
     if node.type == "object" and not request_path:
         rules = []
-        for key, value in _members(node, content).items():
+        for key, value in _members(node, content, folder).items():
             if key is None:
                 return None
             prefix = _regex_prefix(key)
@@ -513,6 +563,85 @@ class ProxyRoutes:
         tree, content = self.sources[file]
         return Folder("typescript", tree.root_node, content, self.externals(file))
 
+    def _iterations(self, file, node):
+        """Folders for ``node``: one, of the file, when the function around
+        it is not a loop's callback; one per element of the table a
+        ``table.forEach(cb)`` / ``.map(cb)`` iterates (an array literal, or
+        ``Object.entries``/``keys``/``values`` of an object literal, held
+        by a const of the module or one it imports), the callback's first
+        parameter taking the element (an entry as ``[key, value]``); None
+        for a loop over any other table."""
+        found = _loop_callback(node)
+        if found is None:
+            return [self._folder(file)]
+        callback, receiver = found
+        elements = self._table(file, receiver)
+        if elements is None:
+            return None
+        folder = self._folder(file)
+        return [folder.with_arguments(callback, {0: e}) for e in elements]
+
+    def _table(self, file, node, depth=0):
+        """The folded elements a loop over ``node`` takes, or None."""
+        node = _unwrap(node)
+        if node is None or depth > 3:
+            return None
+        content = self.sources[file][1]
+        if node.type == "identifier":
+            declared = self._declared(file, text(node, content))
+            if declared is None or declared[1].type not in ("array", "object"):
+                return None
+            if declared[1].type == "object":
+                return None  # iterating an object needs Object.entries
+            return self._table(declared[0], declared[1], depth + 1)
+        if node.type == "array":
+            folder = self._folder(file)
+            items = [c for c in node.named_children if c.type != "comment"]
+            if any(c.type == "spread_element" for c in items):
+                return None
+            return [folder.argument(c) for c in items]
+        if node.type != "call_expression":
+            return None
+        function = _unwrap(node.child_by_field_name("function"))
+        arguments = _arguments(node)
+        if (
+            function is None
+            or text(function, content)
+            not in ("Object.entries", "Object.keys", "Object.values")
+            or len(arguments) != 1
+        ):
+            return None
+        table = _unwrap(arguments[0])
+        where = file
+        if table is not None and table.type == "identifier":
+            declared = self._declared(file, text(table, content))
+            if declared is None:
+                return None
+            where, table = declared[0], _unwrap(declared[1])
+        if table is None or table.type != "object":
+            return None
+        members = _members(table, self.sources[where][1])
+        if None in members:
+            return None  # a spread or computed key
+        folder = self._folder(where)
+        kind = text(function, content)
+        elements = []
+        for key, pair in members.items():
+            value = (
+                pair.child_by_field_name("value")
+                if pair.type == "pair"
+                else pair  # ``{ name }``
+            )
+            given = folder.argument(value)
+            if kind == "Object.keys":
+                elements.append(key)
+            elif kind == "Object.values":
+                elements.append(given)
+            else:
+                entry = Fields({"0": key, "1": given})
+                elements.append(entry)
+        return elements
+
     def _symbols(self, file, node):
         found = self.indexed.symbols(
             file, node.start_point.row + 1, node.start_point.column
@@ -561,29 +690,43 @@ class ProxyRoutes:
             if not routed and not any(s.endswith(_MOUNTS) for s in symbols):
                 continue
             arguments = [_unwrap(a) for a in _arguments(call)]
-            mount = ()
-            if arguments and arguments[0].type in ("string", "template_string"):
-                folder = self._folder(file)
-                path = _paths(folder.evaluate(arguments[0]))
-                mount = path[0] if path and len(path) == 1 else None
-                arguments = arguments[1:]
-            for argument in arguments:
-                place = None if routed else mount
-                if argument.type == "call_expression":
-                    mounts[(file, argument.id)] = place
-                elif argument.type == "identifier":
-                    declared = self._declared(
-                        file, text(argument, self.sources[file][1])
+            # One folder per element of the route table a loop mounts from,
+            # else one: None when the table is not read.
+            folders = self._iterations(file, call)
+            first = arguments[0] if arguments else None
+            for folder in folders if folders is not None else [None]:
+                mount, path = (), False
+                if first is not None and first.type in _PATH_NODES:
+                    value = folder.evaluate(first) if folder is not None else None
+                    # Text is the path; a name a loop over a table not read
+                    # gives may be one.
+                    path = (
+                        first.type in _TEXT_NODES
+                        or isinstance(value, str)
+                        or folders is None
                     )
-                    if declared is not None:
-                        key = (declared[0], declared[1].id)
-                        by_value.setdefault(key, []).append(place)
+                    if path:
+                        found = _paths(value) if isinstance(value, str) else None
+                        mount = found[0] if found and len(found) == 1 else None
+                for argument in arguments[1:] if path else arguments:
+                    place = None if routed else mount
+                    if argument.type == "call_expression":
+                        mounts.setdefault((file, argument.id), []).append(
+                            (place, folder)
+                        )
+                    elif argument.type == "identifier":
+                        declared = self._declared(
+                            file, text(argument, self.sources[file][1])
+                        )
+                        if declared is not None:
+                            key = (declared[0], declared[1].id)
+                            by_value.setdefault(key, []).append((place, None))
         routes, unread = [], []
         for file, call, factory in factories:
             line = call.start_point.row + 1
             places = None
             if (file, call.id) in mounts:
-                places = [mounts[(file, call.id)]]
+                places = mounts[(file, call.id)]
             else:
                 # The value a name holds: the call, or a list of middleware
                 # holding it.
@@ -596,18 +739,27 @@ class ProxyRoutes:
             if not places:
                 unread.append(GatewayUnread(file, line, "proxy_not_mounted"))
                 continue
-            if None in places:
+            if any(place is None for place, _ in places):
                 unread.append(GatewayUnread(file, line, "proxy_mount_unknown"))
                 continue
-            found = (
-                self._express_routes(file, call, places)
-                if factory == _EXPRESS_PROXY
-                else self._routes(file, call, factory, places)
-            )
-            if found is None:
+            # The mounts of one folder (one element of a route table) are
+            # read together.
+            groups = {}
+            for place, folder in places:
+                groups.setdefault(id(folder), (folder, []))[1].append(place)
+            missed = False
+            for folder, mounted in groups.values():
+                found = (
+                    self._express_routes(file, call, mounted, folder)
+                    if factory == _EXPRESS_PROXY
+                    else self._routes(file, call, factory, mounted, folder)
+                )
+                if found is None:
+                    missed = True
+                else:
+                    routes.extend(found)
+            if missed:
                 unread.append(GatewayUnread(file, line, "proxy_not_read"))
-            else:
-                routes.extend(found)
         if self.fastify is not None:
             for file, call, options, prefixes in self.fastify.registrations(
                 _FASTIFY_PROXIES
@@ -725,11 +877,11 @@ class ProxyRoutes:
             return declared[0], body
         return None
 
-    def _express_routes(self, file, call, places):
+    def _express_routes(self, file, call, places, folder=None):
         """express-http-proxy: the host of the first argument (its path is
         not sent), the path after the mount kept unless the options'
         ``proxyReqPathResolver`` rewrites it."""
-        folder = self._folder(file)
+        folder = folder or self._folder(file)
         arguments = [_unwrap(a) for a in _arguments(call)]
         if not arguments or len(arguments) > 2:
             return None
@@ -785,9 +937,9 @@ class ProxyRoutes:
             file, line, "express-http-proxy", found, target[0], _loopback_port(host)
         )
 
-    def _routes(self, file, call, factory, places):
+    def _routes(self, file, call, factory, places, folder=None):
         content = self.sources[file][1]
-        folder = self._folder(file)
+        folder = folder or self._folder(file)
         version = _version(factory)
         whole = version is not None and version < 3
         arguments = [_unwrap(a) for a in _arguments(call)]
