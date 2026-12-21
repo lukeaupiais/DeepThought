@@ -154,6 +154,20 @@ class LoopElementTests(unittest.TestCase):
         self.assertEqual(_used("go", ".go", source, "use(x)", lists=False), PLACEHOLDER)
         self.assertEqual(_used("go", ".go", source, "use(i)"), PLACEHOLDER)
 
+    def test_go_loop_variable_copied_for_a_closure(self):
+        # ``t := t`` (before Go 1.22) holds the loop variable's value.
+        source = (
+            "package p\n\n"
+            'var topics = []string{"a", "b"}\n\n'
+            "func f() {\n"
+            "\tfor _, t := range topics {\n"
+            "\t\tt := t\n"
+            "\t\tgo func() { use(t) }()\n"
+            "\t}\n"
+            "}\n"
+        )
+        self.assertEqual(_used("go", ".go", source, "use(t)"), "a" + ITEMS + "b")
+
     def test_python(self):
         source = 'for t in ["a", "b"]:\n    use(t)\nfor c in "ab":\n    use(c)\n'
         self.assertEqual(_used("python", ".py", source, "use(t)"), "a" + ITEMS + "b")
