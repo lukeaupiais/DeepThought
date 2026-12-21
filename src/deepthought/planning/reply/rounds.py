@@ -1413,7 +1413,8 @@ async def render(
             text = _step_line(s)
             out.append(f"  {ident}  " + (text if len(text) <= 120 else text[:119] + "…"))
             continue
-        out.append(f"  {ident}  {_step_line(s)}")
+        # The agent just wrote this step's note: it is not said back.
+        out.append(f"  {ident}  {_step_line({**s, 'note': None} if delta else s)}")
         if ident in step_nodes and ident in new_ids:
             out += await _unplaced_same_name(service, s, step_nodes[ident][0])
         if ident in new_ids:
@@ -1568,15 +1569,17 @@ async def render(
         for place, why, node, row in recheck:
             key = tuple(sorted(serving.get(node) or ())) or ("(no entry point found)",)
             by_entry.setdefault(key, []).append(place)
-        for key, places in sorted(by_entry.items(), key=lambda kv: -len(kv[1]))[:8]:
+        # A reply to one call names the biggest few; the whole view more.
+        most = 8 if whole else 3
+        for key, places in sorted(by_entry.items(), key=lambda kv: -len(kv[1]))[:most]:
             names = sorted({fmt.short_name(p.name) or p.name for p in places})
             shown = fold(key)
             out.append(
                 f"  {shown}: {', '.join(names[:4])}"
                 + (f" +{len(names) - 4}" if len(names) > 4 else "")
             )
-        if len(by_entry) > 8:
-            out.append(f"  +{len(by_entry) - 8} more entry point group(s)")
+        if len(by_entry) > most:
+            out.append(f"  +{len(by_entry) - most} more entry point group(s)")
     bounds, answered_bounds = [], []
     for b in await _boundaries(service, step_nodes, steps):
         made = _answers(b, answered)

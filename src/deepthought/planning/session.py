@@ -1107,6 +1107,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         )
     if edit["op"] in BREAKING and found:
         await _mark_checks(service, found, repo_url, snapshot_id)
+        await _mark_lost_refusals(service, found, removed_names(edit, root))
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
     sources = {r["changed"]: r["source"] for r in copies}
@@ -2539,6 +2540,63 @@ async def check(
 
 # The most users of a breaking edit read for whether each is a check.
 _CHECKS_READ = 40
+
+
+def removed_names(step, root=None):
+    """The names a removing step takes out of the code: the parts it names,
+    or its target's own name (``root``, the declaration it resolved to)."""
+    if step.get("op") != "remove":
+        return set()
+    parts = [str(p).rsplit(".", 1)[-1] for p in step.get("parts") or ()]
+    if parts:
+        return {p for p in parts if p}
+    target = str(
+        (root or {}).get("name")
+        or (root or {}).get("qualified_name")
+        or step.get("target")
+        or ""
+    ).rpartition("::")[2]
+    name = target.rsplit(".", 1)[-1]
+    return {name} if name and "/" not in name else set()
+
+
+_CHECK_CODE = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "RETURN id, n.file_path AS file, n.source_code AS code"
+)
+
+
+async def _mark_lost_refusals(service, found, removed):
+    """On the users a removing edit forces, the refusals that read a name
+    the edit removes (``site["loses"]``): they cannot stay, so after the
+    edit nothing on the paths through that code refuses that there."""
+    from ..analysis.tools.tree_sitter import result_use
+
+    ids = [
+        n for n, site in found.items() if not _is_test(site.get("file") or "")
+    ][:_CHECKS_READ]
+    if not removed or not ids:
+        return
+
+    async def read(tx):
+        result = await tx.run(_CHECK_CODE, ids=ids)
+        return [record.data() async for record in result]
+
+    from ..query import blast_radius as br
+
+    try:
+        rows = await br._in_read(service, 20, read)
+    except Exception:  # noqa: BLE001 - a fact, never a failure
+        return
+    for row in rows:
+        conditions = result_use.refusal_conditions(row["file"], row["code"] or "") or []
+        lost = [
+            t
+            for t in conditions
+            if set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", t)) & removed
+        ]
+        if lost:
+            found[row["id"]]["loses"] = lost
 
 
 async def _mark_checks(service, found, repo_url, snapshot_id):

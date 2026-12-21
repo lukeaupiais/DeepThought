@@ -2684,6 +2684,67 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn(" patch: ", "\n".join(report.get("unchecked_inputs") or ()))
 
+    async def test_a_refusal_reading_what_a_step_removes_goes_with_it(self):
+        # A check refuses on a constant; a step removes the constant. The
+        # check cannot keep that refusal: the plan says so at the check,
+        # quoting it, and at each route that stores what it was given.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text);\n",
+                "app/api.py": "import sqlite3\n"
+                "from fastapi import FastAPI\n"
+                "\n"
+                "app = FastAPI()\n"
+                "\n"
+                "BODY_LIMIT = 100\n"
+                "\n"
+                "def validate(body):\n"
+                "    if not body:\n"
+                "        raise ValueError(body)\n"
+                "    if len(body) > BODY_LIMIT:\n"
+                "        raise ValueError(body)\n"
+                "\n"
+                "def save(body):\n"
+                '    conn = sqlite3.connect("shop.db")\n'
+                '    conn.execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
+                "\n"
+                '@app.post("/notes")\n'
+                "def create(body: str):\n"
+                "    validate(body)\n"
+                "    save(body)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Notes have no length limit",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "remove", "target": names["BODY_LIMIT"]}],
+        )
+        text = await plan_loop.round_text(self.service, plan, {}, whole=True)
+        line = next(x for x in text.splitlines() if x.strip().startswith("validate "))
+        self.assertIn("len(body) > BODY_LIMIT", line, text)
+        self.assertIn("reading what the step removes", line, text)
+        self.assertNotIn("not body", line, text)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        asked = "\n".join(report.get("unchecked_inputs") or ())
+        self.assertIn(" create: ", asked, report)
+        self.assertIn("reading BODY_LIMIT go with it", asked)
+        self.assertIn("stores it", asked)
+
     async def test_a_wrapper_letting_a_checks_refusal_through_is_a_check(self):
         # A route runs a helper that only calls the body check: what the
         # check raises stops the helper and the route alike, so the helper
