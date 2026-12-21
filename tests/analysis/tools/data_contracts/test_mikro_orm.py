@@ -152,3 +152,27 @@ class MikroOrmTests(unittest.TestCase):
             ("WRITES_COLUMN", "Library.rename", "book::column::title"),
         ):
             self.assertIn(expected, found)
+
+
+
+# A file the TypeScript grammar cannot parse at all has an ERROR root in
+# place of a program, so a typed name in it has no enclosing scope.
+UNPARSED = (
+    b"async function run(role: string): Promise<void> {\n"
+    b"  let result: Shelf;\n"
+    b"  size: number,\n"
+    b'  const marker = out.indexOf("\x00END\x00");'
+)
+
+
+@unittest.skipUnless(READY, "tree-sitter TypeScript grammar not installed")
+class UnparsedFileTests(unittest.TestCase):
+    def test_a_file_with_an_error_root_is_read_without_failing(self):
+        from deepthought.analysis.tools.data_contracts.tables import (
+            extract_mikro_orm,
+        )
+        from deepthought.analysis.tools.tree_sitter.syntax import make_parser
+
+        tree = make_parser("typescript", ".ts").parse(UNPARSED)
+        self.assertEqual(tree.root_node.type, "ERROR")
+        extract_mikro_orm(tree, UNPARSED, "src/bench.ts", [], project=True)
