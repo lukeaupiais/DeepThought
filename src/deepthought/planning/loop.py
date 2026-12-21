@@ -231,11 +231,20 @@ def _reached(plan):
                     if site.get("evidence_type") == "resolved"
                     and not site.get("generated")
                     and not site.get("checks")
+                    and not site.get("loses")
                     else None
                 )
             ),
         )
-        if row is not None and site.get("checks") and row.get("auto") is None:
+        if row is not None and site.get("loses") and row.get("auto") is None:
+            row["why"] = (
+                ("a check: " if site.get("checks") else "")
+                + "it refuses when "
+                f"{_quote_refusals(site['loses'], most=1)}, reading what the "
+                "step removes: after it, nothing on paths through here "
+                "refuses that"
+            )
+        elif row is not None and site.get("checks") and row.get("auto") is None:
             row["why"] = (
                 f"a check ({site['checks']}) that uses what the change "
                 "breaks: whatever it refuses afterwards is what every path "
@@ -839,7 +848,9 @@ def _statement_words(x):
     }[x["kind"]]
     if x.get("child"):
         words = f"makes {x.get('check')} guard the rows it loads"
-    if x.get("lost"):
+    if x.get("lost") and x.get("takes"):
+        words = f"removes {x.get('takes')}, which {x.get('check')} refuses on"
+    elif x.get("lost"):
         words = (
             f"removes {x.get('check')}, a check on what it is given"
             if x.get("removed")
@@ -1334,6 +1345,108 @@ async def _lost_checks_of(plan, session):
                     "refuses": refuses,
                 }
             )
+    rows += await _removed_refusals(plan, session, changes, guards)
+    return rows
+
+
+async def _removed_refusals(plan, session, changes, guards):
+    """Where outside input reaches a refusal that goes with what a step
+    removes. A check among the users a removing step forces (``site
+    ["checks"]``) whose refusal condition reads the removed name cannot keep
+    that condition: the name is gone. Each place input comes in, reaches
+    such a check and is stored, sent on or answered with is stated once,
+    with the refusal quoted: after the step nothing on that path refuses
+    it there."""
+    rows = []
+    for c in changes:
+        state = session["edits"].get(c["id"]) or {}
+        removed = ps.removed_names(c, state.get("root"))
+        if not removed:
+            continue
+        forced = state.get("forced") or {}
+        ids = sorted(n for n, site in forced.items() if site.get("checks"))
+        if not ids:
+            continue
+        # entry id -> (entry row, [(check, refusals it loses)])
+        reached = OrderedDict()
+        for fact in await _seam_facts(plan, ids):
+            if fact.get("kind") not in st.FUNCTION_KINDS:
+                continue
+            conditions = result_use_mod.refusal_conditions(
+                fact.get("file"), fact.get("code") or ""
+            ) or []
+            dropped = [t for t in conditions if _operands(t) & removed]
+            if not dropped:
+                continue
+            traced, _, _ = await _check_origins(
+                plan,
+                [fact["id"]],
+                "",
+                {k: v for k, v in guards.items() if k != fact["id"]},
+            )
+            for r in traced:
+                if (
+                    r["origin"] == st.ORIGIN_SERVES
+                    and not r["origin_rank"]
+                    and r.get("file")
+                    and not ps._is_test(r["file"])
+                ):
+                    reached.setdefault(r["id"], (r, []))[1].append(
+                        (fact.get("name") or "", dropped)
+                    )
+        if not reached:
+            continue
+        effects = {
+            e["id"]: e
+            for e in await _read(plan["service"], _ENTRY_EFFECTS, ids=sorted(reached))
+        }
+        takes = ", ".join(sorted(removed))
+        every = list(dict.fromkeys(n for _, held in reached.values() for n, _ in held))
+        flag = "unchecked" if len(reached) <= PEERS_ASKED else None
+        for ident, (r, held) in reached.items():
+            checks = list(dict.fromkeys(name for name, _ in held))
+            effect = effects.get(ident) or {}
+            does = (
+                "stores it"
+                if effect.get("stores")
+                else (
+                    "sends it to another service"
+                    if effect.get("sends")
+                    else "acts on it and answers"
+                )
+            )
+            serves = ", ".join(r["serves"][:3]) + (
+                f" and {len(r['serves']) - 3} more" if len(r["serves"]) > 3 else ""
+            )
+            first, lost = held[0]
+            said = (
+                f"takes input from {serves} and {does} after {', '.join(checks)}; "
+                f"their refusals reading {takes} go with it ({first}: "
+                f"{_quote_refusals(lost, most=1)}): after step {c['id']} nothing "
+                "on this path refuses that"
+            )
+            rows.append(
+                {
+                    **{k: r.get(k) for k in ("id", "file", "name", "kind", "line")},
+                    "step": c["id"],
+                    "statement": {
+                        "kind": "failure",
+                        "engine": True,
+                        "lost": True,
+                        "check": ", ".join(every),
+                        "takes": takes,
+                        "removed": False,
+                    },
+                    "tier": "exact",
+                    "origin": r["origin"],
+                    "origin_rank": 0,
+                    "changed_with": r.get("changed_with", 0),
+                    "use": said,
+                    "asked": flag,
+                    "dropped": [t for _, lost in held for t in lost],
+                    "refuses": [t for _, lost in held for t in lost],
+                }
+            )
     return rows
 
 
@@ -1403,12 +1516,19 @@ def _working_stamps(plan, session, step_ids):
 
 
 
-def _quote_refusals(conditions, most=2, width=70):
+def _quote_refusals(conditions, most=2, width=90):
     """A check's refusals, short enough to read in one line: the condition
-    that refuses with the ones it sits under, cut, at most ``most``."""
+    that refuses with the ones it sits under, cut, at most ``most``. A
+    long nested chain keeps its first and last condition."""
     out = []
     for c in conditions:
         last = str(c).strip()
+        chain = last.split(" > ")
+        if len(last) > width and len(chain) > 1:
+            head, tail = chain[0], chain[-1]
+            head = head if len(head) <= 40 else head[:39] + "…"
+            tail = tail if len(tail) <= 45 else tail[:44] + "…"
+            last = f"{head} > … > {tail}" if len(chain) > 2 else f"{head} > {tail}"
         if len(last) > width:
             last = last[: width - 1] + "…"
         if last not in out:
