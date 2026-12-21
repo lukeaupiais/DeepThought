@@ -16499,6 +16499,91 @@ def extract_ent_predicates(tree, content, file, definitions, packages):
     return found
 
 
+# bun (github.com/uptrace/bun): a struct embedding bun.BaseModel maps to
+# the table its tag names (``bun:"table:users"`` or ``bun:"users"``), and
+# its fields to columns (the tag's name, else bun's internal.Underscore of
+# the Go name). Query builders run on the model passed to Model() or the
+# table passed to Table(), by the builder's kind.
+BUN_MODULE = "github.com/uptrace/bun"
+# bun.BaseModel is an alias of schema.BaseModel.
+BUN_SCHEMA = BUN_MODULE + "/schema"
+BUN_QUERIES = {
+    "SelectQuery": False,
+    "InsertQuery": True,
+    "UpdateQuery": True,
+    "DeleteQuery": True,
+    "MergeQuery": True,
+}
+
+
+def bun_underscore(name):
+    """bun's internal.Underscore: "CamelCasedString" to
+    "camel_cased_string" (an upper case letter after or before a lower case
+    one starts a word)."""
+    found = []
+    for i, c in enumerate(name):
+        if c.isascii() and c.isupper():
+            if (
+                i > 0
+                and i + 1 < len(name)
+                and (name[i - 1].islower() or name[i + 1].islower())
+            ):
+                found.append("_")
+            found.append(c.lower())
+        else:
+            found.append(c)
+    return "".join(found)
+
+
+def bun_tag(tag):
+    """(name, {option: value}) of a struct tag's bun key, or None."""
+    match = re.search(r'(?:^|\s)bun:"([^"]*)"', tag or "")
+    if match is None:
+        return None
+    parts = match.group(1).split(",")
+    options = {}
+    for part in parts[1:]:
+        key, _, value = part.partition(":")
+        options[key.strip()] = value.strip()
+    name, _, value = parts[0].partition(":")
+    if value:
+        # table:users as the first item is an option, not a name.
+        options[name.strip()] = value.strip()
+        name = ""
+    return name.strip(), options
+
+
+def bun_model(model):
+    """(table, [(field, column, line)]) of a gofacts model embedding
+    bun.BaseModel whose tag names its table, or None."""
+    base = next(
+        (
+            f
+            for f in model.fields
+            if f.embedded
+            and f.type in ((BUN_MODULE, "BaseModel"), (BUN_SCHEMA, "BaseModel"))
+        ),
+        None,
+    )
+    if base is None:
+        return None
+    tag = bun_tag(base.tag) or ("", {})
+    table = tag[1].get("table") or tag[0]
+    if not table:
+        return None
+    table = table.rpartition(".")[2]
+    columns = []
+    for f in model.fields:
+        if f.embedded or not f.name[:1].isupper():
+            continue
+        name, options = bun_tag(f.tag) or ("", {})
+        if name == "-" or "rel" in options or "m2m" in options:
+            continue
+        column = options.get("column") or name or bun_underscore(f.name)
+        columns.append((f.name, column, f.line))
+    return table, columns
+
+
 @dataclass(frozen=True)
 class KnexUse:
     """A table a Knex query names, or a ``createTable`` that declares one."""
