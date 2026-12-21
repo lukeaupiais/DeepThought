@@ -198,3 +198,32 @@ class FunctionLiteralGraphTests(unittest.TestCase):
         }
         self.assertIn(('app.get("/x")', "helper"), callers)
         self.assertIn(("setup.(returned)", "helper"), callers)
+
+    def test_values_made_from_function_literals(self):
+        source = b"""export const sel = createSelector(getCards, (cards) => cards.filter(pick));
+const handler = wrap(async (req, res) => { save() });
+const store = create((set) => ({ add: () => set(add()) }));
+const count = compute(items);
+function outer() { const inner = wrap(() => { local() }); }
+"""
+        for name in ("a.js", "a.ts"):
+            definitions, callers = facts(name, source)
+            made = [
+                d[:3]
+                for d in definitions
+                if d[1] in ("sel", "handler", "store", "count", "inner")
+            ]
+            self.assertEqual(
+                made,
+                [
+                    ("Function", "sel", 1),
+                    ("Function", "handler", 2),
+                    ("Function", "store", 3),
+                ],
+            )
+            # The literal's code belongs to the value it makes.
+            self.assertEqual(callers[("cards.filter", 1)], "sel")
+            self.assertEqual(callers[("save", 2)], "handler")
+            self.assertEqual(callers[("set", 3)], "store")
+            # Inside a function body the value stays part of that function.
+            self.assertEqual(callers[("local", 5)], "outer")
