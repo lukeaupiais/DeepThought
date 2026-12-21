@@ -715,10 +715,12 @@ async def _refresh_siblings(plan):
         for n in state.get("seeds") or ()
     }
     adds = await _added_uses(plan, session)
+    rules = await _rule_uses(plan)
     key = "|".join(
         [
             plan["snapshot_id"],
             *(",".join(sorted(x)) for x in (seeds, about, held, adds, shaped)),
+            ";".join(f"{r['step']}:{','.join(r['uses'])}" for r in rules),
             ",".join(
                 sorted(
                     n
@@ -780,6 +782,14 @@ async def _refresh_siblings(plan):
             pass
         found += pattern
     try:
+        # A rule a step adds decides with stored data: code already
+        # deciding with that data is a place the same rule may belong.
+        found += await rounds.rule_peers(
+            plan["service"], plan["repo_url"], plan["snapshot_id"], rules
+        )
+    except Exception:  # noqa: BLE001, S110 - an addition to the plan, never a failure
+        pass
+    try:
         # A member that stays out of its table on purpose (the agent's
         # answer to a "stored in" line) is never saved: no save drops it.
         kept_out = await _tables_kept_out(plan)
@@ -799,12 +809,30 @@ async def _refresh_siblings(plan):
                 "file": r["file"],
                 "line": r["line"],
                 "name": r["name"],
-                "steps": steps,
+                "steps": r.get("steps") or steps,
                 "why": r["why"],
             }
             for r in found
         ],
     }
+
+
+async def _rule_uses(plan):
+    """For each add step naming what its new code uses: ``{step, uses}``,
+    the element ids those names resolve to."""
+    out = []
+    for c in _changes(plan):
+        if c["op"] != "add" or not c.get("uses"):
+            continue
+        ids = set()
+        for name in c["uses"][:8]:
+            _, found = await ov.lookup(
+                plan["service"], str(name), plan["repo_url"], plan["snapshot_id"]
+            )
+            ids |= set(found or ())
+        if ids:
+            out.append({"step": c["id"], "uses": sorted(ids)})
+    return out
 
 
 async def _added_uses(plan, session):

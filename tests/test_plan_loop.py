@@ -5614,6 +5614,64 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("LIST_NOTES", same)
         self.assertNotIn("ONE_NOTE", same)
 
+    async def test_a_new_rule_raises_the_checks_deciding_with_its_data(self):
+        # A step adds a rule about when a stored password may be used.
+        # The code already deciding with that password (a check whose
+        # callers branch on it) is asked about; code only storing it is not.
+        repo, snapshot, _ = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "auth"\n',
+                "app/users.py": "from dataclasses import dataclass\n"
+                "\n"
+                "@dataclass\n"
+                "class User:\n"
+                "    name: str\n"
+                "    password: str\n"
+                "\n"
+                "    def check_password(self, given: str) -> bool:\n"
+                "        return self.password == given\n"
+                "\n"
+                "def save(user: User, store: dict) -> None:\n"
+                "    store[user.name] = user.password\n",
+                "app/login.py": "from app.users import User\n"
+                "\n"
+                "def login(user: User, given: str) -> str:\n"
+                "    if not user.check_password(given):\n"
+                '        raise PermissionError("no")\n'
+                "    return user.name\n",
+            },
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Old passwords stop working until reset",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        first = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "add",
+                    "kind": "method",
+                    "name": "User.password_expired",
+                    "uses": ["User.password"],
+                }
+            ],
+        )
+        text = await plan_loop.round_text(self.service, plan, first)
+        same = text.split("SAME JOB ELSEWHERE?", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("User.check_password", same)
+        self.assertIn("also decides with User.password", same)
+        self.assertIn("like the rule e1 adds", same)
+        self.assertNotIn("save", same)
+
     async def test_code_doing_the_same_work_is_a_place_to_decide(self):
         repo, snapshot, names = await self.write(
             {

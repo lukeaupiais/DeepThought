@@ -1391,6 +1391,74 @@ async def peers(service, repo_url, snapshot_id, about, seeds, listed):
     return list(out.values())
 
 
+# The stored data a new rule names: the fields, columns and tables its
+# step says it uses, or what a used accessor reads (a function reading one
+# or two fields; one reading more does work of its own, not one datum).
+_RULE_DATA = (
+    "UNWIND $ids AS uid MATCH (u) WHERE elementId(u) = uid "
+    "CALL (u) { WITH u WHERE u:Field OR u:DbColumn OR u:DbTable OR u:Property "
+    "RETURN u AS d "
+    "UNION WITH u WHERE COUNT { (u)-[:READS_FIELD|READS_COLUMN]->() } <= 2 "
+    "MATCH (u)-[:READS_FIELD|READS_COLUMN]->(d) RETURN d } "
+    "RETURN DISTINCT elementId(d) AS id, d.name AS name"
+)
+# Code reading that data directly, outside the code the rule uses.
+_READ_BY = (
+    "UNWIND $data AS did MATCH (d) WHERE elementId(d) = did "
+    "MATCH (p)-[:READS_FIELD|READS_COLUMN|READS]->(d) "
+    "WHERE p.kind IN $kinds AND p.file_path IS NOT NULL "
+    "AND NOT elementId(p) IN $used "
+    "RETURN elementId(p) AS id, p.name AS name, p.file_path AS file, "
+    "p.start_line AS line, collect(DISTINCT d.name) AS data"
+)
+# How many readers of a rule's data are tried for being a check.
+_RULE_READERS = 40
+
+
+async def rule_peers(service, repo_url, snapshot_id, rules):
+    """Code already deciding with the data a new rule decides with: for
+    each add step ``{step, uses}`` (element ids its ``uses`` name), the
+    checks (``blast_radius._is_check``) reading the same stored fields,
+    columns or tables. A new rule about when data may be used leaves them
+    as they are unless they change too. Rows ``{id, file, line, name,
+    why}``."""
+    out = {}
+    for rule in rules:
+        used = sorted(rule.get("uses") or ())
+        if not used:
+            continue
+        data = await _read(service, _RULE_DATA, ids=used)
+        if not data:
+            continue
+        readers = await _read(
+            service,
+            _READ_BY,
+            data=[d["id"] for d in data],
+            kinds=FUNCTION_KINDS,
+            used=used,
+        )
+        readers = [r for r in readers if not br._is_test(r["file"]) and r["id"] not in out]
+        async with service.driver.session(
+            database=service.database, default_access_mode="READ"
+        ) as session:
+            for r in readers[:_RULE_READERS]:
+                why = await session.execute_read(
+                    lambda tx, i=r["id"]: br._is_check(
+                        tx, {i}, set(), repo_url, snapshot_id
+                    )
+                )
+                if not why:
+                    continue
+                names = sorted(r["data"])
+                out[r["id"]] = {
+                    **r,
+                    "steps": [rule["step"]],
+                    "why": f"also decides with {_few(names, 2)} ({why}), "
+                    f"like the rule {rule['step']} adds",
+                }
+    return list(out.values())
+
+
 async def on_goal_data(service, ids, about, seeds):
     """Of ``ids``, those working on the data the goal is about (see
     ``_ON_GOAL_DATA``). With nothing the goal is about, all of them."""
