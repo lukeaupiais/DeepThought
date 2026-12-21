@@ -173,6 +173,9 @@ from .tables import (
     extract_knex,
     extract_objection_classes,
     extract_tortoise,
+    bun_model,
+    BUN_MODULE,
+    BUN_QUERIES,
     extract_ent_type,
     extract_ent_predicates,
     ENT_GENERATED,
@@ -2088,6 +2091,38 @@ MIKRO_ORM_CALL_RULE = register_rule(
         "its function assigns from new X(), create or findOne, or types as "
         "X). Keys of the where object read the properties' columns, keys of "
         "the data object write them.",
+    )
+)
+BUN_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.bun-table",
+        "resolved",
+        "A struct the Go type checker reads embedding bun.BaseModel "
+        "(github.com/uptrace/bun) whose bun tag names the table (its table "
+        "option, else its name), as bun's schema reads it; the schema prefix "
+        "is dropped. A model without one (bun's inflected default) is not "
+        "read.",
+    )
+)
+BUN_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.bun-column",
+        "resolved",
+        "An exported field of such a model: its bun tag's column option, else "
+        "its tag name, else bun's internal.Underscore of the Go name; fields "
+        "tagged - or with rel or m2m are not columns. Declared where "
+        "migrations give the table no columns.",
+    )
+)
+BUN_QUERY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.bun-query",
+        "resolved",
+        "The Go type checker types a call's receiver as one of bun's query "
+        "builders: Model(x) with x (through pointers and slices) a bun model "
+        'type, or Table("t") with a name the code fixes, reads the table on '
+        "a SelectQuery and writes it on an InsertQuery, UpdateQuery, "
+        "DeleteQuery or MergeQuery.",
     )
 )
 ENT_TABLE_RULE = register_rule(
@@ -5140,6 +5175,73 @@ class DataContractTool(AnalysisTool):
                         {"line": line, "column": column, "field": name},
                         labels=("DbColumn", "Contract"),
                     )
+        # bun: tables of models embedding bun.BaseModel, and query builders
+        # run on a model or a named table.
+        bun_counts = {
+            "models": 0,
+            "calls": 0,
+            "not_a_model": 0,
+            "columns": 0,
+            "columns_declared": 0,
+            "not_a_table_column": 0,
+        }
+        bun_targets = {}
+        for model in facts.models:
+            found = bun_model(model)
+            if found is None:
+                continue
+            name, fields = found
+            bun_counts["models"] += 1
+            target = table(model.file, name)
+            link(
+                "MAPS_TO",
+                code(model.file, owner_of(model.file, model.line, model.column)),
+                target,
+                BUN_TABLE_RULE,
+                {"model": model.type[1], "line": model.line},
+            )
+            for field_name, column, line in fields:
+                column_for(
+                    target,
+                    column,
+                    model.file,
+                    BUN_COLUMN_RULE,
+                    bun_counts,
+                    field_name,
+                    line,
+                )
+            bun_targets[model.type] = target
+        for call in facts.calls:
+            if call.receiver is None or call.receiver[0] != BUN_MODULE:
+                continue
+            writes = BUN_QUERIES.get(call.receiver[1].lstrip("*"))
+            if writes is None or call.method not in ("Model", "Table"):
+                continue
+            targets = []
+            if call.method == "Model":
+                model = call.types[0] if call.types else None
+                if model is not None and tuple(model) in bun_targets:
+                    targets.append(bun_targets[tuple(model)])
+            else:
+                for texts in call.texts:
+                    for text in texts or ():
+                        if text and re.fullmatch(r"[A-Za-z_][\w.]*", text):
+                            targets.append(table(call.file, text.rpartition(".")[2]))
+            if not targets:
+                bun_counts["not_a_model"] += 1
+                continue
+            line = call.name_line or call.line
+            column = call.name_column if call.name_column is not None else call.column
+            source = code(call.file, owner_of(call.file, line, column))
+            for target in targets:
+                bun_counts["calls"] += 1
+                link(
+                    "WRITES" if writes else "READS",
+                    source,
+                    target,
+                    BUN_QUERY_RULE,
+                    {"line": line, "column": column, "builder": call.receiver[1]},
+                )
         go_models = {m.type: m for m in facts.models}
         named_row_calls = {
             (c.file, c.line, c.column): c
@@ -8940,6 +9042,7 @@ class DataContractTool(AnalysisTool):
                     "document_collections": dict(document_counts),
                     "knex": knex_counts,
                     "tortoise": tortoise_counts,
+                    "bun": bun_counts,
                     "ent": ent_counts,
                     "mikro_orm": mikro_counts,
                     "kysely": kysely_counts,
