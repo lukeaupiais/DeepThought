@@ -63,6 +63,7 @@ from ..components.manifests import PACKAGE_KINDS, scan_components
 from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
 from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from .tables import (
+    unprefixed,
     GoType,
     _of_file,
     _owner_at,
@@ -301,10 +302,30 @@ GO_CODE_COLUMN_RULE = register_rule(
         "of the directory replayed (see go-code-create-table).",
     )
 )
+CODE_SQL_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.code-create-table",
+        "resolved",
+        "SQL text the code runs (read where its queries are read) has a CREATE "
+        "TABLE statement for this table (temporary tables excluded): code "
+        "that makes its own tables declares them. A name after a prefix the "
+        "code does not fix (a configured table prefix) declares the table by "
+        "the name written.",
+    )
+)
+CODE_SQL_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.code-column",
+        "resolved",
+        "A CREATE TABLE statement in SQL text the code runs declares this "
+        "column (see code-create-table).",
+    )
+)
 # Tables built by code, declared in a source file the code tools read.
 CODE_TABLE_RULES = {
     "alembic": (ALEMBIC_TABLE_RULE, ALEMBIC_COLUMN_RULE),
     "go-code": (GO_CODE_TABLE_RULE, GO_CODE_COLUMN_RULE),
+    "code-sql": (CODE_SQL_TABLE_RULE, CODE_SQL_COLUMN_RULE),
 }
 
 DDL_RULE = register_rule(
@@ -2768,7 +2789,10 @@ class DataContractTool(AnalysisTool):
                     _evidence(CONTAINS_RULE),
                 )
             )
-        for item in sorted(set(ddl), key=lambda d: (d.file, d.line, d.name)):
+
+        def declare_table(item):
+            """DECLARES (and HAS_COLUMN, with each column's DECLARES) of a
+            table a schema file, a migration or code declares."""
             link(
                 "DECLARES",
                 (["File"], f"{repo_url}::{item.file}::file"),
@@ -2777,7 +2801,7 @@ class DataContractTool(AnalysisTool):
                 {"line": item.line, **({"schema": item.schema} if item.schema else {})},
             )
             if not item.columns_read:
-                continue
+                return
             owner = table(item.file, item.name)
             tables[(scope(item.file), item.name)].properties["columns_read"] = True
             table_columns.setdefault(owner, tuple(c for c, _, _ in item.columns))
@@ -2829,6 +2853,9 @@ class DataContractTool(AnalysisTool):
                         },
                     )
                 )
+
+        for item in sorted(set(ddl), key=lambda d: (d.file, d.line, d.name)):
+            declare_table(item)
 
         def foreign_key(file, line, owner, referenced, columns, to, on_delete, rule):
             link(
@@ -4244,8 +4271,47 @@ class DataContractTool(AnalysisTool):
                 tree, content, file, result.definitions, language, sql_file
             )
         ]
+        # Tables the code makes itself (CREATE TABLE in SQL text it runs),
+        # declared before its statements are linked, so their columns read.
+        # A file whose schema statements a migration reader already replayed
+        # (go-code: drops and renames applied) is left to that reader.
+        replayed = {d.file for d in ddl}
+        code_declared = set()
+        for item in uses:
+            for created in item.statement.created if item.statement else ():
+                key = (item.file, created.name)
+                if item.file in replayed or key in code_declared:
+                    continue
+                code_declared.add(key)
+                declare_table(
+                    replace(
+                        created,
+                        file=item.file,
+                        line=item.line + created.line - 1,
+                        reader="code-sql",
+                        columns=tuple(
+                            (column, item.file, item.line + at - 1)
+                            for column, _, at in created.columns
+                        ),
+                    )
+                )
         sql_linked = set()
         column_counts = Counter()
+
+        def prefixed_columns(file, statement):
+            """A statement naming tables after a prefix the code does not
+            fix, read again by sqlglot with the prefixes dropped, when every
+            table it names is one the repository has, for its columns; else
+            the statement itself."""
+            if not statement.prefixed_text:
+                return statement
+            read = statement_tables(unprefixed(statement.prefixed_text))
+            if read.reader != "sqlglot" or not all(
+                (scope(file), name) in tables for name in read.reads + read.writes
+            ):
+                return statement
+            prefixed_counts["columns_read"] += 1
+            return read
 
         def statement_column_links(file, statement, source, rule, place):
             """READS_COLUMN and WRITES_COLUMN edges of a statement whose
@@ -4572,7 +4638,11 @@ class DataContractTool(AnalysisTool):
                 ()
                 if item.jpql
                 else statement_column_links(
-                    item.file, item.statement, source, SQL_RULES[item.how], place
+                    item.file,
+                    prefixed_columns(item.file, item.statement),
+                    source,
+                    SQL_RULES[item.how],
+                    place,
                 )
             )
             if item.how == "go-sql-types":
@@ -7896,6 +7966,7 @@ class DataContractTool(AnalysisTool):
                     # a declared table resolves, and those none does.
                     "prefixed_tables_resolved": prefixed_counts["resolved"],
                     "prefixed_tables_undeclared": prefixed_counts["undeclared"],
+                    "prefixed_statements_columns_read": prefixed_counts["columns_read"],
                     "ddl_tables_dropped": tables_dropped,
                     "ddl_tables_renamed": tables_renamed,
                     "ddl_columns": sum(
