@@ -427,6 +427,17 @@ _FILE_DECLS = (
 )
 
 
+# Declarations whose name holds a name the graph lacks (``Tag`` ->
+# ``TagEntity``), shortest first: what the subject could have meant.
+_NEAR_NAMES = (
+    "MATCH (d) WHERE d.repo_url = $repo AND d.snapshot_id = $snapshot "
+    "AND d.file_path IS NOT NULL AND d.kind IS NOT NULL AND NOT d:Value "
+    "AND NOT d:Field AND size($word) > 2 AND toLower(d.name) CONTAINS $word "
+    "WITH d.name AS name, min(d.file_path) AS file "
+    "ORDER BY size(name), name LIMIT 12 RETURN name, file"
+)
+
+
 async def _file_picture(service, repo_url, snapshot_id, subject):
     rows = await _read(
         service,
@@ -437,6 +448,21 @@ async def _file_picture(service, repo_url, snapshot_id, subject):
         slashed="/" + subject.lstrip("/"),
     )
     if not rows:
+        near = await _read(
+            service,
+            _NEAR_NAMES,
+            repo=repo_url,
+            snapshot=snapshot_id,
+            word=subject.rsplit(".", 1)[-1].lower(),
+        )
+        near = [r["name"] for r in near if not br._is_test(r["file"])][:4]
+        if near:
+            return [
+                (
+                    f"{subject}: nothing in the graph has this name; "
+                    f"near it: {', '.join(near)}"
+                )
+            ]
         return [f"{subject}: nothing in the graph has this name"]
     files = sorted({r["file"] for r in rows})
     names = list(dict.fromkeys(r["name"] for r in rows))
@@ -534,6 +560,7 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
                 lines.append(
                     f"    (+ helpers they call: {', '.join(helpers[:8])}{more})"
                 )
+        lines += await _sent_whole(service, ids, serving)
         lines += await _shown_in(service, ids)
         lines += _ways_in(users, serving, lookups)
         lines += await _stored(service, repo_url, snapshot_id, ids)
@@ -546,6 +573,35 @@ async def picture(service, repo_url, snapshot_id, subjects, lookup):
     if checks:
         lines += [""] + [c[2:] for c in checks]
     return said_once(lines)
+
+
+async def _sent_whole(service, ids, serving):
+    """For a field: the entry points that answer or take its whole record
+    (or a type holding it) beyond those whose code is listed reading it.
+    A record sent out whole carries every field without code naming one."""
+    owners = {r["id"] for r in await _read(service, _FIELD_OWNERS, ids=sorted(ids))}
+    if not owners:
+        return []
+    served, holders = await _served_types(service, owners)
+    listed = {c for cs in serving.values() for c in cs}
+    more = sorted(served - listed)
+    if not more:
+        return []
+    named = sorted(
+        {
+            fmt.short_name(r["name"]) or r["name"]
+            for r in await _read(service, _TYPE_NAMES, ids=sorted(owners))
+            if r["name"]
+        }
+    )
+    held = f" (through {_listed(holders, 3)})" if holders else ""
+    return [
+        (
+            f"  sent whole  {len(more)} more entry point(s) take or answer "
+            f"{_listed(named, 2)}{held}, carrying it with no code naming it: "
+            f"{fold(more)}"
+        )
+    ]
 
 
 # The table a subject is, or the table its type maps to, with the files
