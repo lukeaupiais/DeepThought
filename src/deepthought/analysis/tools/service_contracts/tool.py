@@ -7945,7 +7945,7 @@ class ServiceContractTool(AnalysisTool):
         )
         typed_routers = _typed_python_routers(indexed, sources)
         script_route_of = _script_route_resolver(indexed)
-        fastify = FastifyPlugins(sources, indexed, resolve_script_module)
+        fastify = FastifyPlugins(sources, indexed, resolve_script_module, root=root)
         client_of = _client_resolver(indexed)
         composer = {}
         symfony_clients = {}

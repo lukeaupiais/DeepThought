@@ -6649,7 +6649,11 @@ which only client requests are read:
   waits until the known prefixes settle, whatever order the files are
   read in, so a plugin registered with a known prefix gets no unknown one
   too. A `dir` other than `path.join(__dirname | import.meta.dirname,
-  "...")` is `autoload_dir_not_literal`. Tornado routes
+  "...")`, desm's `join(import.meta.url, "...")` or
+  `fileURLToPath(new URL("...", import.meta.url))` is
+  `autoload_dir_not_literal`. A module a package.json script starts with
+  `fastify start [flags] <file>` (fastify-cli) exports the root plugin, so
+  its routes take no prefix though nothing in the repository registers it. Tornado routes
   (`service_contracts/tornado_routes.py`, rule `tornado-rule`) are read
   where a rule is written, since its list is often built in one module and
   given to `Application` in another: a tuple `(pattern, Handler, ...)` or a
