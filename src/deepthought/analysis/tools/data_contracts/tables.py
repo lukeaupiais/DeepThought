@@ -184,6 +184,39 @@ def extract_ddl(file, content: bytes):
     return found
 
 
+# Words that open a table's index or constraint clause (MySQL's INDEX name
+# (cols), KEY, FULLTEXT ...), which a dialect without them reads as a column
+# of that name whose type is the index's name.
+_TABLE_CLAUSE_WORDS = frozenset(
+    {
+        "index",
+        "key",
+        "fulltext",
+        "spatial",
+        "unique",
+        "constraint",
+        "primary",
+        "foreign",
+        "check",
+    }
+)
+
+
+def _table_clause_word(column):
+    """Whether a column definition sqlglot read is an index or constraint
+    clause: its name an unquoted word that opens one, its type no type
+    SQL defines (the clause's name, ``INDEX t_idx (col)``). A column named
+    ``key`` with a type is a column."""
+    from sqlglot import exp
+
+    kind = column.args.get("kind")
+    return (
+        not getattr(column.this, "quoted", False)
+        and column.name.lower() in _TABLE_CLAUSE_WORDS
+        and (kind is None or kind.this == exp.DataType.Type.USERDEFINED)
+    )
+
+
 def _postgres_ddl(text):
     """(line, name, schema, columns, complete) of the permanent table a
     CREATE TABLE statement declares, read by PostgreSQL's own parser
@@ -1173,7 +1206,9 @@ def _sqlglot_ddl(text):
                             column.this.meta.get("line", 1),
                         )
                         for column in schema.expressions
-                        if isinstance(column, exp.ColumnDef) and column.name
+                        if isinstance(column, exp.ColumnDef)
+                        and column.name
+                        and not _table_clause_word(column)
                     )
                     if isinstance(schema, exp.Schema)
                     else ()
@@ -14845,6 +14880,174 @@ class KnexUse:
     declares: bool
     line: int
     column: int
+    # The query written out as SQL for its columns (``_knex_statement``),
+    # or "" when its clauses do not fix them.
+    text: str = ""
+
+
+# Knex clauses that name the columns a query returns, the columns it picks
+# rows by (or orders and groups them by), and the columns a write sets.
+KNEX_COLUMNS = frozenset(
+    {
+        "select",
+        "first",
+        "pluck",
+        "column",
+        "distinct",
+        "returning",
+    }
+)
+KNEX_CONDITIONS = frozenset(
+    {
+        "where",
+        "andWhere",
+        "orWhere",
+        "whereNot",
+        "andWhereNot",
+        "orWhereNot",
+        "whereIn",
+        "orWhereIn",
+        "whereNotIn",
+        "orWhereNotIn",
+        "whereNull",
+        "orWhereNull",
+        "whereNotNull",
+        "orWhereNotNull",
+        "whereBetween",
+        "orWhereBetween",
+        "whereNotBetween",
+        "orWhereNotBetween",
+        "whereLike",
+        "orWhereLike",
+        "whereILike",
+        "orWhereILike",
+        "having",
+        "orderBy",
+        "groupBy",
+    }
+)
+KNEX_SETS = frozenset(
+    {
+        "insert",
+        "update",
+        "upsert",
+        "increment",
+        "decrement",
+    }
+)
+
+
+def _knex_names(node, content, keys=False):
+    """The column names an argument fixes: a string literal (``'a'``,
+    ``'t.a as b'``), an array of them, or (``keys``) the keys of an object
+    literal or of each object of an array of them; None when the code
+    does not fix them."""
+    node = _unwrap(node)
+    if node is None:
+        return None
+    if node.type == "array":
+        found = []
+        for element in node.named_children:
+            names = _knex_names(element, content, keys)
+            if names is None:
+                return None
+            found.extend(names)
+        return found
+    if keys:
+        if node.type != "object":
+            return None
+        found = []
+        for pair in node.named_children:
+            if pair.type == "shorthand_property_identifier":
+                found.append(_text(pair, content))
+                continue
+            name = _script_key(pair.child_by_field_name("key"), content)
+            if pair.type != "pair" or not name:
+                return None  # A spread or a computed key.
+            found.append(name)
+        return found
+    text = _script_string(node, content)
+    if text is None:
+        return None
+    # "t.a as b": the column; "*" or an expression is no column.
+    name = re.split(r"\s+as\s+", text.strip(), maxsplit=1, flags=re.IGNORECASE)[0]
+    name = name.strip()
+    if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?", name):
+        return None
+    return [name]
+
+
+def _knex_statement(table, calls, content, writes):
+    """A Knex query written out as SQL, for its columns: ``calls`` are
+    (method, argument nodes) of the chain on one table. Selected columns
+    (select, first, pluck, column, distinct, returning), the columns
+    conditions name (a column and a value, or an object of columns and
+    values; orderBy and groupBy too) and the columns a write sets (the
+    keys of the inserted or updated objects, ``update('a', v)``,
+    ``increment('a')``). A query with a join, a raw clause or a clause
+    whose columns the code does not fix is not written: "" then."""
+    columns, conditions, sets = [], [], []
+    deleting = False
+    for method, args in calls:
+        if method in KNEX_TABLE_METHODS - {"table", "from", "into"} or "Raw" in method:
+            return ""
+        if method in ("del", "delete"):
+            deleting = True
+        elif method in KNEX_COLUMNS:
+            for arg in args:
+                if arg.type == "object" and method == "first":
+                    continue
+                names = _knex_names(arg, content)
+                if names is None:
+                    return ""
+                columns.extend(names)
+        elif method in KNEX_CONDITIONS:
+            if not args:
+                continue
+            first = _unwrap(args[0])
+            if first is not None and first.type == "object":
+                names = _knex_names(first, content, keys=True)
+            elif first is not None and first.type in (
+                "arrow_function",
+                "function_expression",
+            ):
+                return ""  # Nested conditions.
+            else:
+                names = _knex_names(first, content)
+            if names is None:
+                return ""
+            conditions.extend(names)
+        elif method in KNEX_SETS:
+            if not args:
+                return ""
+            if method in ("increment", "decrement") or (
+                method == "update" and _unwrap(args[0]).type == "string"
+            ):
+                names = _knex_names(args[0], content)
+            else:
+                names = _knex_names(args[0], content, keys=True)
+            if not names:
+                return ""
+            sets.extend(names)
+    where = (
+        " WHERE " + " AND ".join(f"{c} = ?" for c in dict.fromkeys(conditions))
+        if conditions
+        else ""
+    )
+    sets = list(dict.fromkeys(sets))
+    if writes and deleting:
+        return f"DELETE FROM {table}{where}" if where else ""
+    if writes and sets and any(m == "insert" or m == "upsert" for m, _ in calls):
+        return (
+            f"INSERT INTO {table} ({', '.join(sets)}) "
+            f"VALUES ({', '.join('?' * len(sets))})"
+        )
+    if writes and sets:
+        return f"UPDATE {table} SET {', '.join(f'{c} = ?' for c in sets)}{where}"
+    if writes:
+        return ""
+    selected = ", ".join(dict.fromkeys(columns)) or "*"
+    return f"SELECT {selected} FROM {table}{where}"
 
 
 def _unwrap_type(node):
@@ -15183,6 +15386,27 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
                 return None
         return None
 
+    def chain_calls(call, top):
+        """(method, argument nodes) of each call of the chain from its root
+        to ``top``, in the order they run."""
+        calls = []
+        node = _unwrap(top)
+        while node is not None and node.type == "call_expression":
+            function = _unwrap(node.child_by_field_name("function"))
+            arguments = node.child_by_field_name("arguments")
+            args = [
+                c
+                for c in (arguments.named_children if arguments is not None else [])
+                if c.type != "comment"
+            ]
+            if function is None or function.type != "member_expression":
+                break
+            calls.append(
+                (_text(function.child_by_field_name("property"), content), args)
+            )
+            node = _unwrap(function.child_by_field_name("object"))
+        return calls[::-1]
+
     def chain_above(call):
         """The methods called on the chain above this call, and its top."""
         methods, top = [], call
@@ -15326,6 +15550,13 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
         # A joined table is read whatever the query does to its own table.
         writes = not declares and not joined and bool(methods & KNEX_WRITES)
         reads = not declares and (not writes or bool(methods & KNEX_READS))
+        text = ""
+        if not declares and not joined and held is None:
+            # The query's own table: its clauses written out as SQL (a table
+            # after a prefix the code does not fix kept marked).
+            written = name.strip() if name.startswith("\x00") else table
+            if re.fullmatch(r"\x00?[A-Za-z_]\w*", written):
+                text = _knex_statement(written, chain_calls(call, top), content, writes)
         found.append(
             KnexUse(
                 file,
@@ -15336,10 +15567,280 @@ def extract_knex(tree, content, file, definitions, project=False, constants=None
                 declares,
                 args[0].start_point.row + 1,
                 args[0].start_point.column,
+                text,
             )
         )
     return found
 
+
+
+# Knex schema builder column types: the first argument names the column.
+KNEX_COLUMN_TYPES = frozenset(
+    {
+        "increments",
+        "bigIncrements",
+        "integer",
+        "bigInteger",
+        "bigint",
+        "tinyint",
+        "smallint",
+        "mediumint",
+        "text",
+        "string",
+        "float",
+        "double",
+        "decimal",
+        "boolean",
+        "bool",
+        "date",
+        "datetime",
+        "time",
+        "timestamp",
+        "binary",
+        "enum",
+        "enu",
+        "json",
+        "jsonb",
+        "uuid",
+        "geometry",
+        "geography",
+        "point",
+        "specificType",
+    }
+)
+
+
+def extract_knex_schema(tree, content, file, constants=None):
+    """[(line, SQL text, column lines)] of the Knex schema builder calls of
+    a migration file (column lines: where each column of a CREATE TABLE is
+    added, one column a line of the text after its first), written out as SQL so its migrations replay as SQL files do:
+    ``schema.createTable('t', t => {...})`` (CREATE TABLE with each column
+    a column type method names, ``timestamps()`` adding created_at and
+    updated_at, ``increments()`` id), ``schema.alterTable`` or
+    ``schema.table`` (columns added, ``dropColumn(s)``, ``renameColumn``,
+    ``dropTimestamps``), ``dropTable(IfExists)`` and ``renameTable``. A
+    call inside the migration's ``down`` (which undoes ``up``) is left out,
+    and so is a table name the code does not fix (a string literal, or a
+    module-level constant, ``constants``, is fixed)."""
+    if b"schema" not in content or (b"knex" not in content and b"Knex" not in content):
+        return []
+
+    def in_down(node):
+        while node is not None:
+            name = None
+            if node.type in ("function_declaration", "method_definition", "pair"):
+                name = node.child_by_field_name("name") or node.child_by_field_name(
+                    "key"
+                )
+            elif node.type == "variable_declarator":
+                name = node.child_by_field_name("name")
+            elif node.type == "assignment_expression":
+                left = node.child_by_field_name("left")
+                if left is not None and left.type == "member_expression":
+                    name = left.child_by_field_name("property")
+            if name is not None and _text(name, content).strip("'\"") == "down":
+                return True
+            node = node.parent
+        return False
+
+    def column_calls(callback):
+        """(method, first argument node, second, call line) of each call
+        on the callback's table parameter, in order."""
+        parameters = callback.child_by_field_name(
+            "parameters"
+        ) or callback.child_by_field_name("parameter")
+        if parameters is None:
+            return None
+        first = (
+            parameters
+            if parameters.type == "identifier"
+            else next(iter(parameters.named_children), None)
+        )
+        if first is not None and first.type in (
+            "required_parameter",
+            "optional_parameter",
+        ):
+            first = first.child_by_field_name("pattern")
+        if first is None or first.type != "identifier":
+            return None
+        param = _text(first, content)
+        found = []
+        for call in _descendants(callback, "call_expression"):
+            function = _unwrap(call.child_by_field_name("function"))
+            if (
+                function is None
+                or function.type != "member_expression"
+                or _text(function.child_by_field_name("object"), content) != param
+            ):
+                continue
+            arguments = call.child_by_field_name("arguments")
+            args = [
+                c
+                for c in (arguments.named_children if arguments is not None else [])
+                if c.type != "comment"
+            ]
+            found.append(
+                (
+                    _text(function.child_by_field_name("property"), content),
+                    args,
+                    call.start_point.row + 1,
+                )
+            )
+        return found
+
+    def name_of(node):
+        node = _unwrap(node)
+        text = _script_string(node, content) or _script_constant(
+            node, content, constants
+        )
+        if text is None or not re.fullmatch(r"[A-Za-z_][\w.]*", text.strip()):
+            return None
+        return text.strip().rsplit(".", 1)[-1]
+
+    statements = []
+    for call in _descendants(tree.root_node, "call_expression"):
+        function = _unwrap(call.child_by_field_name("function"))
+        if function is None or function.type != "member_expression":
+            continue
+        op = _text(function.child_by_field_name("property"), content)
+        if op not in (
+            "createTable",
+            "createTableIfNotExists",
+            "alterTable",
+            "table",
+            "dropTable",
+            "dropTableIfExists",
+            "renameTable",
+        ):
+            continue
+        schema = _unwrap(function.child_by_field_name("object"))
+        while (
+            schema is not None
+            and schema.type == "call_expression"
+            and _text(
+                _unwrap(schema.child_by_field_name("function")).child_by_field_name(
+                    "property"
+                )
+                or schema,
+                content,
+            )
+            == "withSchema"
+        ):
+            schema = _unwrap(
+                _unwrap(schema.child_by_field_name("function")).child_by_field_name(
+                    "object"
+                )
+            )
+        if (
+            schema is None
+            or schema.type != "member_expression"
+            or _text(schema.child_by_field_name("property"), content) != "schema"
+            or in_down(call)
+        ):
+            continue
+        arguments = call.child_by_field_name("arguments")
+        args = [
+            c
+            for c in (arguments.named_children if arguments is not None else [])
+            if c.type != "comment"
+        ]
+        table = name_of(args[0]) if args else None
+        if table is None:
+            continue
+        line = call.start_point.row + 1
+        if op in ("dropTable", "dropTableIfExists"):
+            statements.append((line, f"DROP TABLE {table};", ()))
+            continue
+        if op == "renameTable":
+            to = name_of(args[1]) if len(args) > 1 else None
+            if to:
+                statements.append((line, f"ALTER TABLE {table} RENAME TO {to};", ()))
+            continue
+        callback = _unwrap(args[1]) if len(args) > 1 else None
+        calls = (
+            column_calls(callback)
+            if callback is not None
+            and callback.type in ("arrow_function", "function_expression")
+            else None
+        )
+        if calls is None:
+            continue
+        added, changes = [], []
+        for method, margs, at in calls:
+            column = name_of(margs[0]) if margs else None
+            if method in KNEX_COLUMN_TYPES:
+                if column is None and method in ("increments", "bigIncrements"):
+                    column = "id"
+                if column is not None:
+                    added.append((at, column))
+            elif method == "timestamps":
+                added += [(at, "created_at"), (at, "updated_at")]
+            elif method == "dropTimestamps":
+                changes += [
+                    (at, f"ALTER TABLE {table} DROP COLUMN created_at;"),
+                    (at, f"ALTER TABLE {table} DROP COLUMN updated_at;"),
+                ]
+            elif method in ("dropColumn", "dropColumns"):
+                for arg in margs:
+                    dropped = name_of(arg)
+                    if dropped:
+                        changes.append(
+                            (at, f"ALTER TABLE {table} DROP COLUMN {dropped};")
+                        )
+            elif method == "renameColumn" and len(margs) > 1:
+                to = name_of(margs[1])
+                if column and to:
+                    changes.append(
+                        (at, f"ALTER TABLE {table} RENAME COLUMN {column} TO {to};")
+                    )
+        if op.startswith("create"):
+            # One column a line, each placed at the call that adds it.
+            body = list({c: (a, c) for a, c in added}.values())
+            if body:
+                statements.append(
+                    (
+                        line,
+                        f"CREATE TABLE {table} (\n"
+                        + ",\n".join(f"  {c} TEXT" for _, c in body)
+                        + "\n);",
+                        tuple(a for a, _ in body),
+                    )
+                )
+        else:
+            for at, column in added:
+                statements.append(
+                    (at, f"ALTER TABLE {table} ADD COLUMN {column} TEXT;", ())
+                )
+        statements.extend((at, text, ()) for at, text in changes)
+    return statements
+
+
+def knex_schema_ddl(file, statements):
+    """(tables, changes) of a Knex migration file's schema statements
+    (``extract_knex_schema``), read as a SQL file's and placed where the
+    code writes them, for ``replay_tables``."""
+    tables, changes = [], []
+    for line, text, column_lines in statements:
+        content = text.encode()
+        for table in extract_ddl(file, content) or ():
+            tables.append(
+                replace(
+                    table,
+                    line=line,
+                    reader="knex-schema",
+                    columns=tuple(
+                        (name, file, column_lines[at - 2])
+                        for name, _, at in table.columns
+                        if 0 <= at - 2 < len(column_lines)
+                    ),
+                )
+            )
+        dropped = extract_schema_changes(file, content) or ((), ())
+        changes += [replace(c, line=line) for c in dropped[0]]
+        changes += [
+            replace(c, line=line) for c in extract_column_changes(file, content)[0]
+        ]
+    return tables, changes
 
 # Node SQL drivers and query builders whose query methods take SQL text.
 SCRIPT_SQL_MODULES = (

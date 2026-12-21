@@ -6369,8 +6369,12 @@ class KnexTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                # The schema builder migration replays: users with the
+                # columns its migrations add; Teams, with no columns, as named.
+                ("DECLARES", "migrations/001_init.js", "bio", 4, "knex-schema-column"),
+                ("DECLARES", "migrations/001_init.js", "id", 2, "knex-schema-column"),
                 ("DECLARES", "migrations/001_init.js", "teams", 3, "knex-create-table"),
-                ("DECLARES", "migrations/001_init.js", "users", 2, "knex-create-table"),
+                ("DECLARES", "migrations/001_init.js", "users", 2, "knex-schema-table"),
                 ("READS", "src/report.js", "logins", 6, "knex-query"),
                 ("READS", "src/store.ts", "sessions", 16, "knex-query"),
                 ("READS", "src/store.ts", "teams", 8, "knex-query"),
@@ -6382,7 +6386,8 @@ class KnexTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            output.metadata.custom_metrics["knex"], {"queries": 7, "created": 2}
+            output.metadata.custom_metrics["knex"],
+            {"queries": 7, "created": 2, "columns_read": 0},
         )
 
     def test_constant_tables_and_knex_type_aliases(self):
