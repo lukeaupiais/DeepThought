@@ -3917,38 +3917,18 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reading", checked)
 
     async def test_a_file_step_reaches_from_the_declarations_it_names(self):
-        plan, names = await self.open()
-        # Naming only the file says nothing about what in it changes: the
-        # step is refused, with the file's declarations listed to name.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "modify", "aspect": "behaviour", "target": "app.py"}],
-        )
-        self.assertNotIn("held", answer)
-        refused = answer["not_added"][0]["error"]
-        self.assertIn("app.py is a file: name the declarations", refused)
-        self.assertIn("top", refused)
-        self.assertIn("use", refused)
-        # The file by the qualified name the graph's answers give it is the
-        # same file.
+        whole, names = await self.open()
+        # A file named whole is a step on the file as a whole, by its path
+        # or by the qualified name the graph's answers give it.
         repo = names["top"].split("::", 1)[0]
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[
-                {
-                    "op": "modify",
-                    "aspect": "behaviour",
-                    "target": f"{repo}::app.py::file",
-                }
-            ],
-        )
-        self.assertIn(
-            "is a file: name the declarations", answer["not_added"][0]["error"]
-        )
-        exported = await plan_loop.export_plan(self.service, plan)
-        self.assertFalse(exported["steps"], exported)
+        for target in ("app.py", f"{repo}::app.py::file"):
+            answer = await plan_loop.edit_plan(
+                self.service,
+                plan=whole,
+                steps=[{"op": "modify", "aspect": "behaviour", "target": target}],
+            )
+            self.assertNotIn("not_added", answer, answer)
+        plan, names = await self.open()
         # Naming a part holds that declaration only; the rest of the file is
         # reached through its links (top calls use, so it must change).
         answer = await plan_loop.edit_plan(

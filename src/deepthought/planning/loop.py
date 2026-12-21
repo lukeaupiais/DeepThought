@@ -1294,9 +1294,8 @@ async def _lost_checks_of(plan, session):
             if dropped:
                 said = (
                     f"takes input {serves} and {does} after {what}; {check} "
-                    f"refused it when {'; '.join(dropped[:3])}, and the "
-                    "working copy no longer does: name the step that refuses "
-                    "that here now, or why nothing should"
+                    f"refused it when {_quote_refusals(dropped)}, and the "
+                    "working copy no longer does"
                 )
             elif gone:
                 said = f"takes input {serves} and now {does} without {what}"
@@ -1304,14 +1303,14 @@ async def _lost_checks_of(plan, session):
                 said = (
                     f"takes input {serves} and {does} after {what}, the only "
                     f"check on this path; {check} refuses it when "
-                    f"{'; '.join(named[:3])}, which step {c['id']} names: if "
+                    f"{_quote_refusals(named)}, which step {c['id']} names: if "
                     "the step drops that, nothing here refuses it"
                 )
             elif refuses:
                 said = (
                     f"takes input {serves} and {does} after {what}, the only "
                     f"check on this path; {check} refuses it when "
-                    f"{'; '.join(refuses[:3])}: whatever the step drops of "
+                    f"{_quote_refusals(refuses)}: whatever the step drops of "
                     "that, nothing here refuses"
                 )
             else:
@@ -1402,6 +1401,20 @@ def _working_stamps(plan, session, step_ids):
         stamps.append([file, stat.st_mtime_ns, stat.st_size])
     return stamps
 
+
+
+def _quote_refusals(conditions, most=2, width=70):
+    """A check's refusals, short enough to read in one line: the condition
+    that refuses with the ones it sits under, cut, at most ``most``."""
+    out = []
+    for c in conditions:
+        last = str(c).strip()
+        if len(last) > width:
+            last = last[: width - 1] + "…"
+        if last not in out:
+            out.append(last)
+    text = "; ".join(out[:most])
+    return text + (f" (+{len(out) - most} more)" if len(out) > most else "")
 
 async def _refusals(plan, facts):
     """``(refuses, dropped)`` for the checks a step changes: when each
@@ -5732,9 +5745,8 @@ def _not_found(spec, reached):
     ends more than one reached file says which files it could be."""
     if _QUESTION_ID.fullmatch(str(spec).strip()):
         return (
-            f"{spec}: no question has this id now (a step since changed the "
-            "questions); checkPlan lists the current ids, or name the place "
-            "by file:line"
+            f"{spec}: not open now (answered already, or a step changed "
+            "it); name the place itself to say more about it"
         )
     path, _, line = spec.rpartition(":")
     files = sorted(
@@ -6829,7 +6841,11 @@ async def _record_said(
         before,
         _decisions(record),
         before_open,
-        f"Recorded what you said about {len(anchors) + len(boundary)} item(s).",
+        (
+            f"Recorded what you said about {len(anchors) + len(boundary)} item(s)."
+            if anchors or boundary
+            else "Nothing recorded."
+        ),
     )
     names = sorted(
         {fmt.short_name(before[a]["place"].name) or before[a]["place"].name for a in anchors}
@@ -9402,10 +9418,12 @@ async def round_text(service, plan_id, reply, whole=False):
     return f"PLAN {plan_id}\n" + "\n".join(rounds.said_once(lines))
 
 
-async def report_text(service, plan_id):
+async def report_text(service, plan_id, *, everything=False):
     """The plan as a hand-off, a screen long: the goal, one line per step,
     what is still open (no step on it, nothing said about it), and what was
-    decided, in the agent's words. The final answer is one call away."""
+    decided, in the agent's words. The final answer is one call away.
+    ``everything`` lists every line, uncut."""
+    most = None if everything else 8
     record = await _load(service, plan_id)
     await _refresh_siblings(record)
     reached, decided = _reached(record), _decisions(record)
@@ -9414,7 +9432,9 @@ async def report_text(service, plan_id):
     lines.append(f"STEPS  {len(steps)}")
     for ident, s in steps.items():
         text = rounds._step_line(s)
-        lines.append(f"  {ident}  " + (text if len(text) <= 120 else text[:119] + "…"))
+        if not everything and len(text) > 120:
+            text = text[:119] + "…"
+        lines.append(f"  {ident}  {text}")
     open_ = _open(reached, decided)
     shown = {}
     for anchor, row in sorted(
@@ -9431,10 +9451,11 @@ async def report_text(service, plan_id):
             )
             shown[key] = f"{name} ({place.file}:{place.line or ''}): {why}"
     lines += ["", f"OPEN  {len(shown)} with no step on them and nothing said"]
-    lines += [f"  {t}" for t in list(shown.values())[:8]]
-    if len(shown) > 8:
-        lines.append(f"  +{len(shown) - 8} more")
-    said = []
+    lines += [f"  {t}" for t in list(shown.values())[:most]]
+    if most and len(shown) > most:
+        lines.append(f"  +{len(shown) - most} more")
+    # One line per thing said: the places it was said about, then the words.
+    said = OrderedDict()
     for anchor, made in decided.items():
         row = reached.get(anchor)
         if not row:
@@ -9442,13 +9463,18 @@ async def report_text(service, plan_id):
         name = fmt.short_name(row["place"].name) or row["place"].name
         words = (made.get("reason") or "").strip()
         verdict = _VERDICT_WORDS.get(made.get("verdict"), made.get("verdict") or "")
-        said.append(f"{name}: {verdict}" + (f" ({words[:90]})" if words else ""))
-    said = list(dict.fromkeys(said))
+        if not everything and len(words) > 120:
+            words = words[:119] + "…"
+        said.setdefault((verdict, words), []).append(name)
     if said:
-        lines += ["", f"DECIDED  {len(said)}"]
-        lines += [f"  {t}" for t in said[:8]]
-        if len(said) > 8:
-            lines.append(f"  +{len(said) - 8} more")
+        count = sum(len(set(v)) for v in said.values())
+        lines += ["", f"DECIDED  {count} place(s)"]
+        for (verdict, words), names in list(said.items())[:most]:
+            names = list(dict.fromkeys(names))
+            head = ", ".join(names[:4]) + (f" +{len(names) - 4}" if len(names) > 4 else "")
+            lines.append(f"  {head}: {verdict}" + (f" ({words})" if words else ""))
+        if most and len(said) > most:
+            lines.append(f"  +{len(said) - most} more")
     lines += [
         "",
         (
@@ -9457,4 +9483,24 @@ async def report_text(service, plan_id):
         ),
     ]
     return "\n".join(lines)
+
+
+def parts_text(reply, parts):
+    """The parts of a report asked for by name, as plain text: the final
+    answer as written, any other part one line per entry."""
+    out = []
+    for part in parts:
+        value = reply.get(part)
+        if part == "final_answer" and isinstance(value, str):
+            out.append(value)
+            continue
+        if value in (None, "", [], {}):
+            out.append(f"{part.upper()}  nothing")
+            continue
+        if isinstance(value, dict):
+            value = [f"{k}: {v}" for k, v in value.items()]
+        if isinstance(value, str):
+            value = [value]
+        out.append(f"{part.upper()}  {len(value)}\n" + "\n".join(f"  {x}" for x in value))
+    return "\n\n".join(out)
 

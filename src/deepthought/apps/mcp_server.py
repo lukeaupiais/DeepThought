@@ -607,11 +607,10 @@ def create_server(instructions=None):
         changed since the last check, and decisions the graph now
         contradicts.
 
-        - ``report=true``: the whole plan once, for the hand-off. It names
-          its long parts with line counts; ``parts=[...]`` lists them,
-          ``full=true`` lists everything. ``parts=["final_answer"]`` is
-          the answer written from the plan; fix a wrong line in the plan,
-          not in the text.
+        - ``report=true``: the whole plan once, for the hand-off, a
+          screen long; ``full=true`` gives every line uncut.
+          ``parts=["final_answer"]`` is the answer written from the plan;
+          fix a wrong line in the plan, not in the text.
         - ``answer``: your draft answer; the reply lists what it names
           that the plan does not change and what it leaves out.
         - ``diff``: proposed .proto or OpenAPI files, checked for
@@ -636,10 +635,13 @@ def create_server(instructions=None):
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
-        if report and not (diff or answer or parts or full):
-            # The report is the hand-off: the plan as it stands, a screen.
+        if report and not (diff or answer):
+            # The report is the hand-off: the plan as it stands, a screen;
+            # parts by name, or every line, as plain text.
+            if parts:
+                return plan_loop.parts_text(reply, parts)
             return await plan_loop.report_text(
-                ctx.request_context.lifespan_context, plan
+                ctx.request_context.lifespan_context, plan, everything=full
             )
         if not (report or diff or answer or parts or full):
             # Between steps a check is one more round: the plan as it
