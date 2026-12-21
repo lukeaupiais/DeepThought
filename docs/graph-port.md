@@ -5672,7 +5672,15 @@ for a `pnpm-workspace.yaml` that lists `packages` (one holding only
 settings, as coder's root does, is no workspace, so each tsconfig project
 is indexed from its own directory), `--yarn-workspaces` only
 for a private root package, since Yarn refuses to list the workspaces of
-any other ("Workspaces can only be enabled in private projects"). It runs
+any other ("Workspaces can only be enabled in private projects"). Neither is
+passed when the root tsconfig.json compiles every file below it (no
+`files`, `include`, `references` or `extends`): that configuration is the
+project of each package without a tsconfig.json of its own, as the compiler
+takes the nearest one above a file, and packages with their own are indexed
+separately. Listed as workspaces, each package directory was a project
+with no configuration: a NestJS monorepo (apps/* with only
+`tsconfig.app.json`) got no index at all, and now gets 374 documents, as two
+other such monorepos (0 to 66, 0 to 92) do. It runs
 `yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
 installed by the engine into its cache, as is the Yarn that installs a
 Yarn 1 `yarn.lock`. Yarn 1 refuses to run in a project whose

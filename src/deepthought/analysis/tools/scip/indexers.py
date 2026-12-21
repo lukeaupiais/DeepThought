@@ -339,9 +339,17 @@ def _arguments(spec, root, output, project_name):
     if spec.name == "scip-typescript":
         argv = ["index", "--cwd", str(root), "--output", str(output)]
         argv.append("--no-progress-bar")
-        if pnpm_workspace(root):
+        # A root tsconfig.json that compiles every file below it is the
+        # project of each workspace package without a tsconfig.json of its
+        # own, as it is for the compiler (the nearest one above a file);
+        # packages with their own are indexed separately
+        # (typescript_projects). Listed as workspaces, scip-typescript would
+        # index each package directory as a project of its own and find no
+        # configuration in those without one.
+        everything = _selects_everything(root / "tsconfig.json")
+        if pnpm_workspace(root) and not everything:
             argv.append("--pnpm-workspaces")
-        elif _yarn_workspaces(root):
+        elif _yarn_workspaces(root) and not everything:
             argv.append("--yarn-workspaces")
         elif not (root / "tsconfig.json").is_file() or _selects_nothing(
             root / "tsconfig.json"

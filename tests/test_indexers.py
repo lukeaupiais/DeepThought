@@ -959,6 +959,41 @@ class IndexersTest(unittest.TestCase):
         self.assertIn("--pnpm-workspaces", argv)
         self.assertEqual(listed, "corepack pnpm@12.3.4 ls -r http://mirror.example/")
 
+    def test_a_root_tsconfig_over_every_file_is_the_workspaces_project(self):
+        # The packages have no tsconfig.json of their own: the root one,
+        # which compiles every file below it, is theirs, as for the
+        # compiler. Listed as workspaces, each package would be a project
+        # without a configuration.
+        for manifest in (
+            {"name": "mono", "private": True, "workspaces": ["apps/*"]},
+            {"name": "mono"},
+        ):
+            with self.subTest(manifest=manifest):
+                (self.root / "package.json").write_text(json.dumps(manifest))
+                if "workspaces" not in manifest:
+                    (self.root / "pnpm-workspace.yaml").write_text(
+                        "packages:\n  - apps/*\n"
+                    )
+                (self.root / "tsconfig.json").write_text(
+                    '{"compilerOptions": {"paths": {"@lib/*": ["./libs/*"]}}}'
+                )
+                (self.root / "apps" / "api").mkdir(parents=True, exist_ok=True)
+                (self.root / "apps" / "api" / "package.json").write_text(
+                    '{"name": "api"}'
+                )
+                (self.root / "apps" / "api" / "tsconfig.app.json").write_text(
+                    '{"extends": "../../tsconfig.json"}'
+                )
+                (self.root / "apps" / "api" / "main.ts").write_text(
+                    "export const a = 1;\n"
+                )
+                argv, _ = indexers._arguments(
+                    indexers.INDEXERS["scip-typescript"], self.root, self.out, "r"
+                )
+                self.assertNotIn("--yarn-workspaces", argv)
+                self.assertNotIn("--pnpm-workspaces", argv)
+                self.assertNotIn("--infer-tsconfig", argv)
+
     def test_files_outside_every_tsconfig_get_a_second_pass(self):
         (self.root / "tsconfig.json").write_text("{}")
         (self.root / "web.ts").write_text("export const a = 1;\n")
