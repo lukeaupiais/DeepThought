@@ -207,7 +207,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         await plan_loop.edit_plan(
-            self.service, plan=plan, decide=["app.py"], verdict="change"
+            self.service, plan=plan, decide=["app.py"]
         )
         exported = await plan_loop.export_plan(self.service, plan)
         repo, snapshot = exported["repo"], exported["snapshot"]
@@ -469,16 +469,19 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         check = await plan_loop.check_plan(self.service, plan)
         self.assertIn("suggested edit(s)", check["summary"], check)
         self.assertNotIn("app.py:4", json.dumps(check.get("open") or ""))
-        # A proven break is not waved off by a verdict, by its file or its
-        # own place: a compatible header or a narrower step takes it out.
-        refused = await plan_loop.edit_plan(
+        # Words on a proven break are recorded beside it; the break stays a
+        # fact of the plan: a compatible header or a narrower step takes it
+        # out.
+        said = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[use[0]["place"]],
-            verdict="not_affected",
             reason="the new parameter has a default",
         )
-        self.assertIn("not_decided", refused, refused)
+        self.assertNotIn("not_decided", said, said)
+        exported = await plan_loop.export_plan(self.service, plan)
+        answer = plan_loop.final_answer(exported)
+        self.assertIn("`use`", answer, answer)
 
     async def test_generated_code_is_regenerated_not_a_suggested_edit(self):
         # Code a generator writes changes when it is regenerated from its
@@ -1829,7 +1832,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service,
             plan=plan,
             decide=["app/api.py:34"],
-            verdict="change",
         )
         self.assertNotIn("skips the changed check", answer.get("next", ""))
 
@@ -2173,7 +2175,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/recent", asked)
         self.assertNotIn(" show", asked)
         self.assertIn("skips_check", report["green"])
-        self.assertIn("skips_check", report["done"])
         # Asked again in the next report, until answered.
         again = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertTrue(again.get("skips_check"), again)
@@ -2191,7 +2192,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                     self.service,
                     plan=plan,
                     decide=[line.split(":")[0]],
-                    verdict="change",
                     reason=f"the route checks the account first ({line.split(':')[0]})",
                 )
         self.assertEqual(traces.await_count, 0)
@@ -2617,48 +2617,20 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             for line in report["unchecked_inputs"]
             if " create: " in line
         )
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[anchor],
-            verdict="covered",
-            reason="a step reaches it",
-        )
-        self.assertIn("not_decided", refused)
-        # The step changing the check answers for itself while its code
-        # drops nothing the check refused.
+        # What the agent says is recorded in its words, never refused.
         kept = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[anchor],
-            verdict="change",
-            covered_by="e1",
             reason="the changed check still refuses long bodies",
         )
         self.assertNotIn("not_decided", kept, kept)
-        # A lost check closes only with a check the graph shows on the
-        # input's path: words alone, or a declaration that checks nothing,
-        # never close it.
-        for checked_by, why in (
-            (None, "needs checked_by"),
-            (names["save"], "is not a check"),
-        ):
-            refused = await plan_loop.edit_plan(
-                self.service,
-                plan=plan,
-                decide=[anchor],
-                verdict="not_same",
-                checked_by=checked_by,
-                reason="the new check still refuses long bodies",
-            )
-            self.assertIn(why, refused.get("not_decided", ""), refused)
+        self.assertTrue(kept["recorded"], kept)
         for line in report["unchecked_inputs"]:
             decided = await plan_loop.edit_plan(
                 self.service,
                 plan=plan,
                 decide=[line.split(" ")[0]],
-                verdict="not_same",
-                checked_by=names["require_text"],
                 reason=f"blank bodies are still refused at {line.split(' ')[0]}",
             )
             self.assertNotIn("not_decided", decided, decided)
@@ -2698,217 +2670,19 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         asked = "\n".join(report.get("unchecked_inputs") or ())
         # Still asked; named by its place, as the last report gave it whole.
         self.assertRegex(asked, r"(?m) patch(: |$)")
-        self.assertIn("unchecked_inputs", report["done"])
         anchor = next(
             line.split(" ")[0]
             for line in report["unchecked_inputs"]
             if line.split(": ")[0].endswith(" patch")
         )
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[anchor],
-            verdict="covered",
-            reason="a step changes it",
-        )
-        self.assertIn("not_decided", refused)
-        # A change answer names the step that refuses the input there now:
-        # the reason alone, or the step removing the check, is not one.
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[anchor],
-            verdict="change",
-            reason="patch checks the body length itself",
-        )
-        self.assertIn("needs covered_by", refused.get("not_decided", ""))
-        # Step ids count up in a plan: e1 removes the check, e2 changes patch.
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[anchor],
-            verdict="change",
-            reason="the removal handles it",
-            covered_by="e1",
-        )
-        self.assertIn("needs covered_by", refused.get("not_decided", ""))
-        # The check a step removes does not close it either.
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[anchor],
-            verdict="not_same",
-            checked_by=names["validate"],
-            reason="validate still runs",
-        )
-        self.assertIn(
-            "a check the plan takes away", refused.get("not_decided", ""), refused
-        )
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[anchor],
-            verdict="change",
             reason="patch checks the body length itself",
-            covered_by="e2",
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotIn(" patch: ", "\n".join(report.get("unchecked_inputs") or ()))
-
-    async def test_a_lost_check_closes_only_with_a_check_on_the_same_value(self):
-        # A route checks its title and its body, then stores both. The body
-        # check goes: the title check runs on the path but is never given
-        # the body, so it does not answer for it.
-        repo, snapshot, names = await self.write(
-            {
-                "pyproject.toml": '[project]\nname = "shop"\n',
-                "db/schema.sql": "CREATE TABLE notes (title text, body text);\n",
-                "app/api.py": "import sqlite3\n"
-                "from fastapi import FastAPI\n"
-                "\n"
-                "app = FastAPI()\n"
-                "\n"
-                "def check_body(body):\n"
-                "    if len(body) > 100:\n"
-                "        raise ValueError(body)\n"
-                "\n"
-                "def check_title(title):\n"
-                "    if not title:\n"
-                "        raise ValueError(title)\n"
-                "\n"
-                "def check_text(text):\n"
-                "    if not text.strip():\n"
-                "        raise ValueError(text)\n"
-                "\n"
-                "def save(title, body):\n"
-                '    conn = sqlite3.connect("shop.db")\n'
-                "    conn.execute(\n"
-                '        "INSERT INTO notes (title, body) VALUES (?, ?)", (title, body)\n'
-                "    )\n"
-                "\n"
-                '@app.post("/notes")\n'
-                "def create(title: str, body: str):\n"
-                "    check_title(title)\n"
-                "    check_body(body)\n"
-                "    check_text(body)\n"
-                "    save(title, body)\n",
-            },
-            contracts=True,
-            data=True,
-        )
-        opened = await plan_loop.edit_plan(
-            self.service,
-            intent="Drop the note length limit",
-            repo_url=repo,
-            snapshot_id=snapshot,
-        )
-        plan = opened["plan"]
-        self.addAsyncCleanup(
-            self.plan_nodes,
-            plan,
-            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
-        )
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "remove", "target": names["check_body"]}],
-        )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
-        line = next(x for x in report["unchecked_inputs"] if " create: " in x)
-        anchor = line.split(" ")[0]
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[anchor],
-            verdict="not_same",
-            checked_by=names["check_title"],
-            reason="the title is still checked",
-        )
-        self.assertIn(
-            "check_title is not given what the changed check was here",
-            refused.get("not_decided", ""),
-            refused,
-        )
-        decided = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[anchor],
-            verdict="not_same",
-            checked_by=names["check_text"],
-            reason="blank bodies are still refused",
-        )
-        self.assertNotIn("not_decided", decided, decided)
-
-    async def test_the_check_the_changed_check_runs_does_not_close_it(self):
-        # The changed check runs another check under its own conditions:
-        # naming that one says nothing about the input whose condition the
-        # step changes, so it does not close the question.
-        repo, snapshot, names = await self.write(
-            {
-                "pyproject.toml": '[project]\nname = "shop"\n',
-                "db/schema.sql": "CREATE TABLE notes (file text, attachment text);\n",
-                "app/api.py": "import sqlite3\n"
-                "from fastapi import FastAPI\n"
-                "\n"
-                "app = FastAPI()\n"
-                "\n"
-                "def check_id(value):\n"
-                "    if not value.isalnum():\n"
-                "        raise ValueError(value)\n"
-                "\n"
-                "def validate(file, attachment):\n"
-                "    if file:\n"
-                "        check_id(file)\n"
-                "    if attachment:\n"
-                "        check_id(attachment)\n"
-                "\n"
-                "def save(file, attachment):\n"
-                '    conn = sqlite3.connect("shop.db")\n'
-                "    conn.execute(\n"
-                '        "INSERT INTO notes (file, attachment) VALUES (?, ?)",\n'
-                "        (file, attachment),\n"
-                "    )\n"
-                "\n"
-                '@app.post("/notes")\n'
-                "def create(file: str, attachment: str):\n"
-                "    validate(file, attachment)\n"
-                "    save(file, attachment)\n",
-            },
-            contracts=True,
-            data=True,
-        )
-        opened = await plan_loop.edit_plan(
-            self.service,
-            intent="Stop checking the attachment",
-            repo_url=repo,
-            snapshot_id=snapshot,
-        )
-        plan = opened["plan"]
-        self.addAsyncCleanup(
-            self.plan_nodes,
-            plan,
-            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
-        )
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["validate"]}],
-        )
-        report = await plan_loop.check_plan(self.service, plan, report=True)
-        line = next(x for x in report["unchecked_inputs"] if " create: " in x)
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[line.split(" ")[0]],
-            verdict="not_same",
-            checked_by=names["check_id"],
-            reason="ids are still checked",
-        )
-        self.assertIn(
-            "check_id runs inside the check the step changes",
-            refused.get("not_decided", ""),
-            refused,
-        )
 
     async def test_a_wrapper_letting_a_checks_refusal_through_is_a_check(self):
         # A route runs a helper that only calls the body check: what the
@@ -3061,21 +2835,17 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             name: next(x for x in asked if f" {name}: " in x).split(" ")[0]
             for name in ("create", "update")
         }
-        refused = await plan_loop.edit_plan(
+        said = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[anchors["update"]],
-            verdict="not_same",
-            checked_by=names["signed_in"],
             reason="users still sign in",
         )
-        self.assertIn("does not run on this path", refused.get("not_decided", ""))
+        self.assertNotIn("not_decided", said, said)
         decided = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[anchors["create"]],
-            verdict="not_same",
-            checked_by=names["signed_in"],
             reason="users still sign in",
         )
         self.assertNotIn("not_decided", decided, decided)
@@ -3164,8 +2934,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service,
             plan=plan,
             decide=[first.split(" ")[0]],
-            verdict="not_same",
-            checked_by=names["Note.check"],
             reason="the check keeps refusing long bodies and bad files",
         )
         report = await plan_loop.check_plan(self.service, plan, report=True)
@@ -3192,43 +2960,11 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             line,
         )
         self.assertNotIn("len(self.body)", line)
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[line.split(" ")[0]],
-            verdict="change",
-            reason="the route still checks the body",
-        )
-        self.assertIn("not valid_file(self.file)", refused.get("not_decided", ""))
-        # A step that checks other values does not cover it: its code never
-        # reads what the dropped refusal read. One whose code does, does.
-        await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            steps=[
-                {"op": "change_behaviour", "target": names["Note.save"]},
-                {"op": "change_behaviour", "target": names["create"]},
-            ],
-        )
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=[line.split(" ")[0]],
-            verdict="change",
-            reason="saving checks the note",
-            covered_by="e2",
-        )
-        self.assertIn(
-            "does not handle what the dropped refusals read (file)",
-            refused.get("not_decided", ""),
-        )
         decided = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[line.split(" ")[0]],
-            verdict="change",
             reason="the route checks the file name",
-            covered_by="e3",
         )
         self.assertNotIn("not_decided", decided)
 
@@ -3303,8 +3039,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service,
             plan=plan,
             decide=[first.split(" ")[0]],
-            verdict="change",
-            covered_by="e1",
             reason="the check keeps refusing long bodies",
         )
         self.assertNotIn("not_decided", decided)
@@ -3420,14 +3154,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(use[0]["auto"], "suggested", exported["places"])
         # A decision can be undone with a revert: a new commit, nothing erased.
         answer = await plan_loop.edit_plan(
-            self.service, plan=plan, decide=["app.py:4"], verdict="change"
+            self.service, plan=plan, decide=["app.py:4"]
         )
         answer = await plan_loop.edit_plan(
             self.service, plan=plan, revert=answer["commit"]
         )
         self.assertNotIn("contradicted", answer)
         answer = await plan_loop.edit_plan(
-            self.service, plan=plan, decide=["app.py"], verdict="change"
+            self.service, plan=plan, decide=["app.py"]
         )
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertIn("app.py", report["plan_places"])
@@ -3479,7 +3213,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service,
             plan=plan,
             decide=["tests/test_base.py"],
-            verdict="change",
         )
         before = await plan_loop.export_plan(self.service, plan)
         # A restarted server holds nothing in memory: the plan is replayed
@@ -3515,7 +3248,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service,
             plan=plan,
             decide=["app.py"],
-            verdict="change",
         )
         step = (await plan_loop.export_plan(self.service, plan))["steps"][0]["id"]
         answer = await plan_loop.edit_plan(self.service, plan=plan, remove_step=step)
@@ -3754,7 +3486,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service,
             plan=plan,
             decide=["app.py", "base.py", "tests/test_base.py"],
-            verdict="change",
         )
         self.assertEqual(answer["open_count"], 0, answer)
         # The same code, three lines lower: decisions move with it.
@@ -3786,7 +3517,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service,
             plan=plan,
             decide=["app.py", "base.py", "tests/test_base.py"],
-            verdict="change",
         )
         record = await plan_loop._load(self.service, plan)
         repo = record["repo_url"]
@@ -3834,7 +3564,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             any(
                 s.startswith("app.py:")
-                and s.endswith("code changed since the decision (change)")
+                and s.endswith("code changed since the decision (said)")
                 for s in stale
             ),
             stale,
@@ -3883,7 +3613,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         answer = await plan_loop.edit_plan(
-            self.service, plan=plan, decide="app.py:7", verdict="change"
+            self.service, plan=plan, decide="app.py:7"
         )
         self.assertNotIn("not_found", answer)
         # use() is deleted; also() has the same text but was there already,
@@ -3933,7 +3663,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         await plan_loop.edit_plan(
-            self.service, plan=plan, decide=["app.py", "base.py"], verdict="change"
+            self.service, plan=plan, decide=["app.py", "base.py"]
         )
         before = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         record = await plan_loop._load(self.service, plan)
@@ -4439,7 +4169,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             decide=[
                 {
                     "places": [group],
-                    "verdict": "change",
                     "reason": "passes the flag on to its callers",
                 }
             ],
@@ -4448,7 +4177,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service, plan, report=True, parts=["final_answer"]
         )
         self.assertNotIn("group_questions", again)
-        self.assertIn("`use` (4): passes the flag on", again["final_answer"])
+        self.assertIn("`use`: passes the flag on", again["final_answer"])
 
     async def test_the_engine_writes_the_answer_and_the_agent_changes_the_plan(self):
         plan, names = await self.open()
@@ -4513,7 +4242,7 @@ class OneCallTests(unittest.TestCase):
                 "s1: grouped: step e1 changes what it uses, to decide: a.go:3, b.go:4",
             ],
         )
-        self.assertNotEqual(again["how"], "Answer by id.")
+        self.assertNotEqual(again.get("how"), "Answer by id.")
         # A report names the owed questions it gave before short, and gives
         # the new ones whole.
         record = {"last_report": {}, "last_lines": {"no_input": [line]}}
@@ -4753,7 +4482,6 @@ class OneCallTests(unittest.TestCase):
             {
                 "plan": "p",
                 "decide": ["a.py:3"],
-                "verdict": "change",
                 "reason": "r",
                 "steps": [{"op": "add"}],
                 "remove_step": ["e1"],
@@ -4761,7 +4489,7 @@ class OneCallTests(unittest.TestCase):
         )
         self.assertEqual(
             [sorted(k for k in c if k != "plan") for c in calls],
-            [["remove_step"], ["steps"], ["decide", "reason", "verdict"]],
+            [["remove_step"], ["steps"], ["decide", "reason"]],
         )
         self.assertEqual(len(plan_loop._one_change_each({"steps": [1]})), 1)
 
@@ -5059,9 +4787,7 @@ class OneCallTests(unittest.TestCase):
 
         calls = []
 
-        async def one(
-            service, *, plan, decide, verdict, reason, covered_by, checked_by, author
-        ):
+        async def one(service, *, plan, decide, reason, verdict, author):
             calls.append((tuple(decide), verdict, reason))
             return {
                 "plan": plan,
@@ -5069,16 +4795,14 @@ class OneCallTests(unittest.TestCase):
                 "commit": f"c{len(calls)}",
             }
 
-        def run(decide, verdict="change", reason=None):
+        def run(decide, reason=None):
             with mock.patch.object(plan_loop, "edit_plan", one):
                 return asyncio.run(
                     plan_loop._decide_each(
                         None,
                         "p",
                         decide,
-                        verdict=verdict,
                         reason=reason,
-                        covered_by=None,
                         author="agent",
                     )
                 )
@@ -5095,9 +4819,9 @@ class OneCallTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                (("a", "b"), "change", "same"),
-                (("c",), "change", "own"),
-                (("d",), "change", "call reason"),
+                (("a", "b"), "said", "same"),
+                (("c",), "said", "own"),
+                (("d",), "said", "call reason"),
             ],
         )
         self.assertEqual(answer["commits"], ["c1", "c2", "c3"])
@@ -5109,9 +4833,7 @@ class OneCallTests(unittest.TestCase):
         # One reason for several places is one decision.
         calls.clear()
         run([{"places": ["a", "b"], "reason": "same"}])
-        self.assertEqual(calls, [(("a", "b"), "change", "same")])
-        with self.assertRaises(ValueError):
-            run([{"place": "a"}], verdict="maybe")
+        self.assertEqual(calls, [(("a", "b"), "said", "same")])
 
 
 class PackageEvidenceTests(unittest.TestCase):
@@ -5631,15 +5353,10 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("doing the same work", report["optional"])
         self.assertNotIn("doing the same work", report["green"])
         anchor = same[0].split(" ", 1)[0]
-        refused = await plan_loop.edit_plan(
-            self.service, plan=plan, decide=[anchor], verdict="not_same"
-        )
-        self.assertIn("not_decided", refused, refused)
         decided = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[anchor],
-            verdict="not_same",
             reason="lists hashes, which have no pages",
         )
         self.assertEqual(decided["green"], "yes", decided)
@@ -5737,34 +5454,20 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         same = text.split("SAME JOB ELSEWHERE?")[1].split("\n\n")[0]
         self.assertIn("mark_refunded", same, text)
         self.assertNotIn("show", same, text)
-        # Covered needs a step on the same path: nothing calls both, so
-        # without a reason it is refused.
-        refused = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["refund.py:3"],
-            verdict="covered",
-            covered_by="e1",
-        )
-        self.assertIn("not_decided", refused, refused)
-        # With a reason it is the agent's "no change needed", with the
-        # graph's fact beside it.
+        # Nothing calls both: the agent's words are recorded with the
+        # graph's fact beside them.
         said = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=["refund.py:3"],
-            verdict="covered",
-            covered_by="e1",
             reason="handled",
         )
-        self.assertIn("no change needed", said["recorded"][0], said)
-        self.assertIn("no code of e1 runs on their path", said["recorded"][0], said)
+        self.assertIn("handled", said["recorded"][0], said)
         # Answered, it leaves the pile.
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=["refund.py:3"],
-            verdict="not_same",
             reason="a refund keeps its own status",
         )
         text = await plan_loop.round_text(self.service, plan, {}, whole=True)
@@ -5780,11 +5483,10 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 self.service,
                 plan=plan,
                 decide=["orders"],
-                verdict="not_same",
                 reason="the table keeps its columns",
             )
         self.assertEqual(
-            answer.get("recorded"), ["orders: no change needed (the table keeps its columns)"]
+            answer.get("recorded"), ["orders: the table keeps its columns"]
         )
         self.assertNotIn("not_found", answer, answer)
 
@@ -6150,19 +5852,16 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         group = report["will_use"][0].split(":", 1)[0]
         # A step that only reaches them does not cover them: the answer is
         # recorded as needing no change, with that fact.
-        covered = await plan_loop.edit_plan(
+        await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[group],
-            verdict="covered",
             reason="The new code shares the limit.",
         )
-        self.assertIn("no step's code runs on their path", covered["recorded"][0], covered)
         ruled = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[group],
-            verdict="not_same",
             reason="Those lists cap stored rows, not requests.",
         )
         self.assertNotIn("not_decided", ruled, ruled)
@@ -6449,7 +6148,6 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(i > order[-1] for i in handed), report["no_input"])
         # Until each is answered the change is not done, and every report
         # gives the open questions whole again.
-        self.assertTrue(report["done"].startswith("no:"), report["done"])
         again = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertEqual(len(again["no_input"]), len(report["no_input"]))
         for short, whole in zip(again["no_input"], report["no_input"]):
@@ -6462,7 +6160,6 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 self.service,
                 plan=plan,
                 decide=[group],
-                verdict="not_same",
                 reason=f"{line.split()[-1]} has no related fields to resolve.",
             )
             self.assertNotIn("not_decided", ruled, ruled)
@@ -6772,7 +6469,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         stated = [p for p in exported["places"] if p.get("kind") == "stated"]
         self.assertTrue({"outer", "page"} <= {p["name"] for p in stated}, stated)
         groups = sorted({p.get("group") for p in stated if p.get("group")})
-        # No verdict takes a place the graph reaches out of the plan.
+        # The agent's words settle the places it names.
         dismissed = await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -6780,12 +6477,11 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "places": groups
                     or [p["file"] + ":" + str(p["line"]) for p in stated],
-                    "verdict": "not_affected",
                     "reason": "callers pass their own limit",
                 }
             ],
         )
-        self.assertIn("not_decided", dismissed, dismissed)
+        self.assertNotIn("not_decided", dismissed, dismissed)
         report = await plan_loop.check_plan(self.service, plan, report=True, full=True)
         self.assertEqual(report["green"], "yes", report["green"])
         self.assertIn("page", report["final_answer"])
@@ -7048,7 +6744,6 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             decide=[
                 {
                     "places": [p["file"] + ":" + str(p["line"]) for p in stated],
-                    "verdict": "not_affected",
                     "reason": "callers pass their own limit",
                 }
             ],

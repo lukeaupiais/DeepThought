@@ -238,6 +238,12 @@ async def desired(plan, reached, decided, overlay):
             if d
             else {"step": "change", "covered": "covered"}.get(row["auto"] or "")
         )
+        if verdict == "said" and (
+            row.get("kind") in ("forced", "member")
+            or row["auto"] in ("step", "suggested")
+        ):
+            # The agent's words on code the change forces: it still changes.
+            verdict = "change"
         reason = (d or {}).get("reason") or (
             "planned" if row["auto"] == "step" else "a step covers it"
         )

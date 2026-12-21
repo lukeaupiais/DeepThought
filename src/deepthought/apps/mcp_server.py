@@ -33,51 +33,25 @@ FALLBACK_INSTRUCTIONS = (
 # Planning in rounds, as an MCP prompt.
 PLAN_IN_ROUNDS = (
     "Plan this change without editing any code: {change}\n\n"
-    "Nobody lists every place a change needs in one go. Plan in rounds:\n"
-    "1. Open the plan with editPlan(intent=..., repository_id=..., "
-    "snapshot_id=...) on the latest complete snapshot.\n"
-    "2. Add the first step at the level the change is thought about: a "
-    "service, contract, package or declaration (editPlan op and target). "
-    "Say what the code should become: add new code (with the links it "
-    "makes), remove, modify, link or unlink.\n"
-    "3. Read what the graph settled and what it asks: added names the "
-    "follow-on edits the graph put in the plan itself (places a step "
-    "provably breaks, each with the link that proves it, and the renames, "
-    "moves and signature changes the language's refactoring tool already "
-    "wrote with their call sites), and answer_now "
-    "asks at most eight questions, those keeping the plan from green "
-    "first (first), then the strongest of the rest (also). Every other "
-    "open place is counted (look_here) and listed in the answer to look "
-    "at, not asked. A place inside the "
-    "code a step targets is part of that step; held lists the declarations "
-    "a step names and those in its target that use them, with the library "
-    "names each uses. "
-    "A place that uses what changes shows that line of code (L<line>: "
-    "code) and what its body does with the calls it makes (does: the "
-    "checks it makes before going on, what it branches on, what it "
-    "returns): decide from these, and open the file only to inspect a body "
-    "they do not settle. The graph is the way to find places; the shell "
-    "is for reading code at that lowest level. "
-    "Refine the plan by its steps: add the preparations, consumers and "
-    "contracts the impact calls for. A must-change place needs a step; if "
-    "it really stays as it is, narrow the step that forces it. What a "
-    "change does not affect is the graph's to say: places leave the plan "
-    "only when its steps no longer reach them. When removing a step takes "
-    "places out of the "
-    "plan, the answer lists them: check they really stay as they are.\n"
-    "4. Repeat: each new step reaches further. checkPlan shows what is new "
-    "since the last check. Stop when every area has a step or a note and "
-    "you judge the wider impact covered.\n"
+    "Plan the way a developer thinks it through, one decision at a time:\n"
+    "1. Open the plan with editPlan(intent=..., about=[the data, types or "
+    "functions it is about]). The reply shows who writes, reads and calls "
+    "each, and the entry points above them.\n"
+    "2. Take a step where the change is thought about (editPlan op, target, "
+    "note). Each reply states what that step reaches: what must change "
+    "with it, the same job done elsewhere, questions about inputs and "
+    "stored data. It covers only that call.\n"
+    "3. Answer with more steps, or say what you decide about a line in "
+    "your own words: editPlan(decide=[{{\"places\": [name], \"reason\": "
+    "...}}]). Your words are recorded beside the graph's fact.\n"
+    "4. checkPlan shows the whole plan when you want to step back.\n"
     "{report}"
 )
-# Step 5: the engine writes the answer from the plan.
+# The last step: the engine writes the answer from the plan.
 REPORT_BY_ENGINE = (
-    '5. Call checkPlan(report=true, parts=["final_answer"]): final_answer '
-    "is the plan's answer, written from the plan (other reports name it "
-    "without its text). Give it as your final answer as it is. If a "
-    "line is wrong or a change is missing, change the plan (a step, or a "
-    "decision with its reason) and ask for the report again; do not "
-    "rewrite the text."
+    "5. checkPlan(report=true) is the plan on one screen; "
+    'checkPlan(report=true, parts=["final_answer"]) writes the answer '
+    "from it. Give that as your answer; to change a line, change the plan."
 )
 
 
@@ -525,10 +499,7 @@ def create_server(instructions=None):
         remove_step: str | list[str] | None = None,
         decide: list[str | dict] | None = None,
         steps: list[dict] | None = None,
-        verdict: Literal["change", "covered", "not_same"] | None = None,
         reason: str | None = None,
-        covered_by: str | None = None,
-        checked_by: str | None = None,
         revert: str | None = None,
         document: dict | None = None,
         about: list[str] | None = None,
@@ -609,10 +580,7 @@ def create_server(instructions=None):
                 steps=step,
                 remove_step=remove_step,
                 decide=decide,
-                verdict=verdict,
                 reason=reason,
-                covered_by=covered_by,
-                checked_by=checked_by,
                 revert=revert,
                 document=document,
                 about=about,

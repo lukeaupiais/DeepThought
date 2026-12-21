@@ -58,7 +58,6 @@ from ..analysis.tools.tree_sitter import result_use as result_use_mod
 from ..analysis.tools.tree_sitter import syntax as syntax_mod
 from ..analysis.tools.tree_sitter.result_use import result_use, value_flow
 
-VERDICTS = ("change", "covered", "not_same", "said")
 # The most places outside the plan (tests left out) that may already use a
 # piece new code will use for those places to be asked about (optional, not
 # needed for green): one answer per piece (its group), change them, reuse it, or rule it out.
@@ -1352,20 +1351,6 @@ def _words(text):
     return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text or ""))
 
 
-def _dropped_values(row):
-    """What the refusals a working copy dropped at a place read that the
-    refusals it kept do not: the identifiers only they name, as operands
-    (a name called, ``f(...)``, is how a condition reads, not what)."""
-    dropped = row.get("dropped") or ()
-    kept = [t for t in row.get("refuses") or () if t not in dropped]
-    words = set()
-    for t in dropped:
-        words |= _operands(t)
-    for t in kept:
-        words -= _words(t)
-    return words - _NO_VALUE
-
-
 def _operands(condition):
     """The identifiers a condition reads: a name it calls (``f(...)``) is
     how it reads, not what."""
@@ -1386,32 +1371,6 @@ def _named_refusals(step, refuses):
     reads = [_operands(t) for t in refuses]
     common = set.intersection(*reads) if len(reads) > 1 else set()
     return [t for t, r in zip(refuses, reads) if (r - common) & said]
-
-
-async def _step_text(plan, step):
-    """A step's own words and, where the server has the working copy, the
-    code of the declaration it targets there."""
-    words = json.dumps(
-        {k: v for k, v in step.items() if k not in ("id", "op")}, sort_keys=True
-    )
-    workspace = getattr(plan["service"], "workspace", None)
-    target = str(step.get("target") or "")
-    if not workspace or not target:
-        return words
-    if "::" in target:
-        parts = target.split("::")
-        file, name = parts[1], (parts[2] if len(parts) > 2 else "")
-    else:
-        file, _, name = target.partition(":")
-    name = step.get("name") or name
-    try:
-        text = await asyncio.to_thread(
-            (Path(workspace) / file).read_text, errors="replace"
-        )
-    except (OSError, ValueError):
-        return words
-    code = result_use_mod.declaration_text(file, text, name) if name else None
-    return words + "\n" + (code or "")
 
 
 def _working_stamps(plan, session, step_ids):
@@ -4063,12 +4022,9 @@ def _answer_now(reached, decided):
     if look:
         out["look_here"] = look
     how = (
-        "Answer each by its id (or file:line) in one editPlan call: "
-        'decide=[{"places": [id], "verdict": "change" or "not_same", '
-        '"reason": why}, ...], or a step where code there changes.'
+        "A step where code there changes, or what you decide in your own "
+        'words: decide=[{"places": [name], "reason": ...}].'
     )
-    if first:
-        how = "The plan is not green while the first are open. " + how
     if also:
         how += " The others (also) do not keep the plan from green: answer them where you can tell."
     if len(blocking) > len(first):
@@ -4570,8 +4526,7 @@ def _count_names(lines):
 
 def _answer_decisions(reached, decided, text):
     """What a draft answer says about the places the plan reached:
-    ``[{"places": [anchor, ...], "reason": lines, "verdict": "change"},
-    ...]``. A place counts when a line names its file and its name; its
+    ``[{"places": [anchor, ...], "reason": lines}, ...]``. A place counts when a line names its file and its name; its
     reason is every line that names it, whole, so the plan keeps the
     answer's own words about it (the final answer is written from the
     plan). Test code is left out, and so is a place whose decision already
@@ -4604,12 +4559,11 @@ def _answer_decisions(reached, decided, text):
     for anchor, said in lines.items():
         reason = " ".join(said)
         d = decided.get(anchor) or {}
-        if d.get("verdict") == "change" and (d.get("reason") or "") == reason:
+        if (d.get("reason") or "") == reason:
             continue
         items.setdefault(reason, []).append(anchor)
     return [
-        {"places": sorted(v), "reason": k, "verdict": "change"}
-        for k, v in items.items()
+        {"places": sorted(v), "reason": k} for k, v in items.items()
     ]
 
 
@@ -5681,29 +5635,33 @@ def _decided_section(record):
     reason, once."""
     seen, lines = [], []
     for name, made in rounds.boundary_decisions(record).items():
-        if made.get("verdict") != "change" or any(m is made for m in seen):
+        if made.get("verdict") not in ("change", "said") or any(
+            m is made for m in seen
+        ):
             continue
         seen.append(made)
         what = ", ".join(made.get("lines") or made.get("names") or [name])
         lines.append(f"- {what}: {made.get('reason') or 'changes'}")
+    # What the agent said about places the plan reaches, in its words.
+    reached = _reached(record) if "session_id" in record else {}
+    words = {}
+    for anchor, made in _decisions(record).items():
+        row = reached.get(anchor)
+        if made.get("verdict") != "said" or not row or not made.get("reason"):
+            continue
+        name = fmt.short_name(row["place"].name) or row["place"].name
+        words.setdefault(made["reason"], []).append(f"`{name}`")
+    for reason, names in words.items():
+        names = list(dict.fromkeys(names))
+        lines.append(
+            "- "
+            + ", ".join(names[:4])
+            + (f" +{len(names) - 4}" if len(names) > 4 else "")
+            + f": {reason}"
+        )
     if not lines:
         return ""
     return "\n## Decided\n" + "\n".join(lines) + "\n"
-
-
-def _recorded_line(names, verdict, covered_by, reason):
-    """A RECORDED line: the names a decision answered and how."""
-    return (
-        ", ".join(names[:4])
-        + (f" +{len(names) - 4}" if len(names) > 4 else "")
-        + f": {_VERDICT_WORDS.get(verdict, verdict)}"
-        + (
-            f" by {covered_by}"
-            if covered_by and verdict in ("covered", "no change needed")
-            else ""
-        )
-        + (f" ({reason[:80]})" if reason else "")
-    )
 
 
 async def _tables_kept_out(record):
@@ -5825,11 +5783,8 @@ def _next(open_rows, contradicted, unchecked=None):
         return (
             f"{len(unchecked)} place(s) take outside input to a check a step "
             "removes or changes, with no other check on the way (listed in "
-            "unchecked_inputs). For each, one answer: keep a check there (a "
-            f'step, then editPlan decide=["{first}"], verdict="change", '
-            "covered_by=that step, reason=...), or name the check that still "
-            'runs on its path (verdict="not_same", checked_by=that check, '
-            "reason=...)."
+            "unchecked_inputs, the first at "
+            f"{first}): a step that keeps a check there, or what you decide."
         )
     missing = _no_input(rows)
     if missing:
@@ -5837,10 +5792,8 @@ def _next(open_rows, contradicted, unchecked=None):
         return (
             f"{len(missing)} caller(s) of code whose new behaviour depends on "
             "an input pass no such input, so they keep the old behaviour "
-            "(listed in no_input). For each, one answer: make it pass the "
-            f'input (a step, or editPlan decide=["{first}"], verdict="change", '
-            "reason=...), or say why the old behaviour is right there "
-            '(verdict="not_same", reason=...).'
+            f"(listed in no_input, the first at {first}): a step that passes "
+            "it, or what you decide."
         )
     skipped = _skips_check(rows)
     if skipped:
@@ -5848,10 +5801,8 @@ def _next(open_rows, contradicted, unchecked=None):
         return (
             f"{len(skipped)} place(s) take the key of rows pointing at the "
             "rows a changed check guards from outside and read those rows "
-            "without the check (listed in skips_check). For each, one answer: "
-            f'add the check there (a step, or editPlan decide=["{first}"], '
-            'verdict="change", reason=...), or say why those rows need none '
-            '(verdict="not_same", reason=...).'
+            f"without the check (listed in skips_check, the first at {first}): "
+            "a step that adds the check, or what you decide."
         )
     # Questions above keep the plan from green; the rest are asked to
     # judge, a few at a time (``_answer_now``), and the places beyond them
@@ -6777,128 +6728,6 @@ _SAME_REASON = 3
 _DECIDE_LISTS = ("not_found",)
 
 
-async def _lost_check_evidence(record, places, before, checked_by, found):
-    """Why ``not_same`` cannot close ``places`` (inputs that reached a check
-    a step removes or changes), or None. It closes only with ``checked_by``:
-    a declaration the graph proves is a check, not one a step takes away
-    (removes, moves or replaces), running on each place's path
-    (``br.check_on_path``). A check a step only changes counts: what its
-    working copy drops of it reopens the place (``_reopened``). ``found``
-    gets ``{place: why}``."""
-    if not checked_by:
-        return (
-            "not_same on "
-            + ", ".join(places[:5])
-            + " needs checked_by: the declaration that still checks this "
-            "input on its way (a call, decorator or middleware the graph "
-            "shows). A reason alone does not close a lost check: keep a check "
-            'there with a step (verdict="change", covered_by=that step), or '
-            "name the check that still runs"
-        )
-    session = ps._session(record["service"], record["session_id"])
-    lost = sorted(
-        {
-            ident
-            for c in _changes(record)
-            if c.get("op") in _TAKES_AWAY
-            for ident in (session["edits"].get(c["id"]) or {}).get("checked_before")
-            or ()
-        }
-    )
-    missing = []
-    for a in places:
-        place = before[a]["place"]
-        ok, why, facts = await br.check_on_path(
-            record["service"],
-            checked_by,
-            place.file,
-            place.line,
-            record["repo_url"],
-            snapshot_id=record["snapshot_id"],
-            lost=lost,
-        )
-        weakened = {
-            ident
-            for c in _changes(record)
-            if c["id"] in (before[a].get("weakened_by") or ())
-            for ident in (session["edits"].get(c["id"]) or {}).get("checked_before")
-            or ()
-        }
-        if ok and facts["called"] and facts["entry"] and weakened:
-            # A check called on the path must be handed what the lost one
-            # was: every value the entry gave it, not other input.
-            unchecked = await _values_left(
-                record, facts["entry"], sorted(weakened), facts["ids"]
-            )
-            if unchecked:
-                ok = False
-                why = (
-                    f"{_short_name(checked_by)} is not given what the changed "
-                    "check was "
-                    f"here ({'; '.join(unchecked[:3])})"
-                )
-        inside = _called_in(checked_by, before[a])
-        if ok and not inside and weakened:
-            ran = await _read(
-                record["service"],
-                _RUNS_CHECK,
-                ids=sorted(weakened),
-                q=str(checked_by),
-                n=_short_name(checked_by).rsplit(".", 1)[-1],
-            )
-            if ran and ran[0]["n"]:
-                inside = list(
-                    before[a].get("dropped") or before[a].get("refuses") or ()
-                ) or [""]
-        if ok and inside:
-            # The check named is what the changed check itself runs, under
-            # its own conditions: naming it says nothing about what still
-            # refuses the input once the step changes those conditions.
-            ok = False
-            quoted = "; ".join(c for c in inside[:2] if c)
-            why = (
-                f"{_short_name(checked_by)} runs inside the check the step "
-                "changes, only where that check's conditions let it"
-                + (f": {quoted}" if quoted else "")
-            )
-        why = why.replace(checked_by, _short_name(checked_by))
-        if ok:
-            found[a] = why
-        else:
-            missing.append(f"{a}: {why}")
-    if missing:
-        found.clear()
-        return (
-            "checked_by does not close "
-            + "; ".join(missing[:5])
-            + ". Name a check the graph shows on that path, or keep a check "
-            'there with a step (verdict="change", covered_by=that step)'
-        )
-    return None
-
-
-_RUNS_CHECK = (
-    "MATCH (c)-[:CALLS]->(x) WHERE elementId(c) IN $ids "
-    "AND (x.qualified_name = $q OR x.name = $n) RETURN count(x) AS n"
-)
-
-
-def _called_in(check, row):
-    """The conditions of the changed check on ``row``'s path that call
-    ``check`` themselves: those its working copy drops when it drops any,
-    else every condition it refuses on."""
-    name = re.escape(_short_name(check).rsplit(".", 1)[-1])
-    conditions = row.get("dropped") or row.get("refuses") or ()
-    return [c for c in conditions if re.search(rf"\b{name}\s*\(", str(c))]
-
-
-def _short_name(name):
-    """A declaration's own name from its qualified name
-    (``repo::file::name::hash``), or the name as given."""
-    parts = str(name).split("::")
-    return parts[2] if len(parts) > 2 else str(name)
-
-
 _CALL_POSITIONS = (
     "UNWIND $ids AS id MATCH (x) WHERE elementId(x) = id "
     "MATCH (d)-[k:CALLS]->(x) WHERE d.repo_url = $repo_url "
@@ -6946,32 +6775,17 @@ async def _input_values(plan, ids, entry):
     return out
 
 
-async def _values_left(plan, entry, lost, named):
-    """The values the entry hands the checks ``lost`` that the checks
-    ``named`` are not handed, by name: a value counts as handed when the
-    named check gets the same parameter of the entry, whole or by a field
-    the lost check got."""
-    lost_values = await _input_values(plan, lost, entry)
-    if not lost_values:
-        return []
-    named_values = list((await _input_values(plan, named, entry)).values())
-    left = []
-    for params, fields in lost_values.values():
-        if any(
-            params & p and (not f or (fields and set(fields) & set(f)))
-            for p, f in named_values
-        ):
-            continue
-        left.append(
-            ", ".join(sorted(fields.values()))
-            if fields
-            else "parameter " + ", ".join(str(p) for p in sorted(params, key=str))
-        )
-    return list(dict.fromkeys(left))
-
-
 async def _record_said(
-    record, before, before_open, anchors, boundary, lines, unknown, words, author
+    record,
+    before,
+    before_open,
+    anchors,
+    boundary,
+    lines,
+    unknown,
+    words,
+    author,
+    verdict="said",
 ):
     """Record what the agent said about places and lines it was shown, in
     its words, and answer with what the plan reaches now."""
@@ -6982,7 +6796,7 @@ async def _record_said(
                 "kind": "decide_boundary",
                 "names": boundary,
                 **({"lines": lines} if lines else {}),
-                "verdict": "said",
+                "verdict": verdict,
                 "reason": words,
                 "step": None,
             },
@@ -6998,7 +6812,7 @@ async def _record_said(
                 "places": anchors,
                 "names": {a: before[a]["place"].name for a in anchors},
                 "code": await _prints(record, {a: before[a] for a in anchors}),
-                "verdict": "said",
+                "verdict": verdict,
                 "reason": words,
                 "step": None,
                 "dropped": {
@@ -7039,16 +6853,11 @@ async def _record_said(
     return json.loads(json.dumps(out, default=str))
 
 
-async def _decide_each(
-    service, plan, decide, *, verdict, reason, covered_by, author, checked_by=None
-):
-    """Several decisions in one call, each place with its own verdict, reason
-    and covering step (``{"place", "verdict", "reason", "covered_by",
-    "checked_by"}``; a
-    plain string takes the call's own; ``{"places": [...], ...}`` gives
-    several places one verdict). Places sharing a verdict, reason and step
-    are one decision, recorded as one commit. The answer is the last
-    decision's, with what each said."""
+async def _decide_each(service, plan, decide, *, reason, author):
+    """Several decisions in one call, each with the agent's own words
+    (``{"places": [...], "reason": ...}``; a plain string takes the call's
+    own words). Places sharing words are one decision, recorded as one
+    commit. The answer is the last decision's, with what each said."""
     groups, repeated = {}, {}
     for item in decide:
         one = item if isinstance(item, dict) else {"place": item}
@@ -7061,17 +6870,15 @@ async def _decide_each(
             places.insert(0, place)
         if not places:
             raise ValueError(f"a decision names its place: {item!r}")
+        # Only the engine marks a decision as a change (a draft answer
+        # naming the place as changing); the agent's own are its words.
         key = (
-            one.get("verdict") or verdict or "said",
-            (one.get("reason") or reason or "").strip(),
-            one.get("covered_by") or covered_by,
-            one.get("checked_by") or checked_by,
+            (one.get("reason") or one.get("says") or reason or "").strip(),
+            "change" if author == "answer" else "said",
         )
-        if key[0] not in VERDICTS + ("not_affected",):
-            raise ValueError(f"{places[0]}: verdict is one of {', '.join(VERDICTS)}")
         groups.setdefault(key, []).extend(str(p) for p in places)
-        if several is None and one.get("reason"):
-            repeated[key[1]] = repeated.get(key[1], 0) + 1
+        if several is None and key[0]:
+            repeated[key] = repeated.get(key, 0) + 1
     answers = []
     # Decisions do not move what the plan reaches: the groups share one
     # reading of it, and the plan's layer and documents are written once,
@@ -7080,19 +6887,15 @@ async def _decide_each(
     record = await _load(service, plan) if service is not None else {}
     batch = record["_decide_batch"] = {}
     try:
-        for n, ((one_verdict, one_reason, one_step, one_check), places) in enumerate(
-            groups.items()
-        ):
+        for n, ((one_reason, one_verdict), places) in enumerate(groups.items()):
             batch["last"] = n == len(groups) - 1
             answers.append(
                 await edit_plan(
                     service,
                     plan=plan,
                     decide=places,
-                    verdict=one_verdict,
                     reason=one_reason or None,
-                    covered_by=one_step,
-                    checked_by=one_check,
+                    verdict=one_verdict,
                     author=author,
                 )
             )
@@ -7170,10 +6973,8 @@ async def _edit_plan(
     steps=None,
     remove_step=None,
     decide=None,
-    verdict=None,
     reason=None,
-    covered_by=None,
-    checked_by=None,
+    verdict=None,
     revert=None,
     document=None,
     about=None,
@@ -7181,7 +6982,8 @@ async def _edit_plan(
 ):
     """One recorded change to a plan. Exactly one of: ``intent`` with no
     ``plan`` (open a plan), ``step`` / ``steps`` (add), ``remove_step``,
-    ``decide`` with ``verdict`` (and ``reason``), ``revert`` (a commit id)."""
+    ``decide`` (with the agent's words in ``reason``), ``revert`` (a commit
+    id)."""
     kinds = [
         k
         for k, v in (
@@ -7200,14 +7002,7 @@ async def _edit_plan(
     if plan is not None and kinds == ["decide"] and not isinstance(decide, str):
         if any(isinstance(d, dict) for d in decide):
             return await _decide_each(
-                service,
-                plan,
-                decide,
-                verdict=verdict,
-                reason=reason,
-                covered_by=covered_by,
-                checked_by=checked_by,
-                author=author,
+                service, plan, decide, reason=reason, author=author
             )
     if plan is None:
         if not (intent and repo_url and snapshot_id):
@@ -7524,26 +7319,6 @@ async def _edit_plan(
         # A refused step is not in the plan: the places the standing steps
         # reach are decided now; whatever the refused step reaches once it
         # stands is asked then.
-        if verdict == "not_affected":
-            # What the change does not affect is the graph's to say: a place
-            # leaves the plan only when the plan's design no longer reaches
-            # it, never on the agent's word.
-            _tried(record, "refused_dismissals")
-            return {
-                "plan": plan,
-                "not_decided": (
-                    "not_affected is not a verdict: the graph decides what a "
-                    "change reaches. To take places out, change the design "
-                    "(name only the parts that change, give new parameters a "
-                    "default, add new code beside the old instead of changing "
-                    "it, or remove the step) and the graph re-derives what it "
-                    "reaches. Places that use a changed result stay listed to "
-                    "check."
-                ),
-            }
-        verdict = verdict or "said"
-        if verdict not in VERDICTS:
-            raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
         specs = [decide] if isinstance(decide, str) else list(decide)
         anchors, unknown = [], []
         # A name a DECIDE line prints is about that line, even where a
@@ -7618,275 +7393,13 @@ async def _edit_plan(
                 if hit:
                     unknown.remove(route)
                     anchors.extend(a for a in hit if a not in anchors)
-        if verdict == "said":
-            # The agent's own words about what it was shown: recorded next
-            # to the graph's fact, whatever they say. The graph's facts
-            # stay in the replies; they never refuse the agent's call.
-            return await _record_said(
-                record, before, before_open, anchors, boundary, lines,
-                unknown, reason or "", author,
-            )
-        # A name a DECIDE line is about (stored data, a served contract, a
-        # stored type) is answered by that name: the line asks about it,
-        # not about a place the steps reach.
-        if boundary and not (reason or "").strip():
-            return {
-                "plan": plan,
-                "not_decided": f"{', '.join(boundary)}: a decision needs a reason",
-            }
-        if boundary:
-            await _commit(
-                record,
-                {
-                    "kind": "decide_boundary",
-                    "names": boundary,
-                    **({"lines": lines} if lines else {}),
-                    "verdict": verdict,
-                    "reason": reason or "",
-                    "step": covered_by,
-                },
-                f"{verdict}: {', '.join(boundary)}" + (f" ({reason})" if reason else ""),
-                author,
-            )
-            if not anchors:
-                out = _answer(
-                    record,
-                    before,
-                    _decisions(record),
-                    before_open,
-                    f"{', '.join(boundary)} decided {verdict.replace('_', ' ')}.",
-                )
-                out["recorded"] = [_recorded_line(boundary, verdict, covered_by, reason)]
-                if unknown:
-                    out["not_found"] = [_not_found(str(u), before) for u in unknown]
-                return out
-        asked = [
-            a
-            for a in anchors
-            if before[a]["kind"] == "sibling" or before[a].get("asked")
-        ]
-        if asked and verdict == "covered" and covered_by:
-            # A place doing the same job is covered by a step when the
-            # graph shows the step's code runs on the same path first: one
-            # caller (a handler, a dependency) reaches both. Text alone
-            # never covers it.
-            proven = await _same_path(record, covered_by, [before[a] for a in asked])
-            asked = [a for a in asked if a not in proven]
-        said_fine, shown_by = False, None
-        if asked and verdict == "covered" and (reason or "").strip():
-            # No step's code runs on these places' path, so no step handles
-            # them; the agent's reason says they need no change of their
-            # own, which is the answer to the question they were asked.
-            verdict, said_fine = "not_same", True
-            # The step named does not handle them: the answer is the
-            # agent's, not a step's (so the graph has nothing to contradict).
-            shown_by, covered_by = covered_by, None
-        elif asked and verdict == "covered":
-            return {
-                "plan": plan,
-                "not_decided": (
-                    "no step's code runs on the same path as "
-                    + ", ".join(asked[:5])
-                    + ": add a step there, or say why it needs no change "
-                    "(a reason)"
-                ),
-            }
-        weakened = [a for a in anchors if before[a].get("weakened_by")]
-        if weakened and verdict == "change":
-            # Input that a changed check refused is kept out only by code
-            # that refuses it: a check on other values, or the step that
-            # weakens the check, does not. The answer names the step that
-            # refuses it on this path now.
-            # The step changing the check answers for itself while it keeps
-            # what the check refused: until its working copy drops a
-            # refusal there (which reopens the place), it is no weakening.
-            steps = _steps(record)
-            stale = [
-                a
-                for a in weakened
-                if covered_by not in steps
-                or (
-                    covered_by in before[a]["weakened_by"]
-                    and (
-                        before[a].get("dropped")
-                        or steps[covered_by].get("op") in _TAKES_AWAY
-                    )
-                )
-            ]
-            if stale:
-                lost = list(
-                    dict.fromkeys(
-                        t for a in stale for t in before[a].get("dropped") or ()
-                    )
-                )
-                return {
-                    "plan": plan,
-                    "not_decided": (
-                        "change on "
-                        + ", ".join(stale[:5])
-                        + " needs covered_by naming the step that refuses here "
-                        "what the changed check refused"
-                        + (": " + "; ".join(lost[:3]) if lost else "")
-                        + " (not the step that changes the check, and not a "
-                        "check on other values). Add that step, or name the "
-                        "check that still refuses it on this path "
-                        '(verdict="not_same", checked_by=that check, '
-                        "reason=...)"
-                    ),
-                }
-            # The step named must handle what the dropped refusals read: a
-            # step checking other values leaves that input through.
-            text = await _step_text(record, steps[covered_by])
-            missed = {}
-            for a in weakened:
-                words = _dropped_values(before[a])
-                if words and not words & _words(text):
-                    missed[a] = sorted(words)
-            if missed:
-                named = sorted({w for ws in missed.values() for w in ws})
-                return {
-                    "plan": plan,
-                    "not_decided": (
-                        f"change on {', '.join(list(missed)[:5])}: step "
-                        f"{covered_by} does not handle what the dropped "
-                        f"refusals read ({', '.join(named[:5])}): neither its "
-                        "words nor its code in the working copy name it. Name "
-                        "the step that refuses, strips or converts that "
-                        'here, or say why nothing should (verdict="not_same", '
-                        "reason=...)"
-                    ),
-                }
-        lost_inputs = [
-            a
-            for a in anchors
-            if before[a].get("unchecked") or before[a].get("asked") == "child"
-        ]
-        evidence = {}
-        if lost_inputs and verdict == "not_same":
-            # Outside input that reached a check the plan removes or changes
-            # is kept out only by another check the graph sees on its path:
-            # words alone never close it.
-            refused = await _lost_check_evidence(
-                record, lost_inputs, before, checked_by, evidence
-            )
-            if refused:
-                _tried(record, "refused_unchecked")
-                return {"plan": plan, "not_decided": refused}
-        as_covered = False
-        if verdict == "not_same":
-            # Only a place no link ties to the change (one doing the same
-            # work) can be ruled out on the agent's word, and only with why.
-            linked = [
-                a
-                for a in anchors
-                if before[a]["kind"] != "sibling" and not before[a].get("asked")
-            ]
-            # A place the change reaches but that needs no edit of its own,
-            # in the agent's words, is covered: the change takes care of
-            # it. Only a place the change provably breaks cannot be.
-            if (
-                linked
-                and (reason or "").strip()
-                and not any(before[a]["kind"] in _MUST for a in linked)
-            ):
-                verdict, linked, as_covered = "covered", [], True
-            if linked or not (reason or "").strip():
-                return {
-                    "plan": plan,
-                    "not_decided": (
-                        "not_same is for places doing the same work as the "
-                        "change (listed as 'same change here?') or already "
-                        "using a piece the new code will use, with a reason "
-                        "saying why the change does not belong there"
-                        + (
-                            ": " + ", ".join(linked[:5]) + " are reached by "
-                            "the change itself. A reached place that needs no "
-                            "edit of its own is covered: verdict covered, "
-                            "covered_by the step it relies on, and why"
-                            if linked
-                            else ""
-                        )
-                    ),
-                }
-        commit = None
-        on_path = set()
-        if anchors and verdict == "covered" and covered_by:
-            # A place whose code runs the covering step's code (or shares a
-            # caller with it) is reached by that step, whichever step's
-            # statement listed it.
-            off = [
-                before[a]
-                for a in anchors
-                if covered_by not in (before[a].get("steps") or ())
-            ]
-            if off:
-                on_path = await _same_path(record, covered_by, off)
-        if anchors:
-            code = await _prints(record, {a: before[a] for a in anchors})
-            commit = await _commit(
-                record,
-                {
-                    "kind": "decide",
-                    "places": anchors,
-                    "names": {a: before[a]["place"].name for a in anchors},
-                    "code": code,
-                    "verdict": verdict,
-                    "reason": reason or "",
-                    "step": covered_by,
-                    # The agent said these need no change of their own.
-                    **({"no_change": True} if as_covered else {}),
-                    **({"on_path": sorted(on_path)} if on_path else {}),
-                    # The check the graph found on each answered input's
-                    # path (``_lost_check_evidence``).
-                    **({"checked_by": evidence} if evidence else {}),
-                    # What the working copy had dropped of a changed check
-                    # when each place was answered (``_reopened``).
-                    "dropped": {
-                        a: list(before[a].get("dropped") or ())
-                        for a in anchors
-                        if before[a].get("weakened_by")
-                    },
-                },
-                f"{verdict}: {len(anchors)} place(s)"
-                + (f" ({reason})" if reason else ""),
-                author,
-            )
-        decided = _decisions(record)
-        reached = before
-        out = _answer(
-            record,
-            reached,
-            decided,
-            before_open,
-            f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
+        # The agent's own words about what it was shown: recorded next to
+        # the graph's fact, whatever they say. The graph's facts stay in
+        # the replies; they never refuse the agent's call.
+        return await _record_said(
+            record, before, before_open, anchors, boundary, lines,
+            unknown, reason or "", author, verdict or "said",
         )
-        if anchors:
-            names = sorted(
-                {fmt.short_name(before[a]["place"].name) or before[a]["place"].name for a in anchors}
-            )
-            out["recorded"] = [
-                _recorded_line(
-                    names,
-                    "no change needed" if as_covered or said_fine else verdict,
-                    None if said_fine else covered_by,
-                    reason,
-                )
-            ]
-            if said_fine:
-                out["recorded"][0] += (
-                    f"; no code of {shown_by} runs on their path"
-                    if shown_by
-                    else "; no step's code runs on their path"
-                )
-            rest = [b for b in boundary if b not in names]
-            if rest:
-                out["recorded"].append(
-                    _recorded_line(
-                        rest, "not_same" if as_covered else verdict, covered_by, reason
-                    )
-                )
-        if unknown:
-            out["not_found"] = [_not_found(str(u), before) for u in unknown]
     elif kinds == ["document"]:
         known = docs_.documents(record)
         doc = docs_.normal(document, known)
@@ -8183,15 +7696,7 @@ async def _check_plan(
             )
         recorded = _answer_decisions(reached, decided, answer)
         if recorded:
-            await _decide_each(
-                service,
-                plan,
-                recorded,
-                verdict="change",
-                reason=None,
-                covered_by=None,
-                author="answer",
-            )
+            await _decide_each(service, plan, recorded, reason=None, author="answer")
             record = await _load(service, plan, branch)
             reached = _reached(record)
             decided = _decisions(record)
@@ -8255,18 +7760,6 @@ async def _check_plan(
                 + "; ".join(optional)
                 + ". Answer those that matter; leave the rest."
             )
-        if missing:
-            # The change is not done while the plan owes answers: said in
-            # every report, with what is owed, so the work is not handed
-            # back as finished with questions open.
-            out["done"] = (
-                "no: the change is not finished while the plan is not green ("
-                + "; ".join(missing)
-                + "). Answer each open question (a step, verdict change, or "
-                "not_same with why) before you reply that you are done; a "
-                "reply that ends with questions open must list each one as "
-                "not done."
-            )
         same = sorted(
             (r for r in open_rows if r["kind"] == "sibling"),
             key=lambda r: (r["place"].file or "", r["place"].line or 0),
@@ -8276,13 +7769,8 @@ async def _check_plan(
             out["same_work"] = [_evidence(r) for r in same]
             out["same_work_read"] = (
                 "Code in other files doing the same work as the planned code, "
-                "with what it shares; no link from the change reaches it. For "
-                "each, either the same change belongs there (add a step, or "
-                'editPlan decide=["file:line"], verdict="change"), or it does '
-                'not: editPlan decide=["file:line"], verdict="not_same", '
-                "reason=why it differs. Ruling one out is a normal answer: do "
-                "not change code only to clear this list, and do not wait on "
-                "it to write the code."
+                "with what it shares; no link from the change reaches it. "
+                "A step, or what you decide in your own words."
             )
         skipped = _skips_check(open_rows)
         if skipped:
@@ -8295,10 +7783,8 @@ async def _check_plan(
                 "message gives the key of rows pointing at the rows the "
                 "changed check guards, and code reads those rows by it "
                 "without the check: the caller reaches the guarded data "
-                "without the guarded row ever being loaded. Answer each by its "
-                "id: it needs the check (a step, or verdict change), or it "
-                'does not (verdict="not_same", checked_by=the check that '
-                "still guards those rows on its path, reason=...)."
+                "without the guarded row ever being loaded. "
+                "A step, or what you decide in your own words."
             )
         unchecked = _unchecked(reached, decided)
         if unchecked:
@@ -8308,15 +7794,8 @@ async def _check_plan(
                 "Places where a request, a call from another service or a "
                 "message comes in and hands its values to a check a step "
                 "removes or changes, with no other check on the way: what the "
-                "check refused there is accepted after the change. Answer each "
-                "by its file:line, even where a step changes it: it gets a "
-                'check of its own (verdict="change", covered_by=the step '
-                "refusing what the changed check refused, reason=the check), or "
-                'another check still runs on its path (verdict="not_same", '
-                "checked_by=that check, reason=...): the graph must show it "
-                "is a check, that it runs there and that no step removes or "
-                "changes it. A reason alone, or a step reaching or changing "
-                "the place, is not an answer."
+                "check refused there is accepted after the change. "
+                "A step, or what you decide in your own words."
             )
         missing = _no_input(open_rows)
         if missing:
@@ -8325,9 +7804,8 @@ async def _check_plan(
             out["no_input_read"] = (
                 "Callers of code whose new behaviour depends on an input "
                 "(a new parameter, or a new member of what it takes) that do "
-                "not pass it: they keep the old behaviour. Answer each by its "
-                "id: it changes to pass the input (a step, or verdict change), "
-                "or the old behaviour is right there (not_same, with why)."
+                "not pass it: they keep the old behaviour. "
+                "A step, or what you decide in your own words."
             )
         will_use = _will_use(open_rows)
         if will_use:
@@ -8335,10 +7813,8 @@ async def _check_plan(
             out["will_use"] = _stated_lines([r for rs in will_use.values() for r in rs])
             out["will_use_read"] = (
                 "Pieces the new code will use that a few other places already "
-                "use, one group each. Answer each group once by its id: those "
-                "places change too (a step, or verdict change), or the change "
-                "does not belong there (not_same, with what differs there; one "
-                "group per decision). Ruling one out is a normal answer."
+                "use, one group each. "
+                "A step, or what you decide in your own words."
             )
         if not missing:
             started = _refactoring(record)
@@ -8387,9 +7863,8 @@ async def _check_plan(
 _GROUP_QUESTIONS_NEXT = (
     " group_questions lists, by impact group, the places the change also "
     "reaches outside the files the plan changes; final_answer leaves them "
-    "out. Decide change for each group whose examples show it changes "
-    '(editPlan decide=[{"places": [group id, ...], "verdict": "change", '
-    '"reason": ...}]); for a mixed group, decide its places that change. '
+    "out. Say what you decide for a group whose examples show it changes "
+    '(editPlan decide=[{"places": [group id, ...], "reason": ...}]). '
     "Groups that stay as they are need no answer."
 )
 _ANSWER_NEXT = (
@@ -8402,14 +7877,14 @@ _ANSWER_NEXT = (
     "reason) and ask for the report again; do not rewrite the text. Every "
     "place you found that changes and final_answer does not name goes in "
     'the plan first: editPlan decide=[{"places": [file:line, ...], '
-    '"verdict": "change", "reason": ...}] for places the graph reached, a '
-    "step for code it did not."
+    '"reason": ...}] for places the graph reached, a step for code it did '
+    "not."
 )
 
 
 # Parts that list questions a plan must answer before it is green: where
 # the engine shows new behaviour is lost (``_not_green``).
-_REPORT_OWED = ("no_input", "skips_check", "unchecked_inputs", "done")
+_REPORT_OWED = ("no_input", "skips_check", "unchecked_inputs")
 
 _REPORT_ALWAYS = (
     "plan",
@@ -8712,21 +8187,6 @@ _SAME_PATH = (
     "WHERE elementId(s) IN $seeds "
     "RETURN DISTINCT pid"
 )
-
-
-async def _same_path(record, step_id, rows):
-    """Anchors of reached rows whose code shares a caller with the given
-    step's code: the step runs on the same path."""
-    nodes = _step_nodes(record).get(step_id)
-    places = {
-        r["node"]: _anchor(r["place"]) for r in rows if isinstance(r.get("node"), str)
-    }
-    if not nodes or not places:
-        return set()
-    found = await _read(
-        record["service"], _SAME_PATH, places=sorted(places), seeds=sorted(nodes[0])
-    )
-    return {places[r["pid"]] for r in found}
 
 
 async def _resolve_about(record, subjects):
@@ -9231,6 +8691,14 @@ def final_answer(exported, *, owners=False, reached_in_file=True):
         return "a step of the plan changes it"
 
     for x in rows:
+        said_on_fact = x.get("verdict") == "said" and (
+            x.get("kind") in _MUST or x.get("auto") in ("suggested", "step")
+        )
+        if said_on_fact:
+            # The agent's words on a place the change forces sit beside the
+            # fact: the place still changes (``_decided_section`` quotes
+            # the words).
+            x = {**x, "decided": False}
         if x.get("decided"):
             # "covered": a step already handles it, so it has no change of
             # its own to claim; the step's own line stands for it.
@@ -9627,7 +9095,7 @@ def _asked_before(service, out):
             given.update(lines)
             short.update(y for x, y in zip(lines, now[key]) if y != x)
     if now.get("how") and now["how"] == record.get("asked_how"):
-        now["how"] = "as before: answer by id in one editPlan call"
+        now.pop("how")
     else:
         record["asked_how"] = now.get("how")
     return {**out, "answer_now": now}
@@ -9647,7 +9115,7 @@ def _one_change_each(kwargs):
     if len(present) < 2 or kwargs.get("revert") or kwargs.get("document"):
         return [kwargs]
     every = {k for keys in _ONE_CALL_ORDER for k in keys}
-    decision = ("verdict", "reason", "covered_by", "checked_by")
+    decision = ("reason",)
     calls = []
     for keys in present:
         call = {k: v for k, v in kwargs.items() if k not in every}
