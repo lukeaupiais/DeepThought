@@ -5606,12 +5606,13 @@ def _model_receivers(root, content):
         return written if written[:1].isupper() else None
 
     def scope_of(node):
-        scope = node.parent
-        while scope is not None and scope.type not in (
-            "function_definition",
-            "module",
-        ):
+        # The tree's root when nothing encloses the node: a file that does
+        # not parse has an ERROR root rather than a module.
+        scope = node
+        while scope.parent is not None:
             scope = scope.parent
+            if scope.type in ("function_definition", "module"):
+                break
         return scope
 
     def annotated(annotation):
@@ -16675,9 +16676,13 @@ def extract_mikro_orm(tree, content, file, definitions, project=False):
     repositories, instances = {}, defaultdict(set)
 
     def scope_of(node):
-        scope = node.parent
-        while scope is not None and scope.type not in SCRIPT_SCOPES:
+        # The tree's root when nothing encloses the node: a file that does
+        # not parse has an ERROR root rather than a program.
+        scope = node
+        while scope.parent is not None:
             scope = scope.parent
+            if scope.type in SCRIPT_SCOPES:
+                break
         return scope
 
     for kind, name_field in (
