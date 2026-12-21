@@ -537,6 +537,8 @@ def _read_facts(job, nodes, trees=None, held=None):
             )
         )
     except (OSError, UnicodeError, ValueError) as exc:
+        # The file failed, whatever its parse said before.
+        found.coverage = [c for c in found.coverage if c.file != relative]
         found.coverage.append(FileCoverage(relative, language, "failed", digest))
         found.diagnostics.append(Diagnostic("source_unreadable", str(exc), relative))
     return found

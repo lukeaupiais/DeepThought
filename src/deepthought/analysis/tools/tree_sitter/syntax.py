@@ -6447,7 +6447,8 @@ def _js_properties(node, content):
                     )
                 ):
                     found.append(_text(pattern, content))
-    return tuple(dict.fromkeys(found))
+    # A name the grammar recovered from a syntax error may be missing.
+    return tuple(dict.fromkeys(f for f in found if f))
 
 
 def _js_written_class(written, content, types):
@@ -6675,7 +6676,9 @@ def _js_fields(node, content, types):
                 )
                 if name.type == "property_identifier" and written:
                     found.append((_text(name, content), written[1]))
-    return tuple(dict.fromkeys(found))
+    # A name the grammar recovered from a syntax error may be missing
+    # (empty): no field.
+    return tuple(dict.fromkeys(f for f in found if f[0] and f[1]))
 
 
 def _js_type_names(root, content):
