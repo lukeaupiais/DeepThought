@@ -873,7 +873,8 @@ SA_CORE_RULE = register_rule(
         "or delete method (WRITES). No SCIP index covers the file; the "
         "variable is the one Table variable of the repository with that "
         "name, imported into or assigned in the file, and no mapped class "
-        "has that name.",
+        "has that name; or the statement names a self attribute its class "
+        "assigns that one Table to (self.t = Table('t', ...)).",
     )
 )
 SA_CORE_SCIP_RULE = register_rule(
@@ -895,7 +896,8 @@ PYPIKA_TABLE_RULE = register_rule(
         "deletes), Query.into or Query.update (WRITES), on any of PyPika's "
         "Query classes. No SCIP index covers the file; the variable is the "
         "one table variable of the repository with that name, imported into "
-        "or assigned in the file, and no mapped class has that name.",
+        "or assigned in the file, and no mapped class has that name; or it "
+        "is a self attribute its class assigns that one Table to.",
     )
 )
 PYPIKA_SCIP_TABLE_RULE = register_rule(
@@ -929,7 +931,9 @@ BUILDER_COLUMN_RULE = register_rule(
         "column PyPika's set() or columns() takes, else READS_COLUMN. No "
         "SCIP index covers the file; the variable is the one table variable "
         "of the repository with that name, imported into or assigned in the "
-        "file. Only columns the table's declaration lists are linked.",
+        "file, or a self attribute its class assigns one table to "
+        "(self.t = Table('t', ...)). Only columns the table's declaration "
+        "lists are linked.",
     )
 )
 BUILDER_COLUMN_SCIP_RULE = register_rule(
@@ -3932,6 +3936,9 @@ class DataContractTool(AnalysisTool):
             file, when no mapped class has that name."""
             if access.how not in ("statement", "query", "get", "table_method"):
                 return None
+            if access.held:
+                # self.t, where the class assigns t one table.
+                return (table(access.file, access.held[0]), access.held[1]), False
             return table_variable(
                 access.file,
                 access.model_line,
@@ -3965,12 +3972,16 @@ class DataContractTool(AnalysisTool):
             )
 
         for named in builder_columns:
-            found = table_variable(
-                named.file,
-                named.variable_line,
-                named.variable_column,
-                named.variable,
-                named.variable not in sa_targets,
+            found = (
+                ((table(named.file, named.held[0]), named.held[1]), False)
+                if named.held
+                else table_variable(
+                    named.file,
+                    named.variable_line,
+                    named.variable_column,
+                    named.variable,
+                    named.variable not in sa_targets,
+                )
             )
             if found is None:
                 builder_counts["not_a_table"] += 1
