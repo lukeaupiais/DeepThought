@@ -6,6 +6,7 @@ import importlib.util
 import unittest
 
 from deepthought.analysis.tools.service_contracts.jobs import python_jobs
+from deepthought.analysis.tools.tree_sitter.syntax import make_parser
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -190,6 +191,84 @@ class PythonJobTests(unittest.TestCase):
             ],
         )
         self.assertEqual(unread, [])
+
+    def test_a_task_handed_to_a_helper_is_enqueued_where_it_is_called(self):
+        # The helper enqueues whatever task it is given, here through a
+        # closure and a second helper; its calls name the tasks.
+        helper = b"""def _dispatch(task, args):
+    task.apply_async(args)
+
+def enqueue(task, args=()):
+    def run():
+        _dispatch(task, args)
+    run()
+
+def plain(value):
+    value.delay()
+"""
+        uses = b"""from tasks import send, report
+from helper import enqueue
+
+enqueue(send, ("a@b",))
+enqueue(report)
+"""
+        parser = make_parser("python", ".py")
+        trees = {"helper.py": parser.parse(helper), "uses.py": parser.parse(uses)}
+        sources = {**self.sources, "helper.py": helper, "uses.py": uses}
+        index = _Index(
+            sources,
+            {
+                ("uses.py", "send,", 1, 0): OWN.format("send"),
+                ("uses.py", "report)", 0, 0): OWN.format("report"),
+            },
+            {},
+        )
+
+        def node(file, token, nth=0):
+            content = sources[file]
+            line, column = _Index._position(content, token, nth)
+            return trees[file].root_node.descendant_for_point_range(
+                (line - 1, column), (line - 1, column)
+            )
+
+        def arguments_of(file):
+            def of(function, index):
+                name = function.child_by_field_name("name").text.decode()
+                if (file, name, index) == ("helper.py", "_dispatch", 0):
+                    return [
+                        (
+                            "helper.py",
+                            node("helper.py", "task, args)", 1),
+                            "helper.py:6",
+                        )
+                    ]
+                if (file, name, index) == ("helper.py", "enqueue", 0):
+                    return [
+                        ("uses.py", node("uses.py", "send,", 1), "uses.py:4"),
+                        ("uses.py", node("uses.py", "report)"), "uses.py:5"),
+                    ]
+                return []
+
+            of.func = lambda caller, function, index: arguments_of(caller)(
+                function, index
+            )
+            return of
+
+        index.at.update(self.index.at)
+        found, _ = python_jobs.endpoints(
+            "helper.py",
+            trees["helper.py"],
+            helper,
+            index,
+            self.jobs(),
+            "r",
+            (),
+            arguments_of=arguments_of("helper.py"),
+        )
+        self.assertEqual(
+            sorted((e.role, e.broker, e.destination, e.line) for e in found),
+            [("publish", "celery", "mail.send", 2)],
+        )
 
     def test_a_task_scip_python_names_after_its_type_keeps_its_module(self):
         # scip-python names some decorated functions after the decorator's
