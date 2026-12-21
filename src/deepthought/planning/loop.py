@@ -5931,10 +5931,18 @@ async def _boundary_names(record, walked=None):
         _steps(record),
         names=printed,
     )
+    # The goal's own names (GOAL NAMES NO STEP IS ON prints them) answer by
+    # the name given, not a table sharing it in another case.
+    for name in record.get("about_ids") or {}:
+        same = out.get(str(name).lower())
+        if same is not None and name not in same:
+            same.append(name)
     for name in printed:
         if walked is not None and name.lower() not in out:
             walked.add(name.lower())
-        out.setdefault(name.lower(), [name])
+        same = out.setdefault(name.lower(), [])
+        if name not in same:
+            same.append(name)
     return out
 
 

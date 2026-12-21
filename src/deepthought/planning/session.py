@@ -162,7 +162,10 @@ _CANDIDATES = (
     "AND all(w IN $words WHERE toLower(n.name) CONTAINS w) "
     "RETURN n.name AS name, coalesce(n.file_path, '') AS file, n.start_line AS line, "
     "[l IN labels(n) WHERE NOT l IN ['GraphNode', 'Symbol', 'Contract']][0] AS kind "
-    "ORDER BY n:Contract DESC, coalesce(n.file_path, '') CONTAINS 'test' , "
+    # The very name asked for first: a table or route sharing its words
+    # must not crowd out the declarations carrying it.
+    "ORDER BY toLower(n.name) = $exact OR toLower(n.name) ENDS WITH '.' + $exact "
+    "DESC, n:Contract DESC, coalesce(n.file_path, '') CONTAINS 'test' , "
     "size(n.name), n.name LIMIT 40"
 )
 
@@ -1917,6 +1920,7 @@ async def _candidates(service, session, target):
                     tx,
                     _CANDIDATES,
                     words=wanted,
+                    exact=str(target).strip().lower(),
                     **_scope(session["repo_url"], session["snapshot_id"]),
                 )
                 if rows:
