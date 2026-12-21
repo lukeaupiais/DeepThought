@@ -63,6 +63,7 @@ from ..components.manifests import PACKAGE_KINDS, scan_components
 from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
 from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from .tables import (
+    Ddl,
     unprefixed,
     GoType,
     _of_file,
@@ -883,6 +884,60 @@ SA_CORE_SCIP_RULE = register_rule(
         "variable's own select method: READS; insert, update, delete or its "
         "own methods of those names: WRITES) names a variable that a SCIP "
         "index resolves to the assignment of a Table of this table.",
+    )
+)
+PYPIKA_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.pypika-table",
+        "pattern_matched",
+        "A PyPika query names the variable a PyPika Table of this table is "
+        "assigned to: Query.from_ or a join (READS; WRITES when the chain "
+        "deletes), Query.into or Query.update (WRITES), on any of PyPika's "
+        "Query classes. No SCIP index covers the file; the variable is the "
+        "one table variable of the repository with that name, imported into "
+        "or assigned in the file, and no mapped class has that name.",
+    )
+)
+PYPIKA_SCIP_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.pypika-scip-table",
+        "resolved",
+        "A PyPika query (Query.from_ or a join: READS, WRITES when the chain "
+        "deletes; Query.into or Query.update: WRITES) names a variable that "
+        "a SCIP index resolves to the assignment of a PyPika Table of this "
+        "table.",
+    )
+)
+SA_CORE_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.sqlalchemy-core-column",
+        "pattern_matched",
+        "A SQLAlchemy Table call on a MetaData declares this column as "
+        "Column('name', ...) among its arguments.",
+    )
+)
+CODE_TABLE_RULES["sqlalchemy-core"] = (SA_TABLE_RULE, SA_CORE_COLUMN_RULE)
+BUILDER_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.builder-column",
+        "pattern_matched",
+        "The code names this column on a variable holding a query builder's "
+        "table object: t.c.name, t.c['name'] or t.columns.name on a "
+        "SQLAlchemy Table or table(), t.name or t.field('name') on a PyPika "
+        "Table, or a keyword or dict key of values() on a statement on a "
+        "SQLAlchemy table. WRITES_COLUMN for a key of values() and for the "
+        "column PyPika's set() or columns() takes, else READS_COLUMN. No "
+        "SCIP index covers the file; the variable is the one table variable "
+        "of the repository with that name, imported into or assigned in the "
+        "file. Only columns the table's declaration lists are linked.",
+    )
+)
+BUILDER_COLUMN_SCIP_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.builder-scip-column",
+        "resolved",
+        "As data-contracts.builder-column, where a SCIP index resolves the "
+        "variable to the assignment of the table object.",
     )
 )
 SA_QUERY_RULE = register_rule(
@@ -3634,6 +3689,7 @@ class DataContractTool(AnalysisTool):
         # class the index resolves it to; elsewhere to the one mapped class
         # of the repository with that name.
         sa_mappings, sa_tables, sa_accesses, sa_classes = [], [], [], []
+        builder_columns = []
         sa_trees = {file: (content, tree) for file, content, tree in python_trees}
         for file, content, tree in python_trees:
             found = extract_sqlalchemy(tree, content, file, result.definitions)
@@ -3641,6 +3697,7 @@ class DataContractTool(AnalysisTool):
             sa_tables.extend(found[1])
             sa_accesses.extend(found[2])
             sa_classes.extend(found[3])
+            builder_columns.extend(found[4])
         sa_mappings.extend(
             sqlmodel_default_mappings(sa_classes, references, sa_mappings)
         )
@@ -3657,6 +3714,24 @@ class DataContractTool(AnalysisTool):
                 {"line": mapping.line, "column": mapping.column},
             )
         for item in sa_tables:
+            if not item.declares:
+                # SQLAlchemy's table() and PyPika's Table only name a table.
+                table(item.file, item.table)
+                continue
+            if item.columns:
+                declare_table(
+                    Ddl(
+                        item.file,
+                        item.line,
+                        item.table,
+                        reader="sqlalchemy-core",
+                        columns=tuple(
+                            (name, item.file, line) for name, line in item.columns
+                        ),
+                        columns_read=True,
+                    )
+                )
+                continue
             link(
                 "DECLARES",
                 code(item.file, item.owner_id),
@@ -3824,38 +3899,99 @@ class DataContractTool(AnalysisTool):
         }
         # SQLAlchemy Core: Table variables, where each is assigned and by
         # name.
+        # Each is (table, builder): "sqlalchemy" or "pypika".
         sa_table_at, sa_table_named = {}, defaultdict(set)
         for item in sa_tables:
             if item.variable:
-                target = table(item.file, item.table)
+                target = (table(item.file, item.table), item.builder)
                 sa_table_at[(item.file, item.variable_line, item.variable_column)] = (
                     target
                 )
                 sa_table_named[item.variable].add(target)
 
-        def core_table(access):
-            """(table, through SCIP) of the Core Table variable an access
-            names, or None: the one a SCIP index resolves the name to, else
-            (no index covers the file) the one Table variable of the
-            repository with that name, imported into or assigned in the
-            file, when no mapped class has that name."""
-            if access.how not in ("statement", "query", "get", "table_method"):
-                return None
-            places = references.definition_places(
-                access.file, access.model_line, access.model_column
-            )
+        def table_variable(file, line, column, name, by_name):
+            """((table, builder), through SCIP) of the table variable a name
+            written at ``line``/``column`` holds, or None: the one a SCIP
+            index resolves the name to, else (no index covers the file and
+            ``by_name``) the one table variable of the repository with that
+            name."""
+            places = references.definition_places(file, line, column)
             if places is not None:
                 found = {sa_table_at[p] for p in places if p in sa_table_at}
                 return (found.pop(), True) if len(found) == 1 else None
-            found = sa_table_named.get(access.model, ())
-            if (
-                len(found) == 1
-                and access.bound
-                and access.how != "get"
-                and access.model not in sa_targets
-            ):
+            found = sa_table_named.get(name, ())
+            if len(found) == 1 and by_name:
                 return next(iter(found)), False
             return None
+
+        def core_table(access):
+            """((table, builder), through SCIP) of the table variable an
+            access names, or None: the one a SCIP index resolves the name
+            to, else (no index covers the file) the one table variable of
+            the repository with that name, imported into or assigned in the
+            file, when no mapped class has that name."""
+            if access.how not in ("statement", "query", "get", "table_method"):
+                return None
+            return table_variable(
+                access.file,
+                access.model_line,
+                access.model_column,
+                access.model,
+                access.bound and access.how != "get" and access.model not in sa_targets,
+            )
+
+        builder_counts = Counter()
+
+        def builder_column(file, caller_id, target, scip, name, writes, place):
+            """READS_COLUMN or WRITES_COLUMN of a column named on a table
+            variable, when the table's declaration lists the column."""
+            if name not in table_columns.get(target, ()):
+                builder_counts[
+                    "unknown" if target in table_columns else "undeclared"
+                ] += 1
+                return
+            builder_counts["linked_scip" if scip else "linked"] += 1
+            properties = dict(place)
+            if scip:
+                tool, receipt = references.tool(file)
+                properties.update(indexer=tool, receipt=receipt)
+            link(
+                "WRITES_COLUMN" if writes else "READS_COLUMN",
+                code(file, caller_id),
+                f"{target}::column::{name}",
+                BUILDER_COLUMN_SCIP_RULE if scip else BUILDER_COLUMN_RULE,
+                properties,
+                labels=("DbColumn", "Contract"),
+            )
+
+        for named in builder_columns:
+            found = table_variable(
+                named.file,
+                named.variable_line,
+                named.variable_column,
+                named.variable,
+                named.variable not in sa_targets,
+            )
+            if found is None:
+                builder_counts["not_a_table"] += 1
+                continue
+            (target, builder), scip = found
+            if (builder == "pypika") != (named.form == "attribute"):
+                builder_counts["not_a_table"] += 1
+                continue
+            builder_column(
+                named.file,
+                named.caller_id,
+                target,
+                scip,
+                named.name,
+                named.writes,
+                {
+                    "table_variable": named.variable,
+                    "line": named.line,
+                    "column": named.column,
+                },
+            )
 
         sa_class_of = {c.model_id: c for c in sa_classes}
         sa_classes_named = defaultdict(list)
@@ -3929,7 +4065,7 @@ class DataContractTool(AnalysisTool):
                 continue
             core = core_table(access)
             if core is not None:
-                target, scip = core
+                (target, builder), scip = core
                 sa_counts["core_table_scip" if scip else "core_table"] += 1
                 properties = {
                     "table_variable": access.model,
@@ -3939,13 +4075,37 @@ class DataContractTool(AnalysisTool):
                 if scip:
                     tool, receipt = references.tool(access.file)
                     properties.update(indexer=tool, receipt=receipt)
+                rules = (
+                    (PYPIKA_SCIP_TABLE_RULE, PYPIKA_TABLE_RULE)
+                    if builder == "pypika"
+                    else (SA_CORE_SCIP_RULE, SA_CORE_RULE)
+                )
                 link(
                     "WRITES" if access.writes else "READS",
                     code(access.file, access.caller_id),
                     target,
-                    SA_CORE_SCIP_RULE if scip else SA_CORE_RULE,
+                    rules[0] if scip else rules[1],
                     properties,
                 )
+                for name, sets, line, column in access.keys:
+                    builder_column(
+                        access.file,
+                        access.caller_id,
+                        target,
+                        scip,
+                        name,
+                        sets,
+                        {
+                            "table_variable": access.model,
+                            "line": line,
+                            "column": column,
+                            "key": True,
+                        },
+                    )
+                continue
+            if access.member:
+                # A module member that holds no table (select(User.id)):
+                # the written class is read as before, from its own access.
                 continue
             if access.how == "table_method":
                 sa_counts["core_not_a_table"] += 1
@@ -4391,7 +4551,13 @@ class DataContractTool(AnalysisTool):
         for item in uses:
             for created in item.statement.created if item.statement else ():
                 key = (item.file, created.name)
-                if item.file in replayed or key in code_declared:
+                if (
+                    item.file in replayed
+                    or key in code_declared
+                    or created.name.startswith("\x00")
+                ):
+                    # A name the code does not fix (a configured prefix, or
+                    # the whole name in a variable) declares no table.
                     continue
                 code_declared.add(key)
                 declare_table(
@@ -8134,6 +8300,7 @@ class DataContractTool(AnalysisTool):
                     "django_access_resolution": django_counts,
                     "sqlalchemy_mappings": len(sa_mappings),
                     "sqlalchemy_tables": len(sa_tables),
+                    "builder_columns": dict(builder_counts),
                     "sqlalchemy_access_resolution": sa_counts,
                     "sqlalchemy_columns": dict(sa_columns_counts),
                     "gorm_columns": dict(gorm_columns_counts),

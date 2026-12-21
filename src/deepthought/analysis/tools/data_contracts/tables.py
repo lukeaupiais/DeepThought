@@ -3276,6 +3276,15 @@ def resolve_django(models, labels):
 _SQLALCHEMY = ("sqlalchemy", "flask_sqlalchemy", "sqlmodel")
 SQLALCHEMY_READS = {"select"}
 SQLALCHEMY_WRITES = {"insert", "update", "delete"}
+# PyPika's query starts on a Query class (Query, PostgreSQLQuery, ...):
+# from_ reads, into and update write.
+PYPIKA_STATEMENTS = {"from_": False, "into": True, "update": True}
+# PyPika's join methods on a query, which read the table they take.
+PYPIKA_JOINS = frozenset(
+    {"join", "inner_join", "left_join", "right_join", "outer_join", "cross_join"}
+)
+# Attributes of a PyPika Table that are no column of it.
+PYPIKA_TABLE_ATTRIBUTES = frozenset({"star", "alias", "schema"})
 
 
 @dataclass(frozen=True)
@@ -3303,6 +3312,33 @@ class SaTable:
     variable: str = ""
     variable_line: int = 0
     variable_column: int = 0
+    # "sqlalchemy" (Table, table) or "pypika" (Table): which column syntax
+    # names its columns (``t.c.name`` or ``t.name``).
+    builder: str = "sqlalchemy"
+    # The schema declares the table (SQLAlchemy's Table on a MetaData);
+    # SQLAlchemy's table() and PyPika's Table only name it.
+    declares: bool = True
+    # Columns the call names (Column("name", ...)): (name, line).
+    columns: tuple = ()
+
+
+@dataclass(frozen=True)
+class BuilderColumn:
+    """A column named on a variable that may hold a query builder's table
+    object: ``t.c.name``, ``t.c["name"]`` or ``t.columns.name`` (form "c",
+    SQLAlchemy) or ``t.name`` and ``t.field("name")`` (form "attribute",
+    PyPika)."""
+
+    file: str
+    caller_id: str | None
+    variable: str
+    name: str
+    writes: bool
+    form: str
+    line: int
+    column: int
+    variable_line: int
+    variable_column: int
 
 
 @dataclass(frozen=True)
@@ -3335,6 +3371,9 @@ class SaAccess:
     # The chain returns objects of the class (not a count, column values,
     # or a write), whose eager relationships load with them.
     rows: bool = False
+    # The name is a member of an imported module (``db.users``): it counts
+    # only as a table variable, never as a mapped class.
+    member: bool = False
 
 
 @dataclass(frozen=True)
@@ -3822,9 +3861,132 @@ def _from_sqlalchemy(origin):
     )
 
 
+def _from_pypika(origin):
+    return origin is not None and (origin == "pypika" or origin.startswith("pypika."))
+
+
+def _builder_column_writes(node, content):
+    """Whether a column reference is a column a PyPika write sets: the
+    first argument of ``set`` or an argument of ``columns``."""
+    arguments = node.parent
+    if arguments is None or arguments.type != "argument_list":
+        return False
+    call = arguments.parent
+    function = call.child_by_field_name("function") if call is not None else None
+    if function is None or function.type != "attribute":
+        return False
+    method = _text(function.child_by_field_name("attribute"), content)
+    if method == "columns":
+        return True
+    positional = [
+        c
+        for c in arguments.named_children
+        if c.type not in ("keyword_argument", "comment")
+    ]
+    return method == "set" and bool(positional) and positional[0] == node
+
+
+def _pypika_chain_keys(node, content):
+    """Columns a PyPika write chain from ``node`` names as strings: the
+    arguments of ``columns`` and the first argument of ``set``, each
+    (name, True, line, byte column)."""
+    keys, current = [], node
+    while True:
+        parent = current.parent
+        if (
+            parent is None
+            or parent.type != "attribute"
+            or parent.child_by_field_name("object") != current
+        ):
+            return tuple(keys)
+        call = parent.parent
+        if (
+            call is None
+            or call.type != "call"
+            or call.child_by_field_name("function") != parent
+        ):
+            return tuple(keys)
+        method = _text(parent.child_by_field_name("attribute"), content)
+        arguments = call.child_by_field_name("arguments")
+        positional = [
+            c
+            for c in (arguments.named_children if arguments is not None else ())
+            if c.type not in ("keyword_argument", "comment")
+        ]
+        for argument in (
+            positional
+            if method == "columns"
+            else positional[:1] if method == "set" else ()
+        ):
+            text = _string(argument, content)
+            if text:
+                keys.append(
+                    (
+                        text,
+                        True,
+                        argument.start_point.row + 1,
+                        argument.start_point.column,
+                    )
+                )
+        current = call
+
+
+def _assigned_name(node):
+    """The identifier a value is assigned to: ``x = value``, or the matching
+    name of ``x, y = value, other``; else None."""
+    parent = node.parent
+    if parent is not None and parent.type == "expression_list":
+        holder = parent.parent
+        if (
+            holder is None
+            or holder.type != "assignment"
+            or holder.child_by_field_name("right") != parent
+        ):
+            return None
+        left = holder.child_by_field_name("left")
+        if left is None or left.type not in ("pattern_list", "tuple_pattern"):
+            return None
+        values, names = list(parent.named_children), list(left.named_children)
+        if len(values) != len(names):
+            return None
+        name = names[values.index(node)]
+        return name if name.type == "identifier" else None
+    if (
+        parent is not None
+        and parent.type == "assignment"
+        and parent.child_by_field_name("right") == node
+    ):
+        name = parent.child_by_field_name("left")
+        return name if name is not None and name.type == "identifier" else None
+    return None
+
+
+def _pypika_chain_writes(node, content):
+    """Whether a PyPika query chain from ``node`` on deletes its rows."""
+    current = node
+    while True:
+        parent = current.parent
+        if (
+            parent is None
+            or parent.type != "attribute"
+            or parent.child_by_field_name("object") != current
+        ):
+            return False
+        call = parent.parent
+        if (
+            call is None
+            or call.type != "call"
+            or call.child_by_field_name("function") != parent
+        ):
+            return False
+        if _text(parent.child_by_field_name("attribute"), content) == "delete":
+            return True
+        current = call
+
+
 def extract_sqlalchemy(tree, content, file, definitions):
-    """(mappings, tables, accesses, classes) of one Python file that imports
-    SQLAlchemy."""
+    """(mappings, tables, accesses, classes, columns named on variables that
+    may hold a table: BuilderColumn) of one Python file."""
     root = tree.root_node
     imports = _python_imports(root, content)
     aliases = _module_aliases(root, content)
@@ -3836,18 +3998,131 @@ def extract_sqlalchemy(tree, content, file, definitions):
         for d in _of_file(definitions, file)
     }
 
-    def sqlalchemy_name(function):
-        """The SQLAlchemy callable a written function names, or None."""
+    def library_name(function, library):
+        """The callable of a library (``_from_sqlalchemy`` or
+        ``_from_pypika``) a written function names, or None."""
         if function.type == "identifier":
             origin = imports.get(_text(function, content))
-            return origin.rpartition(".")[2] if _from_sqlalchemy(origin) else None
+            return origin.rpartition(".")[2] if library(origin) else None
         if function.type == "attribute":
             target = function.child_by_field_name("object")
             if target is not None and target.type == "identifier":
                 module = aliases.get(_text(target, content))
-                if module is not None and _from_sqlalchemy(module):
+                if module is not None and library(module):
                     return _text(function.child_by_field_name("attribute"), content)
         return None
+
+    def sqlalchemy_name(function):
+        """The SQLAlchemy callable a written function names, or None."""
+        return library_name(function, _from_sqlalchemy)
+
+    origins = (*imports.values(), *aliases.values())
+    with_pypika = any(_from_pypika(o) for o in origins)
+    columns_named = []
+    # Names written as a member of an imported module (``db.users``).
+    module_members = set()
+
+    def held_table(node):
+        """The name node of a variable that may hold a table: a name, or a
+        member of an imported module (``db.users``: ``users``)."""
+        if node is None:
+            return None
+        if node.type == "identifier":
+            return None if _text(node, content) in ("self", "cls") else node
+        if node.type != "attribute":
+            return None
+        module = node.child_by_field_name("object")
+        name = node.child_by_field_name("attribute")
+        if (
+            module is not None
+            and module.type == "identifier"
+            and _text(module, content) in (*imports, *aliases)
+            and name is not None
+        ):
+            module_members.add(_text(name, content))
+            return name
+        return None
+
+    def column_named(node, variable, name_node, name, form):
+        columns_named.append(
+            BuilderColumn(
+                file,
+                _innermost(definitions, file, node),
+                _text(variable, content),
+                name,
+                form == "attribute" and _builder_column_writes(node, content),
+                form,
+                name_node.start_point.row + 1,
+                name_node.start_point.column,
+                variable.start_point.row + 1,
+                variable.start_point.column,
+            )
+        )
+
+    def column_reference(node):
+        """Record a column named on a variable (BuilderColumn)."""
+        parent = node.parent
+        called = (
+            parent is not None
+            and parent.type == "call"
+            and parent.child_by_field_name("function") == node
+        )
+        if node.type == "subscript":
+            held = node.child_by_field_name("value")
+            key = node.child_by_field_name("subscript")
+            name = _string(key, content)
+            if (
+                name
+                and held is not None
+                and held.type == "attribute"
+                and _text(held.child_by_field_name("attribute"), content)
+                in ("c", "columns")
+            ):
+                variable = held_table(held.child_by_field_name("object"))
+                if variable is not None:
+                    column_named(node, variable, key, name, "c")
+            return
+        target = node.child_by_field_name("object")
+        attribute = node.child_by_field_name("attribute")
+        if target is None or attribute is None:
+            return
+        name = _text(attribute, content)
+        if (
+            target.type == "attribute"
+            and _text(target.child_by_field_name("attribute"), content)
+            in ("c", "columns")
+            and not called
+        ):
+            variable = held_table(target.child_by_field_name("object"))
+            if variable is not None:
+                column_named(node, variable, attribute, name, "c")
+            return
+        if not with_pypika:
+            return
+        variable = held_table(target)
+        if variable is None:
+            return
+        if called:
+            if name != "field":
+                return
+            arguments = parent.child_by_field_name("arguments")
+            first = next(
+                (c for c in arguments.named_children if c.type != "comment"), None
+            )
+            text = _string(first, content) if first is not None else None
+            if text:
+                column_named(parent, variable, first, text, "attribute")
+            return
+        if name.startswith("_") or name in PYPIKA_TABLE_ATTRIBUTES:
+            return
+        if parent is not None and parent.type == "attribute":
+            above = _text(parent.child_by_field_name("attribute"), content)
+            if parent.child_by_field_name("object") == node and above in (
+                "c",
+                "columns",
+            ):
+                return
+        column_named(node, variable, attribute, name, "attribute")
 
     mappings, tables, accesses, classes = [], [], [], []
     for node in root.named_children:
@@ -3936,7 +4211,16 @@ def extract_sqlalchemy(tree, content, file, definitions):
             )
 
     def access(
-        node, model, writes, how, method=None, keys=False, written=None, rows=True
+        node,
+        model,
+        writes,
+        how,
+        method=None,
+        keys=False,
+        written=None,
+        rows=True,
+        named=None,
+        member=False,
     ):
         loads = _sa_chain_loads(node, content) if rows and not writes else None
         accesses.append(
@@ -3959,9 +4243,17 @@ def extract_sqlalchemy(tree, content, file, definitions):
                     if method is not None
                     else ("", 0, 0)
                 ),
-                _sa_chain_keys(node, writes, how, content) if keys else (),
+                (
+                    named
+                    if named is not None
+                    else _sa_chain_keys(node, writes, how, content) if keys else ()
+                ),
                 False,
                 *(((), False) if loads is None else (loads, True)),
+                member
+                and model.parent is not None
+                and model.parent.type == "attribute"
+                and model.parent.child_by_field_name("attribute") == model,
             )
         )
 
@@ -3969,6 +4261,8 @@ def extract_sqlalchemy(tree, content, file, definitions):
     while stack:
         node = stack.pop()
         stack.extend(node.named_children)
+        if node.type in ("attribute", "subscript"):
+            column_reference(node)
         if node.type == "attribute":
             # Flask-SQLAlchemy's ``Model.query``, other than a call of it.
             target = node.child_by_field_name("object")
@@ -3997,19 +4291,27 @@ def extract_sqlalchemy(tree, content, file, definitions):
             if c.type not in ("keyword_argument", "comment")
         ]
         called = sqlalchemy_name(function)
-        if called == "Table":
+        pypika = library_name(function, _from_pypika) if with_pypika else None
+        if called in ("Table", "table") or pypika == "Table":
             name = _string(positional[0], content) if positional else None
-            if name:
-                assigned = node.parent
-                variable = (
-                    assigned.child_by_field_name("left")
-                    if assigned is not None
-                    and assigned.type == "assignment"
-                    and assigned.child_by_field_name("right") == node
+            columns = []
+            for argument in positional[1:] if pypika is None else ():
+                inner = (
+                    argument.child_by_field_name("function")
+                    if argument.type == "call"
                     else None
                 )
-                if variable is not None and variable.type != "identifier":
-                    variable = None
+                if inner is None or sqlalchemy_name(inner) not in ("Column", "column"):
+                    continue
+                listed = argument.child_by_field_name("arguments")
+                first = next(
+                    (c for c in listed.named_children if c.type != "comment"), None
+                )
+                text = _string(first, content) if first is not None else None
+                if text:
+                    columns.append((text, first.start_point.row + 1))
+            if name:
+                variable = _assigned_name(node)
                 tables.append(
                     SaTable(
                         file,
@@ -4024,11 +4326,41 @@ def extract_sqlalchemy(tree, content, file, definitions):
                                 variable.start_point.column,
                             )
                             if variable is not None
-                            else ()
+                            else ("", 0, 0)
                         ),
+                        "sqlalchemy" if pypika is None else "pypika",
+                        called == "Table",
+                        tuple(columns),
                     )
                 )
             continue
+        if with_pypika and function.type == "attribute":
+            # PyPika: Query.from_(t), Query.into(t), Query.update(t), and a
+            # query's joins.
+            method = _text(function.child_by_field_name("attribute"), content)
+            target = function.child_by_field_name("object")
+            if (
+                method in PYPIKA_STATEMENTS
+                and target.type == "identifier"
+                and _from_pypika(imports.get(_text(target, content)))
+            ) or method in PYPIKA_JOINS:
+                table_node = held_table(positional[0]) if positional else None
+                if table_node is not None:
+                    access(
+                        node,
+                        table_node,
+                        PYPIKA_STATEMENTS.get(method, False)
+                        or _pypika_chain_writes(node, content),
+                        "statement",
+                        rows=False,
+                        member=True,
+                        named=(
+                            _pypika_chain_keys(node, content)
+                            if PYPIKA_STATEMENTS.get(method)
+                            else ()
+                        ),
+                    )
+                continue
         method = (
             _text(function.child_by_field_name("attribute"), content)
             if function.type == "attribute"
@@ -4046,15 +4378,17 @@ def extract_sqlalchemy(tree, content, file, definitions):
             called is None
             and method in SQLALCHEMY_READS | SQLALCHEMY_WRITES
             and not positional
-            and function.child_by_field_name("object").type == "identifier"
+            and held_table(function.child_by_field_name("object")) is not None
         ):
             # A Core Table's own statement methods, which take no positional
             # argument (Session.delete takes the instance): users.insert().
             access(
                 node,
-                function.child_by_field_name("object"),
+                held_table(function.child_by_field_name("object")),
                 method in SQLALCHEMY_WRITES,
                 "table_method",
+                keys=True,
+                member=True,
             )
             continue
         elif method in SESSION_INSTANCE_METHODS:
@@ -4076,6 +4410,22 @@ def extract_sqlalchemy(tree, content, file, definitions):
         else:
             continue
         for argument in considered:
+            member = (
+                held_table(argument)
+                if argument.type == "attribute" and how == "statement"
+                else None
+            )
+            if member is not None:
+                # select(db.users): a table variable of an imported module.
+                access(
+                    node,
+                    member,
+                    writes,
+                    how,
+                    keys=len(considered) == 1,
+                    rows=False,
+                    member=True,
+                )
             written_whole = argument.type == "identifier"
             while argument.type == "attribute":
                 held = argument.child_by_field_name("object")
@@ -4109,9 +4459,10 @@ def extract_sqlalchemy(tree, content, file, definitions):
                     keys=len(considered) == 1,
                     rows=written_whole,
                 )
-    bound = set(imports) | {t.variable for t in tables if t.variable}
+    bound = set(imports) | {t.variable for t in tables if t.variable} | module_members
     accesses = [replace(a, bound=a.model in bound) for a in accesses]
-    return mappings, tables, accesses, classes
+    columns_named = [c for c in columns_named if c.variable in bound]
+    return mappings, tables, accesses, classes, columns_named
 
 
 # typing's forms that wrap one type: Annotated[T, ...] and Optional[T].
