@@ -27,6 +27,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -429,6 +430,13 @@ def _top_level_modules(directory):
     return found
 
 
+def _shadows_standard_library(directory):
+    """Whether ``directory`` holds a top-level module or package named as a
+    standard-library module."""
+    standard = set(sys.stdlib_module_names) - {"__future__"}
+    return bool(_top_level_modules(Path(directory)) & standard)
+
+
 def python_path(workspace, base):
     """Workspace-relative import roots of a scip-python run from ``base``: its
     own roots first, then the workspace's, so a nested project (flask's
@@ -480,7 +488,17 @@ def _environment(
     paths whose files it checks (``native/scip_python.js``)."""
     env = dict(os.environ if environ is None else environ)
     if spec.name == "scip-python":
-        roots = [str((root / r).resolve()) for r in python_path(root, base or root)]
+        # A root holding a module of a standard-library name (a service's
+        # ``src/operator`` package) would come before the standard library
+        # on PYTHONPATH and break every Python process given that path, the
+        # one pyright asks for its import paths included. Such a module is
+        # never imported under that name once installed (the standard
+        # library comes first), so the root is left off.
+        roots = [
+            str((root / r).resolve())
+            for r in python_path(root, base or root)
+            if not _shadows_standard_library(root / r)
+        ]
         if dependencies is not None:
             # pyright asks the first `python` on PATH for its import paths:
             # an empty environment, plus the project's installed packages.

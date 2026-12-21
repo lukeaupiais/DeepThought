@@ -5619,7 +5619,12 @@ Python project below the root (a directory with a `pyproject.toml`,
 bind to its src-layout package. Two of those `src` directories with a
 top-level module or regular package of the same name are both left off, so
 one module name never names two files; namespace packages (no `__init__`)
-merge across them as Python merges them. A project's own directory is not
+merge across them as Python merges them. A root holding a top-level module
+of a standard-library name (a service's `src/operator` or `src/queue`) is
+left off too: ahead of the standard library on `PYTHONPATH` it broke the
+interpreter pyright asks for its import paths, so the whole Python index
+failed, and once installed such a module is never imported under that name
+anyway. A project's own directory is not
 on the workspace's path; a nested Python project (a `pyproject.toml` or
 `setup.cfg` below the root) whose files import one of its own top-level
 modules by absolute name, as Python's `ast` reads the imports, gets a

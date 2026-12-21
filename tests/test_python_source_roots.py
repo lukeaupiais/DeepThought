@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,6 +64,28 @@ class SourceRootsTest(unittest.TestCase):
             self.assertEqual(
                 indexers.python_source_roots(scratch),
                 [".", "integrations/one/src", "integrations/two/src"],
+            )
+
+    def test_a_root_shadowing_the_standard_library_stays_off_the_path(self):
+        # On PYTHONPATH, a service's ``operator`` package would come before
+        # the standard library's and break the interpreter pyright asks for
+        # its import paths: the root holding it is left off; the others stay.
+        with tempfile.TemporaryDirectory() as scratch:
+            write(
+                scratch,
+                {
+                    **SERVICE_A,
+                    "services/op/pyproject.toml": "[project]\n",
+                    "services/op/src/operator/__init__.py": "",
+                },
+            )
+            root = Path(scratch).resolve()
+            env = indexers._environment(
+                indexers.INDEXERS["scip-python"], root, {"PATH": "/usr/bin"}
+            )
+            self.assertEqual(
+                env["PYTHONPATH"].split(os.pathsep),
+                [str(root), str(root / "services/a/src")],
             )
 
 
