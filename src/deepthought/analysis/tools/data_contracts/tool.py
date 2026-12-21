@@ -171,6 +171,8 @@ from .tables import (
     extract_sequelize,
     extract_mongodb_collections,
     extract_knex,
+    extract_objection_classes,
+    _knex_mapped,
     extract_knex_schema,
     knex_identifier_mapper,
     kysely_identifier_mapper,
@@ -1991,6 +1993,32 @@ KNEX_QUERY_RULE = register_rule(
         "or merge on the chain, or on a variable holding the query in the "
         "same function, gives WRITES; otherwise READS. Joined tables are "
         "READS.",
+    )
+)
+OBJECTION_MODEL_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.objection-model-table",
+        "pattern_matched",
+        "A class extending objection's Model, directly or through classes of "
+        "the project, with a static tableName written as a string (a static "
+        "property or a getter returning it) maps to that table, as objection "
+        "documents. Bases are followed through the file and the project "
+        "modules its imports resolve to.",
+    )
+)
+OBJECTION_QUERY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.objection-query",
+        "pattern_matched",
+        "X.query() on a name standing for an objection model (declared in the "
+        "file or imported from the project module declaring it), or "
+        "this.query() in a static method of one, starts a Knex query builder "
+        "on the model's table, read as data-contracts.knex-query reads one. "
+        "objection's own writing methods (patch, insertAndFetch, "
+        "patchAndFetchById, updateAndFetchById, deleteById, insertGraph, "
+        "upsertGraph, relate, unrelate) write it; findById and the *ById "
+        "methods pick rows by the model's idColumn (id unless the class sets "
+        "one as a string).",
     )
 )
 KNEX_CREATE_RULE = register_rule(
@@ -7350,8 +7378,41 @@ class DataContractTool(AnalysisTool):
                                 "column": use.column,
                             },
                         )
+        # Objection models: classes mapping to a table, whose query()
+        # starts a Knex query on it.
+        objection_models, objection_visible = _objection_models(
+            result,
+            [
+                c
+                for file, content, tree in script_trees
+                for c in extract_objection_classes(
+                    tree, content, file, result.definitions
+                )
+            ],
+        )
+        for model in objection_models.values():
+            link(
+                "MAPS_TO",
+                code(model.file, model.class_id),
+                table(
+                    model.file,
+                    table_key(
+                        _knex_mapped(
+                            model.table, knex_mappers.get(package_of(model.file))
+                        )
+                    ),
+                ),
+                OBJECTION_MODEL_RULE,
+                {"model": model.name, "line": model.line, "column": model.column},
+            )
         # Knex query builder.
-        knex_counts = {"queries": 0, "created": 0, "columns_read": 0}
+        knex_counts = {
+            "queries": 0,
+            "created": 0,
+            "columns_read": 0,
+            "objection_models": len(objection_models),
+            "objection_queries": 0,
+        }
         knex_packages = dependents(KNEX_MODULES)
         for file, content, tree in script_trees:
             for use in extract_knex(
@@ -7362,6 +7423,7 @@ class DataContractTool(AnalysisTool):
                 project=enclosing(knex_packages, file) is not None,
                 constants=knex_constants.get(file),
                 mapper=knex_mappers.get(package_of(file)),
+                models=objection_visible.get(file),
             ):
                 target = table(use.file, table_key(use.table))
                 extra = {"line": use.line, "column": use.column}
@@ -7378,10 +7440,14 @@ class DataContractTool(AnalysisTool):
                     )
                     continue
                 knex_counts["queries"] += 1
+                rule = KNEX_QUERY_RULE
+                if use.objection:
+                    knex_counts["objection_queries"] += 1
+                    rule = OBJECTION_QUERY_RULE
                 source = code(use.file, use.caller_id)
                 for kind, used in (("READS", use.reads), ("WRITES", use.writes)):
                     if used:
-                        link(kind, source, target, KNEX_QUERY_RULE, extra)
+                        link(kind, source, target, rule, extra)
                 for text in use.texts:
                     # The columns its clauses name, read as the SQL it builds.
                     statement = statement_tables(text)
@@ -7391,7 +7457,7 @@ class DataContractTool(AnalysisTool):
                         use.file,
                         prefixed_columns(use.file, statement),
                         source,
-                        KNEX_QUERY_RULE,
+                        rule,
                         extra,
                     ):
                         knex_counts["columns_read"] += 1
@@ -8459,6 +8525,84 @@ def _script_module_constants(result, script_trees):
             if key.startswith(name + "."):
                 found.setdefault(file, {})[local + key[len(name) :]] = text
     return found
+
+
+def _objection_models(result, classes):
+    """(models, visible): the objection models among ``classes``
+    (ObjectionClass) as {(file, name): class}, and {file: {local: (table,
+    id column)}} of the models each file's names stand for: its own, and
+    those it imports from the project module declaring them. A class is a
+    model when it sets tableName and its bases lead to objection's Model
+    through classes of the project."""
+    by_file = defaultdict(dict)
+    for c in classes:
+        by_file[c.file][c.name] = c
+    bindings = name_bindings(result).names
+
+    def imported(file, local):
+        """The class a file's imported name stands for, or None."""
+        entries = bindings.get((file, local), ())
+        if len(entries) != 1:
+            return None
+        name, targets = entries[0]
+        if len(targets) != 1:
+            return None
+        declared = by_file.get(targets[0], {})
+        if name in (None, "default"):
+            exported = [c for c in declared.values() if c.exported_default]
+            return exported[0] if len(exported) == 1 else None
+        return declared.get(name)
+
+    def relative(c):
+        """The class a base imported by a relative path names, when the
+        imports resolved leave it out (a whole-module require)."""
+        module, name = c.base
+        if not module.startswith("."):
+            return None
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(c.file), module))
+        stem = re.sub(r"\.(?:js|mjs|cjs|jsx|ts|tsx)$", "", path)
+        for candidate in (
+            path,
+            *(stem + ext for ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")),
+            *(f"{path}/index{ext}" for ext in (".ts", ".js")),
+        ):
+            declared = by_file.get(candidate)
+            if not declared:
+                continue
+            if name in ("default", "*"):
+                exported = [d for d in declared.values() if d.exported_default]
+                return exported[0] if len(exported) == 1 else None
+            return declared.get(name)
+        return None
+
+    def is_model(c, seen=()):
+        if c.base == ("objection", "Model"):
+            return True
+        if c in seen or len(seen) > 8:
+            return False
+        base = resolved_bases.get((c.file, c.name))
+        return base is not None and is_model(base, (*seen, c))
+
+    resolved_bases = {}
+    for c in classes:
+        module, name = c.base
+        if module is None:
+            base = by_file[c.file].get(name)
+        elif c.base_local is not None:
+            base = imported(c.file, c.base_local) or relative(c)
+        else:
+            base = None
+        if base is not None:
+            resolved_bases[c.file, c.name] = base
+    models = {(c.file, c.name): c for c in classes if c.table and is_model(c)}
+    visible = defaultdict(dict)
+    for c in models.values():
+        visible[c.file][c.name] = (c.table, c.id_column)
+    for file, local in bindings:
+        c = imported(file, local)
+        if c is not None and (c.file, c.name) in models:
+            visible[file].setdefault(local, (c.table, c.id_column))
+    return models, dict(visible)
 
 
 def _script_star_exports(script_trees):
