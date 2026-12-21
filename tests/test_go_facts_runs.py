@@ -93,6 +93,45 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(facts.partial, {})
             self.assertEqual(facts.checked, {"shop/main.go"})
 
+    def test_a_dependency_that_fails_to_check_is_checked_once(self):
+        # lib's packages form a ladder: each rung's two packages import both
+        # of the rung below, down to a package with a duplicate declaration
+        # (as a stray copy of a file leaves). Checking a failed package again
+        # for every importer takes 2^depth checks; once each, a few dozen.
+        depth = 24
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lib = root / "lib"
+            (lib / "p0").mkdir(parents=True)
+            (lib / "go.mod").write_text("module example.test/lib\n\ngo 1.22\n")
+            (lib / "p0" / "a.go").write_text("package p0\n\nfunc Base() {}\n")
+            (lib / "p0" / "a 2.go").write_text("package p0\n\nfunc Base() {}\n")
+            below = ["p0"]
+            for rung in range(1, depth + 1):
+                names = [f"p{rung}a", f"p{rung}b"]
+                for name in names:
+                    (lib / name).mkdir()
+                    imports = "".join(f'\t"example.test/lib/{p}"\n' for p in below)
+                    uses = "".join(f"\t{p}.Base()\n" for p in below)
+                    (lib / name / f"{name}.go").write_text(
+                        f"package {name}\n\nimport (\n{imports})\n\n"
+                        f"func Base() {{\n{uses}}}\n"
+                    )
+                below = names
+            (root / "app").mkdir()
+            (root / "app" / "go.mod").write_text(
+                "module example.test/app\n\ngo 1.22\n\n"
+                "require example.test/lib v0.0.0\n\n"
+                "replace example.test/lib => ../lib\n"
+            )
+            (root / "app" / "main.go").write_text(
+                f'package main\n\nimport "example.test/lib/{below[0]}"\n\n'
+                f"func main() {{ {below[0]}.Base() }}\n"
+            )
+            facts = go_facts.collect(root, ["app/main.go"], ["app"], timeout=60)
+            self.assertEqual(facts.modules, {"app": "checked"})
+            self.assertEqual(facts.checked, {"app/main.go"})
+
     def test_a_later_process_reads_the_output_kept_for_the_same_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "work"
