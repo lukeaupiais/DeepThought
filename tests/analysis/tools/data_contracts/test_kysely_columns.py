@@ -1,6 +1,7 @@
 """Kysely: schema builder migrations replay into tables with their
-columns, a query's clauses read and write columns, and a CamelCasePlugin
-the package configures names them."""
+columns, a query's clauses (also those added where a variable holds it)
+read and write columns, and a CamelCasePlugin the package configures
+names them."""
 
 import asyncio
 import importlib.util
@@ -38,7 +39,13 @@ FILES = {
     "export const rename = (id: number) =>\n"
     "  db.updateTable('userProfiles').set({ displayName: 'x' }).where('id', '=', id).execute();\n"
     "export const dynamic = () =>\n"
-    "  db.selectFrom('userProfiles').select((eb) => eb.ref('id').as('x')).execute();\n",
+    "  db.selectFrom('userProfiles').select((eb) => eb.ref('id').as('x')).execute();\n"
+    "export async function held(active: boolean) {\n"
+    "  let q = db.selectFrom('userProfiles').select(['id']);\n"
+    "  if (active) q = q.where('isActive', '=', true);\n"
+    "  q = q.where((eb) => eb.exists(eb.selectFrom('teams')));\n"
+    "  return q.execute();\n"
+    "}\n",
 }
 
 
@@ -52,7 +59,12 @@ def index(directory):
         "scip-typescript npm kysely 0.29.8 dist/`query-creator.d.ts`/QueryCreator#"
     )
     lines = FILES["src/repo.ts"].split("\n")
-    wanted = [(2, "selectFrom"), (4, "updateTable"), (6, "selectFrom")]
+    wanted = [
+        (2, "selectFrom"),
+        (4, "updateTable"),
+        (6, "selectFrom"),
+        (8, "selectFrom"),
+    ]
     built = wire.Index()
     built.metadata.tool_info.name = "scip-typescript"
     built.metadata.tool_info.version = "0.6.2"
@@ -116,6 +128,8 @@ class KyselyColumnTests(unittest.TestCase):
             [
                 ("READS_COLUMN", "byTeam", "user_profiles::column::display_name"),
                 ("READS_COLUMN", "byTeam", "user_profiles::column::team_id"),
+                ("READS_COLUMN", "held", "user_profiles::column::id"),
+                ("READS_COLUMN", "held", "user_profiles::column::is_active"),
                 ("READS_COLUMN", "rename", "user_profiles::column::id"),
                 ("WRITES_COLUMN", "rename", "user_profiles::column::display_name"),
             ],
