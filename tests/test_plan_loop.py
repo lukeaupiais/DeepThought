@@ -5829,6 +5829,20 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         picture = "\n".join(opened["picture"])
         written = picture.split("written by")[1].split("read by")[0]
         self.assertIn("mark_paid", written, picture)
+        # A name the graph lacks says what it holds near it.
+        near = await plan_loop.edit_plan(
+            self.service,
+            intent="x",
+            repo_url=repo,
+            snapshot_id=snapshot,
+            about=["Ord"],
+        )
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            near["plan"],
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        self.assertIn("near it: Order", "\n".join(near["picture"]))
         self.assertIn("mark_refunded", written, picture)
         self.assertIn("show", picture.split("read by")[1], picture)
         await plan_loop.edit_plan(
