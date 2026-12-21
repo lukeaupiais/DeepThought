@@ -438,6 +438,7 @@ CREATE TABLE odd (x int REFERENCES users NOT SQL AT ALL (((;
             {
                 "sql": 1,
                 "prisma": 0,
+                "code": 0,
                 "sql_not_parsed": 1,
                 "sql_dropped": 0,
                 "sql_drops_naming_no_key": 0,
@@ -5859,6 +5860,60 @@ func Load(db *sql.DB) {
             ],
         )
 
+    def test_foreign_keys_of_schema_statements_go_code_runs(self):
+        # Keys in the texts a migration list runs, replayed with the DROP
+        # statements after them; a column renamed without the COLUMN
+        # keyword (PostgreSQL) is no table rename.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/migrations.go": """package store
+
+import "database/sql"
+
+func Migrate(db *sql.DB) {
+\tdb.Exec("CREATE TABLE users (id INT PRIMARY KEY, nick TEXT)")
+\tdb.Exec(`CREATE TABLE feeds (
+\t\tid INT PRIMARY KEY,
+\t\tuser_id INT REFERENCES users (id) ON DELETE CASCADE
+\t)`)
+\tdb.Exec("CREATE TABLE scratch (id INT, feed_id INT REFERENCES feeds (id))")
+\tdb.Exec("DROP TABLE scratch")
+\tdb.Exec("ALTER TABLE users RENAME nick TO handle")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            [
+                (
+                    r.source_match["qualified_name"].split("::db-table::")[-1],
+                    r.target_match["qualified_name"].split("::db-table::")[-1],
+                    r.properties["columns"],
+                    r.properties.get("on_delete"),
+                    r.properties["line"],
+                    r.properties["rule_id"],
+                )
+                for r in output.relationships
+                if r.type == "REFERENCES_TABLE"
+            ],
+            [
+                (
+                    "feeds",
+                    "users",
+                    ["user_id"],
+                    "CASCADE",
+                    9,
+                    "data-contracts.code-foreign-key",
+                )
+            ],
+        )
+        self.assertEqual(
+            sorted(
+                n.properties["name"] for n in output.nodes if "DbColumn" in n.labels
+            ),
+            ["feeds.id", "feeds.user_id", "users.handle", "users.id"],
+        )
+
     def test_calls_through_a_module_interface_over_sqlx(self):
         # The module's own interface, which sqlx's DB satisfies: a call
         # through it runs SQL. One no SQL package type satisfies is not a
@@ -10811,7 +10866,77 @@ def downgrade():
 }
 
 
+ALEMBIC_KEYS = {
+    "migrations/versions/a1_init.py": """from alembic import op
+import sqlalchemy as sa
+
+revision = "a1"
+down_revision = None
+
+
+def upgrade():
+    op.create_table("users", sa.Column("id", sa.Integer, primary_key=True))
+    op.create_table(
+        "posts",
+        sa.Column("id", sa.Integer),
+        sa.Column("author_id", sa.Integer, sa.ForeignKey("users.id", ondelete="CASCADE")),
+        sa.Column("editor_id", sa.Integer),
+        sa.ForeignKeyConstraint(["editor_id"], ["users.id"]),
+    )
+    op.create_table("drafts", sa.Column("id", sa.Integer), sa.Column("post_id", sa.ForeignKey("posts.id")))
+""",
+    "migrations/versions/b2_more.py": """from alembic import op
+import sqlalchemy as sa
+
+revision = "b2"
+down_revision = "a1"
+
+
+def upgrade():
+    op.create_table("tags", sa.Column("id", sa.Integer))
+    op.create_foreign_key("fk_tags_posts", "tags", "posts", ["id"], ["id"])
+    op.create_foreign_key("fk_gone", "posts", "tags", ["id"], ["id"])
+    op.drop_constraint("fk_gone", "posts", type_="foreignkey")
+    op.drop_table("drafts")
+
+
+def downgrade():
+    op.create_foreign_key("fk_down", "users", "tags", ["id"], ["id"])
+""",
+}
+
+
 class AlembicTests(unittest.TestCase):
+    def test_foreign_keys_replay_with_their_drops(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, ALEMBIC_KEYS)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        keys = sorted(
+            (
+                r.source_match["qualified_name"].rsplit("::", 1)[-1],
+                r.target_match["qualified_name"].rsplit("::", 1)[-1],
+                tuple(r.properties["columns"]),
+                tuple(r.properties["referenced_columns"]),
+                r.properties.get("on_delete"),
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "REFERENCES_TABLE"
+        )
+        rule = "data-contracts.code-foreign-key"
+        # Dropped by name, dropped with its table, or made by downgrade():
+        # not kept.
+        self.assertEqual(
+            keys,
+            [
+                ("posts", "users", ("author_id",), ("id",), "CASCADE", rule),
+                ("posts", "users", ("editor_id",), ("id",), None, rule),
+                ("tags", "posts", ("id",), ("id",), None, rule),
+            ],
+        )
+
     def test_revisions_replay_in_chain_order(self):
         with tempfile.TemporaryDirectory() as directory:
             write(directory, ALEMBIC)

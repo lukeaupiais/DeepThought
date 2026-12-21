@@ -64,6 +64,8 @@ from deepthought.common.walk import SKIPPED_DIRECTORIES, kept_directories
 from deepthought.analysis.tools.service_contracts.routes.http import PLACEHOLDER
 from .tables import (
     Ddl,
+    ForeignKeyDrop,
+    TableRename,
     unprefixed,
     GoType,
     _of_file,
@@ -442,6 +444,21 @@ DRIZZLE_FOREIGN_KEY_RULE = register_rule(
         "that snapshot cannot be read, the migrations are read as any SQL "
         "file (data-contracts.sql-foreign-key) and a drizzle_snapshot_unread "
         "warning says so.",
+    )
+)
+CODE_FOREIGN_KEY_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.code-foreign-key",
+        "resolved",
+        "A table the code builds declares a foreign key of this table to "
+        'the referenced table: a Column(..., ForeignKey("t.c")) or '
+        "ForeignKeyConstraint of an Alembic create_table, or its "
+        "create_foreign_key; a REFERENCES or FOREIGN KEY constraint, parsed "
+        "by sqlglot, in schema statements Go code runs "
+        "(data-contracts.go-code-create-table) or in a CREATE TABLE in SQL "
+        "text the code runs (data-contracts.code-create-table). Keys are "
+        "replayed with the drops after them as SQL migrations' are "
+        "(Alembic drop_constraint and drop_table, Go's DROP statements).",
     )
 )
 PRISMA_FOREIGN_KEY_RULE = register_rule(
@@ -2828,6 +2845,9 @@ class DataContractTool(AnalysisTool):
                 doctrine_mapped.extend(found)
         prisma_texts = {}
         foreign_keys, foreign_keys_unparsed = [], []
+        # Keys of the tables code builds (Alembic, schema statements Go code
+        # runs, CREATE TABLE in SQL text the code runs).
+        code_keys = []
         for path in _sql_files(root, include, exclude, ".prisma"):
             content = (root / path).read_bytes()
             digests[path] = sha256(content).hexdigest()
@@ -3015,10 +3035,20 @@ class DataContractTool(AnalysisTool):
         # build tables as SQL migration files do, per directory.
         go_migrations = go_code_migrations(facts.calls)
         for _, files in sorted(go_migrations.items()):
-            tables, dropped, renamed = replay_tables(files)
+            tables, dropped, renamed = replay_tables(
+                [(file, created, changes) for file, created, changes, _, _ in files]
+            )
             ddl.extend(tables)
             tables_dropped += dropped
             tables_renamed += renamed
+            # Their foreign keys, replayed with their drops as a SQL
+            # migration set's are.
+            keys, dropped, unmatched = replay_foreign_keys(
+                [(file, keys, drops) for file, _, _, keys, drops in files]
+            )
+            code_keys.extend(keys)
+            foreign_keys_dropped += dropped
+            foreign_key_drops_unmatched.extend(unmatched)
         # Knex schema builder migrations, written out as SQL and replayed
         # per directory as SQL migration files are.
         knex_constants = _script_module_constants(result, script_trees)
@@ -3085,15 +3115,30 @@ class DataContractTool(AnalysisTool):
             tables_dropped += dropped
             tables_renamed += renamed
         for _, revisions in sorted(alembic_folders.items()):
+            ordered = list(enumerate(alembic_order(revisions)))
             tables, dropped, renamed = replay_tables(
-                [
-                    (f"{index:08d}", r.tables, r.changes)
-                    for index, r in enumerate(alembic_order(revisions))
-                ]
+                [(f"{index:08d}", r.tables, r.changes) for index, r in ordered]
             )
             ddl.extend(tables)
             tables_dropped += dropped
             tables_renamed += renamed
+            keys, dropped, unmatched = replay_foreign_keys(
+                [
+                    (
+                        f"{index:08d}",
+                        r.keys,
+                        [
+                            c
+                            for c in r.changes
+                            if isinstance(c, (ForeignKeyDrop, TableRename))
+                        ],
+                    )
+                    for index, r in ordered
+                ]
+            )
+            code_keys.extend(keys)
+            foreign_keys_dropped += dropped
+            foreign_key_drops_unmatched.extend(unmatched)
         constants, seen = {}, set()
         for _, content, tree in trees:
             for qualified, fields in java_constants(tree, content).items():
@@ -5114,6 +5159,11 @@ class DataContractTool(AnalysisTool):
                     # the whole name in a variable) declares no table.
                     continue
                 code_declared.add(key)
+                code_keys.extend(
+                    replace(k, file=item.file, line=item.line + k.line - 1)
+                    for k in item.statement.keys
+                    if k.table == created.name.lower()
+                )
                 declare_table(
                     replace(
                         created,
@@ -5126,6 +5176,19 @@ class DataContractTool(AnalysisTool):
                         ),
                     )
                 )
+        for key in sorted(set(code_keys), key=lambda k: (k.file, k.line, k.table)):
+            if key.references.startswith("\x00") or key.table.startswith("\x00"):
+                continue  # a name the code does not fix
+            foreign_key(
+                key.file,
+                key.line,
+                key.table,
+                key.references,
+                key.columns,
+                key.referenced_columns,
+                key.on_delete,
+                CODE_FOREIGN_KEY_RULE,
+            )
         sql_linked = set()
         column_counts = Counter()
 
@@ -9435,6 +9498,7 @@ class DataContractTool(AnalysisTool):
                     "foreign_keys": {
                         "sql": len(set(foreign_keys)),
                         "prisma": sum(len(m.foreign_keys) for m in prisma),
+                        "code": len(set(code_keys)),
                         "sql_not_parsed": len(foreign_keys_unparsed),
                         "sql_dropped": foreign_keys_dropped,
                         "sql_drops_naming_no_key": len(foreign_key_drops_unmatched),

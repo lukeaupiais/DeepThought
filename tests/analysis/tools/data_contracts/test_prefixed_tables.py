@@ -181,6 +181,36 @@ class CodeCreatedTableTests(unittest.TestCase):
         self.assertEqual(metrics["prefixed_tables_resolved"], 2)
         self.assertEqual(metrics["prefixed_statements_columns_read"], 2)
 
+    def test_foreign_keys_of_tables_the_code_creates(self):
+        output = analyze(
+            {
+                "app/schema.py": (
+                    "import sqlite3\n\n"
+                    "def setup(db):\n"
+                    '    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")\n'
+                    '    db.execute("""CREATE TABLE orders (\n'
+                    "        id INTEGER PRIMARY KEY,\n"
+                    "        user_id INTEGER,\n"
+                    "        FOREIGN KEY (user_id) REFERENCES users (id)\n"
+                    '    )""")\n'
+                ),
+            }
+        )
+        self.assertEqual(
+            [
+                (
+                    r.source_match["qualified_name"].rsplit("::", 1)[-1],
+                    r.target_match["qualified_name"].rsplit("::", 1)[-1],
+                    r.properties["columns"],
+                    r.properties["line"],
+                    r.properties["rule_id"],
+                )
+                for r in output.relationships
+                if r.type == "REFERENCES_TABLE"
+            ],
+            [("orders", "users", ["user_id"], 8, "data-contracts.code-foreign-key")],
+        )
+
     def test_prose_about_creating_a_table_declares_nothing(self):
         output = analyze({"app/help.py": 'HELP = "create table rows from the form"\n'})
         self.assertFalse(any("DbTable" in n.labels for n in output.nodes))
