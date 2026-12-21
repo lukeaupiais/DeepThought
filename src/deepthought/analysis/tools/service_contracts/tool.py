@@ -7052,10 +7052,11 @@ def _laravel_route_prefixes(root, sources, composer):
 
 
 def _express_mounts(sources, references=None, scripts=None):
-    """{file: {router name: full prefixes}} of Express routers, and
+    """({file: {router name: full prefixes}} of Express routers, and
     koa-router routers the index resolves (``references``), mounted with
     ``use`` in other routers or apps, at paths that may be constants
-    imported from other modules (``scripts``)."""
+    imported from other modules (``scripts``); {file: {router name: what
+    the apps and routers it is mounted on run before its routes}})."""
     found = {
         coverage.file: express_routers(
             tree,
@@ -7078,7 +7079,7 @@ def _express_mounts(sources, references=None, scripts=None):
         )
     }
     if not any(facts[2] for facts in found.values()):
-        return {}
+        return {}, {}
     # Every script module: a mounted router may be imported through one
     # that only re-exports it.
     files = {
@@ -7087,7 +7088,7 @@ def _express_mounts(sources, references=None, scripts=None):
         if coverage.language in ("javascript", "typescript")
     }
     compiled = scripts.compiler.modules if scripts is not None else {}
-    mounts = {}
+    mounts, middleware = {}, {}
     for (file, name), prefixes in compose_express_prefixes(
         found,
         # The compiler's resolution (paths, package exports), else a
@@ -7101,9 +7102,13 @@ def _express_mounts(sources, references=None, scripts=None):
             and b"export" in content
             and b"from" in content
         },
+        middleware,
     ).items():
         mounts.setdefault(file, {})[name] = prefixes
-    return mounts
+    run_before = {}
+    for (file, name), names in middleware.items():
+        run_before.setdefault(file, {})[name] = names
+    return mounts, run_before
 
 
 def _nest_applications(root, sources):
@@ -8399,7 +8404,8 @@ class ServiceContractTool(AnalysisTool):
             sources, typed_routers, environment_scope
         )
         python_router_of = _python_router_resolver(indexed, python_routers_found)
-        python_mounts.update(_express_mounts(sources, indexed, scripts))
+        script_mounts, mount_middleware = _express_mounts(sources, indexed, scripts)
+        python_mounts.update(script_mounts)
         ts_rest.mounts = python_mounts
         axios_exported = {}
 
@@ -8645,6 +8651,7 @@ class ServiceContractTool(AnalysisTool):
                         package=packages.get(coverage.file.rpartition("/")[0]),
                         nest=nest.get(_node_package(root, coverage.file)),
                         mounts=python_mounts.get(coverage.file),
+                        mount_middleware=mount_middleware.get(coverage.file),
                         parameter_routers=python_parameters.get(coverage.file),
                         python_router_of=python_router_of,
                         typed_routers=typed_routers.get(coverage.file),
