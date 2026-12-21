@@ -15334,6 +15334,166 @@ KNEX_READS = frozenset(
 )
 KNEX_TYPES = ("Knex", "Knex.Transaction", "Transaction", "Knex.QueryBuilder")
 
+# Objection.js: a class extending objection's Model (directly or through
+# other classes) with a static tableName maps to that table, and
+# ``X.query()`` starts a Knex query builder on it (objection's documented
+# static API). Its own builder methods that write, and those that pick a
+# row by the model's idColumn ("id" unless the class sets one).
+OBJECTION_MODULES = ("objection",)
+OBJECTION_SETS = {
+    "patch": "update",
+    "updateAndFetch": "update",
+    "patchAndFetch": "update",
+    "insertAndFetch": "insert",
+    "patchAndFetchById": "update",
+    "updateAndFetchById": "update",
+    "deleteById": "delete",
+}
+OBJECTION_BY_ID = frozenset(
+    {"findById", "patchAndFetchById", "updateAndFetchById", "deleteById"}
+)
+# Writes through relations whose columns the call does not fix.
+OBJECTION_GRAPH_WRITES = frozenset(
+    {
+        "insertGraph",
+        "upsertGraph",
+        "insertGraphAndFetch",
+        "upsertGraphAndFetch",
+        "relate",
+        "unrelate",
+    }
+)
+OBJECTION_WRITES = frozenset(OBJECTION_SETS) | OBJECTION_GRAPH_WRITES
+
+
+@dataclass(frozen=True)
+class ObjectionClass:
+    """A class of a script file that extends another: an objection model
+    once its base resolves to objection's Model."""
+
+    file: str
+    class_id: str | None
+    name: str
+    # The base as written: (module, imported name) when imported, else
+    # (None, local name); ("objection", "Model") for objection's own.
+    base: tuple
+    # The file's name for an imported base (None for one of the file).
+    base_local: str | None
+    table: str | None
+    id_column: str | None
+    exported_default: bool
+    line: int
+    column: int
+
+
+def _static_string(body, name, content):
+    """The string a class body's static member ``name`` holds: ``static
+    name = 'x'`` or ``static get name() { return 'x' }``. None when absent
+    or not a literal; False when set to something else."""
+    for member in body.named_children if body is not None else []:
+        if not any(_text(c, content) == "static" for c in member.children):
+            continue
+        key = member.child_by_field_name("name") or member.child_by_field_name(
+            "property"
+        )
+        if key is None or _text(key, content) != name:
+            continue
+        if member.type == "method_definition":
+            if not any(_text(c, content) == "get" for c in member.children):
+                return False
+            block = member.child_by_field_name("body")
+            statements = [
+                c
+                for c in (block.named_children if block else [])
+                if c.type != "comment"
+            ]
+            if len(statements) != 1 or statements[0].type != "return_statement":
+                return False
+            value = next(iter(statements[0].named_children), None)
+        else:
+            value = member.child_by_field_name("value")
+        text = _script_string(_unwrap(value), content)
+        return text if text else False
+    return None
+
+
+def extract_objection_classes(tree, content, file, definitions):
+    """The classes of a script file that extend another class, with their
+    static tableName and idColumn: candidates for objection models, which
+    the caller resolves through their bases."""
+    if b"extends" not in content:
+        return []
+    root = tree.root_node
+    bindings = script_bindings(root, content)
+    exported = set()
+    for node in _descendants(root, "assignment_expression"):
+        left = node.child_by_field_name("left")
+        right = _unwrap(node.child_by_field_name("right"))
+        if (
+            left is not None
+            and _text(left, content) == "module.exports"
+            and right is not None
+            and right.type == "identifier"
+        ):
+            exported.add(_text(right, content))
+    for node in root.named_children:
+        if node.type == "export_statement" and any(
+            c.type == "default" or _text(c, content) == "default" for c in node.children
+        ):
+            value = node.child_by_field_name("value") or node.child_by_field_name(
+                "declaration"
+            )
+            if value is not None and value.type == "identifier":
+                exported.add(_text(value, content))
+            elif value is not None and value.child_by_field_name("name") is not None:
+                exported.add(_text(value.child_by_field_name("name"), content))
+    found = []
+    for node in [
+        *_descendants(root, "class_declaration"),
+        *_descendants(root, "abstract_class_declaration"),
+        *_descendants(root, "class"),
+    ]:
+        name_node = node.child_by_field_name("name")
+        base = _heritage(node)
+        if name_node is None or base is None:
+            continue
+        if base.type == "identifier":
+            written = _text(base, content)
+            written_base = bindings.get(written, (None, written))
+            base_local = written if written in bindings else None
+        elif base.type == "member_expression":
+            # objection.Model, or a member of an imported module.
+            target = base.child_by_field_name("object")
+            module = bindings.get(_text(target, content)) if target else None
+            if module is None or module[1] not in ("default", "*"):
+                continue
+            written_base = (
+                module[0],
+                _text(base.child_by_field_name("property"), content),
+            )
+            base_local = None
+        else:
+            continue
+        body = node.child_by_field_name("body")
+        table = _static_string(body, "tableName", content)
+        id_column = _static_string(body, "idColumn", content)
+        name = _text(name_node, content)
+        found.append(
+            ObjectionClass(
+                file,
+                _innermost(definitions, file, name_node),
+                name,
+                written_base,
+                base_local,
+                table or None,
+                "id" if id_column is None else (id_column or None),
+                name in exported,
+                name_node.start_point.row + 1,
+                name_node.start_point.column,
+            )
+        )
+    return found
+
 
 @dataclass(frozen=True)
 class KnexUse:
@@ -15350,6 +15510,8 @@ class KnexUse:
     # The statements the query runs written out as SQL for their columns
     # (``_knex_statement``): none when its clauses do not fix them.
     texts: tuple = ()
+    # Started by an objection model's query().
+    objection: bool = False
 
 
 # Knex clauses that name the columns a query returns, the columns it picks
@@ -15685,7 +15847,7 @@ def _knex_join(method, args, content, mapper=None):
     )
 
 
-def _knex_statement(table, calls, content, writes, mapper=None):
+def _knex_statement(table, calls, content, writes, mapper=None, keyed=()):
     """A Knex query written out as SQL, for its columns: ``calls`` are
     (method, argument nodes) of the chain on one table. Selected columns
     (select, first, pluck, column, distinct, returning), the columns
@@ -15695,8 +15857,10 @@ def _knex_statement(table, calls, content, writes, mapper=None):
     ``increment('a')``). A query reading through joins joins their tables
     on the columns the join names. A raw clause, a join whose condition is a
     callback, or a clause whose columns the code does not fix leaves the
-    query unwritten: "" then."""
+    query unwritten: "" then. ``keyed`` are columns the query picks rows
+    by besides its conditions (a key the builder's method compares)."""
     columns, conditions, sets, joins = [], [], [], []
+    conditions.extend(keyed)
     deleting = False
     for method, args in calls:
         if "Raw" in method:
@@ -15910,7 +16074,14 @@ def _knex_table(name):
 
 
 def extract_knex(
-    tree, content, file, definitions, project=False, constants=None, mapper=None
+    tree,
+    content,
+    file,
+    definitions,
+    project=False,
+    constants=None,
+    mapper=None,
+    models=None,
 ):
     """Tables of Knex queries in a file that imports knex or lies below a
     package.json depending on it (``project``). A Knex instance is a name
@@ -15930,16 +16101,104 @@ def extract_knex(
     string literal, or a name bound to one by a module-level ``const`` of
     the file or imported from one of the project's modules (``constants``),
     which no function around it declares again. A use's position is its
-    table argument's."""
-    if b"knex" not in content and b"Knex" not in content:
+    table argument's.
+
+    ``models`` ({name: (table, id column)}) are the objection models a
+    name of the file stands for: ``X.query()`` (``this.query()`` in a
+    static method of one) starts a query on the model's table, and its
+    own writing methods (patch, deleteById, insertGraph, ...) write it."""
+    models = models or {}
+    if (
+        not (models and b".query(" in content)
+        and b"knex" not in content
+        and b"Knex" not in content
+    ):
         return []
     root = tree.root_node
     bindings = script_bindings(root, content)
     factories = {
         local for local, (source, _) in bindings.items() if source in KNEX_MODULES
     }
-    if not project and not factories:
+    if not project and not factories and not models:
         return []
+
+    # Fields and parameters typed as a model class (ModelClass<User>,
+    # typeof User): the model they hold.
+    typed_models = {}
+    for kind, name_field in (
+        ("required_parameter", "pattern"),
+        ("optional_parameter", "pattern"),
+        ("public_field_definition", "name"),
+        ("property_signature", "name"),
+    ):
+        for node in _descendants(root, kind) if models else ():
+            target = node.child_by_field_name(name_field)
+            annotation = node.child_by_field_name("type")
+            if target is None or annotation is None:
+                continue
+            match = re.fullmatch(
+                r"(?:([\w$.]+)\s*<\s*([A-Za-z_$][\w$]*)\s*>"
+                r"|typeof\s+([A-Za-z_$][\w$]*))",
+                _text(annotation, content).lstrip(": ").strip(),
+            )
+            if match is None:
+                continue
+            if match.group(1) is not None:
+                # objection's ModelClass, imported by name or through the
+                # module (objection.ModelClass).
+                head, _, member = match.group(1).partition(".")
+                bound = bindings.get(head)
+                if bound is None or bound[0] not in OBJECTION_MODULES:
+                    continue
+                if (bound[1], member) not in (
+                    ("ModelClass", ""),
+                    ("*", "ModelClass"),
+                    ("default", "ModelClass"),
+                ):
+                    continue
+            model = models.get(match.group(2) or match.group(3))
+            if model:
+                typed_models[_text(target, content)] = model
+
+    def model_query(node):
+        """(table, id column) when ``node`` is ``X.query(...)`` on a model
+        (or ``this.query(...)`` in a static method of one), else None."""
+        if node is None or node.type != "call_expression":
+            return None
+        function = _unwrap(node.child_by_field_name("function"))
+        if (
+            function is None
+            or function.type != "member_expression"
+            or _text(function.child_by_field_name("property"), content) != "query"
+        ):
+            return None
+        receiver = _unwrap(function.child_by_field_name("object"))
+        if receiver is None:
+            return None
+        if receiver.type == "identifier":
+            written = _text(receiver, content)
+            return models.get(written) or typed_models.get(written)
+        if receiver.type == "member_expression":
+            # this.users, a field typed as a model class.
+            return typed_models.get(
+                _text(receiver.child_by_field_name("property"), content)
+            )
+        if receiver.type != "this":
+            return None
+        scope = receiver.parent
+        while scope is not None and scope.type not in (
+            "method_definition",
+            "function_declaration",
+            "function_expression",
+        ):
+            scope = scope.parent
+        if scope is None or scope.type != "method_definition":
+            return None
+        if not any(_text(c, content) == "static" for c in scope.children):
+            return None
+        owner = scope.parent.parent if scope.parent is not None else None
+        name = owner.child_by_field_name("name") if owner is not None else None
+        return models.get(_text(name, content)) if name is not None else None
 
     instances = {"knex"}
     for declarator in _descendants(root, "variable_declarator"):
@@ -16036,6 +16295,8 @@ def extract_knex(
         node = _unwrap(node)
         if node is None:
             return False
+        if model_query(node) is not None:
+            return True
         if node.type == "identifier":
             return _text(node, content) in instances
         if node.type == "member_expression":
@@ -16244,11 +16505,61 @@ def extract_knex(
             if name:
                 ctes.add(name.strip().lower())
 
+    def model_use(call, table, id_column):
+        """The use of an objection model's query: its table, with the
+        builder's own methods read as the Knex ones they run."""
+        above, top = chain_above(call)
+        methods = set(above)
+        held = held_methods(top)
+        if held:
+            methods |= held
+        writes = bool(methods & (KNEX_WRITES | OBJECTION_WRITES))
+        reads = not writes or bool(methods & KNEX_READS)
+        written = _knex_table_sql(table) or table
+        texts = ()
+        if not held and not methods & OBJECTION_GRAPH_WRITES:
+            calls, keyed = [], []
+            for method, args in chain_calls(call, top):
+                if method in OBJECTION_BY_ID:
+                    if id_column is None:
+                        calls = None
+                        break
+                    keyed.append(id_column)
+                    args = args[1:]
+                calls.append((OBJECTION_SETS.get(method, method), args))
+            if calls is not None:
+                text = _knex_statement(
+                    written,
+                    calls,
+                    content,
+                    writes,
+                    mapper,
+                    keyed,
+                )
+                texts = (text,) if text else ()
+        where = call.child_by_field_name("function").child_by_field_name("property")
+        return KnexUse(
+            file,
+            _innermost(definitions, file, call),
+            _knex_mapped(table, mapper),
+            reads,
+            writes,
+            False,
+            where.start_point.row + 1,
+            where.start_point.column,
+            texts,
+            True,
+        )
+
     found = []
     for call in _descendants(root, "call_expression"):
         function = _unwrap(call.child_by_field_name("function"))
         arguments = call.child_by_field_name("arguments")
         args = arguments.named_children if arguments is not None else []
+        model = model_query(call)
+        if model is not None:
+            found.append(model_use(call, *model))
+            continue
         if not args or function is None:
             continue
         name = (

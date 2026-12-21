@@ -6387,7 +6387,13 @@ class KnexTests(unittest.TestCase):
         )
         self.assertEqual(
             output.metadata.custom_metrics["knex"],
-            {"queries": 7, "created": 2, "columns_read": 0},
+            {
+                "queries": 7,
+                "created": 2,
+                "columns_read": 0,
+                "objection_models": 0,
+                "objection_queries": 0,
+            },
         )
 
     def test_constant_tables_and_knex_type_aliases(self):
