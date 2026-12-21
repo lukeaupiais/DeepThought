@@ -204,6 +204,7 @@ from .values.indexed_calls import IndexedCalls
 from .rpc.python_graphql import PythonGraphql
 from .values.script_constants import ScriptCalls, ScriptConstants, angular_defines
 from .routes.web import (
+    ROUTE_OBJECT,
     compose_express_prefixes,
     script_reexports,
     compose_python_prefixes,
@@ -4522,19 +4523,29 @@ _SCRIPT_ROUTE_METHODS = (
         ),
         "hono",
     ),
+    # @hono/zod-openapi: ``app.openapi(route, handler)`` registers a route
+    # object made with ``createRoute({method, path, ...})``.
+    (
+        re.compile(
+            r"^scip-typescript npm @hono/zod-openapi \S+ \S*OpenAPIHono#(openapi)\.$"
+        ),
+        "hono",
+    ),
 )
 # @koa/router 13 and later ship their own types: ``Router`` is a constant
 # typed by a construct signature (the index names the constant) over the
 # class ``RouterImplementation``, which holds the methods.
 _SCRIPT_ROUTER_CONSTRUCTORS = re.compile(
     r"^scip-typescript npm (?:(?:(?:@types/koa-router|@types/koa__router|koa-router|"
-    r"@koa/router) \S+ \S*Router|hono \S+ \S*Hono)#`<constructor>`\(\)\."
+    r"@koa/router) \S+ \S*Router|hono \S+ \S*Hono|@hono/zod-openapi \S+ "
+    r"\S*OpenAPIHono)#`<constructor>`\(\)\."
     r"|@koa/router \S+ \S*/Router\.)$"
 )
 # Methods that mount one router under a path in another, besides ``use``:
 # Hono's ``app.route(path, subApp)``.
 _SCRIPT_MOUNT_METHODS = re.compile(
-    r"^scip-typescript npm hono \S+ \S*`hono-base\.d\.ts`/Hono#route\(\)\.$"
+    r"^scip-typescript npm (?:hono \S+ \S*`hono-base\.d\.ts`/Hono|"
+    r"@hono/zod-openapi \S+ \S*OpenAPIHono)#route\(\)\.$"
 )
 
 
@@ -4559,11 +4570,15 @@ def _script_route_resolver(references):
                     found.add(
                         (
                             framework,
-                            ANY_METHOD
-                            if verb == "all"
-                            else "DELETE"
-                            if verb == "del"
-                            else verb.upper(),
+                            (
+                                ROUTE_OBJECT
+                                if verb == "openapi"
+                                else (
+                                    ANY_METHOD
+                                    if verb == "all"
+                                    else "DELETE" if verb == "del" else verb.upper()
+                                )
+                            ),
                         )
                     )
         return found.pop() if len(found) == 1 else None
@@ -4820,7 +4835,13 @@ def _script_router_framework(references, file):
         if constructor.type == "member_expression":
             constructor = constructor.child_by_field_name("property")
         found = {
-            "hono" if symbol.startswith("scip-typescript npm hono ") else "koa-router"
+            (
+                "hono"
+                if symbol.startswith(
+                    ("scip-typescript npm hono ", "scip-typescript npm @hono/")
+                )
+                else "koa-router"
+            )
             for symbol in references.symbols(
                 file, constructor.start_point.row + 1, constructor.start_point.column
             )
@@ -8670,6 +8691,7 @@ class ServiceContractTool(AnalysisTool):
                         ),
                         fastify_route_of=fastify.route_of,
                         ts_rest_routes=ts_rest.routes,
+                        route_object=ts_rest.route_object,
                         client_of=client_of,
                         script_base_of=(
                             calls.base_of

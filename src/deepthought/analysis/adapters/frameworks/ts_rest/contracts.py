@@ -31,6 +31,14 @@ _WRAPPERS = (
 )
 
 
+def _is_route_maker(symbol):
+    """A function returning the route object it is given, with its method
+    and path: @hono/zod-openapi's ``createRoute``."""
+    return symbol.startswith("scip-typescript npm @hono/zod-openapi ") and (
+        symbol.endswith(("/createRoute.", ":createRoute."))
+    )
+
+
 def _is_core_router(symbol):
     return symbol.startswith("scip-typescript npm @ts-rest/core ") and (
         symbol.endswith(":router.") or symbol.endswith("#router().")
@@ -208,6 +216,18 @@ class TsRest:
             return file, node, prefix
         if node.type == "call_expression":
             function = node.child_by_field_name("function")
+            named = (
+                function.child_by_field_name("property")
+                if function is not None and function.type == "member_expression"
+                else function
+            )
+            given = _arguments(node)
+            if (
+                named is not None
+                and given
+                and any(_is_route_maker(s) for s in self._symbols(file, named))
+            ):
+                return self._contract(file, given[0], prefix, depth + 1)
             if function is None or function.type != "member_expression":
                 return None
             name = function.child_by_field_name("property")
@@ -226,6 +246,17 @@ class TsRest:
                     added = text(value, content)[1:-1]
             return self._contract(file, given[0], prefix + added, depth + 1)
         if node.type == "member_expression":
+            # A member the index resolves to its own definition: an export
+            # read through a namespace import (``routes.getUser``).
+            found = self._definition(file, node.child_by_field_name("property"))
+            if (
+                found is not None
+                and found[1].parent is not None
+                and found[1].parent.type == "variable_declarator"
+            ):
+                value = _declared_value(found[1])
+                if value is not None:
+                    return self._contract(found[0], value, prefix, depth + 1)
             outer = self._contract(
                 file, node.child_by_field_name("object"), prefix, depth + 1
             )
@@ -300,6 +331,18 @@ class TsRest:
                 return self._value(other, value, prefix, depth + 1)
             return self._contract(other, value, prefix, depth + 1)
         return None
+
+    def route_object(self, file, node):
+        """(method, path) of the one route object ``node`` gives, as a
+        contract route is read: an object literal ``{method, path}``, a
+        call of a function returning the object it is given, or a name or
+        member followed to its declaration; None when not one route."""
+        if self.indexed is None or not self.indexed.covers(file):
+            return None
+        found = self._contract(file, node)
+        if found is None or found[1] is not None:
+            return None
+        return found[2]
 
     # -- servers ----------------------------------------------------------
 
