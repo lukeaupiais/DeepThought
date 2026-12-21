@@ -448,9 +448,15 @@ def event_topic(device_id):
 def two_steps(device_id):
     name = device_id
     return name
+
+
+def checked(device_id):
+    if not device_id.isalnum():
+        raise ValueError(device_id)
+    return f"{PREFIX}/{device_id}/state"
 """
 
-PUBLISHER = b"""from app.topics import event_topic, two_steps
+PUBLISHER = b"""from app.topics import checked, event_topic, two_steps
 
 
 class Publisher:
@@ -464,6 +470,7 @@ class Publisher:
         self.client.publish(self.other)
         self.client.publish(two_steps("x"))
         self.client.publish(event_topic(device_id="x"))
+        self.client.publish(checked("cam-2"))
 """
 
 
@@ -492,6 +499,7 @@ class FunctionReturnTests(unittest.TestCase):
             _at(PUBLISHER, 8, "event_topic"): event,
             _at(PUBLISHER, 13, "two_steps"): ("app/topics.py", 9, 4),
             _at(PUBLISHER, 14, "event_topic"): event,
+            _at(PUBLISHER, 15, "checked"): ("app/topics.py", 14, 4),
         }
         modules = ModuleConstants(
             _Functions(defined),
@@ -524,10 +532,13 @@ class FunctionReturnTests(unittest.TestCase):
                 (11, "ecv/v1/cam-1/event"),
                 # __init__'s parameter is not fixed.
                 (12, f"ecv/v1/{PLACEHOLDER}/event"),
-                # A body of more than one statement, keyword arguments: not
+                # The last statement is the only return: what runs before it
+                # (a local name, a guard raising on a bad argument) is
                 # followed.
-                (13, PLACEHOLDER),
+                (13, "x"),
+                # Keyword arguments: not followed.
                 (14, PLACEHOLDER),
+                (15, "ecv/v1/cam-2/state"),
             ],
         )
 
