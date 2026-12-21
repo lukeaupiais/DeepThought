@@ -49,6 +49,9 @@ async def main(channel):
     topics = ["orders", "refunds"]
     c.subscribe(topics)
     ac = AIOKafkaConsumer("audit", bootstrap_servers="k")
+    # ``*names``: each item of the list is a topic.
+    names = ["payments", "invoices"]
+    many = AIOKafkaConsumer(*names, bootstrap_servers="k")
 """
 
 # The same method names without the libraries mean nothing.
@@ -95,10 +98,12 @@ class PythonBrokerTests(unittest.TestCase):
                 ("/tasks", "PUBLISHES", "aio-pika", 7),
                 ("audit", "CONSUMES", "aiokafka", 21),
                 ("audit", "PUBLISHES", "aiokafka", 13),
+                ("invoices", "CONSUMES", "aiokafka", 24),
                 ("logs/app.error", "CONSUMES", "aio-pika", 12),
                 ("logs/app.error", "PUBLISHES", "aio-pika", 9),
                 ("orders", "CONSUMES", "confluent-kafka", 20),
                 ("orders", "PUBLISHES", "confluent-kafka", 11),
+                ("payments", "CONSUMES", "aiokafka", 24),
                 ("refunds", "CONSUMES", "confluent-kafka", 20),
             ],
         )

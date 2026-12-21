@@ -1088,6 +1088,9 @@ def extract_python_clients(sites, imports):
             found = _PYTHON_KAFKA.get(_origin(node, imports, content))
             if found == ("aiokafka", "consume"):
                 for topic in positional:
+                    if topic.type == "list_splat" and topic.named_children:
+                        # ``*topics``: each item of the list is a topic.
+                        topic = topic.named_children[0]
                     # A topic given by the callers of a wrapper (or of the
                     # class whose attribute holds it) takes each value they
                     # pass (``sites.calls_of``).
