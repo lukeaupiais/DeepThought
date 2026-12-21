@@ -416,13 +416,13 @@ def records(facts):
     return [f for f in facts if (f.get("fields") or 0) > 0 and not f.get("functions")]
 
 
-def record_question(names):
-    """What a step on a record without its members is asked."""
+def record_fact(names):
+    """What a step on a record that names none of its members is told."""
     return (
-        f"{', '.join(names)} hold(s) only members: to add one, "
-        f"op=add, name=\"{names[0]}.newField: type\"; to change one, "
-        "parts=[...] naming it, or the whole new header in signature. "
-        "Members kept, values they accept changed: failure or range."
+        f"{', '.join(names)} hold(s) only members and this step names none, so "
+        "every user of a member is reached. A new member named "
+        f"(op=add, name=\"{names[0]}.newField: type\") reaches only code that "
+        "builds, loads or saves the record."
     )
 
 

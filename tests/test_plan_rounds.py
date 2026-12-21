@@ -217,3 +217,21 @@ class BoundaryCommitsTest(unittest.TestCase):
         self.assertEqual(rounds.boundary_decisions(plan)["Note"]["reason"], "contract is additive")
         plan["reverted"] = ["c2"]
         self.assertEqual(len(rounds.boundary_commits(plan)), 1)
+class OpenReasonTest(unittest.TestCase):
+    def test_uses_of_one_record_share_a_line_and_callers_are_pass_along(self):
+        from deepthought.planning import loop
+
+        self.assertEqual(
+            loop._open_reason("reads Note.title, Note.body"),
+            ("reads Note", ["title", "body"]),
+        )
+        self.assertEqual(loop._open_reason("reads Note.id")[0], "reads Note")
+        self.assertEqual(
+            loop._open_reason("uses type Note, Note.id"), ("uses type Note", ["id"])
+        )
+        # Members of two records stay as said.
+        self.assertEqual(loop._open_reason("reads Note.id, User.id")[1], ())
+        self.assertTrue(loop._passes_along("calls save_note"))
+        self.assertTrue(loop._passes_along("step e4 changes what it uses"))
+        self.assertFalse(loop._passes_along("reads Note"))
+        self.assertFalse(loop._passes_along("step e4 shares notes with it: writes the same data"))

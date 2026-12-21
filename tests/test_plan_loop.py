@@ -6791,7 +6791,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         stated = [p for p in exported["places"] if p.get("kind") == "stated"]
         self.assertEqual({p["name"] for p in stated}, {"count"}, stated)
 
-    async def test_a_record_step_gives_its_members_not_a_statement(self):
+    async def test_a_record_step_naming_no_member_reaches_its_users(self):
         repo, snapshot, names = await self.write(
             {
                 "box.py": "from dataclasses import dataclass\n"
@@ -6828,8 +6828,11 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-        self.assertIn("not_added", answer, answer)
-        self.assertIn("members", answer["not_added"][0]["says"])
+        # Taken as a change to what the record holds: added, with a note on
+        # how naming the member narrows what it reaches.
+        self.assertNotIn("not_added", answer, answer)
+        self.assertIn("names none", answer["facts"][0])
+        self.assertIn("Box.newField", answer["facts"][0])
         # A header that keeps the members but widens one is a range: added,
         # and its users are listed to decide.
         widened = await plan_loop.edit_plan(
@@ -6902,7 +6905,13 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         refused = await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["Box"]}],
+            steps=[
+                {
+                    "op": "change_behaviour",
+                    "target": names["grow"],
+                    "exactly": [{"kind": "shape"}],
+                }
+            ],
         )
         self.assertIn("not_added", refused, refused)
         self.assertEqual(refused["phase"]["now"], "refine", refused)
@@ -6910,7 +6919,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            steps=[{"op": "change_behaviour", "target": names["grow"]}],
+            steps=[{"op": "change_behaviour", "target": names["Box"]}],
         )
         held = await plan_loop.edit_plan(
             self.service,
@@ -6924,7 +6933,7 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["phase"]["now"], "refine", report["phase"])
         self.assertTrue(report["green"].startswith("not yet"), report["green"])
         # Withdrawing the refused step ends the refine phase.
-        await plan_loop.edit_plan(self.service, plan=plan, remove_step=[names["Box"]])
+        await plan_loop.edit_plan(self.service, plan=plan, remove_step=[names["grow"]])
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertNotEqual(report["phase"]["now"], "refine", report["phase"])
 

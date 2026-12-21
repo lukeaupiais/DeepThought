@@ -8634,6 +8634,17 @@ Java, JavaScript and C# sources (`deepthought.analysis.tools.service_contracts.r
   directory the code is committed in). A type links only when a compiled
   `.proto` file of the repository declares its full name. The
   `proto_generated_types` metric counts the links.
+- **Services from a dependency's generated Go code.** A repository that
+  imports its stubs from another module (a shared API module or a
+  published SDK) has no `.proto` file for them. The Go type checker reads
+  the `protoimpl.TypeBuilder` of every `.pb.go` file in the packages the
+  module imports from other modules, resolved as the go command resolves
+  them (module cache, `replace`, vendoring). The services those
+  descriptors declare join the repository's own as `GrpcMethod` nodes, so
+  registrations and stub calls link as they do for in-repository protos.
+  A service a repository `.proto` file declares keeps that declaration,
+  and the first dependency file declaring a service wins. The method's
+  `file_path` is `<import path>/<file>.pb.go`.
 - **Generated Python modules.** A module that protoc's Python generator
   writes registers its file's serialized descriptor: a bytes literal passed
   to `AddSerializedFile` of a descriptor pool (protobuf 3.20 and later), or
@@ -10967,7 +10978,15 @@ once for the directory of every package the module and its tests import,
 and asks again only for a path that list does not name. go/build's module
 mode ran `go list` for every import of every imported file, thousands of
 times for a large module, which made up most of a run (Gitpod's blobserve:
-104 s, now 9 s, with the same facts). Modules are
+104 s, now 9 s, with the same facts). gofacts imports those packages
+itself, as the standard library's source importer does (function bodies
+skipped, no package from one with a hard type error, cgo files checked
+with `import "C"` unresolved), but it keeps every result, a failed check
+included. The standard importer forgets a package whose check failed, so
+every package importing it checks it again with everything below it: one
+broken dependency (a stray copy of a file, a package needing a newer Go)
+made a small vendored module run past 25 minutes and 10 GB; it now takes
+5 s, and other modules give the same facts. Modules are
 downloaded and checked side by side, one per CPU
 (`DEEPTHOUGHT_GO_FACTS_WORKERS` overrides this). A run starts only while free
 memory holds 2 GB more for each running one, and one may always run. Their

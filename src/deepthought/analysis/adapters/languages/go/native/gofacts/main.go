@@ -94,7 +94,6 @@ import (
 	"go/ast"
 	"go/build"
 	"go/constant"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -2256,6 +2255,85 @@ func resolveImports() {
 	}
 }
 
+// sourceImporter type-checks imported packages from source as
+// go/internal/srcimporter does (function bodies skipped, a package with a
+// hard type error yields no package), but keeps every result, failures
+// included. srcimporter forgets a package whose check failed, so every
+// package importing it checks it again, with everything below it: a
+// broken package low in the dependency graph (a stray copy of a file, a
+// dependency needing a newer Go) then costs time and memory exponential in
+// the graph's depth. One importer checks every package, so each has one
+// identity. A package's cgo files are checked as the module's own are
+// (FakeImportC: what C declares is not resolved) rather than run through
+// cgo.
+type sourceImporter struct {
+	fset     *token.FileSet
+	packages map[string]*sourceResult
+}
+
+type sourceResult struct {
+	pkg  *types.Package
+	err  error
+	done bool
+}
+
+func (s *sourceImporter) Import(path string) (*types.Package, error) {
+	return s.ImportFrom(path, ".", 0)
+}
+
+func (s *sourceImporter) ImportFrom(path, dir string, _ types.ImportMode) (*types.Package, error) {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	found, err := build.Default.Import(path, dir, 0)
+	if err != nil {
+		return nil, err
+	}
+	if found.ImportPath == "unsafe" {
+		return types.Unsafe, nil
+	}
+	if r, ok := s.packages[found.ImportPath]; ok {
+		if !r.done {
+			return nil, fmt.Errorf("import cycle through package %q", found.ImportPath)
+		}
+		return r.pkg, r.err
+	}
+	r := &sourceResult{}
+	s.packages[found.ImportPath] = r
+	defer func() { r.done = true }()
+	var files []*ast.File
+	for _, name := range append(append([]string{}, found.GoFiles...), found.CgoFiles...) {
+		file, err := parser.ParseFile(s.fset, filepath.Join(found.Dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			r.err = err
+			return nil, err
+		}
+		files = append(files, file)
+	}
+	var hard error
+	conf := types.Config{
+		IgnoreFuncBodies: true,
+		FakeImportC:      len(found.CgoFiles) > 0,
+		Importer:         s,
+		Sizes:            types.SizesFor(build.Default.Compiler, build.Default.GOARCH),
+		Error: func(err error) {
+			if e, ok := err.(types.Error); hard == nil && (!ok || !e.Soft) {
+				hard = err
+			}
+		},
+	}
+	pkg, err := conf.Check(found.ImportPath, s.fset, files, nil)
+	switch {
+	case hard != nil:
+		r.err = fmt.Errorf("type-checking package %q failed (%v)", found.ImportPath, hard)
+	case err != nil:
+		r.pkg, r.err = pkg, fmt.Errorf("type-checking package %q failed (%v)", found.ImportPath, err)
+	default:
+		r.pkg = pkg
+	}
+	return r.pkg, r.err
+}
+
 type importerFunc func(path string) (*types.Package, error)
 
 func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
@@ -2420,7 +2498,7 @@ func main() {
 	}
 	fset := token.NewFileSet()
 	resolveImports()
-	source := importer.ForCompiler(fset, "source", nil)
+	source := &sourceImporter{fset: fset, packages: map[string]*sourceResult{}}
 	libraryImporter = source
 	parsed := map[string]map[string][]*ast.File{}
 	parse := func(dir string) map[string][]*ast.File {
@@ -2711,6 +2789,76 @@ func main() {
 		}
 	}
 	templateReads(units, root, emit, where, named)
+	dependencyProtoFiles(own, root, module, isReplaced, fset, source, emit)
+}
+
+// dependencyProtoFiles emits a "protodependency" fact for each
+// protoimpl.TypeBuilder in the protoc-gen-go output (.pb.go files) of a
+// package the module imports from another module: the serialized
+// FileDescriptorProto it embeds, under the package's import path. Services
+// whose .proto files live in a shared module the repository only depends on
+// (a published API module, a generated SDK) are declared there.
+func dependencyProtoFiles(own []*types.Package, root, module string, isReplaced func(string) bool, fset *token.FileSet, source types.Importer, emit func(fact)) {
+	seen := map[string]bool{}
+	var paths []string
+	for _, pkg := range own {
+		for _, imported := range pkg.Imports() {
+			path := imported.Path()
+			if seen[path] || (module != "" && (path == module || strings.HasPrefix(path, module+"/")) && !isReplaced(path)) {
+				continue
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		found, err := build.Default.Import(path, root, 0)
+		if err != nil || found.Goroot {
+			continue
+		}
+		generated := false
+		for _, name := range found.GoFiles {
+			if strings.HasSuffix(name, ".pb.go") {
+				generated = true
+				break
+			}
+		}
+		if !generated {
+			continue
+		}
+		var files []*ast.File
+		for _, name := range found.GoFiles {
+			file, err := parser.ParseFile(fset, filepath.Join(found.Dir, name), nil, parser.SkipObjectResolution)
+			if err == nil {
+				files = append(files, file)
+			}
+		}
+		info := &types.Info{
+			Types: map[ast.Expr]types.TypeAndValue{},
+			Defs:  map[*ast.Ident]types.Object{},
+			Uses:  map[*ast.Ident]types.Object{},
+		}
+		conf := types.Config{FakeImportC: true, Importer: source, Error: func(error) {}}
+		conf.Check(path, fset, files, info)
+		for _, file := range files {
+			name := filepath.Base(fset.Position(file.Pos()).Filename)
+			if !strings.HasSuffix(name, ".pb.go") {
+				continue
+			}
+			at := path + "/" + name
+			where := func(pos token.Pos) (string, int, int) {
+				p := fset.PositionFor(pos, false)
+				return at, p.Line, p.Column
+			}
+			protoFiles(file, info, func(f fact) {
+				f.Kind = "protodependency"
+				f.Package = path
+				f.Types = nil
+				emit(f)
+			}, where, func(types.Type) *namedType { return nil })
+		}
+	}
 }
 
 // builderTableMethods are the query builder methods and package functions
