@@ -7752,6 +7752,11 @@ def go_builder_statements(calls, definitions, shaped=()):
                     fixed = False
                     continue
                 table = texts[0][1][0][0]
+                marked = _builder_table(table)
+                if marked and marked.startswith("\x00"):
+                    # A literal name after a configured prefix: kept marked,
+                    # for the declared table's columns.
+                    table = marked
                 if writes:
                     named = call.method + receiver
                     kinds.add(
@@ -7810,11 +7815,18 @@ def go_builder_statements(calls, definitions, shaped=()):
             text = f"DELETE FROM {tables[0]}{where}"
         else:
             continue
+        if PLACEHOLDER in unprefixed(text):
+            continue
         if PLACEHOLDER in text:
-            continue
-        statement = statement_tables(text)
-        if statement.reader != "sqlglot":
-            continue
+            # Read with the prefixes dropped once the tables are known
+            # (``Statement.prefixed_text``); the marked names until then.
+            if statement_tables(unprefixed(text)).reader != "sqlglot":
+                continue
+            statement = replace(statement_tables(text), text=text)
+        else:
+            statement = statement_tables(text)
+            if statement.reader != "sqlglot":
+                continue
         first = members[0]
         statements.append(
             BuilderStatement(

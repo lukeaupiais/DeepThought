@@ -5587,6 +5587,49 @@ func Rename(db *sql.DB) {
             ],
         )
 
+    def test_a_prefixed_table_and_a_helper_column_list_name_columns(self):
+        # A table named after a configured prefix reads its declared
+        # columns once the table resolves, and a column list kept in a
+        # helper (a function or method returning a []string literal) is
+        # the statement's columns.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("example.com/app", "github.com/Masterminds/squirrel"),
+            "app/schema.sql": "CREATE TABLE accounts (id int, name text, tenant int);\n",
+            "app/store/store.go": """package store
+
+import (
+\t"database/sql"
+
+\tsq "github.com/Masterminds/squirrel"
+)
+
+type Store struct{ prefix string }
+
+func (s *Store) columns() []string {
+\treturn []string{"id", "name"}
+}
+
+func (s *Store) Accounts(db *sql.DB) {
+\tq, args, _ := sq.Select(s.columns()...).From(s.prefix + "accounts").Where(sq.Eq{"tenant": 1}).ToSql()
+\tdb.Query(q, args...)
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            sorted(
+                (r.type, r.target_match["qualified_name"].split("::db-table::")[-1])
+                for r in output.relationships
+                if r.type in ("READS_COLUMN", "WRITES_COLUMN")
+            ),
+            [
+                ("READS_COLUMN", "accounts::column::id"),
+                ("READS_COLUMN", "accounts::column::name"),
+                ("READS_COLUMN", "accounts::column::tenant"),
+            ],
+        )
+
     def test_a_wrapper_passing_a_builder_its_table_names_it_at_each_call(
         self,
     ):
