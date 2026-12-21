@@ -3150,21 +3150,32 @@ def extract_django(tree, content, file, definitions):
             methods.append(_text(current.child_by_field_name("attribute"), content))
             if current.parent is not None and current.parent.type == "call":
                 current = current.parent
-        reads = any(m in DJANGO_READS | DJANGO_READ_WRITES for m in methods)
-        writes = any(m in DJANGO_WRITES | DJANGO_READ_WRITES for m in methods)
-        if not (reads or writes):
-            continue
-        accesses.append(
-            DjangoAccess(
-                file,
-                _innermost(definitions, file, node),
-                _text(target, content),
-                reads,
-                writes,
-                target.start_point.row + 1,
-                target.start_point.column,
+        # The QuerySet goes on where a variable or a function's return
+        # holds it: methods called in the same function count for this
+        # access, those called in another function for an access there.
+        segments = python_chain_segments(node)
+        start = segments[0][0]
+        for index, (scope, items) in enumerate(segments):
+            called = [m for m, _ in items]
+            if index == 0:
+                called = methods + [
+                    m for m, c in items if c.start_byte >= current.end_byte
+                ]
+            reads = any(m in DJANGO_READS | DJANGO_READ_WRITES for m in called)
+            writes = any(m in DJANGO_WRITES | DJANGO_READ_WRITES for m in called)
+            if not (reads or writes) or (index and scope == start):
+                continue
+            accesses.append(
+                DjangoAccess(
+                    file,
+                    _innermost(definitions, file, node if index == 0 else items[0][1]),
+                    _text(target, content),
+                    reads,
+                    writes,
+                    target.start_point.row + 1,
+                    target.start_point.column,
+                )
             )
-        )
     return models, accesses
 
 
@@ -3646,23 +3657,8 @@ def _sa_chain_keys(node, writes, how, content):
                         (text, sets, key.start_point.row + 1, key.start_point.column)
                     )
 
-    current = node
-    while True:
-        parent = current.parent
-        if (
-            parent is None
-            or parent.type != "attribute"
-            or parent.child_by_field_name("object") != current
-        ):
-            break
-        call = parent.parent
-        if (
-            call is None
-            or call.type != "call"
-            or call.child_by_field_name("function") != parent
-        ):
-            break
-        method = _text(parent.child_by_field_name("attribute"), content)
+    # The chain, and its calls where a variable of the function holds it.
+    for method, call in python_chain_segments(node)[0][1]:
         if method in ("join", "outerjoin", "join_from", "select_from"):
             break
         arguments = call.child_by_field_name("arguments")
@@ -3684,8 +3680,22 @@ def _sa_chain_keys(node, writes, how, content):
                     )
                 elif method != "filter_by":
                     strings(child, sets)
-        current = call
     return tuple(keys)
+
+
+def _sa_query_writes(node):
+    """[(writes, node of the function or None)] of a legacy Query ``node``
+    starts: whether delete() or update() is called on it in its own
+    function (first, node None), then in each other function a variable or
+    a function's return carries it to."""
+    found = []
+    for index, (_, items) in enumerate(python_chain_segments(node)):
+        writes = any(m in ("delete", "update") for m, _ in items)
+        if index == 0:
+            found.append((writes, None))
+        elif writes:
+            found.append((True, items[0][1]))
+    return found
 
 
 # Loader options that load the attribute they name with the query's rows.
@@ -4336,12 +4346,13 @@ def extract_sqlalchemy(tree, content, file, definitions):
         rows=True,
         named=None,
         member=False,
+        at=None,
     ):
         loads = _sa_chain_loads(node, content) if rows and not writes else None
         accesses.append(
             SaAccess(
                 file,
-                _innermost(definitions, file, node),
+                _innermost(definitions, file, at or node),
                 written or _text(model, content),
                 writes,
                 how,
@@ -4393,7 +4404,8 @@ def extract_sqlalchemy(tree, content, file, definitions):
                     and parent.child_by_field_name("function") == node
                 )
             ):
-                access(node, target, False, "model_query", keys=True)
+                for writes, at in _sa_query_writes(node):
+                    access(node, target, writes, "model_query", keys=True, at=at)
             continue
         if node.type != "call":
             continue
@@ -4490,6 +4502,14 @@ def extract_sqlalchemy(tree, content, file, definitions):
             )
         elif method == "query":
             how, writes, considered = "query", False, positional
+            # A legacy Query's delete() and update() write, where they are
+            # chained or where a variable or a function's return holds it.
+            later = _sa_query_writes(node)
+            writes = later[0][0]
+            for argument in positional[:1] if len(positional) == 1 else ():
+                if argument.type == "identifier":
+                    for written, at in later[1:]:
+                        access(node, argument, written, how, rows=False, at=at)
         elif (
             called is None
             and method in SQLALCHEMY_READS | SQLALCHEMY_WRITES
@@ -4727,21 +4747,118 @@ _DJANGO_AGGREGATES = frozenset(
 )
 
 
+def _python_scope(node, kinds=("function_definition", "module")):
+    scope = node.parent
+    while scope is not None and scope.type not in kinds:
+        scope = scope.parent
+    return scope
+
+
+def _python_holders(expression):
+    """The expressions past ``expression`` that hold the value it computes:
+    each later read of the name it is assigned to (``q = <expression>``) in
+    the same function, as the object of an attribute (``q.filter``); and,
+    when a function returns it, each call of that function in the module
+    (``f()``, ``self.f()`` or ``cls.f()`` in its class)."""
+    node = expression
+    while node.parent is not None and node.parent.type in (
+        "parenthesized_expression",
+        "await",
+    ):
+        node = node.parent
+    parent = node.parent
+    if parent is None:
+        return []
+    if parent.type == "assignment" and parent.child_by_field_name("right") == node:
+        left = parent.child_by_field_name("left")
+        scope = _python_scope(parent)
+        if left is None or left.type != "identifier" or scope is None:
+            return []
+        return [
+            name
+            for name in _descendants(scope, "identifier")
+            if name.text == left.text
+            and name.start_byte >= parent.end_byte
+            and name.parent is not None
+            and name.parent.type == "attribute"
+            and name.parent.child_by_field_name("object") == name
+        ]
+    if parent.type != "return_statement":
+        return []
+    function = _python_scope(parent, ("function_definition",))
+    if function is None:
+        return []
+    name = function.child_by_field_name("name").text
+    owner = function.parent
+    while owner is not None and owner.type == "decorated_definition":
+        owner = owner.parent
+    owner = owner.parent if owner is not None and owner.type == "block" else None
+    if owner is not None and owner.type != "class_definition":
+        return []
+    module = function
+    while module.parent is not None:
+        module = module.parent
+    found = []
+    for call in _descendants(owner or module, "call"):
+        called = call.child_by_field_name("function")
+        if called is None:
+            continue
+        by_name = owner is None and called.type == "identifier" and called.text == name
+        on_self = (
+            owner is not None
+            and called.type == "attribute"
+            and called.child_by_field_name("attribute").text == name
+            and called.child_by_field_name("object").text in (b"self", b"cls")
+        )
+        if by_name or on_self:
+            found.append(call)
+    return found
+
+
+def python_method_chain(node):
+    """(method, call node) of the methods called on the value ``node``
+    computes, chained on it and on each expression that holds it after
+    (``_python_holders``: a variable it is assigned to, a call of the
+    function that returns it), in the order they are found."""
+    return [item for _, items in python_chain_segments(node) for item in items]
+
+
+def python_chain_segments(node):
+    """The methods ``python_method_chain`` finds, by the function (or
+    module) they are called in: [(scope node, [(method, call node)])], the
+    scope ``node`` is written in first (even with no method)."""
+    start = _python_scope(node)
+    segments = {start.id if start is not None else None: (start, [])}
+    stack, seen = [node], set()
+    while stack:
+        current = stack.pop()
+        if current.id in seen or len(seen) > 64:
+            continue
+        seen.add(current.id)
+        while (
+            current.parent is not None
+            and current.parent.type == "attribute"
+            and current.parent.child_by_field_name("object") == current
+            and current.parent.parent is not None
+            and current.parent.parent.type == "call"
+            and current.parent.parent.child_by_field_name("function") == current.parent
+        ):
+            name = current.parent.child_by_field_name("attribute")
+            current = current.parent.parent
+            scope = _python_scope(current)
+            key = scope.id if scope is not None else None
+            segments.setdefault(key, (scope, []))[1].append(
+                (name.text.decode("utf-8", "replace"), current)
+            )
+        stack.extend(reversed(_python_holders(current)))
+    return list(segments.values())
+
+
 def django_chain(node):
     """(method, call node) of the QuerySet methods chained on ``node``
-    (a ``Model.objects`` attribute), in order."""
-    chain, current = [], node
-    while (
-        current.parent is not None
-        and current.parent.type == "attribute"
-        and current.parent.child_by_field_name("object") == current
-        and current.parent.parent is not None
-        and current.parent.parent.type == "call"
-    ):
-        name = current.parent.child_by_field_name("attribute")
-        current = current.parent.parent
-        chain.append((name.text.decode("utf-8", "replace"), current))
-    return chain
+    (a ``Model.objects`` attribute), and on what holds its value after
+    (``python_method_chain``)."""
+    return python_method_chain(node)
 
 
 def django_columns(chain, content, model, models, constructor=None):
@@ -5663,31 +5780,31 @@ def extract_tortoise(tree, content, file, definitions):
         )
 
     def chain(call):
-        """(methods called on the chain from this call up, keys) and the
-        chain's top."""
-        methods, keys, top = [], [], call
-        node = call
-        while True:
-            function = node.child_by_field_name("function")
-            method = _text(function.child_by_field_name("attribute"), content)
-            methods.append(method)
-            for key in _keyword_arguments(node, content):
-                if method in TORTOISE_KEY_READS:
-                    keys.append((key.split("__")[0], False))
-                elif method in TORTOISE_KEY_WRITES:
-                    keys.append((key.split("__")[0], True))
-            top = node
-            parent = node.parent
-            if (
-                parent is not None
-                and parent.type == "attribute"
-                and parent.parent is not None
-                and parent.parent.type == "call"
-                and parent.parent.child_by_field_name("function") == parent
-            ):
-                node = parent.parent
+        """[(node in the function, methods, keys)] of the methods called on
+        this call's queryset: from the call up and where a variable or a
+        function's return holds it, by the function they are called in
+        (this call's first)."""
+        found = []
+        segments = python_chain_segments(call)
+        for index, (_, items) in enumerate(segments):
+            if index == 0:
+                own = call.child_by_field_name("function")
+                items = [
+                    (_text(own.child_by_field_name("attribute"), content), call),
+                    *items,
+                ]
+            if not items:
                 continue
-            return methods, keys, top
+            methods, keys = [], []
+            for method, node in items:
+                methods.append(method)
+                for key in _keyword_arguments(node, content):
+                    if method in TORTOISE_KEY_READS:
+                        keys.append((key.split("__")[0], False))
+                    elif method in TORTOISE_KEY_WRITES:
+                        keys.append((key.split("__")[0], True))
+            found.append((call if index == 0 else items[0][1], methods, keys))
+        return found
 
     model_of, instance_model = _model_receivers(root, content)
 
@@ -5720,23 +5837,27 @@ def extract_tortoise(tree, content, file, definitions):
             continue
         if method not in TORTOISE_READS | TORTOISE_WRITES | TORTOISE_READ_WRITES:
             continue
-        methods, keys, _ = chain(call)
-        names = set(methods)
-        writes = bool(names & (TORTOISE_WRITES | TORTOISE_READ_WRITES))
-        reads = not writes or bool(names & (TORTOISE_READS | TORTOISE_READ_WRITES))
         where = function.child_by_field_name("attribute")
-        accesses.append(
-            TortoiseAccess(
-                file,
-                _innermost(definitions, file, call),
-                model,
-                reads,
-                writes,
-                where.start_point.row + 1,
-                where.start_point.column,
-                tuple(dict.fromkeys(keys)),
+        for index, (anchor, methods, keys) in enumerate(chain(call)):
+            names = set(methods)
+            writes = bool(names & (TORTOISE_WRITES | TORTOISE_READ_WRITES))
+            reads = bool(names & (TORTOISE_READS | TORTOISE_READ_WRITES))
+            if index == 0:
+                reads = reads or not writes
+            elif not (reads or writes or keys):
+                continue
+            accesses.append(
+                TortoiseAccess(
+                    file,
+                    _innermost(definitions, file, anchor),
+                    model,
+                    reads,
+                    writes,
+                    where.start_point.row + 1,
+                    where.start_point.column,
+                    tuple(dict.fromkeys(keys)),
+                )
             )
-        )
     return models, accesses
 
 
