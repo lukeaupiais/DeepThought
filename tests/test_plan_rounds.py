@@ -178,3 +178,23 @@ class UntouchedTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lines[-1], "GOAL NAMES NO STEP IS ON  1 of 2: Users")
         steps["e2"] = {"op": "add", "kind": "field", "name": "Users.muted: bool"}
         self.assertEqual(await rounds.untouched(None, about, {}, steps), [])
+
+
+class ReturnsManyTest(unittest.TestCase):
+    def test_a_header_says_whether_it_returns_one_or_many(self):
+        cases = {
+            "func (db *DB) List(ctx context.Context) ([]model.Item, error)": True,
+            "func (db *DB) Get(ctx context.Context, id int) (model.Item, bool, error)": False,
+            "async findAll(): Promise<Article[]>": True,
+            "async findOne(slug): Promise<ArticleRO>": False,
+            "def list_notes() -> list[Note]:": True,
+            "def get_note(note_id: int) -> Note:": False,
+            "def f(x)": None,
+        }
+        for header, many in cases.items():
+            self.assertEqual(rounds._returns_many(header), many, header)
+
+    def test_a_cut_header_is_read_from_the_source(self):
+        source = "async def get(\n    self,\n    *,\n    slug: str,\n) -> List[Article]:\n    pass\n"
+        header = rounds._header("async def get(\n    self,…", source)
+        self.assertTrue(rounds._returns_many(header))
