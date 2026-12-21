@@ -5489,6 +5489,68 @@ class StatementTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_a_reader_s_change_asks_about_readers_returning_the_same(self):
+        # A step changes how one reader loads notes (to make it faster).
+        # Another reads the same table and hands back the same type: the
+        # same job, asked about. A writer of the table and a reader
+        # returning something else are not.
+        repo, snapshot, names = await self.write(
+            {
+                "pyproject.toml": '[project]\nname = "shop"\n',
+                "db/schema.sql": "CREATE TABLE notes (id int, body text);\n",
+                "app/store.py": "import sqlite3\n"
+                "from dataclasses import dataclass\n"
+                "\n"
+                "@dataclass\n"
+                "class Note:\n"
+                "    id: int\n"
+                "    body: str\n"
+                "\n"
+                "def conn():\n"
+                '    return sqlite3.connect("shop.db")\n'
+                "\n"
+                "def list_notes() -> list[Note]:\n"
+                '    rows = conn().execute("SELECT id, body FROM notes").fetchall()\n'
+                "    return [Note(*r) for r in rows]\n"
+                "\n"
+                "def recent_notes() -> list[Note]:\n"
+                '    rows = conn().execute("SELECT id, body FROM notes ORDER BY id DESC").fetchall()\n'
+                "    return [Note(*r) for r in rows]\n"
+                "\n"
+                "def count_notes() -> int:\n"
+                '    return conn().execute("SELECT count(*) FROM notes").fetchone()[0]\n'
+                "\n"
+                "def add_note(body: str) -> Note:\n"
+                '    conn().execute("INSERT INTO notes (body) VALUES (?)", (body,))\n'
+                "    return Note(0, body)\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Make listing notes faster",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        first = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["list_notes"]}],
+        )
+        text = await plan_loop.round_text(self.service, plan, first)
+        same = text.split("SAME JOB ELSEWHERE?", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("recent_notes", same)
+        self.assertIn("also reads notes and returns Note", same)
+        self.assertNotIn("add_note", same)
+        self.assertNotIn("count_notes", same)
+
     async def test_code_doing_the_same_work_is_a_place_to_decide(self):
         repo, snapshot, names = await self.write(
             {

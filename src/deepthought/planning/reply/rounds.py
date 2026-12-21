@@ -144,6 +144,24 @@ _SAME_DATA = (
     "p.start_line AS line, s.name AS like, coalesce(d.name, d.qualified_name) AS data, "
     "type(r) AS rel"
 )
+# Same read, same result: code that, like a step's code, reads stored data
+# and hands back the same type, writing nothing. It answers the same kind
+# of request over the same tables, so a change to how one of them reads
+# (what it loads, how fast) is a question for the others.
+_SAME_READ = (
+    "UNWIND $seeds AS sid MATCH (s) WHERE elementId(s) = sid "
+    "MATCH (s)-[:CALLS*0..2]->()-[:READS]->(d:DbTable) "
+    "WITH s, collect(DISTINCT d) AS data "
+    "MATCH (s)-[rs:SIGNATURE_USES]->(t) WHERE 'returns' IN rs.roles "
+    "MATCH (p)-[rp:SIGNATURE_USES]->(t) WHERE 'returns' IN rp.roles AND p <> s "
+    "AND p.kind IN $kinds AND p.file_path IS NOT NULL "
+    "AND NOT EXISTS { MATCH (p)-[:CALLS*0..2]->()-[:WRITES]->() } "
+    "AND NOT EXISTS { MATCH (p)-[:CALLS*1..3]->(s) } "
+    "MATCH (p)-[:READS]->(e) WHERE e IN data "
+    "RETURN elementId(p) AS id, p.name AS name, p.file_path AS file, "
+    "p.start_line AS line, s.name AS like, t.name AS type, "
+    "collect(DISTINCT e.name) AS data"
+)
 # Peers a step's code calls a few calls down: its own helpers, which the
 # step already covers.
 _CALLED_BY_SEEDS = (
@@ -1220,6 +1238,21 @@ async def peers(service, repo_url, snapshot_id, about, seeds, listed):
                     **r,
                     "why": f"implements {r['method']} like "
                     f"{fmt.short_name(r['like']) or r['like']}",
+                },
+            )
+    if seeds:
+        for r in await _read(service, _SAME_READ, seeds=seeds, kinds=FUNCTION_KINDS):
+            data = sorted(r["data"])
+            out.setdefault(
+                r["id"],
+                {
+                    **r,
+                    "data": ", ".join(data),
+                    "why": "also reads "
+                    + ", ".join(data[:3])
+                    + (f" +{len(data) - 3}" if len(data) > 3 else "")
+                    + f" and returns {r['type']}, "
+                    f"like {fmt.short_name(r['like']) or r['like']}",
                 },
             )
     out = {
